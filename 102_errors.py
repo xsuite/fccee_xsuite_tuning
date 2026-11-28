@@ -48,6 +48,7 @@ circuits['switches'].update(
     tunes='on_tune_corr', errors='on_errors',
 )
 line['on_errors'] = 1.
+line['on_error_field_k3'] = 1.  # Include normal-octupole errors in commissioning.
 line['on_nonlinear'] = 1.
 
 # Save even if the uncorrected machine has no convergent periodic Twiss.
