@@ -938,9 +938,6 @@ def test_chromaticity_is_skipped_during_error_increase(correction, monkeypatch):
     correction.optimizers.chromaticity = stub_optimizer(
         goal=lambda tw: pytest.fail('Chromaticity goal during error increase'),
         run_lstsq=lambda **kwargs: pytest.fail('Chromaticity step during error increase'))
-    correction.optimizers.second_order_chrom = stub_optimizer(
-        goal=lambda tw: pytest.fail('Second-order goal during error increase'),
-        run_lstsq=lambda **kwargs: pytest.fail('Second-order step during error increase'))
     correction.optimizers.tunes.goal = lambda tw: tw['qx'] == .3
     calls = []
     def evaluate(co_guess, *, chrom):
@@ -982,48 +979,13 @@ def test_chromaticity_stage_rechecks_other_goals(correction, monkeypatch):
     assert correction.goals_met(tw)
 
 
-def test_second_order_stage_rechecks_first_order_and_tunes(correction, monkeypatch):
-    state = dict(qx=0., dqx=0., dqy=0., ddqx=4., ddqy=0.)
-    calls = []
-    def evaluate(co_guess, *, chrom=False):
-        assert chrom
-        calls.append('twiss')
-        return stub_twiss(**state)
-    def second_order_step(*, action_results):
-        assert all(action_results[0][key] == value for key, value in state.items())
-        calls.append('second_order')
-        state.update(qx=1., dqx=2., ddqx=0.)
-    def first_order_step(*, action_results):
-        calls.append('first_order')
-        state['dqx'] = 0.
-    def tune_step(*, action_results):
-        calls.append('tunes')
-        state['qx'] = 0.
-    correction.optimizers.chromaticity = stub_optimizer(
-        goal=lambda tw: tw._data.get('dqx') == 0., run_lstsq=first_order_step)
-    correction.optimizers.second_order_chrom = stub_optimizer(
-        goal=lambda tw: tw._data.get('ddqx') == 0., run_lstsq=second_order_step)
-    correction.optimizers.tunes = stub_optimizer(
-        goal=lambda tw: tw['qx'] == 0., run_lstsq=tune_step)
-    monkeypatch.setattr(correction, 'twiss', evaluate)
-    tw, iterations = correction.correct_at_fixed_strengths(stub_twiss(**state), max_iterations=5, chrom=True)
-    assert iterations == 2
-    assert calls == ['second_order', 'twiss', 'tunes', 'twiss', 'first_order', 'twiss']
+def test_second_order_chromaticity_does_not_gate_correction(correction):
+    correction.optimizers.chromaticity = stub_optimizer(goal=lambda tw: True)
+    tw = stub_twiss(dqx=0., dqy=0., ddqx=1e6, ddqy=-1e6)
+    accepted, iterations = correction.correct_at_fixed_strengths(
+        tw, max_iterations=1, chrom=True)
+    assert accepted is tw and iterations == 0
     assert correction.goals_met(tw)
-
-
-def test_second_order_knobs_are_scaled_once_and_rolled_back(correction, monkeypatch):
-    correction.line['dko_arc_f'] = .2
-    correction.optimizers.second_order_chrom = SimpleNamespace(
-        vary=[SimpleNamespace(name='dko_arc_f')], nominal_knob_values={'dko_arc_f': 0.})
-    # Isolate the new optimizer, while exercising the normal control discovery.
-    correction.optimizers = SimpleNamespace(second_order_chrom=correction.optimizers.second_order_chrom)
-    correction._identify_correction_knobs()
-    before = correction.snapshot()
-    correction.scale_corrections(.4)
-    assert correction.line['dko_arc_f'] == pytest.approx(.4)
-    correction.restore(before)
-    assert correction.line['dko_arc_f'] == .2
 
 
 def test_chromaticity_family_trims_scale_only_through_nonlinear_strength(correction):
@@ -1144,8 +1106,7 @@ def test_constructor_uses_supplied_reference_before_starting_ramp(correction, mo
         ('corr_orbit', 'build_orbit_corr_optimizer'),
         ('corr_coupling', 'build_coupling_corr_optimizer'),
         ('corr_tune', 'build_tune_corr_optimizer'),
-        ('corr_chromaticity', 'build_chromaticity_corr_optimizer'),
-        ('corr_second_order_chrom', 'build_second_order_chrom_optimizer')]:
+        ('corr_chromaticity', 'build_chromaticity_corr_optimizer')]:
         monkeypatch.setattr(importlib.import_module(name), builder, build)
 
     calls = []
@@ -1157,13 +1118,12 @@ def test_constructor_uses_supplied_reference_before_starting_ramp(correction, mo
         return reference
 
     monkeypatch.setattr(line, 'twiss', twiss)
-    settings = copy(module.corr_second_order_chrom.DEFAULT_SECOND_ORDER_CHROM_SETTINGS)
-    settings.delta_chrom = 3e-4
     state = module.FCCeeCorrection(
         line=line, reference_twiss=reference, steps_R_matrix={'dx': 2e-8},
-        optimizer_settings={'second_order_chrom': settings}, log=lambda *a: None)
+        delta_chrom=3e-4, log=lambda *a: None)
     assert state.reference is reference
-    assert len(built) == 7
+    assert len(built) == 6
+    assert not hasattr(state.optimizers, 'second_order_chrom')
     assert len(calls) == state.stats['calls'] == 1
     assert state.last_accepted_twiss is reference
 

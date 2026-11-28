@@ -14,7 +14,6 @@ import corr_optics
 import corr_coupling
 import corr_tune
 import corr_chromaticity
-import corr_second_order_chrom
 from correction_workflow import install_nonlinear_switch
 
 HERE = Path(__file__).resolve().parent
@@ -48,7 +47,6 @@ corr_optics.install_optics_knobs(line)
 corr_coupling.install_coupling_knobs(line)
 corr_tune.install_tune_knobs(line, families=TUNE_KNOBS)
 corr_chromaticity.install_chromaticity_knobs(line)
-corr_second_order_chrom.install_second_order_chrom_knobs(line)
 
 # Complete the metadata after installing all correction circuits.
 circuits = line.metadata['correction_knobs']

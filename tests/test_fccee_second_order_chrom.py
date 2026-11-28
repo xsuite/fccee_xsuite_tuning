@@ -163,3 +163,33 @@ def test_builder_leaves_nonlinear_strength_unchanged_on_failure(module, monkeypa
     with pytest.raises(ValueError, match='nominal Twiss'):
         module.build_second_order_chrom_optimizer(line, xd.Table(dict(name=np.array(['ip']), ddqx=40., ddqy=-150.), col_names=['name']))
     assert line['on_nonlinear'] == .25
+
+
+def test_disable_legacy_octupoles_preserves_physical_fields(module, tmp_path):
+    line = quad_line()
+    physical = {name: np.array(line[name].knl).copy() for name in line.element_names}
+    line['on_errors'] = 1.
+    knobs = module.install_second_order_chrom_knobs(line)
+    line.set(knobs, [.5, -.3])
+    module.disable_arc_octupole_correction(line)
+    module.disable_arc_octupole_correction(line)
+    assert line[module.SWITCH] == 0.
+    np.testing.assert_array_equal(line.get(knobs), [0., 0.])
+    assert line['on_errors'] == 1. and line['on_nonlinear'] == .25
+    for name, expected in physical.items():
+        np.testing.assert_array_equal(line[name].knl, expected)
+    line['existing_octupole'] = .7
+    assert line['qf2a.0'].knl[3] == .7
+    line.to_json(tmp_path / 'disabled.json')
+    loaded = xt.load(tmp_path / 'disabled.json')
+    assert loaded[module.SWITCH] == 0.
+    assert loaded['qf2a.0'].knl[3] == .7
+    assert not loaded.metadata['correction_knobs']['second_order_chrom']['enabled']
+
+
+def test_disable_is_noop_without_legacy_circuit(module):
+    line = quad_line()
+    names = set(line.vars.keys())
+    assert module.disable_arc_octupole_correction(line) == {}
+    assert set(line.vars.keys()) == names
+    assert 'second_order_chrom' not in line.metadata.get('correction_knobs', {})

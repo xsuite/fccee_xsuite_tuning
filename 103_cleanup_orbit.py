@@ -15,6 +15,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import xtrack as xt
+from corr_second_order_chrom import disable_arc_octupole_correction
 
 from corr_orbit import RegularizedOrbitCorrection, cleanup_closed_orbit, orbit_error
 
@@ -31,6 +32,7 @@ MAX_ORBIT = 2e-3  # m, anywhere in either plane
 MAX_ITERATIONS = 15
 
 line = xt.load(INPUT)
+disable_arc_octupole_correction(line)
 line.configure_radiation(model=None)
 assert line['on_errors'] == line['on_nonlinear'] == line['on_orbit_corr'] == 1.
 tw_before = line.twiss4d(chrom=False)

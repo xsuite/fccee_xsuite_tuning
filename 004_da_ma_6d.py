@@ -14,6 +14,7 @@ import json
 import matplotlib.pyplot as plt
 import numpy as np
 import xtrack as xt
+from corr_second_order_chrom import disable_arc_octupole_correction
 import xobjects as xo
 from twiss_settings import compensate_rf_phases
 from correction_workflow import prepare_reference
@@ -124,6 +125,7 @@ def track_amplitude_detuning(line, tw, turns, label):
 
 def prepare_machine(clean):
     line = xt.load(CLEAN_INPUT if clean else INPUT, with_progress=False)
+    disable_arc_octupole_correction(line)
     line.configure_radiation(model=None)
     b4_before = float(line['on_error_arc_dipole_b4'])
     if SUPPRESS_ARC_DIPOLE_B4:

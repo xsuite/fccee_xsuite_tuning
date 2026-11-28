@@ -143,9 +143,8 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
                 correction.failure_reason = f'Chromatic Twiss failed: {type(err).__name__}: {err}'
                 return False
             tw = tw_chrom
-            for opt in (opts.chromaticity, opts.second_order_chrom):
-                if not opt.goal(tw):
-                    tw, _ = guarded_step(correction, opt, tw, chrom=True)
+            if not opts.chromaticity.goal(tw):
+                tw, _ = guarded_step(correction, opts.chromaticity, tw, chrom=True)
         correction.last_accepted_twiss = tw
         correction.log_iteration(iteration, tw)
         if correction.goals_met(tw, chrom=True):

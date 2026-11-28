@@ -1,4 +1,4 @@
-"""Second-order chromaticity correction with arc quadrupole knl[3] offsets."""
+"""Legacy artificial arc-octupole experiment; unused by commissioning workflows."""
 
 from copy import copy
 from types import SimpleNamespace
@@ -19,6 +19,24 @@ DEFAULT_SECOND_ORDER_CHROM_SETTINGS = SimpleNamespace(
 ARC_QUADRUPOLE_KNOBS = ('kqf2', 'kqd1')
 KNOBS = ('dko_arc_f', 'dko_arc_d')
 SWITCH = 'on_arc_octupole_corr'
+
+
+def disable_arc_octupole_correction(line):
+    """Disable artificial trims in legacy files, preserving physical multipoles.
+
+    New workflows do not install this circuit. Keep legacy expressions intact,
+    but zero their switch and trims before taking any control snapshots.
+    """
+    circuit = line.metadata.get('correction_knobs', {}).get('second_order_chrom')
+    names = set(KNOBS) | {SWITCH}
+    if circuit is not None:
+        names.update(circuit.get('knobs', []))
+    values = {name: 0. for name in names if name in line.vars}
+    if values:
+        line.set(values)
+    if circuit is not None:
+        circuit['enabled'] = False
+    return values
 
 
 def build_second_order_chrom_optimizer(line, reference, *, settings=None, **twiss_kwargs):

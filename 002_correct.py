@@ -18,7 +18,6 @@ from corr_orbit import DEFAULT_ORBIT_CORR_SETTINGS
 from corr_coupling import DEFAULT_COUPLING_CORR_SETTINGS
 from corr_tune import DEFAULT_TUNE_CORR_SETTINGS
 from corr_chromaticity import DEFAULT_CHROMATICITY_CORR_SETTINGS
-from corr_second_order_chrom import DEFAULT_SECOND_ORDER_CHROM_SETTINGS
 
 # Settings
 HERE = Path(__file__).resolve().parent
@@ -46,7 +45,6 @@ optimizer_settings = dict(
     coupling=copy(DEFAULT_COUPLING_CORR_SETTINGS),
     tunes=copy(DEFAULT_TUNE_CORR_SETTINGS),
     chromaticity=copy(DEFAULT_CHROMATICITY_CORR_SETTINGS),
-    second_order_chrom=copy(DEFAULT_SECOND_ORDER_CHROM_SETTINGS),
 )
 
 # Prepare the clean reference; inspect reference_twiss before building optimizers.
@@ -54,7 +52,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 line = xt.load(INPUT)
 line.configure_radiation(model=RADIATION_MODEL)
 reference_twiss = prepare_reference(
-    line, method=TWISS_METHOD, delta_chrom=optimizer_settings['second_order_chrom'].delta_chrom,
+    line, method=TWISS_METHOD, delta_chrom=2e-4,
     steps_R_matrix=STEPS_R_MATRIX)
 
 # Build the optimizers from the shared reference.

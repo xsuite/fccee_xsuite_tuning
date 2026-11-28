@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import xtrack as xt
+from corr_second_order_chrom import disable_arc_octupole_correction
 
 from correction_workflow import FCCeeCorrection, prepare_reference, DEFAULT_STEPS_R_MATRIX
 from corr_optics import DEFAULT_OPTICS_CORR_SETTINGS
@@ -18,7 +19,6 @@ from corr_orbit import DEFAULT_ORBIT_CORR_SETTINGS
 from corr_coupling import DEFAULT_COUPLING_CORR_SETTINGS
 from corr_tune import DEFAULT_TUNE_CORR_SETTINGS
 from corr_chromaticity import DEFAULT_CHROMATICITY_CORR_SETTINGS
-from corr_second_order_chrom import DEFAULT_SECOND_ORDER_CHROM_SETTINGS
 from correction_from_threading import correct_from_threading
 
 
@@ -34,15 +34,15 @@ optimizer_settings = dict(
     coupling=copy(DEFAULT_COUPLING_CORR_SETTINGS),
     tunes=copy(DEFAULT_TUNE_CORR_SETTINGS),
     chromaticity=copy(DEFAULT_CHROMATICITY_CORR_SETTINGS),
-    second_order_chrom=copy(DEFAULT_SECOND_ORDER_CHROM_SETTINGS),
 )
 
 line = xt.load(INPUT)
+disable_arc_octupole_correction(line)
 line.configure_radiation(model=None)
 line.twiss_default['steps_R_matrix'] = STEPS_R_MATRIX.copy()
 circuits = line.metadata['correction_knobs']
 knobs = circuits['orbit']['x']['knobs'] + circuits['orbit']['y']['knobs']
-for circuit in ('optics', 'coupling', 'tunes', 'chromaticity', 'second_order_chrom'):
+for circuit in ('optics', 'coupling', 'tunes', 'chromaticity'):
     knobs += circuits[circuit]['knobs']
 saved_controls = {name: float(line[name]) for name in knobs + ['on_errors', 'on_nonlinear']}
 saved_guess = line.metadata['orbit_guesses'][line.element_names[0]].copy()
@@ -51,7 +51,7 @@ assert saved_controls['on_errors'] == saved_controls['on_nonlinear'] == 1.
 # Preparation is computational only; correction starts from the saved machine.
 try:
     reference_twiss = prepare_reference(
-        line, method='4d', delta_chrom=optimizer_settings['second_order_chrom'].delta_chrom,
+        line, method='4d', delta_chrom=2e-4,
         steps_R_matrix=STEPS_R_MATRIX)
     correction = FCCeeCorrection(
         line, reference_twiss=reference_twiss, method='4d',

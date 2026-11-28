@@ -117,7 +117,7 @@ def test_initial_orbit_cleanup_can_run_despite_satisfied_bpm_goal(experiment, mo
         optics=optimizer(corr_optics.DEFAULT_OPTICS_CORR_SETTINGS),
         coupling=optimizer(corr_coupling.DEFAULT_COUPLING_CORR_SETTINGS),
         orbit_x=optimizer(), orbit_y=optimizer(), tunes=optimizer(),
-        chromaticity=optimizer(), second_order_chrom=optimizer())
+        chromaticity=optimizer())
     correction.correction_knobs = ['trim']
     correction.goals_met = lambda *args, **kwargs: True
     correction.twiss = lambda **kwargs: initial

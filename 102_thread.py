@@ -14,6 +14,7 @@ from time import perf_counter
 
 import numpy as np
 import xtrack as xt
+from corr_second_order_chrom import disable_arc_octupole_correction
 
 from corr_orbit import (DEFAULT_ORBIT_CORR_SETTINGS,
                         build_single_pass_corr_optimizer, correct_single_pass,
@@ -34,6 +35,7 @@ settings.orbit_tol = 5e-5  # m, commissioning target
 settings.rcond = 1e-4
 
 line = xt.load(INPUT)
+disable_arc_octupole_correction(line)
 line.configure_radiation(model=None)
 # The reference has the same BPMs/correctors and no errors; it is not a ramp.
 line['on_errors'] = 0.

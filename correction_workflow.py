@@ -19,7 +19,7 @@ import corr_orbit
 import corr_coupling
 import corr_tune
 import corr_chromaticity
-import corr_second_order_chrom
+from corr_second_order_chrom import disable_arc_octupole_correction
 
 
 DEFAULT_STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9, dzeta=1e-7, ddelta=1e-8)
@@ -47,7 +47,7 @@ class MachineSnapshot:
 class FCCeeCorrection:
     """Own correction state and execution for a line prepared by 001.
 
-    Construction takes a clean line and its reference Twiss, builds seven
+    Construction takes a clean line and its reference Twiss, builds six
     fixed-response optimizers, then starts at zero error/nonlinear strength.
     The optimizers, iteration limits, nominal knob values, reference and
     last_accepted_twiss are public.
@@ -59,7 +59,8 @@ class FCCeeCorrection:
 
     def __init__(self, line, *, reference_twiss, intermediate_max_iterations=5,
                  final_max_iterations=40, optimizer_settings=None, steps_R_matrix=None, log=None,
-                 method='4d', precompute_orbit_svd=True, optics_observables='beta_alpha'):
+                 method='4d', precompute_orbit_svd=True, optics_observables='beta_alpha',
+                 delta_chrom=2e-4):
         # Use the supplied clean reference and shared Twiss settings.
         self._start_time = perf_counter()
         self.line = line
@@ -67,9 +68,8 @@ class FCCeeCorrection:
         self.reference = reference_twiss
         self.log = self._default_log if log is None else log
         optimizer_settings = optimizer_settings or {}
-        second_order_settings = (optimizer_settings.get('second_order_chrom')
-                                 or corr_second_order_chrom.DEFAULT_SECOND_ORDER_CHROM_SETTINGS)
-        self.delta_chrom = second_order_settings.delta_chrom
+        self.delta_chrom = delta_chrom
+        disable_arc_octupole_correction(line)
         self.stats = dict(calls=0, seconds=0.0, orbit_calls=0, orbit_seconds=0.0)
         if steps_R_matrix is None:
             steps_R_matrix = DEFAULT_STEPS_R_MATRIX
@@ -118,10 +118,6 @@ class FCCeeCorrection:
             self.line, self.reference,
             settings=optimizer_settings.get('chromaticity'), **twiss_kwargs)
 
-        self.optimizers.second_order_chrom = corr_second_order_chrom.build_second_order_chrom_optimizer(
-            self.line, self.reference,
-            settings=second_order_settings, **twiss_kwargs)
-
         # Cache the response decompositions and collect correction knobs.
         for name, optimizer in vars(self.optimizers).items():
             if not precompute_orbit_svd and name in ('orbit_x', 'orbit_y'):
@@ -151,9 +147,7 @@ class FCCeeCorrection:
         optics = self.optimizers.optics
         coupling = self.optimizers.coupling
         tunes = self.optimizers.tunes
-        second_order = getattr(self.optimizers, 'second_order_chrom', None)
-        if chrom and ('dqx' not in tw or 'dqy' not in tw or
-                      (second_order is not None and ('ddqx' not in tw or 'ddqy' not in tw))):
+        if chrom and ('dqx' not in tw or 'dqy' not in tw):
             tw = self.twiss(co_guess=tw.particle_on_co, chrom=True)
         self.log_iteration(0, tw)
         if self.goals_met(tw, chrom=chrom):
@@ -189,10 +183,6 @@ class FCCeeCorrection:
 
             if chrom and not self.optimizers.chromaticity.goal(tw):
                 self.optimizers.chromaticity.run_lstsq(action_results=[tw])
-                tw = self.twiss(co_guess=tw.particle_on_co, chrom=True)
-
-            if chrom and second_order is not None and not second_order.goal(tw):
-                second_order.run_lstsq(action_results=[tw])
                 tw = self.twiss(co_guess=tw.particle_on_co, chrom=True)
 
             self.log_iteration(iteration, tw)
@@ -363,7 +353,7 @@ class FCCeeCorrection:
 
     def goals_met(self, tw, *, chrom=True):
         return all(opt.goal(tw) for name, opt in vars(self.optimizers).items()
-                   if chrom or name not in ('chromaticity', 'second_order_chrom'))
+                   if chrom or name != 'chromaticity')
 
     def twiss(self, co_guess=None, *, only_orbit=False, chrom=False):
         """Measure optics, refreshing RF phases at zero mean momentum in 5D mode."""
@@ -434,7 +424,7 @@ def prepare_reference(line, *, delta_chrom=2e-4, steps_R_matrix=None, method='4d
     line['on_nonlinear'] = 1.0
     line.set(circuits['tunes']['nominal_values'])
     line.set(dict.fromkeys(circuits['chromaticity']['knobs'], 0.))
-    line.set(dict.fromkeys(circuits['second_order_chrom']['knobs'], 0.))
+    disable_arc_octupole_correction(line)
     co_guess = dict(x=0, px=0, y=0, py=0, zeta=0, delta=0)
     if method == '5d':
         line.configure_radiation(model='mean')

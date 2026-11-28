@@ -69,8 +69,6 @@ def retarget_correction(correction, reference):
         optimizer.reference = reference
     correction.reference = reference
     correction.optimizers.chromaticity.ideal_chromaticities = np.array([reference.dqx, reference.dqy])
-    correction.optimizers.second_order_chrom.ideal_second_order_chrom = np.array(
-        [reference.ddqx, reference.ddqy]) / 2
 
 
 def trial_squeeze_step(correction, program, position, reference, correct):

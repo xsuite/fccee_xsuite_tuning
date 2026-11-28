@@ -64,7 +64,7 @@ def toy(module):
         out.response = ResponseMatrix([[1.]], out)
         return out
     correction = SimpleNamespace(reference=old, last_accepted_twiss=old,
-        optimizers=SimpleNamespace(optics=opt(), chromaticity=opt(), second_order_chrom=opt()))
+        optimizers=SimpleNamespace(optics=opt(), chromaticity=opt()))
     correction.snapshot = lambda: SimpleNamespace(trim=line['trim'], last_accepted_twiss=correction.last_accepted_twiss)
     def restore(snapshot):
         line['trim'] = snapshot.trim

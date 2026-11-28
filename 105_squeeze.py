@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import xtrack as xt
+from corr_second_order_chrom import disable_arc_octupole_correction
 import corr_optics
 
 from correction_workflow import FCCeeCorrection, prepare_reference, DEFAULT_STEPS_R_MATRIX
@@ -66,6 +67,7 @@ def main():
         raise ValueError('Invalid final optics position')
     log('Loading corrected large-beta machine and clean reference')
     line = xt.load(args.resume or args.input or HERE / f'analysis/desqueeze/corrected{suffix}/machine.json')
+    disable_arc_octupole_correction(line)
     clean = xt.load(HERE / 'analysis/desqueeze/fccee_z_lcc_desqueezed_errors.json')
     for machine in (line, clean):
         machine.configure_radiation(model=None)
@@ -75,7 +77,7 @@ def main():
     clean_program = OpticsProgram(clean, offsets)
     circuits = line.metadata['correction_knobs']
     knobs = circuits['orbit']['x']['knobs'] + circuits['orbit']['y']['knobs']
-    for name in ('optics', 'coupling', 'tunes', 'chromaticity', 'second_order_chrom'):
+    for name in ('optics', 'coupling', 'tunes', 'chromaticity'):
         knobs += circuits[name]['knobs']
     controls = list(dict.fromkeys(knobs + ['on_errors', 'on_nonlinear']))
     prepare_reference(clean)

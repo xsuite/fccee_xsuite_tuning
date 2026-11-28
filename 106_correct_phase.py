@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import numpy as np
 import xtrack as xt
+from corr_second_order_chrom import disable_arc_octupole_correction
 import corr_optics
 from correction_workflow import FCCeeCorrection, prepare_reference, DEFAULT_STEPS_R_MATRIX
 from correction_from_threading import correct_from_threading
@@ -26,11 +27,12 @@ def main():
         print(*parts,flush=True)
         print(*parts,file=log_file,flush=True)
     line=xt.load(args.input)
+    disable_arc_octupole_correction(line)
     line.configure_radiation(model=None)
     line.twiss_default['steps_R_matrix']=DEFAULT_STEPS_R_MATRIX.copy()
     circuits=line.metadata['correction_knobs']
     knobs=circuits['orbit']['x']['knobs']+circuits['orbit']['y']['knobs']
-    for name in ('optics','coupling','tunes','chromaticity','second_order_chrom'):
+    for name in ('optics','coupling','tunes','chromaticity'):
         knobs+=circuits[name]['knobs']
     saved={name:float(line[name]) for name in knobs+['on_errors','on_nonlinear']}
     try:
