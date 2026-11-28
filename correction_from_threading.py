@@ -1,0 +1,157 @@
+"""Experimental fixed-strength correction with the ingredients used by 002."""
+
+import numpy as np
+
+from corr_orbit import RegularizedOrbitCorrection, cleanup_closed_orbit
+
+
+def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
+                 min_step=1 / 256, allow_reverse=False, solve_twiss=None):
+    """Apply one cached-response step with stable Twiss and objective decrease.
+
+    Only this optimizer's knobs are changed. Rejected trials restore every knob;
+    the fixed-strength workflow retains each successful step independently.
+    """
+    line = correction.line
+    baseline = {v.name: float(v.get_value()) for v in optimizer.vary}
+    before = optimizer.target_status(ret=True, action_results=[tw]).penalty**2
+    accepted = False
+    try:
+        optimizer.run_lstsq(action_results=[tw if solve_twiss is None else solve_twiss],
+                            step_scale=step_scale)
+        direction = {name: float(line[name]) - value for name, value in baseline.items()}
+        for sign in ([1., -1.] if allow_reverse else [1.]):
+            step = 1.
+            while step >= min_step:
+                line.set({name: value + sign * step * direction[name]
+                          for name, value in baseline.items()})
+                try:
+                    trial = correction.twiss(co_guess=tw.particle_on_co, chrom=chrom)
+                    after = optimizer.target_status(ret=True, action_results=[trial]).penalty**2
+                    if np.isfinite(after) and after < before:
+                        accepted = True
+                        correction.last_accepted_twiss = trial
+                        correction.log(f'{optimizer.name}: accepted scale {sign * step * step_scale:g}')
+                        return trial, True
+                except correction.correction_errors:
+                    pass
+                step /= 2
+    finally:
+        if not accepted:
+            line.set(baseline)
+    correction.log(f'{optimizer.name}: no improving stable step')
+    return tw, False
+
+
+def coupling_solve_twiss(reference, tw, *, response_reference=None):
+    """Rescale coupling residuals for the current resonance denominators.
+
+    The nominal RDT response contains 1/(1-exp(2*pi*i*(Qx +/- Qy))).
+    Account for tune shifts by transforming the residual supplied to its fixed
+    SVD. This remains an approximation: acceptance uses the unmodified Twiss.
+    """
+    out = tw._copy()
+    response_reference = reference if response_reference is None else response_reference
+    for field, sign in [('f1001', -1), ('f1010', 1)]:
+        nominal = 1 - np.exp(2j * np.pi * (response_reference.qx + sign * response_reference.qy))
+        current = 1 - np.exp(2j * np.pi * (tw.qx + sign * tw.qy))
+        # _copy shares column arrays; replace the column rather than assigning
+        # through Table.__setitem__, which would mutate the measured Twiss.
+        out._data[field] = reference[field] + (tw[field] - reference[field]) * current / nominal
+    return out
+
+
+def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
+                           orbit_corrections=None, startup_iterations=10,
+                           force_initial_orbit=False):
+    """Correct at full strength with nominal responses and regularized orbit.
+
+    Correct coupling before normal optics/tunes when far from the working point.
+    Enable chromatic correction once the on-momentum goals have been reached.
+    An optional initial orbit cleanup also runs when BPM RMS is within its goal;
+    this can reduce feed-down that prevents the other corrections converging.
+    No error or nonlinear-strength ramp is performed. The caller saves the last
+    accepted state even if the overall goals have not all been achieved.
+    """
+    line = correction.line
+    assert line['on_errors'] == line['on_nonlinear'] == 1.
+    if orbit_corrections is None:
+        orbit_corrections = [RegularizedOrbitCorrection(
+            line, correction.reference, plane=p) for p in 'xy']
+    correction.regularized_orbit = orbit_corrections
+    correction.failure_reason = None
+    correction.fixed_strength_iterations = 0
+    opts = correction.optimizers
+    opts.optics.dx_err_rms_tol = opts.optics.settings.horizontal_dispersion_rms_tol
+    opts.optics.dx_err_ip_tol = opts.optics.settings.horizontal_dispersion_ip_tol
+    opts.coupling.rdt_rms_tol = opts.coupling.settings.coupling_rms_tol
+    opts.coupling.rdt_ip_tol = opts.coupling.settings.coupling_ip_tol
+    opts.coupling.c_minus_tol = opts.coupling.settings.c_minus_tol
+    opts.coupling.dy_rms_tol = opts.coupling.settings.dispersion_rms_tol
+    opts.coupling.dy_ip_tol = opts.coupling.settings.dispersion_ip_tol
+    tw = correction.last_accepted_twiss
+
+    def coupling_residual(twiss):
+        return coupling_solve_twiss(correction.reference, twiss,
+            response_reference=getattr(opts.coupling, 'response_reference', correction.reference))
+
+    def correct_orbit(twiss, force=False):
+        if not force and opts.orbit_x.goal(twiss) and opts.orbit_y.goal(twiss):
+            return twiss
+        initial_tunes = np.array([twiss.qx, twiss.qy])
+        twiss, _ = cleanup_closed_orbit(
+            line, orbit_corrections, [orbit_penalty], initial_twiss=twiss,
+            max_iterations=6, max_bpm_rms=1e-3, max_orbit=5e-3,
+            accept_trial=lambda before, after: np.max(np.abs(
+                np.array([after.qx, after.qy]) - initial_tunes)) < .02,
+            log=lambda _: None)
+        correction.last_accepted_twiss = twiss
+        return twiss
+
+    correction.log_iteration(0, tw)
+    if force_initial_orbit:
+        tw = correct_orbit(tw, force=True)
+    # Reduce strong coupling before attempting normal-optics/tune correction.
+    # The initial tune ordering can differ from the nominal reference, hence
+    # the resonance-denominator rescaling of the cached coupling response.
+    for iteration in range(startup_iterations):
+        tw = correct_orbit(tw, force=True)
+        tw, changed = guarded_step(
+            correction, opts.coupling, tw, step_scale=opts.coupling.step_scale,
+            solve_twiss=coupling_residual(tw))
+        correction.log(f'Coupling startup {iteration + 1}: |C-|={abs(tw.c_minus):.6g}')
+        if abs(tw.c_minus) < .003 or not changed:
+            break
+    for iteration in range(1, max_iterations + 1):
+        correction.fixed_strength_iterations = iteration
+        before_controls = {name: float(line[name]) for name in correction.correction_knobs}
+        tw = correct_orbit(tw)
+        if not opts.coupling.goal(tw):
+            tw, _ = guarded_step(correction, opts.coupling, tw,
+                                  step_scale=opts.coupling.step_scale,
+                                  solve_twiss=coupling_residual(tw))
+            tw = correct_orbit(tw)
+        if not opts.optics.goal(tw):
+            tw, _ = guarded_step(correction, opts.optics, tw)
+            tw = correct_orbit(tw)
+        if not opts.tunes.goal(tw):
+            tw, _ = guarded_step(correction, opts.tunes, tw)
+        if correction.goals_met(tw, chrom=False):
+            try:
+                tw_chrom = correction.twiss(co_guess=tw.particle_on_co, chrom=True)
+            except correction.correction_errors as err:
+                correction.failure_reason = f'Chromatic Twiss failed: {type(err).__name__}: {err}'
+                return False
+            tw = tw_chrom
+            for opt in (opts.chromaticity, opts.second_order_chrom):
+                if not opt.goal(tw):
+                    tw, _ = guarded_step(correction, opt, tw, chrom=True)
+        correction.last_accepted_twiss = tw
+        correction.log_iteration(iteration, tw)
+        if correction.goals_met(tw, chrom=True):
+            return True
+        if all(line[name] == value for name, value in before_controls.items()):
+            correction.failure_reason = 'All correction stages stalled at fixed strengths'
+            return False
+    correction.failure_reason = f'Correction goals not met after {max_iterations} iterations'
+    return False

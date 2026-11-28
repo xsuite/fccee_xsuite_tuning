@@ -59,7 +59,7 @@ class FCCeeCorrection:
 
     def __init__(self, line, *, reference_twiss, intermediate_max_iterations=5,
                  final_max_iterations=40, optimizer_settings=None, steps_R_matrix=None, log=None,
-                 method='4d'):
+                 method='4d', precompute_orbit_svd=True):
         # Use the supplied clean reference and shared Twiss settings.
         self._start_time = perf_counter()
         self.line = line
@@ -115,7 +115,9 @@ class FCCeeCorrection:
             settings=second_order_settings, **twiss_kwargs)
 
         # Cache the response decompositions and collect correction knobs.
-        for optimizer in vars(self.optimizers).values():
+        for name, optimizer in vars(self.optimizers).items():
+            if not precompute_orbit_svd and name in ('orbit_x', 'orbit_y'):
+                continue
             _ = optimizer.response.svd
         self._identify_correction_knobs()
 

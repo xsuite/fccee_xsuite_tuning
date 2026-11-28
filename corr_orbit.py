@@ -6,7 +6,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
-from response_builders import orbit_response
+from response_builders import orbit_response, single_pass_orbit_response
 from error_recipe import get_bpm_alignment
 
 
@@ -61,6 +61,147 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
     optimizer.orbit_tol = settings.orbit_tol
 
     return optimizer
+
+
+def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
+                                     init, settings=None, endpoint_targets=None,
+                                     endpoint_tolerances=(1e-8, 1e-9),
+                                     endpoint_weights=(1000., 1000.)):
+    """Correct one non-wrapping section with the existing physical orbit knobs.
+
+    Use a clean reference and fixed incoming coordinates. The uncoupled response
+    includes the BPM roll projection in its own plane; iterative corrections in
+    both planes account approximately for the omitted cross-plane response.
+    Keep this optimizer to reuse its cached SVD for all iterations/backtracking.
+    Rebuild it when the reference optics, section or BPM rolls change.
+    Optional endpoint_targets supplies lab-frame x/px/y/py at end. For closure
+    these are the launch coordinates at the ring entrance, even when correcting
+    only a downstream section. Positions and momenta have separate tolerances
+    and least-squares weights. They also enter the step acceptance criterion.
+    """
+    if plane not in ('x', 'y'):
+        raise ValueError('Orbit plane must be x or y')
+    if settings is None:
+        settings = copy(DEFAULT_ORBIT_CORR_SETTINGS)
+    section = reference.rows[start:end]
+    names = set(section.name)
+    circuit = line.metadata['correction_knobs']['orbit'][plane]
+    monitors = [name for name in circuit['monitors'] if name in names]
+    pairs = [(name, knob) for name, knob in zip(circuit['correctors'], circuit['knobs'])
+             if name in names]
+    if not monitors or not pairs:
+        raise ValueError('Section needs BPMs and correctors')
+    correctors, knobs = map(list, zip(*pairs))
+    alignment = line.metadata['tuning_errors']['bpm_alignment_variables']
+
+    def reading(tw, name):
+        variables = alignment[name]
+        x = tw['x', name] - line[variables['shift_x']]
+        y = tw['y', name] - line[variables['shift_y']]
+        roll = line[variables['rot_s_rad']]
+        return (x * np.cos(roll) + y * np.sin(roll) if plane == 'x'
+                else -x * np.sin(roll) + y * np.cos(roll))
+
+    targets = [xt.Target(lambda tw, name=name: reading(tw, name),
+                         value=0., tol=1e-15, weight=1., tag=f'{plane}@{name}')
+               for name in monitors]
+    endpoint = []
+    if endpoint_targets is not None:
+        for coordinate, tolerance, weight in zip(
+                (plane, 'p' + plane), endpoint_tolerances, endpoint_weights):
+            target = float(endpoint_targets[coordinate])
+            endpoint.append((coordinate, target, tolerance, weight))
+            targets.append(xt.Target(coordinate, at=end, value=target,
+                                     tol=tolerance, weight=weight,
+                                     tag=f'endpoint_{coordinate}'))
+
+    optimizer = CorrectionOptimizer(
+        line=line, reference_twiss=section, settings=settings,
+        method='4d', start=start, end=end, init=init,
+        only_orbit=True, chrom=False, radiation_integrals=False,
+        allow_twiss_failure=False,
+        compute_metrics=compute_metrics, goal=single_pass_goal, print_metrics=print_metrics,
+        name=f'single pass {plane}',
+        vary=[xt.Vary(knob, step=1e-7) for knob in knobs],
+        targets=targets,
+    )
+    optimizer.plane = plane
+    optimizer.monitor_names = monitors
+    optimizer.monitor_indices = section.rows.indices[monitors]
+    optimizer.alignment_variables = alignment
+    optimizer.rcond = settings.rcond
+    optimizer.orbit_tol = settings.orbit_tol
+    optimizer.endpoint = endpoint
+    optimizer.endpoint_name = end
+    response = single_pass_orbit_response(section, monitors, correctors, plane)
+    rolls = np.array([line[alignment[name]['rot_s_rad']] for name in monitors])
+    response = np.cos(rolls)[:, None] * response
+    if endpoint:
+        response = np.vstack([response,
+            single_pass_orbit_response(section, [end], correctors, plane),
+            single_pass_orbit_response(section, [end], correctors, plane, momentum=True)])
+    optimizer.set_response(response)
+    return optimizer
+
+
+def single_pass_goal(optimizer, tw):
+    return goal(optimizer, tw) and all(
+        abs(tw[coordinate, optimizer.endpoint_name] - target) <= tolerance
+        for coordinate, target, tolerance, weight in optimizer.endpoint)
+
+
+def correct_single_pass(line, optimizers, *, start, end, init,
+                        max_iterations=12, min_step=1 / 128, log=print):
+    """Iterate a fixed section, reusing responses and rolling back worse trials.
+
+    Return the accepted trajectory and whether both BPM RMS goals were met.
+    Only the supplied orbit knobs are changed. No closed orbit is searched for.
+    """
+    if not 0 < min_step <= 1:
+        raise ValueError('min_step must be in (0, 1]')
+
+    def measure():
+        return line.twiss4d(start=start, end=end, init=init,
+                            only_orbit=True, chrom=False)
+
+    def score(tw):
+        # Use the same weighted residual norm as the least-squares solver.
+        return sum(np.sum(orbit_error(opt, tw)**2) + sum(
+            (weight * (tw[coordinate, opt.endpoint_name] - target))**2
+            for coordinate, target, tolerance, weight in opt.endpoint)
+            for opt in optimizers)
+
+    tw = measure()
+    knobs = list(dict.fromkeys(v.name for opt in optimizers for v in opt.vary))
+    for iteration in range(max_iterations):
+        if all(opt.goal(tw) for opt in optimizers):
+            return tw, True
+        baseline = {name: float(line[name]) for name in knobs}
+        before = score(tw)
+        step = 1.
+        accepted = False
+        try:
+            while step >= min_step:
+                line.set(baseline)
+                for opt in optimizers:
+                    opt.run_lstsq(action_results=[tw], step_scale=step)
+                try:
+                    trial = measure()
+                    after = score(trial)
+                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
+                    after = np.inf
+                if np.isfinite(after) and after < before:
+                    tw = trial
+                    accepted = True
+                    break
+                step /= 2
+        finally:
+            if not accepted:
+                line.set(baseline)
+        if not accepted:
+            log(f'No improving trajectory step at iteration {iteration}')
+            break
+    return tw, all(opt.goal(tw) for opt in optimizers)
 
 
 def install_orbit_knobs(line):
@@ -162,3 +303,148 @@ def print_metrics(optimizer, tw, *, log=print):
     rms = optimizer.compute_metrics(tw)[f'orbit_{optimizer.plane}_rms']
     log(f'Orbit {optimizer.plane}: RMS {1e6 * rms:.3f} um '
         f'(goal {1e6 * optimizer.orbit_tol:.3f} um)')
+
+
+class RegularizedOrbitCorrection:
+    """Fixed nominal closed-orbit response with a total-strength penalty.
+
+    Minimize ||(r + R dtheta) / bpm_scale||^2 +
+    penalty * ||(theta + dtheta) / kick_scale||^2. The scales are positive
+    normalizations, not hardware limits. theta includes all existing kicks in
+    the ordinary orbit circuit, including those installed during threading.
+    Other corrector circuits are held fixed and are not penalized.
+
+    One thin SVD of A = R * kick_scale / bpm_scale is reused for every penalty
+    and iteration. The minimum-norm *total* solution removes inherited null-
+    space kicks as well as damping weakly observed modes. The response uses
+    nominal uncoupled optics and the own-plane BPM roll projection; the actual
+    coupled orbit must be remeasured after applying a trial.
+    """
+
+    def __init__(self, line, reference, *, plane, bpm_scale=50e-6, kick_scale=100e-6):
+        if plane not in ('x', 'y'):
+            raise ValueError('Orbit plane must be x or y')
+        self.line, self.plane = line, plane
+        circuit = line.metadata['correction_knobs']['orbit'][plane]
+        self.knobs = list(circuit['knobs'])
+        self.monitor_names = list(circuit['monitors'])
+        self.monitor_indices = reference.rows.indices[self.monitor_names]
+        self.alignment_variables = line.metadata['tuning_errors']['bpm_alignment_variables']
+        self.bpm_scale = np.broadcast_to(bpm_scale, (len(self.monitor_names),)).copy()
+        self.kick_scale = np.broadcast_to(kick_scale, (len(self.knobs),)).copy()
+        for scale in (self.bpm_scale, self.kick_scale):
+            if not np.all(np.isfinite(scale)) or np.any(scale <= 0):
+                raise ValueError('BPM and kick scales must be finite and positive')
+        response = orbit_response(reference, self.monitor_names, circuit['correctors'], plane)
+        _, _, rolls = monitor_alignment(self)
+        self.response = response * np.cos(rolls)[:, None]
+        scaled = self.response * self.kick_scale[None, :] / self.bpm_scale[:, None]
+        self.u, self.singular_values, self.vh = np.linalg.svd(scaled, full_matrices=False)
+        self.svd_count = 1
+
+    def strengths(self):
+        return np.array([float(self.line[name]) for name in self.knobs])
+
+    def correction(self, tw, penalty):
+        """Return dtheta without changing the line or recomputing an SVD."""
+        if not np.isfinite(penalty) or penalty <= 0:
+            raise ValueError('penalty must be finite and positive')
+        theta = self.strengths()
+        residual = orbit_error(self, tw) / self.bpm_scale
+        if not np.all(np.isfinite(residual)):
+            raise ValueError('Non-finite orbit residual')
+        # Solve for total scaled kicks z, with b = A*z_old - W*r. The Vh
+        # projection also discards components in the right null space when
+        # there are more correctors than BPMs (thin SVD).
+        s = self.singular_values
+        projected = s * (self.vh @ (theta / self.kick_scale)) - self.u.T @ residual
+        total = self.kick_scale * (self.vh.T @ (s / (s*s + penalty) * projected))
+        return total - theta
+
+    def objective(self, tw, penalty):
+        return float(np.sum((orbit_error(self, tw) / self.bpm_scale)**2)
+                     + penalty * np.sum((self.strengths() / self.kick_scale)**2))
+
+    def metrics(self, tw):
+        theta = self.strengths()
+        return dict(bpm_rms=float(np.sqrt(np.mean(orbit_error(self, tw)**2))),
+                    kick_rms=float(np.sqrt(np.mean(theta**2))),
+                    kick_max=float(np.max(np.abs(theta))))
+
+
+def cleanup_closed_orbit(line, corrections, penalties, *, initial_twiss=None,
+                         max_iterations=15, min_step=1 / 128,
+                         max_bpm_rms=100e-6, max_orbit=2e-3,
+                         relative_tolerance=1e-6, accept_trial=None, log=print):
+    """Increase the strength penalty with stable-Twiss acceptance and rollback.
+
+    The same correction objects/SVDs serve every stage. Accept only decreases
+    in that stage's measured orbit-plus-strength objective, within the supplied
+    per-plane BPM RMS and absolute orbit bounds. A stalled stage keeps its last
+    accepted state; the next penalty is then tried from that state. Return the
+    last accepted Twiss and per-stage diagnostics, including stopping reasons.
+    Errors, sextupoles, BPM targets and response optics stay fixed throughout.
+    An optional accept_trial(current_twiss, trial_twiss) can impose additional
+    optics safeguards when orbit correction is interleaved with other stages.
+    """
+    penalties = list(penalties)
+    if (not penalties or any(not np.isfinite(p) or p <= 0 for p in penalties)
+            or any(b < a for a, b in zip(penalties, penalties[1:]))):
+        raise ValueError('penalties must be positive, finite and nondecreasing')
+    if not 0 < min_step <= 1 or max_iterations < 1:
+        raise ValueError('Invalid line-search or iteration settings')
+    tw = initial_twiss if initial_twiss is not None else line.twiss4d(chrom=False)
+    knobs = [name for correction in corrections for name in correction.knobs]
+    if len(set(knobs)) != len(knobs):
+        raise ValueError('Correction objects must have disjoint knobs')
+
+    def objective(twiss, penalty):
+        return sum(c.objective(twiss, penalty) for c in corrections)
+
+    history = []
+    for penalty in penalties:
+        stage = dict(penalty=float(penalty), iterations=[], stop_reason='iteration_limit')
+        for iteration in range(max_iterations):
+            baseline = {name: float(line[name]) for name in knobs}
+            before = objective(tw, penalty)
+            direction = np.concatenate([c.correction(tw, penalty) for c in corrections])
+            if not np.all(np.isfinite(direction)):
+                raise ValueError('Non-finite correction direction')
+            step, accepted, rejection = 1., False, None
+            try:
+                while step >= min_step:
+                    line.set({name: baseline[name] + step * delta
+                              for name, delta in zip(knobs, direction)})
+                    try:
+                        trial = line.twiss4d(chrom=False, co_guess=tw.particle_on_co)
+                        after = objective(trial, penalty)
+                        rms = [c.metrics(trial)['bpm_rms'] for c in corrections]
+                        within_bounds = (max(rms) <= max_bpm_rms
+                            and max(np.max(np.abs(trial.x)),
+                                    np.max(np.abs(trial.y))) <= max_orbit)
+                        acceptable_optics = (accept_trial is None or accept_trial(tw, trial))
+                        if np.isfinite(after) and after < before and within_bounds and acceptable_optics:
+                            tw, accepted = trial, True
+                            break
+                        rejection = ('optics_guard' if not acceptable_optics
+                                     else 'objective_or_orbit_bound')
+                    except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as err:
+                        rejection = type(err).__name__
+                    step /= 2
+            finally:
+                if not accepted:
+                    line.set(baseline)
+            if not accepted:
+                stage['stop_reason'] = 'no_acceptable_step'
+                stage['last_rejection'] = rejection
+                break
+            stage['iterations'].append(dict(step=step, objective_before=before,
+                                             objective_after=after))
+            if (before - after) <= relative_tolerance * max(before, 1e-30):
+                stage['stop_reason'] = 'small_objective_change'
+                break
+        stage['metrics'] = {c.plane: c.metrics(tw) for c in corrections}
+        history.append(stage)
+        log(f'Penalty {penalty:g}: {stage["stop_reason"]}, '
+            f'{len(stage["iterations"])} accepted steps; {stage["metrics"]}')
+    return tw, history

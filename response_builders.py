@@ -24,6 +24,29 @@ def orbit_response(reference, monitors, correctors, plane):
     )
 
 
+def single_pass_orbit_response(reference, monitors, correctors, plane, *, momentum=False):
+    """Uncoupled displacement per positive kick, with no ring wraparound.
+
+    The reference must follow tracking order from the chosen injection point.
+    Element order, rather than phase or s, decides which kicks are upstream.
+    """
+    if plane not in ('x', 'y'):
+        raise ValueError('Orbit plane must be x or y')
+    im = reference.rows.indices[monitors]
+    ic = reference.rows.indices[correctors]
+    beta = reference['bet' + plane]
+    mu = reference['mu' + plane]
+    phase = 2 * np.pi * (mu[im, None] - mu[None, ic])
+    if momentum:
+        # Derivative of the downstream canonical momentum (delta=0), R22.
+        alpha = reference['alf' + plane]
+        response = np.sqrt(beta[None, ic] / beta[im, None]) * (
+            np.cos(phase) - alpha[im, None] * np.sin(phase))
+    else:
+        response = np.sqrt(beta[im, None] * beta[None, ic]) * np.sin(phase)
+    return np.where(im[:, None] > ic[None, :], response, 0.)
+
+
 def normal_quadrupole_response(
     line, reference, quadrupoles, beta_at, alpha_at, dispersion_at
 ):
