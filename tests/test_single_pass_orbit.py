@@ -138,3 +138,26 @@ def test_rejected_trajectory_steps_restore_knobs(problem, monkeypatch):
         line, optimizers, start='h0', end='b5', init=init, min_step=.25)
     assert not success
     assert all(line[v.name] == 0. for opt in optimizers for v in opt.vary)
+
+
+@pytest.mark.parametrize('plane', ['x', 'y'])
+def test_single_pass_response_does_not_know_bpm_alignment(problem, plane):
+    module, line, reference, init = problem
+    def build():
+        return module.build_single_pass_corr_optimizer(
+            line, reference, plane=plane, start='h0', end='b5', init=init)
+    before = build()
+    for name in before.monitor_names:
+        line[f'{name}_rot_s_rad'] = .4
+        line[f'{name}_shift_x'] = 2e-3
+        line[f'{name}_shift_y'] = -3e-3
+    after = build()
+    np.testing.assert_array_equal(after.response.matrix, before.response.matrix)
+    expected = module.single_pass_orbit_response(
+        reference, after.monitor_names, line.metadata['correction_knobs']['orbit'][plane]['correctors'], plane)
+    np.testing.assert_array_equal(after.response.matrix, expected)
+    # The measurement still sees the offset and roll; the model cannot undo them.
+    reading = after.targets[0].eval({after.targets[0].action: reference})
+    x, y = reference['x', 'b0']-2e-3, reference['y', 'b0']+3e-3
+    assert reading == pytest.approx(x*np.cos(.4)+y*np.sin(.4) if plane=='x'
+                                   else -x*np.sin(.4)+y*np.cos(.4))

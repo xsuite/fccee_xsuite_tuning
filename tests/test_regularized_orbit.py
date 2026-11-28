@@ -131,3 +131,20 @@ def test_rejected_cleanup_restores_every_knob(problem, failure):
 def test_invalid_scales_rejected(problem, scale):
     with pytest.raises(ValueError, match='scales'):
         problem([[1.]], kick_scale=scale)
+
+
+def test_injected_bpm_alignment_changes_readings_not_response(problem, monkeypatch):
+    module, line, initial, tw = problem([[1., 2.], [3., 5.]])
+    reference = xd.Table(dict(name=np.array(initial.monitor_names)), col_names=['name'])
+    line['b0_rot_s_rad'] = .4
+    line['b0_shift_x'] = .2
+    line['b1_rot_s_rad'] = -.3
+    # Response construction must not even read the simulated alignment values.
+    with monkeypatch.context() as patch:
+        patch.setattr(module, 'monitor_alignment', lambda _: pytest.fail('Alignment leaked into response'))
+        rebuilt = module.RegularizedOrbitCorrection(line, reference, plane='x', bpm_scale=1., kick_scale=1.)
+    np.testing.assert_array_equal(rebuilt.response, initial.response)
+    np.testing.assert_array_equal(rebuilt.singular_values, initial.singular_values)
+    tw.x, tw.y = np.array([.7, .8]), np.array([.9, 1.])
+    np.testing.assert_allclose(module.orbit_error(rebuilt, tw),
+        [(.7-.2)*np.cos(.4)+.9*np.sin(.4), .8*np.cos(-.3)+np.sin(-.3)])

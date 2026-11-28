@@ -69,11 +69,11 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
                                      endpoint_weights=(1000., 1000.)):
     """Correct one non-wrapping section with the existing physical orbit knobs.
 
-    Use a clean reference and fixed incoming coordinates. The uncoupled response
-    includes the BPM roll projection in its own plane; iterative corrections in
-    both planes account approximately for the omitted cross-plane response.
+    Use a clean reference, nominal BPM geometry and fixed incoming coordinates.
+    Injected BPM offsets and rolls enter only the simulated readings, never the
+    response model. Iterative corrections in both planes handle model mismatch.
     Keep this optimizer to reuse its cached SVD for all iterations/backtracking.
-    Rebuild it when the reference optics, section or BPM rolls change.
+    Rebuild it when the reference optics or section changes.
     Optional endpoint_targets supplies lab-frame x/px/y/py at end. For closure
     these are the launch coordinates at the ring entrance, even when correcting
     only a downstream section. Positions and momenta have separate tolerances
@@ -134,8 +134,6 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
     optimizer.endpoint = endpoint
     optimizer.endpoint_name = end
     response = single_pass_orbit_response(section, monitors, correctors, plane)
-    rolls = np.array([line[alignment[name]['rot_s_rad']] for name in monitors])
-    response = np.cos(rolls)[:, None] * response
     if endpoint:
         response = np.vstack([response,
             single_pass_orbit_response(section, [end], correctors, plane),
@@ -317,8 +315,9 @@ class RegularizedOrbitCorrection:
     One thin SVD of A = R * kick_scale / bpm_scale is reused for every penalty
     and iteration. The minimum-norm *total* solution removes inherited null-
     space kicks as well as damping weakly observed modes. The response uses
-    nominal uncoupled optics and the own-plane BPM roll projection; the actual
-    coupled orbit must be remeasured after applying a trial.
+    nominal uncoupled optics and nominal BPM geometry. Injected BPM alignment
+    affects only the simulated readings; it is unknown to the response model.
+    The actual coupled orbit must be remeasured after applying a trial.
     """
 
     def __init__(self, line, reference, *, plane, bpm_scale=50e-6, kick_scale=100e-6):
@@ -336,8 +335,7 @@ class RegularizedOrbitCorrection:
             if not np.all(np.isfinite(scale)) or np.any(scale <= 0):
                 raise ValueError('BPM and kick scales must be finite and positive')
         response = orbit_response(reference, self.monitor_names, circuit['correctors'], plane)
-        _, _, rolls = monitor_alignment(self)
-        self.response = response * np.cos(rolls)[:, None]
+        self.response = response
         scaled = self.response * self.kick_scale[None, :] / self.bpm_scale[:, None]
         self.u, self.singular_values, self.vh = np.linalg.svd(scaled, full_matrices=False)
         self.svd_count = 1
