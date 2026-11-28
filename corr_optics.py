@@ -177,7 +177,7 @@ def print_metrics(optimizer, tw, *, log=print):
 def build_normal_quad_optics_response_matrix(optimizer, reference):
     """Build an unweighted physical response in the optimizer's target/vary order.
 
-    Supports ordinary betx/bety, alfx/alfy, dx and qx/qy targets on one line.
+    Supports ordinary betx/bety, alfx/alfy, dx, mux/muy and qx/qy targets.
     The supplied periodic, uncoupled Twiss must describe the current line.
     Varies must be independent line variables controlling normal strengths of
     unsliced thick Quadrupoles, with fixed lengths. Total integrated strength
@@ -188,7 +188,7 @@ def build_normal_quad_optics_response_matrix(optimizer, reference):
     Twiss are run. Target/Vary weights and activation flags are not applied.
     """
     line = optimizer.line
-    observations = {'betx': [], 'bety': [], 'alfx': [], 'alfy': [], 'dx': []}
+    observations = {name: [] for name in ('betx','bety','alfx','alfy','dx','mux','muy')}
     for target in optimizer.targets:
         if (target.optimize_log or type(target) is not xt.Target
                 or hasattr(target.value, 'auxtarget') or target.line is not None):
@@ -201,6 +201,7 @@ def build_normal_quad_optics_response_matrix(optimizer, reference):
     beta_at = list(dict.fromkeys(observations['betx'] + observations['bety']))
     alpha_at = list(dict.fromkeys(observations['alfx'] + observations['alfy']))
     dispersion_at = list(dict.fromkeys(observations['dx']))
+    phase_at = list(dict.fromkeys(observations['mux'] + observations['muy']))
     quad_refs = {}
     for name in line.element_names:
         if isinstance(line.get(name), xt.Quadrupole):
@@ -229,10 +230,12 @@ def build_normal_quad_optics_response_matrix(optimizer, reference):
 
     # Get physical target derivatives per distributed dk1 and order the rows.
     response, _ = normal_quadrupole_response(
-        line, reference, quadrupoles, beta_at, alpha_at, dispersion_at)
+        line, reference, quadrupoles, beta_at, alpha_at, dispersion_at, phase_at)
     row_keys = ([(quantity, name) for quantity in ('betx', 'bety') for name in beta_at]
                 + [(quantity, name) for quantity in ('alfx', 'alfy') for name in alpha_at]
-                + [('dx', name) for name in dispersion_at] + ['qx', 'qy'])
+                + [('dx', name) for name in dispersion_at]
+                + [(quantity, name) for quantity in ('mux', 'muy') for name in phase_at]
+                + ['qx', 'qy'])
     row_indices = {key: i for i, key in enumerate(row_keys)}
     response = response[[row_indices[target.tar] for target in optimizer.targets]]
     response /= lengths[None, :]  # Derivatives per integrated normal strength.

@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import xtrack as xt
+import corr_optics
 
 from correction_workflow import FCCeeCorrection, prepare_reference, DEFAULT_STEPS_R_MATRIX
 from correction_from_threading import correct_from_threading
@@ -26,7 +27,9 @@ HERE = Path(__file__).resolve().parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=HERE / 'analysis/desqueeze/squeezed')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--input', type=Path)
+    parser.add_argument('--optics-observables', choices=['beta_alpha','phase'], default='beta_alpha')
     parser.add_argument('--resume', type=Path, help='Accepted checkpoint from a previous run')
     parser.add_argument('--response-position', type=float,
                         help='Initial response reference (default: starting optics position)')
@@ -36,7 +39,8 @@ def main():
     parser.add_argument('--max-step', type=float, default=5.)
     parser.add_argument('--min-step', type=float, default=1/64)
     args = parser.parse_args()
-    output = args.output
+    suffix = '_phase' if args.optics_observables == 'phase' else ''
+    output = args.output or HERE / f'analysis/desqueeze/squeezed{suffix}'
     output.mkdir(parents=True, exist_ok=True)
     progress = (output / 'progress.log').open('a' if args.resume else 'w', buffering=1)
     detail = (output / 'correction.log').open('a' if args.resume else 'w', buffering=1)
@@ -61,7 +65,7 @@ def main():
     if not 0 < args.max_position <= len(offsets)-1:
         raise ValueError('Invalid final optics position')
     log('Loading corrected large-beta machine and clean reference')
-    line = xt.load(args.resume or HERE / 'analysis/desqueeze/corrected/machine.json')
+    line = xt.load(args.resume or args.input or HERE / f'analysis/desqueeze/corrected{suffix}/machine.json')
     clean = xt.load(HERE / 'analysis/desqueeze/fccee_z_lcc_desqueezed_errors.json')
     for machine in (line, clean):
         machine.configure_radiation(model=None)
@@ -94,7 +98,7 @@ def main():
             with redirect_stdout(detail), redirect_stderr(detail):
                 reference = prepare_reference(line)
                 correction = FCCeeCorrection(line, reference_twiss=reference,
-                    precompute_orbit_svd=False, log=details)
+                    precompute_orbit_svd=False, log=details, optics_observables=args.optics_observables)
         finally:
             program.apply(old_position)
             line.set(saved)
@@ -122,18 +126,20 @@ def main():
                     betx_ip={ip: float(tw['betx', ip]) for ip in correction.ip_names},
                     bety_ip={ip: float(tw['bety', ip]) for ip in correction.ip_names},
                     metrics=correction.compute_metrics(tw),
+                    original_optics_goal_diagnostic=bool(corr_optics.goal(correction.optimizers.optics, tw)),
                     goals={name: bool(opt.goal(tw)) for name,opt in vars(correction.optimizers).items()},
                     max_orbit_kicks={p: float(np.max(np.abs(line.get(circuits['orbit'][p]['knobs'])))) for p in 'xy'})
 
     def save_report(status):
-        report = dict(status=status, failure_reason=failure,
+        report = dict(status=status, failure_reason=failure, optics_observables=args.optics_observables,
                       elapsed_seconds=previous.get('elapsed_seconds', 0.)+perf_counter()-started,
                       on_errors=float(line['on_errors']), on_nonlinear=float(line['on_nonlinear']),
                       orbit_penalty=10.,
                       settings=dict(max_iterations=args.max_iterations, initial_step=args.initial_step,
                                     max_step=args.max_step, min_step=args.min_step,
                                     max_position=args.max_position, delta_chrom=correction.delta_chrom,
-                                    steps_R_matrix=correction.steps_r_matrix),
+                                    steps_R_matrix=correction.steps_r_matrix,
+                                    optics=vars(correction.optimizers.optics.settings)),
                       response_builds=builds, attempts=attempts, accepted=accepted)
         temporary = output / 'report.tmp.json'
         temporary.write_text(json.dumps(report, indent=2, default=lambda x: x.tolist())+'\n')
@@ -143,6 +149,7 @@ def main():
         tw = correction.last_accepted_twiss
         assert line['on_errors'] == line['on_nonlinear'] == 1.
         line.metadata['beta_squeeze'] = dict(position=program.position,
+            optics_observables=args.optics_observables,
             source='analysis/desqueeze/squeeze/manifest.json', record=state_record())
         line.metadata['orbit_guesses'] = {
             name: {key: float(tw[key, name]) for key in ('x','px','y','py','zeta','delta')}

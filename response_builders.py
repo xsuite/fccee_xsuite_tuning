@@ -48,12 +48,13 @@ def single_pass_orbit_response(reference, monitors, correctors, plane, *, moment
 
 
 def normal_quadrupole_response(
-    line, reference, quadrupoles, beta_at, alpha_at, dispersion_at
+    line, reference, quadrupoles, beta_at, alpha_at, dispersion_at, phase_at=()
 ):
     """Return beta/alpha/Dx/tune derivatives and knob scales.
 
     Columns are distributed dk1 [m^-2], one per named thick quadrupole.
-    Rows: betx, bety, alfx, alfy, Dx, Qx, Qy, without target weights.
+    Rows: betx, bety, alfx, alfy, Dx, mux, muy, Qx, Qy, without target weights.
+    Phase rows (in turns, relative to the Twiss origin) are optional.
     Uses the four-point Gauss integration of the original FCC tuning example.
     """
     quad_indices = reference.rows.indices[quadrupoles]
@@ -61,6 +62,7 @@ def normal_quadrupole_response(
     obs_indices = reference.rows.indices[beta_at]
     alpha_indices = reference.rows.indices[alpha_at]
     dispersion_indices = reference.rows.indices[dispersion_at]
+    phase_indices = reference.rows.indices[list(phase_at)]
 
     def quad_samples(tw, plane):
         # A distributed dk1 acts all along the quadrupole. Its response is the
@@ -172,9 +174,33 @@ def normal_quadrupole_response(
             response -= green * dx[None, :, j] * weights[None, :, j]
         return response
 
+    def phase_response(tw):
+        # Integrate d(mu)/ds = 1/(2*pi*beta): the primitive below integrates
+        # the beta-beating Green function and is continuous across its source.
+        # This is the phase-advance response of Franchi et al., arXiv:1711.06589,
+        # in turns, integrated through thick magnets with the same Gauss rule.
+        rows = []
+        for plane, sign in [('x', 1), ('y', -1)]:
+            beta, mu, weights, _ = quad_samples(tw, plane)
+            tune = tw['q' + plane]
+            denominator = np.sin(2*np.pi*tune)
+            response = np.zeros((len(phase_indices), len(quadrupoles)))
+            def primitive(diff):
+                return (np.sign(diff)*np.sin(4*np.pi*np.abs(diff)-2*np.pi*tune)
+                        + 2*(diff > 0)*denominator)
+            for j in range(beta.shape[1]):
+                diff = tw['mu'+plane][phase_indices, None] - mu[None, :, j]
+                origin = tw['mu'+plane][0] - mu[:, j]
+                response += (sign*beta[None, :, j]*weights[None, :, j]
+                             * (primitive(diff)-primitive(origin)[None, :])
+                             / (8*np.pi*denominator))
+            rows.append(response)
+        return np.vstack(rows)
+
     beta_tune = beta_tune_response(reference)
     dx = horizontal_dispersion_response(reference)
-    matrix = np.vstack([beta_tune[:-2], alpha_response(reference), dx, beta_tune[-2:]])
+    matrix = np.vstack([beta_tune[:-2], alpha_response(reference), dx,
+                        phase_response(reference), beta_tune[-2:]])
     bx, _, weights, _ = quad_samples(reference, 'x')
     by, _, _, _ = quad_samples(reference, 'y')
     scales = 1 / np.maximum(np.sum(bx * weights, axis=1), np.sum(by * weights, axis=1))

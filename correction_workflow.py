@@ -59,7 +59,7 @@ class FCCeeCorrection:
 
     def __init__(self, line, *, reference_twiss, intermediate_max_iterations=5,
                  final_max_iterations=40, optimizer_settings=None, steps_R_matrix=None, log=None,
-                 method='4d', precompute_orbit_svd=True):
+                 method='4d', precompute_orbit_svd=True, optics_observables='beta_alpha'):
         # Use the supplied clean reference and shared Twiss settings.
         self._start_time = perf_counter()
         self.line = line
@@ -85,10 +85,18 @@ class FCCeeCorrection:
 
         # Build all optimizers on the same clean machine.
         self.optimizers = SimpleNamespace()
-        self.optimizers.optics = corr_optics.build_opt_corr_optimizer(
+        if optics_observables not in ('beta_alpha', 'phase'):
+            raise ValueError('Unknown optics observables')
+        self.optics_observables = optics_observables
+        if optics_observables == 'phase':
+            from corr_phase import build_phase_corr_optimizer
+            optics_builder = build_phase_corr_optimizer
+        else:
+            optics_builder = corr_optics.build_opt_corr_optimizer
+        self.optimizers.optics = optics_builder(
             self.line, self.reference,
             knobs=self.line.metadata['correction_knobs']['optics']['knobs'],
-            observation_names=self.obs_names,
+            observation_names=self.monitor_names if optics_observables == 'phase' else self.obs_names,
             interaction_points=list(self.line.get_table().rows['ip.*'].name),
             ip_names=self.ip_names, settings=optimizer_settings.get('optics'), **twiss_kwargs)
 
