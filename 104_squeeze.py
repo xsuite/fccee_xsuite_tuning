@@ -1,8 +1,11 @@
 """Follow the saved beta squeeze with full errors and adaptive correction steps.
 
 Run with the py313 environment. Progress and resumable checkpoints go to
-analysis/desqueeze/squeezed_phase. Responses are reused until convergence requires
-a refresh; interpolated substeps use the actual clean optics as their targets.
+analysis/desqueeze/squeezed_phase. Interpolated substeps use the actual clean
+optics as their targets.
+Compute the destination responses and SVDs before each step, then reuse them
+in memory for its correction iterations. Default steps span ten optics indices,
+with at most three correction iterations before retry/halving.
 """
 
 import argparse
@@ -34,13 +37,17 @@ def main():
                         help=argparse.SUPPRESS)
     parser.add_argument('--resume', type=Path, help='Accepted checkpoint from a previous run')
     parser.add_argument('--response-position', type=float,
-                        help='Initial response reference (default: starting optics position)')
+                        help='Initial response reference (default: first destination optics)')
     parser.add_argument('--max-position', type=float, default=99.)
-    parser.add_argument('--max-iterations', type=int, default=16)
-    parser.add_argument('--initial-step', type=float, default=1.)
-    parser.add_argument('--max-step', type=float, default=5.)
+    parser.add_argument('--max-iterations', type=int, default=3)
+    parser.add_argument('--initial-step', type=float, default=10.)
+    parser.add_argument('--max-step', type=float, default=10.)
     parser.add_argument('--min-step', type=float, default=1/64)
     args = parser.parse_args()
+    if not 0 < args.min_step <= args.initial_step <= args.max_step:
+        parser.error('Require 0 < min-step <= initial-step <= max-step')
+    if args.max_iterations < 1:
+        parser.error('max-iterations must be positive')
     output = args.output or HERE / 'analysis/desqueeze/squeezed_phase'
     output.mkdir(parents=True, exist_ok=True)
     progress = (output / 'progress.log').open('a' if args.resume else 'w', buffering=1)
@@ -91,7 +98,7 @@ def main():
     builds = previous.get('response_builds', []).copy()
 
     def build_responses(position, accepted_tw=None):
-        log(f'Building responses at position {position:.6f}')
+        log(f'Preparing responses at position {position:.6f}')
         start = perf_counter()
         saved = {name: float(line[name]) for name in controls}
         old_position = program.position
@@ -100,19 +107,26 @@ def main():
             with redirect_stdout(detail), redirect_stderr(detail):
                 reference = prepare_reference(line)
                 correction = FCCeeCorrection(line, reference_twiss=reference,
-                    precompute_orbit_svd=False, log=details, optics_observables=args.optics_observables)
+                    optics_observables='phase', precompute_orbit_svd=False,
+                    initialize=False, log=details)
+                orbit = [RegularizedOrbitCorrection(line, reference, plane=p) for p in 'xy']
         finally:
             program.apply(old_position)
             line.set(saved)
-        orbit = [RegularizedOrbitCorrection(line, reference, plane=p) for p in 'xy']
         correction.last_accepted_twiss = accepted_tw if accepted_tw is not None else correction.twiss(
             co_guess=line.metadata['orbit_guesses'][line.element_names[0]], chrom=True)
         retarget_correction(correction, reference_at(old_position))
-        builds.append(dict(position=position, seconds=perf_counter()-start))
-        log(f'Responses ready ({builds[-1]["seconds"]:.1f}s); cached decompositions reused')
+        svd_count = (sum(opt.response._svd is not None
+                         for opt in vars(correction.optimizers).values())
+                     +sum(opt.svd_count for opt in orbit))
+        builds.append(dict(position=position, seconds=perf_counter()-start, svd_count=svd_count))
+        log(f'Responses ready ({builds[-1]["seconds"]:.1f}s); {svd_count} SVDs prepared')
         return correction, orbit
 
-    initial_response_position = (program.position if args.response_position is None
+    # The starting machine is already corrected: prepare the first destination
+    # directly instead of a response that no correction step will use.
+    initial_response_position = (min(program.position+args.initial_step, args.max_position)
+                                 if args.response_position is None
                                  else args.response_position)
     correction, orbit = build_responses(initial_response_position)
     attempts = previous.get('attempts', []).copy()
@@ -139,7 +153,8 @@ def main():
                       orbit_penalty=10.,
                       settings=dict(max_iterations=args.max_iterations, initial_step=args.initial_step,
                                     max_step=args.max_step, min_step=args.min_step,
-                                    max_position=args.max_position, delta_chrom=correction.delta_chrom,
+                                    max_position=args.max_position,
+                                    delta_chrom=correction.delta_chrom,
                                     steps_R_matrix=correction.steps_r_matrix,
                                     optics=vars(correction.optimizers.optics.settings)),
                       response_builds=builds, attempts=attempts, accepted=accepted)
@@ -170,6 +185,10 @@ def main():
     try:
         while program.position < args.max_position - 1e-10:
             target = min(program.position + step, args.max_position)
+            # Use the response for the destination optics before the first trial.
+            if abs(target-refreshed_at) > 1e-10:
+                correction, orbit = build_responses(target, correction.last_accepted_twiss)
+                refreshed_at = target
             log(f'Trying {program.position:.6f} -> {target:.6f}; beta factor {5**(1-target/99):.6f}')
             start = perf_counter()
             reason = None
@@ -207,14 +226,8 @@ def main():
                     step = max(step*.75, args.min_step)
             else:
                 log(f'Rejected {target:.6f}: {reason}; restored position {program.position:.6f}')
-                # Also refresh at the endpoint: even a short last step can
-                # expose a marginal goal, so distance alone is insufficient.
-                if (abs(target-refreshed_at) >= 2. or
-                        (target == args.max_position and abs(target-refreshed_at) > 1e-10)):
-                    correction, orbit = build_responses(target, correction.last_accepted_twiss)
-                    refreshed_at = target
-                    log('Retrying with refreshed responses')
-                elif not force_initial_orbit:
+                # The response already belongs to the destination optics.
+                if not force_initial_orbit:
                     force_initial_orbit = True
                     log('Retrying with an initial orbit cleanup, even if BPM RMS is within goal')
                 else:

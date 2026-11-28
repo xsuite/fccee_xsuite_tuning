@@ -60,7 +60,7 @@ class FCCeeCorrection:
     def __init__(self, line, *, reference_twiss, intermediate_max_iterations=5,
                  final_max_iterations=40, optimizer_settings=None, steps_R_matrix=None, log=None,
                  method='4d', precompute_orbit_svd=True, optics_observables='beta_alpha',
-                 delta_chrom=2e-4):
+                 delta_chrom=2e-4, initialize=True):
         # Use the supplied clean reference and shared Twiss settings.
         self._start_time = perf_counter()
         self.line = line
@@ -130,9 +130,13 @@ class FCCeeCorrection:
         self.final_max_iterations = final_max_iterations
         self.failure_reason = None
         self.target_error_fraction = None
-        self.line.vars.update(self.nominal_knob_values)
-        self.set_error_fraction(0.)
-        self.last_accepted_twiss = self.twiss(co_guess=self.reference.particle_on_co)
+        if initialize:
+            self.line.vars.update(self.nominal_knob_values)
+            self.set_error_fraction(0.)
+            self.last_accepted_twiss = self.twiss(co_guess=self.reference.particle_on_co)
+        else:
+            # The squeeze caller restores the actual machine and accepted Twiss.
+            self.last_accepted_twiss = self.reference
 
     def correct_at_fixed_strengths(self, tw, *, max_iterations, chrom=False):
         """Return the accepted Twiss and completed iteration count, or raise.
