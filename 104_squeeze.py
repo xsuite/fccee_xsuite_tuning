@@ -1,7 +1,7 @@
 """Follow the saved beta squeeze with full errors and adaptive correction steps.
 
 Run with the py313 environment. Progress and resumable checkpoints go to
-analysis/desqueeze/squeezed. Responses are reused until convergence requires
+analysis/desqueeze/squeezed_phase. Responses are reused until convergence requires
 a refresh; interpolated substeps use the actual clean optics as their targets.
 """
 
@@ -15,10 +15,10 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import xtrack as xt
-from corr_second_order_chrom import disable_arc_octupole_correction
 import corr_optics
 
-from correction_workflow import FCCeeCorrection, prepare_reference, DEFAULT_STEPS_R_MATRIX
+from correction_workflow import (FCCeeCorrection, prepare_reference, DEFAULT_STEPS_R_MATRIX,
+                                 disable_arc_octupole_correction)
 from correction_from_threading import correct_from_threading
 from correction_squeeze import OpticsProgram, retarget_correction, trial_squeeze_step
 from corr_orbit import RegularizedOrbitCorrection
@@ -30,7 +30,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--input', type=Path)
-    parser.add_argument('--optics-observables', choices=['beta_alpha','phase'], default='beta_alpha')
+    parser.add_argument('--optics-observables', choices=['phase'], default='phase',
+                        help=argparse.SUPPRESS)
     parser.add_argument('--resume', type=Path, help='Accepted checkpoint from a previous run')
     parser.add_argument('--response-position', type=float,
                         help='Initial response reference (default: starting optics position)')
@@ -40,8 +41,7 @@ def main():
     parser.add_argument('--max-step', type=float, default=5.)
     parser.add_argument('--min-step', type=float, default=1/64)
     args = parser.parse_args()
-    suffix = '_phase' if args.optics_observables == 'phase' else ''
-    output = args.output or HERE / f'analysis/desqueeze/squeezed{suffix}'
+    output = args.output or HERE / 'analysis/desqueeze/squeezed_phase'
     output.mkdir(parents=True, exist_ok=True)
     progress = (output / 'progress.log').open('a' if args.resume else 'w', buffering=1)
     detail = (output / 'correction.log').open('a' if args.resume else 'w', buffering=1)
@@ -66,7 +66,7 @@ def main():
     if not 0 < args.max_position <= len(offsets)-1:
         raise ValueError('Invalid final optics position')
     log('Loading corrected large-beta machine and clean reference')
-    line = xt.load(args.resume or args.input or HERE / f'analysis/desqueeze/corrected{suffix}/machine.json')
+    line = xt.load(args.resume or args.input or HERE / 'analysis/desqueeze/corrected_phase/machine.json')
     disable_arc_octupole_correction(line)
     clean = xt.load(HERE / 'analysis/desqueeze/fccee_z_lcc_desqueezed_errors.json')
     for machine in (line, clean):

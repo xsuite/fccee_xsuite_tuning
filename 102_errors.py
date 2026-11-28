@@ -1,6 +1,6 @@
 """Install errors and correction knobs on the desqueezed optics from 100.
 
-Use the same recipe, seed and correction circuits as 000 and 001. Save the
+Use the shared error recipe and install the phase-correction circuits. Save the
 uncorrected machine with errors and nonlinear strengths fully on, then check
 4D Twiss with chrom=False. No error or sextupole ramp is applied.
 """
@@ -31,10 +31,10 @@ line = env.fccee_p_ring
 line.configure_radiation(model=None)
 tw0 = line.twiss4d(chrom=False)
 
-# As in 000, retain the input magnet models and integration settings.
+# Retain the input magnet models and integration settings.
 install_errors(line, seed=SEED)
 
-# As in 001, install all circuits with zero trims. Keep nonlinear strengths on.
+# Install all circuits with zero trims. Keep nonlinear strengths on.
 install_nonlinear_switch(line)
 corr_orbit.install_orbit_knobs(line)
 corr_orbit.install_tapering_orbit_knobs(line)
