@@ -302,4 +302,68 @@ trial. On interruption or exhausted backtracking: retain the baseline.
 stage entry point. Retain the last accepted state and report the stopping reason.
 \end{points}
 
+\clearpage
+\section{Two-family tune correction}
+
+\block{Observables, controls and targets}
+\begin{points}
+\item Noise-free periodic Twiss tunes $Q_x,Q_y$; \code{chrom=False}.
+Targets: clean-reference tunes at the current optics setting.
+\[
+\mathbf q=\begin{pmatrix}Q_x-Q_x^{\rm target}\\Q_y-Q_y^{\rm target}\end{pmatrix},
+\qquad |q_x|,|q_y|<10^{-5}.
+\]
+\item Controls: additive family-gradient trims \code{dkqf2_tune} and
+\code{dkqd1_tune}, in $\mathrm{m}^{-2}$. All dependent magnets follow the
+\code{kqf2} and \code{kqd1} family expressions.
+\item No explicit trim-change bound, accumulated-strength limit or strength penalty.
+\end{points}
+
+\block{Clean-model response and direction}
+\begin{points}
+\item Compute a $2\times2$ forward-difference response on the clean model;
+restore each perturbation. No response measurement on the erroneous machine.
+\[
+R_{pj}=\frac{Q_p^{\rm model}(\mathbf k+h\mathbf e_j)
+                  -Q_p^{\rm model}(\mathbf k)}{h},
+\qquad h=10^{-7}\,\mathrm{m}^{-2}.
+\]
+\item Reuse the fixed response and SVD; $r_{\rm cond}=0$ (no singular-value truncation).
+Calculate one direction from the current tune residuals:
+\[
+\Delta\mathbf k=-R^+\mathbf q.
+\]
+\end{points}
+
+\block{Trials and acceptance}
+\begin{points}
+\item Skip if both tune targets already pass. Otherwise try scales
+$1,1/2,\ldots,1/256$, keeping the direction and baseline fixed.
+\item Each trial: periodic Twiss initialized from the last accepted closed orbit,
+with \code{chrom=False}. Require successful Twiss and finite, strictly decreased
+tune objective (equal plane weights):
+\[
+J_Q=q_x^2+q_y^2,\qquad J_Q^{\rm trial}<J_Q^{\rm baseline}.
+\]
+\item Accept the first improving trial. On rejection, restore the baseline
+before trying the smaller step. On interruption or exhausted backtracking,
+restore the baseline tune trims.
+\item No BPM-bound check or orbit cleanup within this step; no phase,
+dispersion or coupling veto.
+\end{points}
+
+\block{Position in the correction loop}
+\begin{points}
+\item After initial coupling recovery, each outer iteration attempts, in order:
+coupling, normal optics, then two-family tunes. Skip a stage whose goal passes.
+Each stage attempts one direction with backtracking.
+\item Coupling/optics trials retain their conditional orbit cleanup.
+Their observables are reassessed on subsequent passes after a tune adjustment.
+\item A tune-stage stall retains the last accepted state and does not alone
+abort the loop. Repeat while goals remain unmet, controls change, and the
+configured outer-iteration budget remains.
+\item Once on-momentum goals pass, the workflow proceeds to chromaticity
+evaluation/correction before checking overall completion.
+\end{points}
+
 \end{document}
