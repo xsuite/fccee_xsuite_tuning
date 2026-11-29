@@ -476,7 +476,8 @@ def clean_initial_orbit(line, corrections, *, initial_twiss=None,
                        max_bpm_abs=2e-3, penalty_min=1e-3, penalty_max=100.,
                        max_penalty_trials=12, max_total_iterations=90,
                        max_iterations=15, penalty_log_tolerance=.1,
-                       min_step=1/128, relative_tolerance=1e-6, log=print):
+                       min_step=1/128, relative_tolerance=1e-6,
+                       preferred_penalty=None, log=print):
     """Best-effort initial cleanup, with bounded adaptive penalty selection.
 
     Increase lambda by decades from penalty_min while the stage endpoint meets
@@ -489,7 +490,11 @@ def clean_initial_orbit(line, corrections, *, initial_twiss=None,
     state, prefer the usable state with smallest worst-plane BPM RMS, then
     smallest trim norm. If none is usable, restore the input and report not
     ready. Ordinary stalls/budget exhaustion return diagnostics, not errors.
-    This policy is separate from later interleaved orbit correction.
+    For interleaved recovery, an optional previously successful penalty is tried
+    first. Return if a retained state meets the preferred BPM target; otherwise
+    run the normal search from the best retained state. This extra attempt counts
+    against the same penalty/iteration budgets. No optimality across untried
+    penalties is claimed for this shortcut.
     """
     if (not corrections or not 0 < target_bpm_rms <= max_bpm_rms
             or not np.isfinite(max_bpm_rms) or not 0 < max_bpm_abs < np.inf
@@ -497,6 +502,8 @@ def clean_initial_orbit(line, corrections, *, initial_twiss=None,
             or not 0 < penalty_log_tolerance < np.inf
             or min(max_penalty_trials, max_total_iterations, max_iterations) < 1):
         raise ValueError('Invalid initial orbit cleanup settings')
+    if preferred_penalty is not None and not penalty_min <= preferred_penalty <= penalty_max:
+        raise ValueError('Preferred penalty must be within the search bounds')
     tw = initial_twiss if initial_twiss is not None else line.twiss4d(chrom=False)
     knobs = [name for c in corrections for name in c.knobs]
     if len(set(knobs)) != len(knobs):
@@ -530,7 +537,9 @@ def clean_initial_orbit(line, corrections, *, initial_twiss=None,
             best = candidate
 
     low, high = None, None
-    penalty = penalty_min
+    penalty = penalty_min if preferred_penalty is None else preferred_penalty
+    trying_preferred = preferred_penalty is not None
+    preferred_accepted = False
     attempted = 0
     stop_reason = 'penalty_budget'
     try:
@@ -546,6 +555,19 @@ def clean_initial_orbit(line, corrections, *, initial_twiss=None,
             stage['endpoint_target_met'] = describe(tw)['target_met']
             history.append(stage)
             attempted += stage['iterations_attempted']
+            if trying_preferred:
+                trying_preferred = False
+                if best['target_met']:
+                    preferred_accepted = True
+                    stop_reason = 'preferred_penalty_target_met'
+                    break
+                # The hint failed: use the ordinary search, retaining its best
+                # usable state and charging this attempt to the shared budget.
+                penalty = penalty_min
+                if attempted >= max_total_iterations:
+                    stop_reason = 'iteration_budget'
+                    break
+                continue
             if attempted >= max_total_iterations:
                 stop_reason = 'iteration_budget'
                 break
@@ -579,6 +601,7 @@ def clean_initial_orbit(line, corrections, *, initial_twiss=None,
                   status='ready' if best['ready'] else 'not_ready',
                   stop_reason=stop_reason, search_stop_reason=search_stop_reason,
                   selected_state=best['source'],
+                  preferred_penalty_accepted=preferred_accepted,
                   after=best['metrics'], total_trim_squared=best['total_trim_squared'],
                   history=history, iterations_attempted=attempted,
                   twiss_trials=sum(s['twiss_trials'] for s in history),
@@ -587,6 +610,7 @@ def clean_initial_orbit(line, corrections, *, initial_twiss=None,
                       penalty_max=penalty_max, max_penalty_trials=max_penalty_trials,
                       max_total_iterations=max_total_iterations,
                       max_iterations=max_iterations,
+                      preferred_penalty=preferred_penalty,
                       penalty_log_tolerance=penalty_log_tolerance, min_step=min_step,
                       relative_tolerance=relative_tolerance))
     log(f'Initial orbit cleanup: {report["status"]}; target met: '

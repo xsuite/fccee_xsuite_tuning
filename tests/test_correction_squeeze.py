@@ -106,18 +106,21 @@ def test_trial_restores_all_state_unless_accepted(module, toy, outcome):
 
 
 @pytest.mark.parametrize('count', [2, 13, 100])
-def test_steps_depend_on_factor_not_grid(module, count):
-    steps = module.BetaSqueezeSteps(np.geomspace(5., 1., count))
+@pytest.mark.parametrize('initial,maximum', [(.1, .2), (.15, .3), (.5, .5)])
+def test_steps_depend_on_factor_not_grid(module, count, initial, maximum):
+    settings = ({} if initial == .5 else
+                dict(initial_reduction=initial, max_reduction=maximum))
+    steps = module.BetaSqueezeSteps(np.geomspace(5., 1., count), **settings)
     target = steps.target(0., count-1)
-    assert steps.factor_at(target) == pytest.approx(4.5)
+    assert steps.factor_at(target) == pytest.approx(5*(1-initial))
     steps.accept(5)
-    assert steps.factor_at(steps.target(target, count-1)) == pytest.approx(4.05)
+    assert steps.factor_at(steps.target(target, count-1)) == pytest.approx(5*(1-initial)**2)
     steps.accept(4)
-    assert steps.log_step == pytest.approx(-1.5*np.log(.9))
+    assert steps.log_step == pytest.approx(min(-1.5*np.log(1-initial), -np.log(1-maximum)))
     steps.accept(1)
-    assert steps.log_step == pytest.approx(-np.log(.8))
+    assert steps.log_step == pytest.approx(min(-2.25*np.log(1-initial), -np.log(1-maximum)))
     assert steps.reject(0., target)
-    assert steps.factor_at(steps.target(0., count-1)) == pytest.approx(5*np.sqrt(.9))
+    assert steps.factor_at(steps.target(0., count-1)) == pytest.approx(5*np.sqrt(1-initial))
 
 
 def test_endpoint_clipping_halves_actual_interval_and_stops_at_minimum(module):
@@ -126,9 +129,9 @@ def test_endpoint_clipping_halves_actual_interval_and_stops_at_minimum(module):
     target = steps.target(start, 1.)
     assert target == 1.
     assert steps.attempted_log_step(start, target) == pytest.approx(np.log(1.02))
-    # Half of the clipped 1.96% reduction is below 1%, despite a 10% proposal.
+    # Half of the clipped 1.96% reduction is below 1%, despite a 50% proposal.
     assert not steps.reject(start, target)
-    assert steps.log_step == pytest.approx(-np.log(.9))
+    assert steps.log_step == pytest.approx(-np.log(.5))
 
 
 @pytest.mark.parametrize('factors', [[1], [1, 2], [2, 2], [2, 0], [2, np.nan]])

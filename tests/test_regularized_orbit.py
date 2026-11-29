@@ -281,3 +281,46 @@ def test_cleanup_budget_exhaustion_without_usable_state_is_controlled(problem):
     assert report['status'] == 'not_ready'
     assert report['stop_reason'] == 'iteration_budget'
     assert after is tw and line['k0'] == 1.
+
+
+@pytest.mark.parametrize('preferred,fast', [(.1, True), (100., False)])
+def test_recovery_preferred_penalty_checks_target_and_falls_back(problem, monkeypatch, preferred, fast):
+    module, line, correction, _ = problem([[1., 1., 0.]])
+    line.set({'k0': 2., 'k1': -1.5, 'k2': 8.})
+    def measure(**kw):
+        return SimpleNamespace(x=np.array([line['k0']+line['k1']-1.]),
+                               y=np.zeros(1), particle_on_co=object())
+    line.twiss4d = measure
+    monkeypatch.setattr(np.linalg, 'svd', lambda *a, **kw: pytest.fail('Repeated SVD'))
+    after, report = module.clean_initial_orbit(
+        line, [correction], initial_twiss=measure(), target_bpm_rms=.1,
+        max_bpm_rms=.5, max_bpm_abs=1., preferred_penalty=preferred, log=lambda _: None)
+    assert report['target_met'] and report['ready_for_optics']
+    assert report['preferred_penalty_accepted'] is fast
+    assert report['history'][0]['penalty'] == preferred
+    if fast:
+        assert len(report['history']) == 1
+        assert report['stop_reason'] == 'preferred_penalty_target_met'
+    else:
+        assert report['history'][1]['penalty'] == .001
+    assert abs(after.x[0]) <= .1
+    np.testing.assert_allclose(after.x, measure().x)
+    assert line['k2'] == pytest.approx(0.)
+    assert report['iterations_attempted'] <= 90
+    assert len(report['history']) <= 12
+
+
+def test_failed_preferred_penalty_respects_total_budget(problem):
+    module, line, correction, tw = problem([[1.]])
+    tw.x[:] = .2
+    line['k0'] = 1.
+    line.twiss4d = lambda **kw: SimpleNamespace(
+        x=np.array([.2]), y=np.zeros(1), particle_on_co=object())
+    after, report = module.clean_initial_orbit(
+        line, [correction], initial_twiss=tw, target_bpm_rms=.05,
+        max_bpm_rms=.1, max_bpm_abs=1., preferred_penalty=100.,
+        max_total_iterations=1, log=lambda _: None)
+    assert report['stop_reason'] == 'iteration_budget'
+    assert not report['ready_for_optics']
+    assert len(report['history']) == 1
+    assert after is tw and line['k0'] == 1.

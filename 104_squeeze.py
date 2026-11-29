@@ -5,7 +5,7 @@ analysis/desqueeze/squeezed_phase. Interpolated substeps use the actual clean
 optics as their targets.
 Compute the destination responses and SVDs before each step, then reuse them
 in memory for its correction iterations. Steps reduce the scheduled beta factor
-by 10% initially, with 20% maximum and 1% minimum reductions. Allow ten correction
+by 50% initially, with 50% maximum and 1% minimum reductions. Allow ten correction
 iterations per trial; restore and halve the logarithmic interval on failure.
 """
 
@@ -45,9 +45,9 @@ def main():
                         help='Optional early stop at this optics index (default: nominal endpoint)')
     parser.add_argument('--max-iterations', type=int, default=10)
     parser.add_argument('--polish-max-iterations', type=int, default=40)
-    parser.add_argument('--initial-reduction', type=float, default=.10,
-                        help='Initial fractional reduction in nominal beta (0.10 means 10%%)')
-    parser.add_argument('--max-reduction', type=float, default=.20)
+    parser.add_argument('--initial-reduction', type=float, default=.50,
+                        help='Initial fractional reduction in nominal beta (0.50 means 50%%)')
+    parser.add_argument('--max-reduction', type=float, default=.50)
     parser.add_argument('--min-reduction', type=float, default=.01)
     parser.add_argument('--phase-noise-rms', type=float,
                         help='RMS per measured phase advance in turns (default 1e-4, or saved value; 0 disables)')

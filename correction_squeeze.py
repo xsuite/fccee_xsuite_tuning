@@ -6,7 +6,7 @@ import numpy as np
 class BetaSqueezeSteps:
     """Adapt logarithmic changes in the scheduled beta factor, not file indices."""
 
-    def __init__(self, factors, *, initial_reduction=.10, max_reduction=.20,
+    def __init__(self, factors, *, initial_reduction=.50, max_reduction=.50,
                  min_reduction=.01, log_step=None):
         factors = np.asarray(factors, dtype=float)
         if (factors.ndim != 1 or len(factors) < 2

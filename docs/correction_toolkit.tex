@@ -214,7 +214,7 @@ Accept trials using \emph{unscaled} $J$.
 \item Calculate one direction; try scales $1/2,1/4,\ldots,1/512$ (nine trials).
 Keep direction and tune factors fixed during backtracking.
 \item Require successful periodic Twiss and finite, strictly decreased $J$.
-\item For an improving trial: trigger Section 2 cleanup if RMS $>50\um$ in
+\item For an improving trial: trigger orbit recovery (Sections 2, 5) if RMS $>50\um$ in
 either plane or peak $>2$ mm. Reuse orbit responses/SVDs; require recovered
 RMS $\leq100\um$ per plane and peak $\leq2$ mm. No tune-displacement veto.
 \item After recovery, require $J$ still below pre-trial baseline. Otherwise
@@ -281,7 +281,7 @@ At zero configured noise the margin is zero.
 \begin{points}
 \item Try full direction, then $1/2,\ldots,1/256$ on rejection.
 Require periodic Twiss success; use \code{chrom=False} throughout.
-\item Trigger Section 2 cleanup if BPM RMS $>50\um$ in either plane or
+\item Trigger orbit recovery (Sections 2, 5) if BPM RMS $>50\um$ in either plane or
 peak $>2$ mm. Reuse orbit SVDs; no tune-displacement veto.
 \item After orbit recovery, if tunes miss their goals, attempt one Section 5
 tune direction with backtracking. Reuse its clean-model response/SVD; no
@@ -327,10 +327,7 @@ R_{pj}=\frac{Q_p^{\rm model}(\mathbf k+h\mathbf e_j)
 \qquad h=10^{-7}\,\mathrm{m}^{-2}.
 \]
 \item Reuse the fixed response and SVD; $r_{\rm cond}=0$ (no singular-value truncation).
-Calculate one direction from the current tune residuals:
-\[
-\Delta\mathbf k=-R^+\mathbf q.
-\]
+Calculate one direction from current residuals: $\Delta\mathbf k=-R^+\mathbf q$.
 \end{points}
 
 \block{Trials and acceptance}
@@ -341,11 +338,8 @@ objective after retuning. Tunes remain in the normal-optics objective.
 \item Skip if both tune targets already pass. Otherwise try scales
 $1,1/2,\ldots,1/256$, keeping the direction and baseline fixed.
 \item Each trial: periodic Twiss initialized from the last accepted closed orbit,
-with \code{chrom=False}. Require successful Twiss and finite, strictly decreased
-tune objective (equal plane weights):
-\[
-J_Q=q_x^2+q_y^2,\qquad J_Q^{\rm trial}<J_Q^{\rm baseline}.
-\]
+with \code{chrom=False}. Require successful Twiss and finite tune objective
+$J_Q=q_x^2+q_y^2$, with $J_Q^{\rm trial}<J_Q^{\rm baseline}$.
 \item Accept the first improving trial. On rejection, restore the baseline
 before trying the smaller step. On interruption or exhausted backtracking,
 restore the baseline tune trims.
@@ -360,6 +354,13 @@ coupling, normal optics, then two-family tunes. Skip a stage whose goal passes.
 Each stage attempts one direction with backtracking.
 \item Coupling/optics trials retain their conditional orbit cleanup.
 Optics trials also contain provisional tune restoration (Section 4).
+\item Interleaved orbit recovery, including startup: first try the last selected
+target-meeting cleanup penalty. If the best tested state meets $50\um$ RMS and
+the peak bound, retain it; otherwise scan from $10^{-3}$ as in Section 2.
+Count the first attempt within the same budgets.
+\item Keep that penalty as a search hint across rebuilds/checkpoints, including
+rejected enclosing trials. Always recheck BPMs; no optimum over untried penalties
+is claimed. Without a hint, use the full search.
 \item A tune-stage stall retains the last accepted state and does not alone
 abort the loop. Repeat while goals remain unmet, controls change, and the
 configured outer-iteration budget remains.
@@ -521,7 +522,7 @@ tunes remain in the normal-optics objective throughout.
 \item Allow up to ten outer correction iterations per trial destination.
 Stop early when all goals pass or all stages stall.
 \item Use conditional orbit cleanup during coupling/optics correction
-(Section 2). No forced-cleanup retry or tune-displacement veto.
+(Sections 2, 5). No forced-cleanup retry or tune-displacement veto.
 \item On failure, restore the last accepted optics and correction state,
 then reduce the squeeze step.
 \end{points}
@@ -534,9 +535,9 @@ both planes. Parameterize the proposed step by
 h=\log\!\left(\frac{f_{\rm current}}{f_{\rm next}}\right),\qquad
 f_{\rm next}=f_{\rm current}e^{-h}.
 \]
-\item Initial reduction 10\%; maximum reduction 20\%; minimum reduction 1\%:
+\item Initial reduction 50\%; maximum reduction 50\%; minimum reduction 1\%:
 \[
-h_0=-\log(0.90),\qquad h_{\max}=-\log(0.80),\qquad
+h_0=h_{\max}=-\log(0.50),\qquad
 h_{\min}=-\log(0.99).
 \]
 Limits refer to the nominal beta factor, independently of optics-file spacing.

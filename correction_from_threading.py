@@ -112,10 +112,23 @@ def recover_trial_orbit(correction, orbit_corrections, trial, event):
     event['orbit_cleanup_triggered'] = triggered
     if not triggered:
         return trial
+    metadata = correction.line.metadata
+    preferred = metadata.get('orbit_recovery_penalty')
+    if preferred is None:
+        previous = metadata.get('orbit_cleanup', {})
+        if previous.get('target_met'):
+            preferred = previous.get('selected_state', {}).get('penalty')
     recovered, report = clean_initial_orbit(
         correction.line, orbit_corrections, initial_twiss=trial,
+        preferred_penalty=preferred,
         log=correction.log)
     event['orbit_cleanup'] = report
+    if report['target_met']:
+        selected = report['selected_state']['penalty']
+        if selected is not None:
+            # A search hint only: subsequent trials must remeasure their BPMs.
+            # Keep it across response rebuilds and checkpoint reloads.
+            metadata['orbit_recovery_penalty'] = selected
     if not report['ready_for_optics']:
         event['rejection'] = 'orbit_recovery_not_ready'
         return None

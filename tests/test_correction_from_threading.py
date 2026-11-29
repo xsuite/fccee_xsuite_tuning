@@ -19,6 +19,7 @@ def experiment(monkeypatch):
             self.update(values)
 
     line = Line(trim=0., on_errors=1., on_nonlinear=1.)
+    line.metadata = {}
     initial = SimpleNamespace(value=0., particle_on_co=object())
     correction = SimpleNamespace(line=line, correction_errors=(ValueError, RuntimeError),
                                  last_accepted_twiss=initial, log=lambda *args: None)
@@ -146,7 +147,7 @@ def test_coupling_recovery_failure_backtracks_from_complete_baseline(
             raise RuntimeError('Recovery failed')
         if failure == 'worse_coupling':
             initial_twiss.value = -1.
-        return initial_twiss, dict(ready_for_optics=failure != 'not_ready')
+        return initial_twiss, dict(ready_for_optics=failure != 'not_ready', target_met=False)
     monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
     result, accepted = module.guarded_coupling_step(correction, initial, orbits)
     assert accepted and result.value == .5
@@ -165,7 +166,7 @@ def test_coupling_recovery_stall_or_interrupt_restores_all_controls(coupling_tri
         line['orbit_trim'] = 42.
         if interrupt:
             raise KeyboardInterrupt()
-        return kw['initial_twiss'], dict(ready_for_optics=False)
+        return kw['initial_twiss'], dict(ready_for_optics=False, target_met=False)
     monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
     if interrupt:
         with pytest.raises(KeyboardInterrupt):
@@ -313,7 +314,7 @@ def test_optics_rechecks_noise_margin_after_cleanup_and_restores_both_trims(opti
         initial_twiss.value = .8
         initial_twiss.recovered = True
         initial_twiss.bpm_rms = 75e-6
-        return initial_twiss, dict(ready_for_optics=True)
+        return initial_twiss, dict(ready_for_optics=True, target_met=False)
     monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
     monkeypatch.setattr(corr_phase, 'phase_improvement_margin',
                         lambda opt, a, b: 1. if getattr(b, 'recovered', False) else .1)
@@ -543,3 +544,21 @@ def test_tune_gate_reopens_and_closes_after_each_optics_step(experiment, monkeyp
     assert tune_attempts == [2]
     assert len(candidates) == 3
     assert correction.last_accepted_twiss is candidates[-1]
+
+
+def test_recovery_reuses_measured_penalty_hint(coupling_trial, monkeypatch):
+    module, correction, initial, orbits, _ = coupling_trial
+    initial.bpm_rms = 60e-6
+    correction.line.metadata['orbit_cleanup'] = dict(
+        target_met=True, selected_state=dict(penalty=10.))
+    preferred = []
+    def cleanup(line, corrections, *, initial_twiss, preferred_penalty, **kw):
+        preferred.append(preferred_penalty)
+        return initial_twiss, dict(ready_for_optics=True, target_met=True,
+                                  selected_state=dict(penalty=100.))
+    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    module.recover_trial_orbit(correction, orbits, initial, {})
+    # A fresh correction object still obtains the hint from the machine metadata.
+    replacement = SimpleNamespace(line=correction.line, log=correction.log)
+    module.recover_trial_orbit(replacement, orbits, initial, {})
+    assert preferred == [10., 100.]
