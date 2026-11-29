@@ -365,7 +365,7 @@ class FCCeeCorrection:
             else:
                 optimizer.print_metrics(tw, log=self.log)
         if readiness is not None:
-            self.log('Large-beta readiness:', self.goal_status(tw))
+            self.log('Correction readiness:', self.goal_status(tw))
 
     def goal_status(self, tw, *, chrom=True):
         readiness = getattr(self, 'commissioning_readiness', None)

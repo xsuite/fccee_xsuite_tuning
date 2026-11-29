@@ -338,7 +338,7 @@ Calculate one direction from the current tune residuals:
 
 \block{Trials and acceptance}
 \begin{points}
-\item In large-$\beta^*$ commissioning, first require the measured phase/Dx RMS
+\item In commissioning and squeezing, first require the measured phase/Dx RMS
 gate in Section 7. Tunes remain in the normal-optics objective while this gate fails.
 \item Skip if both tune targets already pass. Otherwise try scales
 $1,1/2,\ldots,1/256$, keeping the direction and baseline fixed.
@@ -444,9 +444,8 @@ outer-iteration limit terminates the loop.
 
 \block{Scope and sequence}
 \begin{points}
-\item Applies to phase-based commissioning at the initial large-$\beta^*$ optics.
-The error-ramp workflow and correction criteria during the squeeze retain
-their separate settings.
+\item Applies to phase-based commissioning and every accepted squeeze point.
+The error-ramp workflow retains its separate settings.
 \item After threading and initial orbit cleanup, run initial coupling recovery
 (Section 3). Then repeat, in order:
 \[
@@ -509,6 +508,90 @@ or failed entry chromatic Twiss: stop without relaxing thresholds.
 \code{ready_for_squeeze=False}, failed criteria, metrics and stopping reason.
 Return without starting a squeeze. The squeeze entry point rejects an input
 explicitly marked not ready.
+\end{points}
+
+\clearpage
+\section{Beta squeeze}
+
+\block{Correction and acceptance}
+\begin{points}
+\item Use the Section 7 readiness criteria at every squeeze point, including
+the fully squeezed endpoint. No progressive tightening during the squeeze.
+\item Retain the coupling--optics--tunes--chromaticity sequence. Enable separate
+tune polishing only after measured phase RMS and horizontal-dispersion RMS pass;
+tunes remain in the normal-optics objective throughout.
+\item Allow up to ten outer correction iterations per trial destination.
+Stop early when all goals pass or all stages stall.
+\item Use conditional orbit cleanup during coupling/optics correction
+(Section 2). No forced-cleanup retry or tune-displacement veto.
+\item On failure, restore the last accepted optics and correction state,
+then reduce the squeeze step.
+\end{points}
+
+\block{Step size in the nominal beta factor}
+\begin{points}
+\item Let $f=\beta^*/\beta^*_{\rm nominal}$ be the common scheduled factor for
+both planes. Parameterize the proposed step by
+\[
+h=\log\!\left(\frac{f_{\rm current}}{f_{\rm next}}\right),\qquad
+f_{\rm next}=f_{\rm current}e^{-h}.
+\]
+\item Initial reduction 10\%; maximum reduction 20\%; minimum reduction 1\%:
+\[
+h_0=-\log(0.90),\qquad h_{\max}=-\log(0.80),\qquad
+h_{\min}=-\log(0.99).
+\]
+Limits refer to the nominal beta factor, independently of optics-file spacing.
+Clip the destination to the fully squeezed endpoint $f=1$.
+\item Accepted within four correction iterations:
+$h\leftarrow\min(1.5h,h_{\max})$. Otherwise retain the step size.
+\item Failed trial: halve the attempted logarithmic interval.
+If another halving would give $h<h_{\min}$, stop and save the last accepted
+machine and failure reason.
+\end{points}
+
+\block{Optics changes and responses}
+\begin{points}
+\item Keep errors and nonlinear master strengths at one. Carry accumulated
+correction trims unchanged when moving the nominal optics.
+\item Interpolate magnet strengths linearly between saved optics files;
+compute fresh clean Twiss targets at the destination. Evaluate the destination
+only; do not track the beam during the magnet ramp.
+\item Rebuild clean-model response matrices and SVDs
+once per new trial destination, including a destination changed by halving.
+Reuse those responses and SVDs throughout its correction iterations.
+\item Reuse across different optics destinations is a later speed improvement
+to review after validation. No response/SVD disk cache.
+\item Overwrite one restart checkpoint after each accepted step; retain the
+attempt history and next logarithmic step in the report/checkpoint.
+\end{points}
+
+\clearpage
+\section{Final polishing}
+\begin{points}
+\item Start only at the fully squeezed endpoint, with all Section 7 readiness
+criteria satisfied. Hold nominal optics fixed; reuse the endpoint responses/SVDs.
+\item Tighten only the coupling target:
+\[
+|C^-|<3\times10^{-4}.
+\]
+All other readiness limits, observables, noise assumptions and stage acceptance
+rules remain unchanged. No dedicated IP fine tuning.
+\item Repeat the coupling--optics--tunes--chromaticity loop for at most
+40 outer iterations. Stop earlier when the polishing goals pass or all stages stall.
+\item Candidates: the pre-polishing machine and the end of each outer iteration.
+Retain the candidate with smallest $|C^-|$ satisfying \emph{all original}
+Section 7 readiness criteria, including chromaticity:
+\[
+j_* = \underset{j:\ \text{original readiness passes}}{\arg\min}\ |C^-_j|.
+\]
+Keep the earlier candidate on a tie.
+\item Evaluate \code{chrom=True} only when needed to check a candidate that
+passes the original on-momentum criteria. Reuse that Twiss and its phase-noise
+sample in the continuing loop; never redraw measurements to obtain acceptance.
+\item Restore the selected candidate on completion, stalled/budget-limited
+polishing, or interruption. If the tighter target is missed, report polishing
+as incomplete; retain the usable squeezed machine.
 \end{points}
 
 \end{document}

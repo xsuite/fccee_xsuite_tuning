@@ -103,3 +103,149 @@ def test_trial_restores_all_state_unless_accepted(module, toy, outcome):
     assert correction.optimizers.optics.response.svd is svd
     assert correction.optimizers.optics.response_reference is old
     assert line['on_errors'] == line['on_nonlinear'] == 1.
+
+
+@pytest.mark.parametrize('count', [2, 13, 100])
+def test_steps_depend_on_factor_not_grid(module, count):
+    steps = module.BetaSqueezeSteps(np.geomspace(5., 1., count))
+    target = steps.target(0., count-1)
+    assert steps.factor_at(target) == pytest.approx(4.5)
+    steps.accept(5)
+    assert steps.factor_at(steps.target(target, count-1)) == pytest.approx(4.05)
+    steps.accept(4)
+    assert steps.log_step == pytest.approx(-1.5*np.log(.9))
+    steps.accept(1)
+    assert steps.log_step == pytest.approx(-np.log(.8))
+    assert steps.reject(0., target)
+    assert steps.factor_at(steps.target(0., count-1)) == pytest.approx(5*np.sqrt(.9))
+
+
+def test_endpoint_clipping_halves_actual_interval_and_stops_at_minimum(module):
+    steps = module.BetaSqueezeSteps([5., 1.])
+    start = -np.log(1.02/5)/np.log(5)
+    target = steps.target(start, 1.)
+    assert target == 1.
+    assert steps.attempted_log_step(start, target) == pytest.approx(np.log(1.02))
+    # Half of the clipped 1.96% reduction is below 1%, despite a 10% proposal.
+    assert not steps.reject(start, target)
+    assert steps.log_step == pytest.approx(-np.log(.9))
+
+
+@pytest.mark.parametrize('factors', [[1], [1, 2], [2, 2], [2, 0], [2, np.nan]])
+def test_invalid_factor_schedule(module, factors):
+    with pytest.raises(ValueError):
+        module.BetaSqueezeSteps(factors)
+
+
+def test_resumed_step_and_minimum_boundary(module):
+    steps = module.BetaSqueezeSteps([5., 1.], log_step=-2*np.log(.99))
+    assert steps.reject(0., steps.target(0., 1.))
+    assert steps.log_step == pytest.approx(-np.log(.99))
+    assert not steps.reject(0., steps.target(0., 1.))
+    with pytest.raises(ValueError, match='bounds'):
+        module.BetaSqueezeSteps([5., 1.], log_step=.001)
+
+
+@pytest.fixture
+def polishing_toy():
+    from dataclasses import dataclass
+
+    class Twiss(dict):
+        __getattr__ = dict.__getitem__
+
+    def twiss(cminus, *, usable=True, chromatic=True):
+        return Twiss(c_minus=cminus, usable=usable, chromatic=chromatic,
+                     particle_on_co=object(), dqx=0., dqy=0.)
+
+    @dataclass(frozen=True)
+    class Readiness:
+        c_minus: float = .003
+        def goals(self, correction, tw, *, chrom=True):
+            return dict(coupling=abs(tw.c_minus) < self.c_minus,
+                        optics=tw.usable, chromaticity=not chrom or tw.chromatic)
+
+    baseline = twiss(.002)
+    correction = SimpleNamespace(commissioning_readiness=Readiness(),
+        last_accepted_twiss=baseline, trim=0., fixed_strength_iterations=0,
+        correction_errors=(ValueError,), failure_reason='budget exhausted')
+    correction.snapshot = lambda: SimpleNamespace(
+        trim=correction.trim, last_accepted_twiss=correction.last_accepted_twiss)
+    def restore(snapshot):
+        correction.trim, correction.last_accepted_twiss = snapshot.trim, snapshot.last_accepted_twiss
+    correction.restore = restore
+    return correction, twiss
+
+
+@pytest.mark.parametrize('finish', ['budget', 'interrupt', 'success', 'all_unusable'])
+def test_polishing_retains_best_fully_usable_state(module, polishing_toy, monkeypatch, finish):
+    import correction_from_threading
+    correction, twiss = polishing_toy
+    policy = correction.commissioning_readiness
+    baseline = correction.last_accepted_twiss
+    candidates = [twiss(.001, usable=finish != 'all_unusable'),
+                  twiss(.0001, usable=False),
+                  twiss(.0002, chromatic=False), twiss(.0015)]
+    if finish == 'success':
+        candidates.append(twiss(.00025))
+    if finish == 'all_unusable':
+        candidates[-1]['usable'] = False
+    def run(c, *, max_iterations, orbit_corrections, startup_iterations, on_iteration):
+        assert max_iterations == 40 and startup_iterations == 0
+        assert orbit_corrections is orbit
+        assert c.commissioning_readiness.c_minus == .0003
+        for index, candidate in enumerate(candidates, 1):
+            c.fixed_strength_iterations = index
+            c.trim = index
+            c.last_accepted_twiss = on_iteration(candidate)
+        if finish == 'interrupt':
+            raise KeyboardInterrupt()
+        return finish == 'success'
+    monkeypatch.setattr(correction_from_threading, 'correct_from_threading', run)
+    orbit = [object(), object()]
+    if finish == 'interrupt':
+        with pytest.raises(KeyboardInterrupt):
+            module.polish_final_optics(correction, orbit, log=lambda *a: None)
+    else:
+        assert module.polish_final_optics(correction, orbit, log=lambda *a: None) == (finish == 'success')
+    expected = 0 if finish == 'all_unusable' else 5 if finish == 'success' else 1
+    assert correction.trim == expected
+    assert correction.last_accepted_twiss is (baseline if expected == 0 else candidates[expected-1])
+    assert correction.commissioning_readiness is policy
+    report = correction.polishing_report
+    assert report['selected_iteration'] == expected
+    assert all(report['retained_readiness'].values())
+    assert report['status'] == ('interrupted' if finish == 'interrupt' else
+                                'complete' if finish == 'success' else 'incomplete')
+
+
+def test_polishing_reuses_fresh_chromatic_measurement(module, polishing_toy, monkeypatch):
+    import correction_from_threading
+    correction, twiss = polishing_toy
+    candidate = twiss(.0002)
+    candidate.pop('dqx')
+    fresh = twiss(.0002)
+    calls = []
+    def evaluate(**kwargs):
+        calls.append(kwargs)
+        return fresh
+    correction.twiss = evaluate
+    def run(c, **kwargs):
+        c.fixed_strength_iterations = 1
+        c.trim = 1.
+        assert kwargs['on_iteration'](candidate) is fresh
+        return True
+    monkeypatch.setattr(correction_from_threading, 'correct_from_threading', run)
+    assert module.polish_final_optics(correction, [], log=lambda *a: None)
+    assert calls == [dict(co_guess=candidate.particle_on_co, chrom=True)]
+    assert correction.last_accepted_twiss is fresh
+
+
+def test_polishing_skips_satisfied_target(module, polishing_toy, monkeypatch):
+    import correction_from_threading
+    correction, twiss = polishing_toy
+    correction.last_accepted_twiss = twiss(.0001)
+    def unexpected(*a, **kw):
+        pytest.fail('Already satisfied polishing target must not run correction')
+    monkeypatch.setattr(correction_from_threading, 'correct_from_threading', unexpected)
+    assert module.polish_final_optics(correction, [], log=lambda *a: None)
+    assert correction.polishing_report['iterations'] == 0

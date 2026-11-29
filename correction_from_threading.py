@@ -229,7 +229,7 @@ def correct_coupling_startup(correction, orbit_corrections, *, max_iterations=10
 
 def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
                            orbit_corrections=None, startup_iterations=10,
-                           force_initial_orbit=False):
+                           force_initial_orbit=False, on_iteration=None):
     """Correct at full strength with nominal responses and regularized orbit.
 
     Correct coupling before normal optics/tunes when far from the working point.
@@ -238,6 +238,8 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
     this can reduce feed-down that prevents the other corrections converging.
     No error or nonlinear-strength ramp is performed. The caller saves the last
     accepted state even if the overall goals have not all been achieved.
+    on_iteration, when supplied, may evaluate and return a fresh Twiss at the
+    same controls after each outer iteration (used to retain usable polishing states).
     """
     line = correction.line
     assert line['on_errors'] == line['on_nonlinear'] == 1.
@@ -297,7 +299,7 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
                 tw, _ = guarded_step(correction, opts.optics, tw)
                 tw = correct_orbit(tw)
         if not opts.tunes.goal(tw):
-            # During large-beta commissioning, polish tunes only after the
+            # With shared commissioning/squeeze readiness, polish tunes after the
             # measured phase/Dx RMS fit. Re-evaluate after each optics attempt;
             # tunes remain in the normal-optics objective throughout.
             from corr_phase import phase_dispersion_goal
@@ -314,6 +316,8 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
             tw = tw_chrom
             if not opts.chromaticity.goal(tw):
                 tw, _ = guarded_step(correction, opts.chromaticity, tw, chrom=True)
+        if on_iteration is not None:
+            tw = on_iteration(tw)
         correction.last_accepted_twiss = tw
         correction.log_iteration(iteration, tw)
         if correction.goals_met(tw, chrom=True):

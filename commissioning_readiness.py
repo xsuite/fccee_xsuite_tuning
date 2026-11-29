@@ -1,4 +1,4 @@
-"""Readiness to start squeezing from the large-beta phase commissioning state."""
+"""Shared readiness criteria for commissioning and accepted squeeze points."""
 
 from dataclasses import asdict, dataclass
 
@@ -17,6 +17,13 @@ class CommissioningReadiness:
 
     def settings(self):
         return asdict(self)
+
+    def optics_settings(self):
+        from copy import copy
+        from corr_phase import DEFAULT_PHASE_CORR_SETTINGS
+        settings = copy(DEFAULT_PHASE_CORR_SETTINGS)
+        settings.phase_max_tol = self.phase_max
+        return settings
 
     def coupling_goals(self, optimizer, tw):
         metrics = optimizer.compute_metrics(tw)

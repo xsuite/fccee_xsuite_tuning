@@ -292,8 +292,7 @@ def clean_orbit(line, output_dir):
 def correct_phase(line, output_dir, *, max_iterations=40, log=print):
     """Return a ready correction, or save a not-ready checkpoint and return None."""
     readiness = CommissioningReadiness()
-    phase_settings = copy(DEFAULT_PHASE_CORR_SETTINGS)
-    phase_settings.phase_max_tol = readiness.phase_max
+    phase_settings = readiness.optics_settings()
     line.configure_radiation(model=None)
     line.twiss_default['steps_R_matrix']=DEFAULT_STEPS_R_MATRIX.copy()
     circuits=line.metadata['correction_knobs']

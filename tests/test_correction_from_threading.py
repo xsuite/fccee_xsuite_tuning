@@ -447,7 +447,14 @@ def test_tune_gate_reopens_and_closes_after_each_optics_step(experiment, monkeyp
     monkeypatch.setattr(module, 'guarded_optics_step', optics_step)
     monkeypatch.setattr(corr_phase, 'phase_dispersion_goal', gate)
     monkeypatch.setattr(module, 'guarded_step', tune_step)
+    candidates = []
+    def on_iteration(measured):
+        fresh = SimpleNamespace(shape_ready=measured.shape_ready)
+        candidates.append(fresh)
+        return fresh
     assert not module.correct_from_threading(correction, startup_iterations=0,
-                                            max_iterations=3, orbit_corrections=[object()])
+        max_iterations=3, orbit_corrections=[object()], on_iteration=on_iteration)
     assert gate_checks == [False, True, False]
     assert tune_attempts == [2]
+    assert len(candidates) == 3
+    assert correction.last_accepted_twiss is candidates[-1]
