@@ -188,7 +188,7 @@ r_+=f_{1010}-f_{1010}^{\rm target},\quad d=D_y-D_y^{\rm target}.
 \[
 J=\frac1N\sum_{i=1}^N
 \left(|r_{-,i}|^2+|r_{+,i}|^2+w_D^2d_i^2\right),
-\qquad w_D=1\,\mathrm{m}^{-1}.
+\qquad w_D=10\,\mathrm{m}^{-1}.
 \]
 \end{points}
 
@@ -248,7 +248,7 @@ Tunes, dispersion and reference are noise-free; advance errors need not sum to z
 of an IP; otherwise $a_i=1$. No beta/alpha or dedicated IP targets.
 \[
 J=\frac1N\sum_{p,i}\left(\frac{a_i e_{p,i}}{10^{-4}}\right)^2
-+\frac1N\sum_i\left(\frac{d_i}{10^{-3}\,\mathrm m}\right)^2
++\frac1N\sum_i\left(\frac{3d_i}{10^{-3}\,\mathrm m}\right)^2
 +\sum_p\left(\frac{q_p}{10^{-5}}\right)^2.
 \]
 \end{points}
@@ -273,34 +273,31 @@ Estimate objective variance from measured residuals and actual phase weights:
 J_{\rm baseline}-J_{\rm trial}>
 3\sqrt{\widehat v(e_{\rm baseline})+\widehat v(e_{\rm trial})}.
 \]
-Uses measured residuals only; no noise-free optics or additional acquisitions.
+Uses measured residuals from the baseline and final combined trial only.
 At zero configured noise the margin is zero.
 \end{points}
 
-\block{Combined optics/orbit acceptance}
+\block{Combined optics/orbit/tune acceptance}
 \begin{points}
 \item Try full direction, then $1/2,\ldots,1/256$ on rejection.
-Require periodic Twiss success and the improvement margin above.
-\item Trigger Section 2 orbit cleanup if RMS $>50\um$ in either plane or
-peak $>2$ mm. Reuse orbit SVDs; require recovered RMS $\leq100\um$ per plane
-and peak $\leq2$ mm. No separate tune-displacement guard.
-\item After cleanup, recompute $J$ and its noise margin against the same
-pre-trial baseline. Accept optics and orbit changes together only if the margin
-still passes. Reject non-finite readings/objectives.
-\item On rejection: restore both quadrupole and orbit trims before the smaller
-trial. On interruption or exhausted backtracking: retain the baseline.
+Require periodic Twiss success; use \code{chrom=False} throughout.
+\item Trigger Section 2 cleanup if BPM RMS $>50\um$ in either plane or
+peak $>2$ mm. Reuse orbit SVDs; no tune-displacement veto.
+\item After orbit recovery, if tunes miss their goals, attempt one Section 5
+tune direction with backtracking. Reuse its clean-model response/SVD; no
+phase/Dx RMS gate inside this provisional combined trial.
+\item Evaluate $J$ and its noise margin only on the final combined state.
+Require finite readings/objective, BPM RMS $\leq100\um$ per plane and
+peak $\leq2$ mm. A tune-step stall retains its input; still test the combined $J$.
+\item Accept quadrupole, orbit and tune changes together. On rejection or
+interruption, restore all three trim groups; retry from the same baseline.
 \end{points}
 
 \block{Stopping and handoff}
 \begin{points}
-\item Skip correction if all measured criteria already pass:
-\[
-\operatorname{RMS}(e_p)<3\times10^{-4},\quad
-\max_i|e_{p,i}|<2\times10^{-3},\quad
-\operatorname{RMS}(d)<1\,\mathrm{mm},\quad |q_p|<10^{-5}.
-\]
-\item Otherwise repeat until criteria pass, a stall, or 40 iterations at this
-stage entry point. Retain the last accepted state and report the stopping reason.
+\item Skip if the Section 7 phase, $D_x$ and tune criteria pass. Otherwise
+repeat until they pass, a stall, or 40 iterations at this isolated stage entry
+point. Retain the last accepted state and report the stopping reason.
 \end{points}
 
 \clearpage
@@ -338,8 +335,9 @@ Calculate one direction from the current tune residuals:
 
 \block{Trials and acceptance}
 \begin{points}
-\item In commissioning and squeezing, first require the measured phase/Dx RMS
-gate in Section 7. Tunes remain in the normal-optics objective while this gate fails.
+\item Standalone tune stage: require the measured phase/Dx RMS gate in Section 7.
+Inside the Section 4 combined trial, omit this gate and test the combined
+objective after retuning. Tunes remain in the normal-optics objective.
 \item Skip if both tune targets already pass. Otherwise try scales
 $1,1/2,\ldots,1/256$, keeping the direction and baseline fixed.
 \item Each trial: periodic Twiss initialized from the last accepted closed orbit,
@@ -361,7 +359,7 @@ dispersion or coupling veto.
 coupling, normal optics, then two-family tunes. Skip a stage whose goal passes.
 Each stage attempts one direction with backtracking.
 \item Coupling/optics trials retain their conditional orbit cleanup.
-Their observables are reassessed on subsequent passes after a tune adjustment.
+Optics trials also contain provisional tune restoration (Section 4).
 \item A tune-stage stall retains the last accepted state and does not alone
 abort the loop. Repeat while goals remain unmet, controls change, and the
 configured outer-iteration budget remains.

@@ -28,6 +28,10 @@ DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
     step_scale=0.5,
 )
 
+# The phase-based commissioning/squeeze recipe has its own objective balance.
+PHASE_COUPLING_CORR_SETTINGS = copy(DEFAULT_COUPLING_CORR_SETTINGS)
+PHASE_COUPLING_CORR_SETTINGS.dispersion_weight = 10.
+
 
 def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_names,
                                  settings=None, include_ip_targets=True, log=print, **twiss_kwargs):

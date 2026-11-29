@@ -132,6 +132,7 @@ def test_phase_entry_does_not_require_chromatic_twiss(monkeypatch, tmp_path, suc
         settings = kwargs['optimizer_settings']['optics']
         assert settings.phase_max_tol == 2e-3
         assert settings.phase_rms_tol == 3e-4
+        assert settings.dispersion_weight == 3.
         assert module.DEFAULT_PHASE_CORR_SETTINGS.phase_max_tol == 1e-3
         return correction
     monkeypatch.setattr(module, 'FCCeeCorrection', build)

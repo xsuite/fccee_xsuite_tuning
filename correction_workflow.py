@@ -5,6 +5,7 @@ correction, final refinement, Twiss evaluation, snapshots and accepted state.
 Optimizers consume supplied Twiss tables and apply least-squares changes.
 """
 
+from copy import copy
 from dataclasses import dataclass, field
 from time import perf_counter
 from types import SimpleNamespace
@@ -105,11 +106,14 @@ class FCCeeCorrection:
         self.optimizers.orbit_y = corr_orbit.build_orbit_corr_optimizer(
             self.line, self.reference, plane='y', settings=optimizer_settings.get('orbit'), **twiss_kwargs)
 
+        coupling_settings = optimizer_settings.get('coupling')
+        if coupling_settings is None and optics_observables == 'phase':
+            coupling_settings = copy(corr_coupling.PHASE_COUPLING_CORR_SETTINGS)
         self.optimizers.coupling = corr_coupling.build_coupling_corr_optimizer(
             self.line, self.reference, observation_names=self.obs_names,
             ip_names=self.ip_names, log=_silent_log,
             include_ip_targets=optics_observables != 'phase',
-            settings=optimizer_settings.get('coupling'), **twiss_kwargs)
+            settings=coupling_settings, **twiss_kwargs)
 
         self.optimizers.tunes = corr_tune.build_tune_corr_optimizer(
             self.line, self.reference,

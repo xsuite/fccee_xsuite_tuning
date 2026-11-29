@@ -268,6 +268,7 @@ def optics_trial(coupling_trial, monkeypatch):
     module, correction, initial, orbits, measured = coupling_trial
     opt = correction.optimizers.coupling
     correction.optimizers.optics = opt
+    correction.optimizers.tunes = SimpleNamespace(goal=lambda tw: True, vary=[])
     opt.goal = lambda tw: False
     monkeypatch.setattr(corr_phase, 'phase_improvement_margin', lambda *a: .1)
     return module, correction, initial, orbits, measured
@@ -338,6 +339,90 @@ def test_optics_interruption_during_cleanup_restores_both_trims(optics_trial, mo
         module.guarded_optics_step(correction, initial, orbits)
     assert correction.line['trim'] == correction.line['orbit_trim'] == 0.
     assert correction.last_accepted_twiss is initial
+
+
+@pytest.fixture
+def atomic_optics(optics_trial):
+    module, correction, initial, orbits, measured = optics_trial
+    line = correction.line
+    line['tune_trim'] = 0.
+    initial.q = 0.
+    calls = []
+    def measure(**kw):
+        assert kw['chrom'] is False
+        calls.append(dict(line))
+        return SimpleNamespace(value=line['trim'], q=10*line['trim']+line['tune_trim'],
+            particle_on_co=object(), bpm_rms=40e-6, bpm_max=1e-3)
+    correction.twiss = measure
+    opt = correction.optimizers.optics
+    opt.run_lstsq = lambda **kw: line.set({'trim':1.})
+    opt.target_status = lambda **kw: SimpleNamespace(penalty=np.hypot(
+        kw['action_results'][0].value-1, kw['action_results'][0].q))
+    tunes = SimpleNamespace(name='tunes', vary=[SimpleNamespace(name='tune_trim',
+        get_value=lambda:line['tune_trim'])], goal=lambda tw: abs(tw.q)<1e-5,
+        target_status=lambda **kw:SimpleNamespace(penalty=abs(kw['action_results'][0].q)))
+    def retune(**kw):
+        line['tune_trim'] -= kw['action_results'][0].q*kw['step_scale']
+    tunes.run_lstsq = retune
+    correction.optimizers.tunes = tunes
+    return module, correction, initial, orbits, calls
+
+
+def test_optics_repairs_tunes_before_objective_acceptance(atomic_optics):
+    module, c, before, orbit, calls = atomic_optics
+    result, accepted = module.guarded_optics_step(c, before, orbit)
+    assert accepted and result.value == 1. and result.q == 0.
+    assert c.line['trim'] == 1. and c.line['tune_trim'] == -10.
+    assert len(calls) == 2
+    event = c.optics_step_history[-1]['trials'][0]
+    assert event['tune_correction_attempted'] and event['tune_correction_accepted']
+    assert event['objective_after_recovery'] == 0.
+    assert c.line['on_errors'] == c.line['on_nonlinear'] == 1.
+
+
+def test_optics_rejects_joint_trial_and_restores_tunes_on_every_backtrack(atomic_optics, monkeypatch):
+    import corr_phase
+    module, c, before, orbit, calls = atomic_optics
+    monkeypatch.setattr(corr_phase, 'phase_improvement_margin', lambda *a: 2.)
+    result, accepted = module.guarded_optics_step(c, before, orbit)
+    assert not accepted and result is before
+    assert c.last_accepted_twiss is before
+    assert c.line['trim'] == c.line['orbit_trim'] == c.line['tune_trim'] == 0.
+    assert len(calls) == 18
+    assert all(row['tune_trim'] == 0. for row in calls[::2])
+
+
+@pytest.mark.parametrize('failure', [ValueError, KeyboardInterrupt])
+def test_optics_rolls_back_all_trims_when_tune_solve_fails(atomic_optics, failure):
+    module, c, before, orbit, calls = atomic_optics
+    def fail(**kw):
+        c.line['tune_trim'] = 42.
+        c.line['orbit_trim'] = 7.
+        raise failure('tune solve failed')
+    c.optimizers.tunes.run_lstsq = fail
+    if failure is KeyboardInterrupt:
+        with pytest.raises(failure):
+            module.guarded_optics_step(c, before, orbit)
+    else:
+        result, accepted = module.guarded_optics_step(c, before, orbit)
+        assert not accepted and result is before
+    assert c.line['trim'] == c.line['orbit_trim'] == c.line['tune_trim'] == 0.
+    assert c.last_accepted_twiss is before
+
+
+@pytest.mark.parametrize('rms,peak', [(101e-6, 1e-3), (40e-6, 2.1e-3), (np.nan, 1e-3)])
+def test_optics_checks_bpm_bounds_after_tune_restoration(atomic_optics, rms, peak):
+    module, c, before, orbit, calls = atomic_optics
+    measure = c.twiss
+    def read(**kw):
+        tw = measure(**kw)
+        if c.line['tune_trim'] != 0.:
+            tw.bpm_rms, tw.bpm_max = rms, peak
+        return tw
+    c.twiss = read
+    result, accepted = module.guarded_optics_step(c, before, orbit)
+    assert not accepted and result is before
+    assert c.line['trim'] == c.line['tune_trim'] == 0.
 
 
 def test_phase_workflow_uses_combined_step_without_legacy_orbit_cleanup(experiment, monkeypatch):

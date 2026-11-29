@@ -8,7 +8,7 @@ from corr_orbit import RegularizedOrbitCorrection, cleanup_closed_orbit, clean_i
 def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
                  min_step=1 / 256, allow_reverse=False, solve_twiss=None,
                  extra_knobs=(), recover_trial=None, trial_history=None,
-                 improvement_margin=None):
+                 improvement_margin=None, recover_before_objective=False):
     """Apply one cached-response step with stable Twiss and objective decrease.
 
     recover_trial(trial, event), if supplied, may adjust extra_knobs and return
@@ -17,6 +17,8 @@ def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
     or interrupted trials restore the optimizer and extra knobs together.
     improvement_margin(before_twiss, trial_twiss) can require an objective
     decrease beyond measurement uncertainty, before and after recovery.
+    With recover_before_objective=True, evaluate acceptance only after recovery;
+    a temporary tune error must not veto an optics/orbit/tune composite trial.
     """
     line = correction.line
     baseline = {v.name: float(v.get_value()) for v in optimizer.vary}
@@ -35,12 +37,18 @@ def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
                           for name, value in baseline.items()})
                 try:
                     trial = correction.twiss(co_guess=tw.particle_on_co, chrom=chrom)
-                    after = optimizer.target_status(ret=True, action_results=[trial]).penalty**2
+                    if recover_before_objective and recover_trial is not None:
+                        trial = recover_trial(trial, event)
+                    after = (optimizer.target_status(ret=True, action_results=[trial]).penalty**2
+                             if trial is not None else np.inf)
                     event.update(objective_before=float(before), objective_after=float(after))
                     margin = (float(improvement_margin(tw, trial))
-                              if improvement_margin is not None else 0.)
+                              if improvement_margin is not None and trial is not None else 0.)
                     event['required_improvement'] = margin
-                    if (np.isfinite(after) and np.isfinite(margin)
+                    if recover_before_objective:
+                        event['objective_after_recovery'] = float(after) if np.isfinite(after) else None
+                        event['required_improvement_after_recovery'] = margin
+                    if (not recover_before_objective and np.isfinite(after) and np.isfinite(margin)
                             and before - after > margin and recover_trial is not None):
                         trial = recover_trial(trial, event)
                         after = (optimizer.target_status(ret=True, action_results=[trial]).penalty**2
@@ -138,7 +146,12 @@ def guarded_coupling_step(correction, tw, orbit_corrections):
 
 
 def guarded_optics_step(correction, tw, orbit_corrections):
-    """Noise-aware phase fit and any orbit cleanup accepted as one operation."""
+    """Accept phase fit, conditional orbit cleanup and tune restoration together.
+
+    The provisional tune step uses the existing clean-model response without
+    the standalone phase/Dx gate. Only the final combined objective is tested;
+    all quadrupole, orbit and tune trims roll back on rejection/interruption.
+    """
     from corr_phase import phase_improvement_margin
 
     optimizer = correction.optimizers.optics
@@ -147,15 +160,40 @@ def guarded_optics_step(correction, tw, orbit_corrections):
     history = []
     result, changed = guarded_step(
         correction, optimizer, tw, chrom=False,
-        extra_knobs=[k for c in orbit_corrections for k in c.knobs],
-        recover_trial=lambda trial, event: recover_trial_orbit(
+        extra_knobs=([k for c in orbit_corrections for k in c.knobs]
+                     + [v.name for v in correction.optimizers.tunes.vary]),
+        recover_trial=lambda trial, event: recover_optics_trial(
             correction, orbit_corrections, trial, event),
+        recover_before_objective=True,
         improvement_margin=lambda baseline, trial: phase_improvement_margin(
             optimizer, baseline, trial), trial_history=history)
     if not hasattr(correction, 'optics_step_history'):
         correction.optics_step_history = []
     correction.optics_step_history.append(dict(accepted=changed, trials=history))
     return result, changed
+
+
+def recover_optics_trial(correction, orbit_corrections, trial, event):
+    """Recover orbit, restore tunes once, then check the final BPM bounds."""
+    trial = recover_trial_orbit(correction, orbit_corrections, trial, event)
+    if trial is None:
+        return None
+    tunes = correction.optimizers.tunes
+    event['tune_correction_attempted'] = not tunes.goal(trial)
+    if event['tune_correction_attempted']:
+        history = []
+        trial, changed = guarded_step(correction, tunes, trial, chrom=False,
+                                      trial_history=history)
+        event.update(tune_correction_accepted=changed, tune_trials=history)
+    metrics = {c.plane: c.metrics(trial) for c in orbit_corrections}
+    event['orbit_after_tunes'] = metrics
+    if any(not np.isfinite(m[k]) for m in metrics.values() for k in ('bpm_rms', 'bpm_max')):
+        event['rejection'] = 'nonfinite_bpm_readings_after_tunes'
+        return None
+    if any(m['bpm_rms'] > 100e-6 or m['bpm_max'] > 2e-3 for m in metrics.values()):
+        event['rejection'] = 'orbit_bounds_after_tunes'
+        return None
+    return trial
 
 
 def correct_phase_optics(correction, orbit_corrections, *, max_iterations=40):

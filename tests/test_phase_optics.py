@@ -246,7 +246,8 @@ def test_guarded_phase_step_uses_margin_and_reuses_response(phase_problem):
     svd = opt.response.svd
     line['trim'] += 1e-3
     before = line.twiss4d(chrom=False)
-    correction = SimpleNamespace(line=line, optimizers=SimpleNamespace(optics=opt),
+    correction = SimpleNamespace(line=line, optimizers=SimpleNamespace(
+        optics=opt, tunes=SimpleNamespace(goal=lambda tw: True, vary=[])),
         last_accepted_twiss=before, correction_errors=(ValueError, RuntimeError),
         log=lambda *a: None, twiss=lambda **kw: line.twiss4d(**kw))
     after, changed = guarded_optics_step(correction, before, [])
