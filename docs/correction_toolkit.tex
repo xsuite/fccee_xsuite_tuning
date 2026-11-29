@@ -39,6 +39,9 @@ read BPM positions directly. Continue into turn two without resetting coordinate
 x=p_x=y=p_y=\zeta=\delta=0.
 \]
 \item No injection jitter, emittance, momentum spread or BPM readout noise.
+\item Local and full-pass threading ignore global and local aperture checks,
+matching the default Twiss flags. Turn-boundary tracking retains aperture checks.
+\item
 Installed BPM offsets and rolls enter the readings only:
 \[
 \mathbf b_i=

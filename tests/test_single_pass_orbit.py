@@ -285,12 +285,39 @@ def test_single_particle_rf_convention_and_flag_restoration(temp_context_default
     assert actual.zeta[-1] != actual.zeta[0]  # RF disabled does not freeze zeta.
 
 
+@pytest.mark.parametrize('aperture', ['global', 'local'])
+def test_single_pass_ignores_apertures_like_twiss(temp_context_default_func, aperture):
+    import corr_orbit as module
+    line = xt.Line(elements=[xt.Drift(length=1.),
+        xt.LimitRect(min_x=-1e-3, max_x=1e-3) if aperture == 'local' else xt.Marker(),
+        xt.Drift(length=2.), xt.Marker()],
+        element_names=['start', 'aperture', 'drift', 'end'],
+        particle_ref=xt.Particles(p0c=10e9))
+    x = 2e-3 if aperture == 'local' else 10.
+    init = xt.TwissInit(element_name='start', x=x)
+    expected = line.twiss4d(start='start', end='end', init=init,
+                            only_orbit=True, chrom=False)
+    acquisition = module.SinglePassTrajectory(line, start='start', end='end', init=init)
+    flags = line.tracker.track_flags
+    names = ['XS_FLAG_IGNORE_GLOBAL_APERTURE', 'XS_FLAG_IGNORE_LOCAL_APERTURE']
+    before = {name: getattr(flags, name) for name in names}
+    particle = acquisition.launch.copy()
+    line.track(particle, num_elements=4)
+    assert particle.state[0] < 1  # This trajectory really crosses the aperture.
+    actual = acquisition.run()
+    for key in ('x', 'px', 'y', 'py', 'zeta', 'delta'):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=1e-15)
+    assert all(getattr(flags, name) == value for name, value in before.items())
+
+
 @pytest.mark.parametrize('failure', ['loss', 'nonfinite', 'interrupt'])
 def test_bad_measurement_rejected_and_rf_flags_restored(problem, monkeypatch, failure):
     module, line, _, init = problem
     acquisition = module.SinglePassTrajectory(line, start='h0', end='b5', init=init)
     original = line.track
-    before = line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK
+    flag_names = ['XS_FLAG_KILL_CAVITY_KICK', 'XS_FLAG_IGNORE_GLOBAL_APERTURE',
+                  'XS_FLAG_IGNORE_LOCAL_APERTURE']
+    before = {name: getattr(line.tracker.track_flags, name) for name in flag_names}
     def track(particle, **kw):
         if failure == 'interrupt':
             raise KeyboardInterrupt()
@@ -302,4 +329,5 @@ def test_bad_measurement_rejected_and_rf_flags_restored(problem, monkeypatch, fa
     monkeypatch.setattr(line, 'track', track)
     with pytest.raises(KeyboardInterrupt if failure == 'interrupt' else ValueError):
         acquisition.run()
-    assert line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK == before
+    assert all(getattr(line.tracker.track_flags, name) == value
+               for name, value in before.items())

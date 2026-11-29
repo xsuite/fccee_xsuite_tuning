@@ -65,7 +65,7 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
 
 
 class SinglePassTrajectory(xd.Action):
-    """Fresh single-particle acquisition from a fixed launch, with 4D RF flags.
+    """Fresh single-particle acquisition with the default 4D Twiss flags.
 
     Reuse only the element-by-element monitor allocation. Every acquisition
     resets the particle to the supplied launch and traverses the full range.
@@ -100,6 +100,10 @@ class SinglePassTrajectory(xd.Action):
         particle = self.launch.copy()
         with xt.line._preserve_track_flags(self.line):
             self.line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = True
+            # Match Twiss's default disable_apertures=True during first-pass
+            # threading, including temporarily large uncorrected excursions.
+            self.line.tracker.track_flags.XS_FLAG_IGNORE_GLOBAL_APERTURE = True
+            self.line.tracker.track_flags.XS_FLAG_IGNORE_LOCAL_APERTURE = True
             self.line.track(particle, ele_start=self.start,
                 num_elements=self.end-self.start+1,
                 turn_by_turn_monitor=(self.monitor if self.monitor is not None else 'ONE_TURN_EBE'))
