@@ -249,6 +249,7 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
     correction.fixed_strength_iterations = 0
     opts = correction.optimizers
     phase_mode = hasattr(opts.optics, 'phase_measurements')
+    readiness = getattr(correction, 'commissioning_readiness', None)
     opts.optics.dx_err_rms_tol = opts.optics.settings.horizontal_dispersion_rms_tol
     opts.optics.dx_err_ip_tol = opts.optics.settings.horizontal_dispersion_ip_tol
     opts.coupling.rdt_rms_tol = opts.coupling.settings.coupling_rms_tol
@@ -285,7 +286,9 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
         before_controls = {name: float(line[name]) for name in correction.correction_knobs}
         if not phase_mode:
             tw = correct_orbit(tw)
-        if not opts.coupling.goal(tw):
+        coupling_ready = (opts.coupling.goal(tw) if readiness is None else
+                          readiness.coupling_goal(opts.coupling, tw))
+        if not coupling_ready:
             tw, _ = guarded_coupling_step(correction, tw, orbit_corrections)
         if not opts.optics.goal(tw):
             if phase_mode:
@@ -294,7 +297,14 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
                 tw, _ = guarded_step(correction, opts.optics, tw)
                 tw = correct_orbit(tw)
         if not opts.tunes.goal(tw):
-            tw, _ = guarded_step(correction, opts.tunes, tw)
+            # During large-beta commissioning, polish tunes only after the
+            # measured phase/Dx RMS fit. Re-evaluate after each optics attempt;
+            # tunes remain in the normal-optics objective throughout.
+            from corr_phase import phase_dispersion_goal
+            if readiness is None or phase_dispersion_goal(opts.optics, tw, require_max=False):
+                tw, _ = guarded_step(correction, opts.tunes, tw)
+            else:
+                correction.log('Tunes: deferred until measured phase/Dx RMS goals pass')
         if correction.goals_met(tw, chrom=False):
             try:
                 tw_chrom = correction.twiss(co_guess=tw.particle_on_co, chrom=True)

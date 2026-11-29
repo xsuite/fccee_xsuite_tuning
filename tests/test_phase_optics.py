@@ -57,6 +57,47 @@ def test_phase_goal_and_objective_do_not_use_beta_alpha_or_ip_dx(phase_problem):
     assert not opt.goal(tw)
 
 
+def test_tune_gate_uses_measured_phase_and_dx_without_tune_error_gate(phase_problem):
+    module, line, reference, opt = phase_problem
+    tw = deepcopy(reference)
+    tw.qx += 2e-5  # Within phase tolerances, outside the tune tolerance.
+    assert module.phase_dispersion_goal(opt, tw)
+    assert not opt.goal(tw)
+    tw.dx[opt.monitor_indices] += 2e-3
+    assert not module.phase_dispersion_goal(opt, tw)
+    tw.dx[:] = reference.dx
+    measurements = enable_noise(module, line, reference, opt, rms=1e-4)
+    opt.target_status(ret=True, action_results=[tw])
+    draws = measurements.record['draws']
+    assert module.phase_dispersion_goal(opt, tw)
+    assert measurements.record['draws'] == draws
+    # A failing noisy phase readout must close the gate, even with ideal true phases.
+    tw._data['_phase_advance_measurement']['errors'][1, 0] = .01
+    assert not module.phase_dispersion_goal(opt, tw)
+    assert measurements.record['draws'] == draws
+
+
+@pytest.mark.parametrize('peak,fill,gate,ready', [
+    (1.5e-3, 0., True, True),
+    (2.1e-3, 0., True, False),
+    (4e-4, 4e-4, False, False),
+    (np.nan, 0., False, False),
+])
+def test_rms_tune_gate_and_final_peak_guard_are_distinct(monkeypatch, peak, fill, gate, ready):
+    from types import SimpleNamespace
+    module = importlib.import_module('corr_phase')
+    reference = SimpleNamespace(dx=np.zeros(100), qx=.16, qy=.20)
+    tw = SimpleNamespace(dx=np.zeros(100), qx=.16, qy=.20)
+    opt = SimpleNamespace(reference=reference, monitor_indices=np.arange(100),
+        phase_rms_tol=3e-4, phase_max_tol=2e-3, dx_err_rms_tol=1e-3, tune_tol=1e-5)
+    errors = np.full(100, fill)
+    errors[0] = peak
+    monkeypatch.setattr(module, 'phase_advances',
+                        lambda opt, table, p: np.zeros(100) if table is reference else errors)
+    assert module.phase_dispersion_goal(opt, tw, require_max=False) is gate
+    assert module.goal(opt, tw) is ready
+
+
 def test_phase_retarget_reuses_svd_and_changes_pair_targets(phase_problem):
     module, line, reference, opt = phase_problem
     svd = opt.response.svd

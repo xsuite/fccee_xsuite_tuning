@@ -353,12 +353,29 @@ class FCCeeCorrection:
 
     def log_iteration(self, iteration, tw):
         self.log('Initial state' if iteration == 0 else f'Iteration {iteration}')
-        for optimizer in vars(self.optimizers).values():
-            optimizer.print_metrics(tw, log=self.log)
+        readiness = getattr(self, 'commissioning_readiness', None)
+        for name, optimizer in vars(self.optimizers).items():
+            if readiness is not None and name in ('orbit_x', 'orbit_y'):
+                readings = corr_orbit.orbit_error(optimizer, tw)
+                self.log(f'Orbit {optimizer.plane}: RMS '
+                         f'{1e6*np.sqrt(np.mean(readings**2)):.3f} um; '
+                         f'peak {1e3*np.max(np.abs(readings)):.3f} mm '
+                         f'(readiness bounds {1e6*readiness.orbit_rms:g} um / '
+                         f'{1e3*readiness.orbit_peak:g} mm)')
+            else:
+                optimizer.print_metrics(tw, log=self.log)
+        if readiness is not None:
+            self.log('Large-beta readiness:', self.goal_status(tw))
+
+    def goal_status(self, tw, *, chrom=True):
+        readiness = getattr(self, 'commissioning_readiness', None)
+        if readiness is not None:
+            return readiness.goals(self, tw, chrom=chrom)
+        return {name: bool(opt.goal(tw)) for name, opt in vars(self.optimizers).items()
+                if chrom or name != 'chromaticity'}
 
     def goals_met(self, tw, *, chrom=True):
-        return all(opt.goal(tw) for name, opt in vars(self.optimizers).items()
-                   if chrom or name != 'chromaticity')
+        return all(self.goal_status(tw, chrom=chrom).values())
 
     def twiss(self, co_guess=None, *, only_orbit=False, chrom=False):
         """Measure optics, refreshing RF phases at zero mean momentum in 5D mode."""

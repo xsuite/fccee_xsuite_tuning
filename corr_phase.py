@@ -221,15 +221,20 @@ def compute_metrics(optimizer, tw):
     return metrics
 
 
-def goal(optimizer, tw):
+def phase_dispersion_goal(optimizer, tw, *, require_max=True):
+    """Measured phase/Dx criteria; tune polishing can use only their RMS limits."""
     # Deliberately do not read beta, alpha or IP dispersion, even for stopping.
     errors = np.array([phase_advances(optimizer, tw, p)-phase_advances(optimizer, optimizer.reference, p)
                        for p in 'xy'])
     dx = (tw.dx-optimizer.reference.dx)[optimizer.monitor_indices]
     return bool(np.all(np.sqrt(np.mean(errors**2, axis=1)) < optimizer.phase_rms_tol)
-                and np.all(np.max(np.abs(errors), axis=1) < optimizer.phase_max_tol)
-                and np.sqrt(np.mean(dx**2)) < optimizer.dx_err_rms_tol
-                and corr_tune.tune_goal(tw, optimizer.reference, tolerance=optimizer.tune_tol))
+                and (not require_max or np.all(np.max(np.abs(errors), axis=1) < optimizer.phase_max_tol))
+                and np.sqrt(np.mean(dx**2)) < optimizer.dx_err_rms_tol)
+
+
+def goal(optimizer, tw):
+    return (phase_dispersion_goal(optimizer, tw)
+            and corr_tune.tune_goal(tw, optimizer.reference, tolerance=optimizer.tune_tol))
 
 
 def print_metrics(optimizer, tw, *, log=print):

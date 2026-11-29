@@ -367,3 +367,87 @@ def test_phase_workflow_uses_combined_step_without_legacy_orbit_cleanup(experime
     assert module.correct_from_threading(correction, startup_iterations=0,
                                         max_iterations=1, orbit_corrections=orbits)
     assert calls == [True]
+
+
+@pytest.mark.parametrize('optics_ready,shape_ready', [(True, True), (False, True), (False, False)])
+def test_commissioning_loop_uses_readiness_and_continues_after_stage_stall(
+        experiment, monkeypatch, optics_ready, shape_ready):
+    import corr_optics
+    import corr_coupling
+    import commissioning_readiness
+    import corr_phase
+    from correction_workflow import FCCeeCorrection
+    module, correction, _, tw, _ = experiment
+    def opt(ready=True, settings=None):
+        return SimpleNamespace(goal=lambda tw: ready, settings=settings)
+    correction.optimizers = SimpleNamespace(
+        optics=opt(optics_ready, corr_optics.DEFAULT_OPTICS_CORR_SETTINGS),
+        coupling=opt(False, corr_coupling.DEFAULT_COUPLING_CORR_SETTINGS),
+        orbit_x=opt(False), orbit_y=opt(False), tunes=opt(False), chromaticity=opt())
+    correction.optimizers.optics.phase_measurements = object()
+    correction.optimizers.coupling.compute_metrics = lambda tw: dict(
+        c_minus=.002, dy_rms=.0005, coupling_rms=np.array([.1, .1]))
+    correction.commissioning_readiness = commissioning_readiness.CommissioningReadiness()
+    monkeypatch.setattr(commissioning_readiness, 'orbit_error', lambda *a: np.array([30e-6]))
+    monkeypatch.setattr(corr_phase, 'phase_dispersion_goal', lambda *a, **kw: shape_ready)
+    correction.goal_status = lambda tw, **kw: FCCeeCorrection.goal_status(correction, tw, **kw)
+    correction.goals_met = lambda tw, **kw: all(correction.goal_status(tw, **kw).values())
+    correction.correction_knobs = ['trim']
+    correction.log_iteration = lambda *a: None
+    chrom_calls, tune_calls = [], []
+    def measure(**kwargs):
+        chrom_calls.append(kwargs['chrom'])
+        return tw
+    correction.twiss = measure
+    monkeypatch.setattr(module, 'guarded_coupling_step',
+                        lambda *a: pytest.fail('Readiness already met; strict RDT goal must not run'))
+    monkeypatch.setattr(module, 'guarded_optics_step', lambda *a: (tw, False))
+    def tune_step(state, optimizer, initial):
+        tune_calls.append(True)
+        state.line['trim'] += 1.
+        optimizer.goal = lambda tw: True
+        return tw, True
+    monkeypatch.setattr(module, 'guarded_step', tune_step)
+    ready = module.correct_from_threading(correction, startup_iterations=0,
+                                         max_iterations=3, orbit_corrections=[object()])
+    assert ready is optics_ready
+    assert tune_calls == ([True] if shape_ready else [])
+    assert chrom_calls == ([True] if optics_ready else [])
+    if not optics_ready:
+        assert correction.failure_reason == 'All correction stages stalled at fixed strengths'
+        assert correction.fixed_strength_iterations == (2 if shape_ready else 1)
+        assert correction.line['trim'] == (1. if shape_ready else 0.)
+
+
+def test_tune_gate_reopens_and_closes_after_each_optics_step(experiment, monkeypatch):
+    import corr_phase
+    import corr_optics
+    import corr_coupling
+    module, correction, _, tw, _ = experiment
+    correction.optimizers = SimpleNamespace(
+        optics=SimpleNamespace(goal=lambda tw: False, phase_measurements=object(),
+                               settings=corr_optics.DEFAULT_OPTICS_CORR_SETTINGS),
+        coupling=SimpleNamespace(settings=corr_coupling.DEFAULT_COUPLING_CORR_SETTINGS),
+        tunes=SimpleNamespace(goal=lambda tw: False))
+    correction.commissioning_readiness = SimpleNamespace(coupling_goal=lambda *a: True)
+    correction.correction_knobs = ['trim']
+    correction.goals_met = lambda *a, **kw: False
+    correction.log_iteration = lambda *a: None
+    gate_checks, tune_attempts = [], []
+    def optics_step(state, before, orbits):
+        state.line['trim'] += 1.
+        return SimpleNamespace(shape_ready=state.fixed_strength_iterations == 2), True
+    def gate(opt, measured, *, require_max):
+        assert not require_max
+        gate_checks.append(measured.shape_ready)
+        return measured.shape_ready
+    def tune_step(state, opt, measured):
+        tune_attempts.append(state.fixed_strength_iterations)
+        return measured, False
+    monkeypatch.setattr(module, 'guarded_optics_step', optics_step)
+    monkeypatch.setattr(corr_phase, 'phase_dispersion_goal', gate)
+    monkeypatch.setattr(module, 'guarded_step', tune_step)
+    assert not module.correct_from_threading(correction, startup_iterations=0,
+                                            max_iterations=3, orbit_corrections=[object()])
+    assert gate_checks == [False, True, False]
+    assert tune_attempts == [2]

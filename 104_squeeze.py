@@ -80,6 +80,8 @@ def main():
         raise ValueError('Invalid final optics position')
     log('Loading corrected large-beta machine and clean reference')
     line = xt.load(args.resume or args.input or HERE / 'analysis/desqueeze/corrected_phase/machine.json')
+    if not args.resume and line.metadata.get('phase_correction', {}).get('ready_for_squeeze') is False:
+        raise ValueError('Commissioning checkpoint is not ready for squeeze; inspect its failed_criteria')
     if line.element_names[0] != 'septum':
         raise ValueError('Squeeze requires a septum-first commissioning checkpoint')
     configure_phase_measurements(line, rms=args.phase_noise_rms, seed=args.phase_noise_seed)

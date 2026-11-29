@@ -21,6 +21,8 @@ from corr_orbit import (DEFAULT_ORBIT_CORR_SETTINGS,
 from correction_workflow import (FCCeeCorrection, prepare_reference,
     DEFAULT_STEPS_R_MATRIX, disable_arc_octupole_correction)
 from correction_from_threading import correct_from_threading
+from commissioning_readiness import CommissioningReadiness
+from corr_phase import DEFAULT_PHASE_CORR_SETTINGS
 from corr_second_turn import SecondTurnOrbitCorrection
 
 
@@ -288,6 +290,10 @@ def clean_orbit(line, output_dir):
 
 
 def correct_phase(line, output_dir, *, max_iterations=40, log=print):
+    """Return a ready correction, or save a not-ready checkpoint and return None."""
+    readiness = CommissioningReadiness()
+    phase_settings = copy(DEFAULT_PHASE_CORR_SETTINGS)
+    phase_settings.phase_max_tol = readiness.phase_max
     line.configure_radiation(model=None)
     line.twiss_default['steps_R_matrix']=DEFAULT_STEPS_R_MATRIX.copy()
     circuits=line.metadata['correction_knobs']
@@ -298,9 +304,11 @@ def correct_phase(line, output_dir, *, max_iterations=40, log=print):
     try:
         reference=prepare_reference(line)
         correction=FCCeeCorrection(line,reference_twiss=reference,optics_observables='phase',
-            precompute_orbit_svd=False,log=log)
+            optimizer_settings={'optics': phase_settings}, precompute_orbit_svd=False,log=log)
     finally:
         line.set(saved)
+    correction.commissioning_readiness = readiness
+    log('Large-beta readiness settings:', correction.commissioning_readiness.settings())
     correction.last_accepted_twiss=correction.twiss(
         co_guess=line.metadata['orbit_guesses'][line.element_names[0]],chrom=False)
     before=correction.compute_metrics(correction.last_accepted_twiss)
@@ -308,16 +316,22 @@ def correct_phase(line, output_dir, *, max_iterations=40, log=print):
     report=save_phase_result(line,correction,output_dir,before,success)
     log('Phase-based correction goals met:',success,'Original optics goal (diagnostic):',report['original_optics_goal_diagnostic'])
     if not success:
-        raise RuntimeError(correction.failure_reason)
+        log('Not ready for squeeze; partial checkpoint saved. Failed criteria:',
+            report['failed_criteria'], 'Reason:', correction.failure_reason)
+        return None
     return correction
 
 
 def save_phase_result(line,correction,output_dir,before,success):
     tw=correction.last_accepted_twiss
+    goals = correction.goal_status(tw, chrom=True)
     report=dict(success=success,failure_reason=correction.failure_reason,
+        ready_for_squeeze=bool(success and all(goals.values())),
+        readiness_settings=correction.commissioning_readiness.settings(),
+        failed_criteria=[name for name, passed in goals.items() if not passed],
         optics_observables='phase',on_errors=float(line['on_errors']),on_nonlinear=float(line['on_nonlinear']),
         before=before,after=correction.compute_metrics(tw),
-        goals={name:bool(opt.goal(tw)) for name,opt in vars(correction.optimizers).items()},
+        goals=goals,
         original_optics_goal_diagnostic=bool(corr_optics.goal(correction.optimizers.optics,tw)),
         phase_settings=vars(correction.optimizers.optics.settings),
         coupling_startup=getattr(correction, 'coupling_startup_report', None),

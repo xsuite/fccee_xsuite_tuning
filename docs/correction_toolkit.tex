@@ -296,7 +296,7 @@ trial. On interruption or exhausted backtracking: retain the baseline.
 \item Skip correction if all measured criteria already pass:
 \[
 \operatorname{RMS}(e_p)<3\times10^{-4},\quad
-\max_i|e_{p,i}|<10^{-3},\quad
+\max_i|e_{p,i}|<2\times10^{-3},\quad
 \operatorname{RMS}(d)<1\,\mathrm{mm},\quad |q_p|<10^{-5}.
 \]
 \item Otherwise repeat until criteria pass, a stall, or 40 iterations at this
@@ -338,6 +338,8 @@ Calculate one direction from the current tune residuals:
 
 \block{Trials and acceptance}
 \begin{points}
+\item In large-$\beta^*$ commissioning, first require the measured phase/Dx RMS
+gate in Section 7. Tunes remain in the normal-optics objective while this gate fails.
 \item Skip if both tune targets already pass. Otherwise try scales
 $1,1/2,\ldots,1/256$, keeping the direction and baseline fixed.
 \item Each trial: periodic Twiss initialized from the last accepted closed orbit,
@@ -435,6 +437,78 @@ when on-momentum goals pass.
 \item Retain the last accepted state on a chromaticity-stage stall. Overall
 completion, no control changes over an entire iteration, or the configured
 outer-iteration limit terminates the loop.
+\end{points}
+
+\clearpage
+\section{Combined readiness at large \texorpdfstring{$\boldsymbol{\beta^*}$}{beta*}}
+
+\block{Scope and sequence}
+\begin{points}
+\item Applies to phase-based commissioning at the initial large-$\beta^*$ optics.
+The error-ramp workflow and correction criteria during the squeeze retain
+their separate settings.
+\item After threading and initial orbit cleanup, run initial coupling recovery
+(Section 3). Then repeat, in order:
+\[
+\text{coupling}\ \longrightarrow\ \text{normal optics}\
+\longrightarrow\ \text{tunes}\ \longrightarrow\
+\text{chromaticity, if on-momentum goals pass}.
+\]
+\item One direction with backtracking per needed stage and outer iteration;
+skip stages whose goals pass. Default: 40 outer iterations after coupling recovery.
+\item Enable the separate tune step when the measured phase RMS and
+horizontal-dispersion RMS criteria below both pass. The phase maximum remains
+a final readiness check. Recheck the RMS gate after each optics step.
+Tunes remain in the normal-optics objective and its goal throughout.
+\item Coupling in the repeated loop is needed when either its $C^-$ or
+vertical-dispersion readiness criterion fails. RDT residuals remain in the
+coupling objective and diagnostics; they are not separate completion gates.
+\end{points}
+
+\block{Simultaneous readiness criteria}
+\begin{points}
+\item Noise-free BPM readings, including installed offsets and rolls:
+\[
+b_{p,\rm RMS}\leq100\um,\qquad
+\max_i|b_{p,i}|\leq2\,\mathrm{mm},\qquad p=x,y.
+\]
+\item Noise-free coupling and BPM vertical-dispersion residual:
+\[
+|C^-|<3\times10^{-3},\qquad
+\operatorname{RMS}(D_y-D_y^{\rm target})<1\,\mathrm{mm}.
+\]
+\item Measured phase-advance residuals, with the Section 4 noise convention:
+\[
+\operatorname{RMS}(e_p)<3\times10^{-4}\ \text{turns},\qquad
+\max_i|e_{p,i}|<2\times10^{-3}\ \text{turns}.
+\]
+\item Noise-free BPM horizontal dispersion, tunes and chromaticities:
+\[
+\operatorname{RMS}(D_x-D_x^{\rm target})<1\,\mathrm{mm},\quad
+|Q_p-Q_p^{\rm target}|<10^{-5},\quad
+|Q'_p-Q_p^{\prime\,\rm target}|<0.1.
+\]
+\item No dedicated IP, beta/alpha or separate RDT-residual completion gates.
+Chromaticity requires all on-momentum readiness criteria, including tunes.
+\end{points}
+
+\block{Orbit handling and stopping}
+\begin{points}
+\item Keep the preferred orbit-cleanup target of $50\um$ RMS per plane.
+Coupling/optics trials trigger cleanup above $50\um$ RMS or 2 mm peak,
+with the Section 2 acceptance and rollback rules.
+\item Tune/chromaticity trials retain their own acceptance rules. Recheck
+combined readiness after each outer iteration; a stage need not improve
+every observable.
+\item All readiness criteria pass: save \code{machine.json} and a report
+with \code{ready_for_squeeze=True}.
+\item An individual stage stall retains its baseline and proceeds to the next
+stage. No control changes over an entire iteration, exhausted outer budget,
+or failed entry chromatic Twiss: stop without relaxing thresholds.
+\item If not ready, save the last accepted state as \code{partial.json}; report
+\code{ready_for_squeeze=False}, failed criteria, metrics and stopping reason.
+Return without starting a squeeze. The squeeze entry point rejects an input
+explicitly marked not ready.
 \end{points}
 
 \end{document}

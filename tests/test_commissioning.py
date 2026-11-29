@@ -109,7 +109,8 @@ def test_reference_failure_restores_errors(monkeypatch, tmp_path):
     assert line['on_errors'] == line['on_nonlinear'] == 1.
 
 
-def test_phase_entry_does_not_require_chromatic_twiss(monkeypatch, tmp_path):
+@pytest.mark.parametrize('success', [True, False])
+def test_phase_entry_does_not_require_chromatic_twiss(monkeypatch, tmp_path, success):
     from types import SimpleNamespace
     line = xt.Line(elements=[xt.Drift(length=1.)])
     line['on_errors'] = line['on_nonlinear'] = 1.
@@ -125,13 +126,26 @@ def test_phase_entry_does_not_require_chromatic_twiss(monkeypatch, tmp_path):
         calls.append(kwargs)
         assert kwargs['chrom'] is False
         return measured
-    correction = SimpleNamespace(twiss=twiss, compute_metrics=lambda tw: {})
-    monkeypatch.setattr(module, 'FCCeeCorrection', lambda *a, **kw: correction)
+    correction = SimpleNamespace(twiss=twiss, compute_metrics=lambda tw: {},
+                                 failure_reason='All correction stages stalled')
+    def build(*args, **kwargs):
+        settings = kwargs['optimizer_settings']['optics']
+        assert settings.phase_max_tol == 2e-3
+        assert settings.phase_rms_tol == 3e-4
+        assert module.DEFAULT_PHASE_CORR_SETTINGS.phase_max_tol == 1e-3
+        return correction
+    monkeypatch.setattr(module, 'FCCeeCorrection', build)
     def correct(state, **kwargs):
         assert state.last_accepted_twiss is measured
-        return True
+        assert isinstance(state.commissioning_readiness, module.CommissioningReadiness)
+        return success
     monkeypatch.setattr(module, 'correct_from_threading', correct)
-    monkeypatch.setattr(module, 'save_phase_result',
-                        lambda *a: {'original_optics_goal_diagnostic': True})
-    assert module.correct_phase(line, tmp_path, log=lambda *a: None) is correction
+    saved = []
+    def save(*args):
+        saved.append(args[-1])
+        return {'original_optics_goal_diagnostic': True, 'failed_criteria': ['optics']}
+    monkeypatch.setattr(module, 'save_phase_result', save)
+    result = module.correct_phase(line, tmp_path, log=lambda *a: None)
+    assert result is (correction if success else None)
+    assert saved == [success]
     assert len(calls) == 1
