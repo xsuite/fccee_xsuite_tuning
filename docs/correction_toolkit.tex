@@ -31,7 +31,8 @@
 \item Initial optics: $\beta_x^*=0.45\,\mathrm m$, $\beta_y^*=3.5\,\mathrm{mm}$.
 \item Cycle a shallow copy to \code{septum}; copy metadata and Twiss defaults separately.
 \item All stages: full errors (including $b_4$) and nonlinear strengths;
-4D motion, radiation/RF kicks disabled, \code{chrom=False}.
+4D motion, radiation/RF kicks disabled. Use \code{chrom=False} except for
+chromaticity evaluation/correction and its model response.
 \item Every trial: launch at the septum, track through upstream corrections;
 continue into turn two without resetting coordinates.
 \[
@@ -364,6 +365,76 @@ abort the loop. Repeat while goals remain unmet, controls change, and the
 configured outer-iteration budget remains.
 \item Once on-momentum goals pass, the workflow proceeds to chromaticity
 evaluation/correction before checking overall completion.
+\end{points}
+
+\clearpage
+\section{First-order chromaticity correction}
+
+\block{Entry, observables and targets}
+\begin{points}
+\item Enter only once all on-momentum correction goals pass.
+Evaluate periodic Twiss with \code{chrom=True}, \code{delta_chrom=2e-4},
+initialized from the last accepted closed orbit.
+\item Noise-free observables: \code{dqx}, \code{dqy}. Targets: clean-reference
+chromaticities at the current optics setting and nominal nonlinear strengths.
+\[
+Q'_p=\frac{dQ_p}{d\delta},\qquad
+r_p=Q'_p-Q_p^{\prime\,\rm target},\qquad |r_x|,|r_y|<0.1.
+\]
+\item Failure of the entry chromatic Twiss stops the correction with a failure
+reason. Skip the correction step if both chromaticity targets already pass.
+\end{points}
+
+\block{Controls and clean-model response}
+\begin{points}
+\item Additive sextupole-family gradient trims on \code{ksf1}, \code{ksf2},
+\code{ksd1}, \code{ksd2}, in $\mathrm{m}^{-3}$; all dependent sextupoles
+inherit the family offsets.
+\item Build a $2\times4$ response using central differences on the clean model,
+with \code{chrom=True}. Restore all perturbations; no response measurement
+on the erroneous machine.
+\[
+R_{pj}=\frac{Q_p^{\prime\,\rm model}(\mathbf k_2+h\mathbf e_j)
+                  -Q_p^{\prime\,\rm model}(\mathbf k_2-h\mathbf e_j)}{2h},
+\qquad h=10^{-4}\,\mathrm{m}^{-3}.
+\]
+\item Reuse the fixed response and SVD; relative singular-value cutoff $10^{-8}$.
+Choose the minimum-norm increment in the retained response subspace:
+\[
+\Delta\mathbf k_2=-R^+\mathbf r,\qquad
+\mathbf r=\begin{pmatrix}r_x\\r_y\end{pmatrix}.
+\]
+\item No explicit trim-change bound, accumulated-strength limit or strength penalty.
+\end{points}
+
+\block{Trials and acceptance}
+\begin{points}
+\item Calculate one direction; try scales $1,1/2,\ldots,1/256$.
+Keep direction and baseline fixed during backtracking.
+\item Recompute chromatic Twiss on each trial, using the baseline closed orbit
+as the initial guess. Require successful Twiss and finite, strictly decreased
+chromaticity objective (equal plane weights):
+\[
+J_{\rm chrom}=r_x^2+r_y^2,\qquad
+J_{\rm chrom}^{\rm trial}<J_{\rm chrom}^{\rm baseline}.
+\]
+\item Accept the first improving trial. Failed trial Twiss or rejected objective:
+restore the baseline before trying the smaller step. On interruption or
+exhausted backtracking, restore baseline sextupole trims.
+\item No orbit cleanup, BPM-bound check or coupling/optics/tune veto within
+this step. No second-order chromaticity correction or octupole correction knobs;
+installed $b_4$ errors remain active.
+\item Tune curvature, chromatic coupling, DA and MA do not enter acceptance.
+\end{points}
+
+\block{Handoff}
+\begin{points}
+\item Reassess all correction goals after the chromaticity step. If needed,
+repeat the outer coupling--optics--tunes loop; attempt chromaticity again only
+when on-momentum goals pass.
+\item Retain the last accepted state on a chromaticity-stage stall. Overall
+completion, no control changes over an entire iteration, or the configured
+outer-iteration limit terminates the loop.
 \end{points}
 
 \end{document}
