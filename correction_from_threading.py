@@ -2,18 +2,22 @@
 
 import numpy as np
 
-from corr_orbit import RegularizedOrbitCorrection, cleanup_closed_orbit
+from corr_orbit import RegularizedOrbitCorrection, cleanup_closed_orbit, clean_initial_orbit
 
 
 def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
-                 min_step=1 / 256, allow_reverse=False, solve_twiss=None):
+                 min_step=1 / 256, allow_reverse=False, solve_twiss=None,
+                 extra_knobs=(), recover_trial=None, trial_history=None):
     """Apply one cached-response step with stable Twiss and objective decrease.
 
-    Only this optimizer's knobs are changed. Rejected trials restore every knob;
-    the fixed-strength workflow retains each successful step independently.
+    recover_trial(trial, event), if supplied, may adjust extra_knobs and return
+    a recovered Twiss or None to reject. Acceptance rechecks the objective on
+    that final state. Every trial starts from the complete baseline; rejected
+    or interrupted trials restore the optimizer and extra knobs together.
     """
     line = correction.line
     baseline = {v.name: float(v.get_value()) for v in optimizer.vary}
+    baseline.update({name: float(line[name]) for name in extra_knobs})
     before = optimizer.target_status(ret=True, action_results=[tw]).penalty**2
     accepted = False
     try:
@@ -23,22 +27,35 @@ def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
         for sign in ([1., -1.] if allow_reverse else [1.]):
             step = 1.
             while step >= min_step:
+                event = dict(scale=float(sign * step * step_scale), accepted=False)
                 line.set({name: value + sign * step * direction[name]
                           for name, value in baseline.items()})
                 try:
                     trial = correction.twiss(co_guess=tw.particle_on_co, chrom=chrom)
                     after = optimizer.target_status(ret=True, action_results=[trial]).penalty**2
+                    event.update(objective_before=float(before), objective_after=float(after))
+                    if np.isfinite(after) and after < before and recover_trial is not None:
+                        trial = recover_trial(trial, event)
+                        after = (optimizer.target_status(ret=True, action_results=[trial]).penalty**2
+                                 if trial is not None else np.inf)
+                        event['objective_after_recovery'] = float(after) if np.isfinite(after) else None
                     if np.isfinite(after) and after < before:
                         accepted = True
+                        event['accepted'] = True
                         correction.last_accepted_twiss = trial
                         correction.log(f'{optimizer.name}: accepted scale {sign * step * step_scale:g}')
                         return trial, True
-                except correction.correction_errors:
-                    pass
+                    event.setdefault('rejection', 'objective_did_not_improve')
+                except correction.correction_errors as err:
+                    event['rejection'] = f'{type(err).__name__}: {err}'
+                finally:
+                    if trial_history is not None:
+                        trial_history.append(event)
                 step /= 2
     finally:
         if not accepted:
             line.set(baseline)
+            correction.last_accepted_twiss = tw
     correction.log(f'{optimizer.name}: no improving stable step')
     return tw, False
 
@@ -59,6 +76,82 @@ def coupling_solve_twiss(reference, tw, *, response_reference=None):
         # through Table.__setitem__, which would mutate the measured Twiss.
         out._data[field] = reference[field] + (tw[field] - reference[field]) * current / nominal
     return out
+
+
+def guarded_coupling_step(correction, tw, orbit_corrections):
+    """Accept coupling plus any required orbit recovery as one operation.
+
+    Readings above 50 um RMS/plane or 2 mm peak trigger the reviewed adaptive
+    cleanup. Recovery may miss 50 um but must meet 100 um RMS/plane and 2 mm
+    peak. No tune guard is imposed here. All responses/SVDs are reused.
+    """
+    optimizer = correction.optimizers.coupling
+    history = []
+
+    def recover(trial, event):
+        metrics = {c.plane: c.metrics(trial) for c in orbit_corrections}
+        event['orbit_before_recovery'] = metrics
+        finite = all(np.isfinite(m[k]) for m in metrics.values()
+                     for k in ('bpm_rms', 'bpm_max'))
+        if not finite:
+            event['rejection'] = 'nonfinite_bpm_readings'
+            return None
+        triggered = any(m['bpm_rms'] > 50e-6 or m['bpm_max'] > 2e-3
+                        for m in metrics.values())
+        event['orbit_cleanup_triggered'] = triggered
+        if not triggered:
+            return trial
+        recovered, report = clean_initial_orbit(
+            correction.line, orbit_corrections, initial_twiss=trial,
+            log=correction.log)
+        event['orbit_cleanup'] = report
+        if not report['ready_for_optics']:
+            event['rejection'] = 'orbit_recovery_not_ready'
+            return None
+        return recovered
+
+    solve = coupling_solve_twiss(correction.reference, tw,
+        response_reference=getattr(optimizer, 'response_reference', correction.reference))
+    result, changed = guarded_step(
+        correction, optimizer, tw, chrom=False, step_scale=optimizer.step_scale,
+        solve_twiss=solve, extra_knobs=[k for c in orbit_corrections for k in c.knobs],
+        recover_trial=recover, trial_history=history)
+    if not hasattr(correction, 'coupling_step_history'):
+        correction.coupling_step_history = []
+    correction.coupling_step_history.append(dict(accepted=changed, trials=history))
+    return result, changed
+
+
+def correct_coupling_startup(correction, orbit_corrections, *, max_iterations=10):
+    """Run the reviewed coupling startup, without an unconditional orbit cleanup.
+
+    Preserve the existing startup stopping rule: check |C-| < .003 after each
+    attempted step; otherwise stop on stall or the iteration budget. Full
+    correction criteria are checked later by the enclosing workflow.
+    """
+    tw = correction.last_accepted_twiss
+    optimizer = correction.optimizers.coupling
+    before = optimizer.compute_metrics(tw)
+    history = []
+    reason = 'iteration_limit'
+    for iteration in range(max_iterations):
+        tw, changed = guarded_coupling_step(correction, tw, orbit_corrections)
+        metrics = optimizer.compute_metrics(tw)
+        history.append(dict(iteration=iteration+1, accepted=changed, metrics=metrics))
+        correction.log(f'Coupling startup {iteration+1}: |C-|={abs(tw.c_minus):.6g}')
+        if abs(tw.c_minus) < .003:
+            reason = 'startup_target_met'
+            break
+        if not changed:
+            reason = 'stalled'
+            break
+    correction.coupling_startup_report = dict(
+        stop_reason=reason, startup_target_met=bool(abs(tw.c_minus) < .003),
+        before=before, after=optimizer.compute_metrics(tw), history=history,
+        settings=dict(max_iterations=max_iterations, c_minus_target=.003,
+                      orbit_trigger_rms=50e-6, orbit_outer_rms=100e-6,
+                      orbit_peak_limit=2e-3))
+    return tw
 
 
 def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
@@ -91,17 +184,13 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
     opts.coupling.dy_ip_tol = opts.coupling.settings.dispersion_ip_tol
     tw = correction.last_accepted_twiss
 
-    def coupling_residual(twiss):
-        return coupling_solve_twiss(correction.reference, twiss,
-            response_reference=getattr(opts.coupling, 'response_reference', correction.reference))
-
     def correct_orbit(twiss, force=False):
         if not force and opts.orbit_x.goal(twiss) and opts.orbit_y.goal(twiss):
             return twiss
         initial_tunes = np.array([twiss.qx, twiss.qy])
         twiss, _ = cleanup_closed_orbit(
             line, orbit_corrections, [orbit_penalty], initial_twiss=twiss,
-            max_iterations=6, max_bpm_rms=1e-3, max_orbit=5e-3,
+            max_iterations=6, max_bpm_rms=1e-3, max_bpm_abs=5e-3,
             accept_trial=lambda before, after: np.max(np.abs(
                 np.array([after.qx, after.qy]) - initial_tunes)) < .02,
             log=lambda _: None)
@@ -114,23 +203,15 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
     # Reduce strong coupling before attempting normal-optics/tune correction.
     # The initial tune ordering can differ from the nominal reference, hence
     # the resonance-denominator rescaling of the cached coupling response.
-    for iteration in range(startup_iterations):
-        tw = correct_orbit(tw, force=True)
-        tw, changed = guarded_step(
-            correction, opts.coupling, tw, step_scale=opts.coupling.step_scale,
-            solve_twiss=coupling_residual(tw))
-        correction.log(f'Coupling startup {iteration + 1}: |C-|={abs(tw.c_minus):.6g}')
-        if abs(tw.c_minus) < .003 or not changed:
-            break
+    if startup_iterations:
+        tw = correct_coupling_startup(correction, orbit_corrections,
+                                      max_iterations=startup_iterations)
     for iteration in range(1, max_iterations + 1):
         correction.fixed_strength_iterations = iteration
         before_controls = {name: float(line[name]) for name in correction.correction_knobs}
         tw = correct_orbit(tw)
         if not opts.coupling.goal(tw):
-            tw, _ = guarded_step(correction, opts.coupling, tw,
-                                  step_scale=opts.coupling.step_scale,
-                                  solve_twiss=coupling_residual(tw))
-            tw = correct_orbit(tw)
+            tw, _ = guarded_coupling_step(correction, tw, orbit_corrections)
         if not opts.optics.goal(tw):
             tw, _ = guarded_step(correction, opts.optics, tw)
             tw = correct_orbit(tw)

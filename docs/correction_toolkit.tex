@@ -2,202 +2,231 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
 \usepackage[margin=25mm]{geometry}
-\usepackage{amsmath,amssymb,booktabs,tabularx}
+\usepackage{amsmath,amssymb}
 \usepackage[hidelinks]{hyperref}
 \usepackage{microtype}
 \clubpenalty=10000
 \widowpenalty=10000
-\hypersetup{pdftitle={FCC-ee correction toolkit: threading}}
+\hypersetup{pdftitle={FCC-ee correction toolkit: threading, orbit cleanup and coupling}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\um}{\,\mu\mathrm{m}}
 \title{FCC-ee correction toolkit}
 \author{}
 \date{29 November 2026}
 
+\newenvironment{points}{\begin{list}{$\bullet$}{%
+\setlength{\leftmargin}{1.4em}\setlength{\topsep}{3pt}%
+\setlength{\itemsep}{3pt}\setlength{\parsep}{0pt}\setlength{\partopsep}{0pt}}}{\end{list}}
+\newcommand{\block}[1]{\par\addvspace{7pt}\noindent\textbf{#1}\par}
 \begin{document}
-\maketitle
+\begin{center}
+{\Large\bfseries FCC-ee correction procedure}\\[3pt]
+29 November 2026
+\end{center}
+
 \section{Threading}
 
-The purpose of threading is to establish a usable first-turn trajectory and
-transport across the turn boundary, starting from an uncorrected machine.
-The correction uses BPM positions and dipole correctors. A periodic closed-orbit
-search is performed afterwards as a separate diagnostic; neither the closed
-orbit nor true endpoint positions or momenta enter the correction objective.
-This section describes the current implementation and its present limitations.
+\block{Setup and observables}
+\begin{points}
+\item Initial optics: $\beta_x^*=0.45\,\mathrm m$, $\beta_y^*=3.5\,\mathrm{mm}$.
+\item Cycle a shallow copy to \code{septum}; copy metadata and Twiss defaults separately.
+\item All stages: full errors (including $b_4$) and nonlinear strengths;
+4D motion, radiation/RF kicks disabled, \code{chrom=False}.
+\item Every trial: launch at the septum, track through upstream corrections;
+continue into turn two without resetting coordinates.
+\[
+x=p_x=y=p_y=\zeta=\delta=0.
+\]
+\item No injection jitter, emittance, momentum spread or BPM readout noise.
+Installed BPM offsets and rolls enter the readings only:
+\[
+\mathbf b_i=
+\begin{pmatrix}\cos\phi_i&\sin\phi_i\\-\sin\phi_i&\cos\phi_i\end{pmatrix}
+\begin{pmatrix}x_i-d_{x,i}\\y_i-d_{y,i}\end{pmatrix},
+\qquad b_{p,\rm RMS}=\sqrt{\frac1{N_p}\sum_i b_{p,i}^2}.
+\]
+\item Controls: horizontal/vertical dipole trims at quadrupole entrances.
+Target: zero BPM readings. Other magnet strengths fixed.
+\end{points}
 
-\paragraph{Machine, launch and controls.}
-The starting point is the large-beta optics. In the tested configuration,
-the nominal IP beta functions are multiplied by five
-($\beta_x^*=0.45\,\mathrm{m}$ and $\beta_y^*=3.5\,\mathrm{mm}$).
-All installed machine errors, including the corrected-sign normal-octupole
-errors, remain on. Sextupoles and other nonlinear magnets retain their full
-strengths. Radiation and RF cavity kicks are disabled, consistently with the
-4D optics calculation; the longitudinal position may evolve.
+\block{Response and trial rule}
+\begin{points}
+\item Clean nominal optics; uncoupled response; nominal BPM geometry;
+phases $\mu$ in turns. For each plane:
+\[
+R^{(1)}_{ij}=\begin{cases}
+\sqrt{\beta_i\beta_j}\sin[2\pi(\mu_i-\mu_j)],&j\text{ precedes }i,\\
+0,&\text{otherwise},
+\end{cases}
+\quad
+\Delta\boldsymbol\theta=-R^+\mathbf b.
+\]
+\item Truncated SVD: retain $s_k>r_{\rm cond}s_{\max}$; reuse within each section.
+\item Apply both planes together; accept a fresh trajectory only if
+$J=\sum_{p,i}b_{p,i}^2$ decreases. On rejection: restore trims, halve step.
+\end{points}
 
-Each measurement starts with a single particle at the original injection point,
-with $x=p_x=y=p_y=\zeta=\delta=0$. Injection is reproducible: jitter, emittance
-and momentum spread are not represented. Every trial traverses the already
-corrected upstream machine. There is no relaunch at a section boundary and no
-transfer of an inferred or exact boundary state to the correction algorithm.
-For the second-turn measurement, the same particle continues across the ring
-boundary without resetting its coordinates.
+\block{Sequence}
+\begin{points}
+\item \textbf{Local pass:} successive $\sim500$ m sections; fit/adjust only local
+BPMs/correctors. Up to 12 iterations; $r_{\rm cond}=10^{-4}$;
+step scales $1,1/2,\ldots,1/128$. Stop each section on RMS $\leq50\um$ per plane,
+stall or iteration limit; then advance.
+\item \textbf{Full-pass refinement:} all BPMs/correctors; same target and limits;
+$r_{\rm cond}=10^{-6}$; two full-ring SVDs.
+\item \textbf{Turn boundary:} vary final $\sim2$ km of correctors; fit that
+window on turn one and first $\sim500$ m on turn two. Equal weight per reading;
+stack $R^{(1)}$ with the selected second-turn rows:
+\[
+R^{(2)}_{ij}=\sqrt{\beta_i\beta_j}\sin[2\pi(\mu_i+Q-\mu_j)].
+\]
+Up to 30 iterations; $r_{\rm cond}=10^{-10}$; backtrack to $1/1024$;
+RMS $\leq50\um$ per window and plane. Lost particle or missing/non-finite
+readings fail the measurement.
+\item \textbf{Handoff:} attempt periodic Twiss from zero orbit guess at septum,
+even if RMS goals were missed. Success: save machine/orbit guess.
+Failure: stop with error.
+\end{points}
 
-The installed layout provides horizontal and vertical dipole correctors at
-every quadrupole entrance, preserving existing correctors and adding missing
-ones. Their knobs represent kicks in radians. Threading varies only these
-dipole trims; quadrupoles and sextupoles are held fixed. Hardware strength and
-slew-rate limits are not currently imposed, and threading has no explicit
-corrector-strength penalty.
+\clearpage
+\section{Initial closed-orbit cleanup}
 
-\paragraph{BPM observables.}
-The simulator converts the particle trajectory to BPM-frame position readings:
-\begin{equation}
- \begin{pmatrix}b_x\\b_y\end{pmatrix}_i =
- \begin{pmatrix}\cos\theta_i&\sin\theta_i\\-\sin\theta_i&\cos\theta_i\end{pmatrix}
- \begin{pmatrix}x_i-d_{x,i}\\y_i-d_{y,i}\end{pmatrix}.
-\end{equation}
-The target is zero BPM reading, not zero laboratory position. The error recipe
-assumes post-beam-based-alignment BPM centres: offsets follow the associated
-quadrupole magnetic centre, with residual offset scales of $10\um$ per plane.
-BPM roll follows its support, with a residual roll scale of $1\,\mathrm{mrad}$.
-These residuals are sampled from the recipe's truncated normal distribution.
-There is no additional shot-to-shot BPM position noise. The phase-advance noise
-used later in optics correction does not enter threading.
+\block{Readout and response}
+\begin{points}
+\item Readout: periodic Twiss positions converted to the same noise-free BPM readings.
+\item Controls: ordinary orbit trims, including accumulated threading strengths.
+\item Clean reference: errors/orbit trims temporarily off for model calculation;
+restored for machine trials. Nominal BPM geometry; one response per plane:
+\[
+R_{ij}=\frac{\sqrt{\beta_i\beta_j}}{2\sin(\pi Q)}
+\cos\!\left(\pi Q-2\pi|\mu_i-\mu_j|\right).
+\]
+\end{points}
 
-The offsets and rolls are used only to simulate the instruments. The correction
-response does not know their installed values. No measured beta functions,
-phases, dispersion, tunes or beam angles are needed by the threading objective.
+\block{Regularized step}
+\begin{points}
+\item Minimize predicted BPM residuals plus total resulting trim strengths:
+\[
+\sum_{p=x,y}\left[
+\left\|\frac{\mathbf b_p+R_p\Delta\boldsymbol\theta_p}{b_s}\right\|^2
++\lambda\left\|\frac{\boldsymbol\theta_p+\Delta\boldsymbol\theta_p}{\theta_s}\right\|^2
+\right],\qquad b_s=50\um,\quad\theta_s=100\,\mu\mathrm{rad}.
+\]
+\item Two SVDs, reused for all penalties and iterations:
+\[
+A=R\theta_s/b_s=U\Sigma V^T,\qquad \mathbf z=\boldsymbol\theta/\theta_s,
+\]
+\[
+\mathbf z_{\rm new}=
+V\,\operatorname{diag}\!\left(\frac{s_k}{s_k^2+\lambda}\right)
+U^T\left(A\mathbf z-\frac{\mathbf b}{b_s}\right).
+\]
+\item Apply both planes; full step first, then halve on rejection down to $1/128$.
+\end{points}
 
-\paragraph{Nominal response and correction step.}
-A periodic Twiss calculation of the clean large-beta model supplies beta
-functions, phases and tunes. Errors are disabled only for this reference
-calculation, then restored before evaluating the erroneous machine.
-The analytical response is uncoupled and uses nominal BPM geometry. For plane
-$p\in\{x,y\}$, the first-turn response to a positive kick at corrector $j$ is
-\begin{equation}
- R^{(1)}_{p,ij}=
- \begin{cases}
- \sqrt{\beta_{p,i}\beta_{p,j}}
- \sin\!\left[2\pi(\mu_{p,i}-\mu_{p,j})\right],&j\text{ upstream of }i,\\
- 0,&\text{otherwise}.
- \end{cases}
-\end{equation}
-Here $\mu$ is in turns and upstream ordering follows the element sequence.
-The matrices are computed from the model, not measured by perturbing the
-erroneous machine.
+\block{Acceptance and stopping at fixed penalty}
+\begin{points}
+\item New periodic Twiss, initialized from the last accepted orbit.
+\item Accept only successful Twiss, finite/decreased actual orbit-plus-strength
+objective, and BPM bounds:
+\[
+b_{x,\rm RMS},b_{y,\rm RMS}\leq100\um,\qquad
+\max_{p,i}|b_{p,i}|\leq2\,\mathrm{mm}.
+\]
+\item Restore rejected trials. No tune-displacement guard.
+\item Stop on exhausted backtracking, relative objective improvement
+$\leq10^{-6}$, or 15 attempted iterations.
+\end{points}
 
-For each plane, the proposed change is
-$\Delta\boldsymbol{\theta}_p=-R_p^+\boldsymbol{b}_p$, using a truncated SVD.
-Singular values are retained when $s_k>r_{\rm cond}s_{\max}$.
-The two plane corrections are applied together. A fresh trajectory is measured
-and the trial is accepted only if the combined sum of squared BPM readings
-decreases. Otherwise the scale of the proposed step is halved. Rejected trials
-restore the previous corrector settings. The SVDs are reused during iterations
-and backtracking; they are rebuilt when the selected section changes.
+\block{Penalty search and handoff}
+\begin{points}
+\item Preferred target: RMS $\leq50\um$ in each plane, plus outer bounds above.
+\item Start $\lambda=10^{-3}$; increase by decades to 100 while stage endpoints
+meet the preferred target.
+\item First target miss: bracket with last target-meeting penalty; refine using
+\[
+\lambda_{\rm next}=\sqrt{\lambda_{\rm low}\lambda_{\rm high}},\qquad
+\text{stop when }\log_{10}(\lambda_{\rm high}/\lambda_{\rm low})\leq0.1.
+\]
+\item Stop also on a miss at the lowest penalty, reaching the upper bound,
+12 penalties, or 90 total attempted iterations.
+\item Candidates: input and every accepted state. Prefer smallest
+$\sum_{p,j}\theta_{p,j}^2$ among target-meeting states. Otherwise minimize
+worst-plane RMS within outer bounds; break ties by total squared trims.
+\item Start each penalty from the best retained state. Restore/save the selected
+state; retain input if none is usable.
+\item Valid Twiss and outer bounds: proceed to coupling, including after a stall
+or missed preferred target. Otherwise save not-ready checkpoint and stop.
+\end{points}
 
-\paragraph{First-turn threading and refinement.}
-The ring is divided sequentially into sections of approximately $500\,\mathrm{m}$,
-ending at the first element at or beyond the requested distance. In each
-section, only its BPM readings enter the objective and only its correctors
-are varied. Upstream settings remain fixed, but the measurement always starts
-at injection. The stopping goal, separately in each plane, is
-\begin{equation}
- b_{p,\mathrm{RMS}}=
- \sqrt{\frac{1}{N_p}\sum_{i=1}^{N_p}b_{p,i}^{,2}}\leq50\um.
- \label{eq:rms}
-\end{equation}
-This is RMS relative to zero, without subtracting the mean; it is not a bound
-on each individual BPM reading. A section allows up to 12 correction iterations,
-with $r_{\rm cond}=10^{-4}$ and backtracking down to a step scale of $1/128$.
-Backtracking trials do not count as additional correction iterations.
+\clearpage
+\section{Initial coupling and vertical-dispersion correction}
 
-After reaching the ring end, the complete first-turn trajectory is refined
-using all BPMs and correctors. This uses the same RMS goal and iteration and
-backtracking limits, but $r_{\rm cond}=10^{-6}$. Two full-ring SVDs, one per plane,
-are prepared and reused. Periodic closure of the erroneous machine is not
-required for these first-turn operations.
+\block{Observables, controls and response}
+\begin{points}
+\item Noise-free Twiss observables: complex $f_{1001}$, $f_{1010}$ and $D_y$ at
+BPMs; tunes; $C^-$ from \code{tw.c_minus}. Corrected Xtrack mode labeling.
+\item One integrated skew trim per physical sextupole group, distributed by
+piece length. No IP targets, skew-strength penalty or hardware limits.
+\item Analytical response from clean optics at the same squeeze setting;
+$\beta,\mu,D_x$ drift-propagated to coil midpoints.
+\item Knob scales $s_j=1/\sqrt{\beta_{x,j}\beta_{y,j}}$; SVD cutoff $10^{-6}$.
+Reuse response/SVD throughout startup.
+\item Clean-model check: apply/remove probe $10^{-5}s_j\sin(j+0.3)$;
+require relative errors below 5\% for full vector and dispersion subvector.
+\end{points}
 
-\paragraph{Correction using second-turn BPMs.}
-The final approximately $2\,\mathrm{km}$ of correctors are then varied using
-two groups of readings: BPMs in that final section on turn one, and BPMs in the
-first approximately $500\,\mathrm{m}$ on turn two. Other correctors remain fixed.
-The objective is
-\begin{equation}
- J=\sum_{p=x,y}\left[
- \sum_{i\in\mathcal B_{\rm final}}(b_{p,i}^{(1)})^2+
- \sum_{i\in\mathcal B_{\rm entrance}}(b_{p,i}^{(2)})^2\right].
-\end{equation}
-Every BPM has equal weight; the two windows are not normalized to have equal
-total weight. Keeping first-turn readings in the objective discourages
-degrading the established trajectory. The RMS goal in Eq.~\eqref{eq:rms}
-is checked separately for each window and plane.
+\block{Residuals and acceptance objective}
+\begin{points}
+\item Residuals relative to clean target optics:
+\[
+r_-=f_{1001}-f_{1001}^{\rm target},\quad
+r_+=f_{1010}-f_{1010}^{\rm target},\quad d=D_y-D_y^{\rm target}.
+\]
+\item Unscaled objective, with equal BPM weights:
+\[
+J=\frac1N\sum_{i=1}^N
+\left(|r_{-,i}|^2+|r_{+,i}|^2+w_D^2d_i^2\right),
+\qquad w_D=1\,\mathrm{m}^{-1}.
+\]
+\end{points}
 
-For a static corrector, the general nominal second-turn response is
-\begin{equation}
- R^{(2)}_{p,ij}=
- \sqrt{\beta_{p,i}\beta_{p,j}}
- \sin\!\left[2\pi(\mu_{p,i}+Q_p-\mu_{p,j})\right]
- +R^{(1)}_{p,ij}.
-\end{equation}
-The first term is the kick encountered on turn one; the second term accounts
-for a further encounter on turn two if the corrector precedes the BPM.
-In the selected geometry, all varied correctors lie after the second-turn
-observation window, so this second term is zero.
+\block{Tune-dependent direction calculation}
+\begin{points}
+\item Before each direction, transform residuals using current measured tunes:
+\[
+D_\pm=
+\frac{1-\exp[2\pi i(Q_x\pm Q_y)_{\rm current}]}
+     {1-\exp[2\pi i(Q_x\pm Q_y)_{\rm response}]},
+\qquad\widetilde r_\pm=D_\pm r_\pm,\quad\widetilde d=d.
+\]
+\item Minus: $f_{1001}$; plus: $f_{1010}$. Response tunes: clean optics used
+for matrix construction.
+\item Solve with transformed residuals and unchanged nominal response/SVD.
+Complex factors adjust amplitude and phase through resonance denominators only.
+\item Beta functions, local phase advances and dispersion response stay nominal.
+Accept trials using \emph{unscaled} $J$.
+\end{points}
 
-First- and second-turn
-response rows are stacked, and two SVDs are prepared with
-$r_{\rm cond}=10^{-10}$. Up to 30 iterations are allowed, with backtracking
-down to $1/1024$. Loss of the tracked particle, missing selected BPM readings
-or non-finite readings cause the measurement to fail; such a trial cannot be
-accepted as an apparent improvement. Failure of the initial measurement aborts
-this correction attempt.
+\block{Trials and orbit recovery}
+\begin{points}
+\item Calculate one direction; try scales $1/2,1/4,\ldots,1/512$ (nine trials).
+Keep direction and tune factors fixed during backtracking.
+\item Require successful periodic Twiss and finite, strictly decreased $J$.
+\item For an improving trial: trigger Section 2 cleanup if RMS $>50\um$ in
+either plane or peak $>2$ mm. Reuse orbit responses/SVDs; require recovered
+RMS $\leq100\um$ per plane and peak $\leq2$ mm. No tune-displacement veto.
+\item After recovery, require $J$ still below pre-trial baseline. Otherwise
+restore both skew/orbit trims and reduce step. Reject non-finite BPM readings.
+\item Exhausted backtracking or interruption: restore last accepted state.
+\end{points}
 
-\paragraph{Completion and current limitations.}
-The current first-turn routine records a section that misses its RMS goal and
-continues to the next section. The full-pass refinement and second-turn
-correction also compute whether their goals were reached. These flags are
-\emph{not yet mandatory conditions for the overall routine to return success}.
-After correction, a periodic 4D Twiss calculation is attempted from a zero
-closed-orbit guess, with chromatic calculations disabled. Failure of that
-calculation raises an error. This diagnostic uses the simulated machine; it
-does not supply residuals or targets to the preceding correction.
-
-The observation windows are fixed rather than selected according to where beam
-is detected. Their BPM phase coverage is not checked automatically. No new
-physical chamber-aperture model is added; the tested input has no local aperture
-elements and uses the global tracking limit. Beam-loss handling in the
-second-turn measurement is therefore not a validation of realistic beam
-acquisition. Low RMS over the observed second-turn window and existence of a
-closed orbit do not establish capture or long-term survival of the injected
-beam. Robustness over different error seeds remains to be established.
-
-\paragraph{First validation of this implementation.}
-On error seed 12345 with fixed systematic multipole signs and full errors,
-the second-turn stage used 59 final-section BPMs and 16 entrance-window BPMs
-per plane. One full correction step achieved the following RMS readings:
-\begin{center}
-\begin{tabular}{lrrrr}
-\toprule
- & \multicolumn{2}{c}{Before [$\mu$m]} & \multicolumn{2}{c}{After [$\mu$m]}\\
-Observation window & $x$ & $y$ & $x$ & $y$\\
-\midrule
-First-turn final section & 26.65 & 83.50 & 7.16 & 3.29\\
-Second-turn entrance window & 936.35 & 206.62 & 9.55 & 15.06\\
-\bottomrule
-\end{tabular}
-\end{center}
-Periodic Twiss then converged, giving $Q_x=194.162864$ and $Q_y=170.179899$.
-An independent one-turn tracking check of the found orbit confirmed transverse
-closure. The full test, including loading and saving, took about 166 seconds.
-This is a single-seed result, not a multi-seed robustness claim.
-
-\paragraph{Implementation and traceability.}
-The stage sequence is in \code{commissioning.py}, single-pass correction in
-\code{corr_orbit.py}, second-turn correction in \code{corr_second_turn.py}, and
-nominal responses in \code{response_builders.py}. The validation report is
-\path{analysis/desqueeze/second_turn_threading_checked/result.json}.
-Tests cover response agreement with tracking, continuous propagation across the
-turn boundary, unchanged upstream correctors, SVD reuse, BPM alignment readout,
-rejected-trial rollback, repeated element names and lost-beam rejection.
+\block{Stopping and handoff}
+\begin{points}
+\item Check after each attempt: $|C^-|<3\times10^{-3}$, stall, or ten iterations.
+One iteration is attempted even if the entry state meets the target.
+\item $C^-$ is a stopping criterion, not part of $J$; no monotonicity requirement.
+\item Return last accepted state to optics/tune correction, including usable stalls.
+\end{points}
 
 \end{document}

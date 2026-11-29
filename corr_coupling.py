@@ -30,10 +30,14 @@ DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
 
 
 def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_names,
-                                 settings=None, log=print, **twiss_kwargs):
+                                 settings=None, include_ip_targets=True, log=print, **twiss_kwargs):
     """Build a correction optimizer with local targets, response and diagnostics."""
     if settings is None:
         settings = copy(DEFAULT_COUPLING_CORR_SETTINGS)
+    if not include_ip_targets:
+        observation_names = [name for name in observation_names if name not in ip_names]
+    if not observation_names:
+        raise ValueError('Coupling correction needs observation points')
     circuits = line.metadata['correction_knobs']['coupling']
     knobs = circuits['knobs']
     response, scales = prepare_coupling_response(
@@ -85,6 +89,7 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_name
         name='coupling and vertical dispersion', vary=vary, targets=targets)
     optimizer.coupling_indices = reference.rows.indices[observation_names]
     optimizer.ip_indices = reference.rows.indices[ip_names]
+    optimizer.include_ip_targets = include_ip_targets
     optimizer.rcond = settings.rcond
     optimizer.set_response(response)
 
@@ -140,21 +145,23 @@ def compute_metrics(optimizer, tw):
     return dict(
         coupling_rms=np.array([np.sqrt(np.mean(np.abs(f1001[coupling_indices])**2)),
                                np.sqrt(np.mean(np.abs(f1010[coupling_indices])**2))]),
-        coupling_ip=max(np.max(np.abs(f1001[ip_indices])),
-                        np.max(np.abs(f1010[ip_indices]))),
+        coupling_ip=max(np.max(np.abs(f1001[ip_indices]), initial=0.),
+                        np.max(np.abs(f1010[ip_indices]), initial=0.)),
         c_minus=float(tw.c_minus),
         dy_rms=float(np.sqrt(np.mean(dy[coupling_indices]**2))),
-        dy_ip=float(np.max(np.abs(dy[ip_indices]))),
+        dy_ip=float(np.max(np.abs(dy[ip_indices]), initial=0.)),
     )
 
 
 def goal(optimizer, tw):
     m = optimizer.compute_metrics(tw)
+    ip_goals = (not getattr(optimizer, 'include_ip_targets', True)
+                or (m['coupling_ip'] < optimizer.rdt_ip_tol
+                    and m['dy_ip'] < optimizer.dy_ip_tol))
     return bool(np.all(m['coupling_rms'] < optimizer.rdt_rms_tol)
-                and m['coupling_ip'] < optimizer.rdt_ip_tol
                 and abs(m['c_minus']) < optimizer.c_minus_tol
                 and m['dy_rms'] < optimizer.dy_rms_tol
-                and m['dy_ip'] < optimizer.dy_ip_tol)
+                and ip_goals)
 
 
 def print_metrics(optimizer, tw, *, log=print):

@@ -128,3 +128,37 @@ def test_coupling_targets_match_response_in_observation_order(coupling_problem, 
     np.testing.assert_allclose(status.residue, expected @ errors)
     opt.run_lstsq(action_results=[tw])
     np.testing.assert_allclose(line.get(knobs), 0., atol=1e-14)
+
+
+@pytest.mark.parametrize('include_ip_targets', [False, True])
+def test_coupling_ip_values_can_be_diagnostic_only(coupling_problem, monkeypatch, include_ip_targets):
+    from copy import deepcopy
+    import xdeps as xd
+    install, line = coupling_problem
+    module = importlib.import_module('corr_coupling')
+    install(line)
+    reference = xd.Table(dict(name=np.array(['sd', 'sf.0']), particle_on_co=object(),
+        completed_init='periodic', periodic=True, c_minus=0.,
+        f1001=np.zeros(2, dtype=complex), f1010=np.zeros(2, dtype=complex),
+        dy=np.zeros(2)), col_names=['name', 'f1001', 'f1010', 'dy'])
+    observed = []
+    def response(line, ref, groups, observation_names, **kwargs):
+        observed.extend(observation_names)
+        return np.ones((5*len(observation_names), 2)), np.ones(2)
+    monkeypatch.setattr(module, 'prepare_coupling_response', response)
+    monkeypatch.setattr(line, 'twiss', lambda **kw: reference)
+    opt = module.build_coupling_corr_optimizer(line, reference,
+        observation_names=['sd', 'sf.0'], ip_names=['sd'],
+        include_ip_targets=include_ip_targets, log=lambda *a: None)
+    assert observed == (['sd', 'sf.0'] if include_ip_targets else ['sf.0'])
+    assert len(opt.targets) == (10 if include_ip_targets else 5)
+    trial = deepcopy(reference)
+    trial.f1001[0] = 1.+2j
+    trial.f1010[0] = 2.+1j
+    trial.dy[0] = 1.
+    metrics = opt.compute_metrics(trial)
+    assert metrics['coupling_ip'] > 1. and metrics['dy_ip'] == 1.
+    assert opt.goal(trial) is (not include_ip_targets)
+    if not include_ip_targets:
+        assert all(target.tag.endswith('@sf.0') for target in opt.targets)
+        assert opt.target_status(ret=True, action_results=[trial]).penalty == 0.

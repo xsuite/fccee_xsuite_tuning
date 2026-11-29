@@ -1048,7 +1048,8 @@ def test_orbit_targets_use_monitor_names_and_live_offsets(correction, monkeypatc
     assert [target.tag for target in opt.targets] == [f'{plane}@bpm2', f'{plane}@bpm1']
 
 
-def test_shared_reference_keeps_nominal_nonlinear_strength(correction, monkeypatch):
+@pytest.mark.parametrize('chrom', [False, True])
+def test_shared_reference_keeps_nominal_nonlinear_strength(correction, monkeypatch, chrom):
     line = correction.line
     line['orbit_y'], line['chrom'], line['chrom2'] = .1, .2, .3
     line.metadata['correction_knobs'] = {
@@ -1062,7 +1063,7 @@ def test_shared_reference_keeps_nominal_nonlinear_strength(correction, monkeypat
 
     def twiss(**kwargs):
         calls.append(kwargs)
-        assert kwargs['chrom']
+        assert kwargs['chrom'] is chrom
         assert kwargs['method'] == '4d' and kwargs['delta0'] == 0.
         assert kwargs['delta_chrom'] == 3e-4
         assert kwargs['steps_R_matrix'] == {'dx': 2e-8}
@@ -1073,7 +1074,7 @@ def test_shared_reference_keeps_nominal_nonlinear_strength(correction, monkeypat
 
     monkeypatch.setattr(line, 'twiss', twiss)
     prepare_reference = importlib.import_module('correction_workflow').prepare_reference
-    result = prepare_reference(line, delta_chrom=3e-4, steps_R_matrix={'dx': 2e-8})
+    result = prepare_reference(line, delta_chrom=3e-4, steps_R_matrix={'dx': 2e-8}, chrom=chrom)
     assert len(calls) == 1
     assert result is reference
     assert line['on_nonlinear'] == 1.
@@ -1082,7 +1083,8 @@ def test_shared_reference_keeps_nominal_nonlinear_strength(correction, monkeypat
     assert reference.dqx == 2. and reference.ddqy == -150.
 
 
-def test_constructor_uses_supplied_reference_before_starting_ramp(correction, monkeypatch):
+@pytest.mark.parametrize('observables', ['beta_alpha', 'phase'])
+def test_constructor_uses_supplied_reference_before_starting_ramp(correction, monkeypatch, observables):
     module = importlib.import_module('correction_workflow')
     line = correction.line
     line['on_errors'], line['on_nonlinear'] = 0., 1.
@@ -1090,6 +1092,7 @@ def test_constructor_uses_supplied_reference_before_starting_ramp(correction, mo
         'orbit': {'x': {'monitors': ['ip']}}, 'optics': {'knobs': ['quad']}}
     reference = stub_twiss(dqx=2., dqy=3., ddqx=40., ddqy=-150.)
     built = []
+    build_calls = []
 
     def build(line, supplied_reference, **kwargs):
         assert supplied_reference is reference
@@ -1099,10 +1102,12 @@ def test_constructor_uses_supplied_reference_before_starting_ramp(correction, mo
         optimizer = SimpleNamespace(reference=supplied_reference, vary=[],
             nominal_knob_values={}, response=SimpleNamespace(svd=object()))
         built.append(optimizer)
+        build_calls.append(kwargs)
         return optimizer
 
     for name, builder in [
         ('corr_optics', 'build_opt_corr_optimizer'),
+        ('corr_phase', 'build_phase_corr_optimizer'),
         ('corr_orbit', 'build_orbit_corr_optimizer'),
         ('corr_coupling', 'build_coupling_corr_optimizer'),
         ('corr_tune', 'build_tune_corr_optimizer'),
@@ -1120,9 +1125,10 @@ def test_constructor_uses_supplied_reference_before_starting_ramp(correction, mo
     monkeypatch.setattr(line, 'twiss', twiss)
     state = module.FCCeeCorrection(
         line=line, reference_twiss=reference, steps_R_matrix={'dx': 2e-8},
-        delta_chrom=3e-4, log=lambda *a: None)
+        delta_chrom=3e-4, optics_observables=observables, log=lambda *a: None)
     assert state.reference is reference
     assert len(built) == 6
+    assert build_calls[3]['include_ip_targets'] is (observables != 'phase')
     assert not hasattr(state.optimizers, 'second_order_chrom')
     assert len(calls) == state.stats['calls'] == 1
     assert state.last_accepted_twiss is reference

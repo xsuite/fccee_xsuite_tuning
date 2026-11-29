@@ -376,25 +376,32 @@ class RegularizedOrbitCorrection:
 
     def metrics(self, tw):
         theta = self.strengths()
-        return dict(bpm_rms=float(np.sqrt(np.mean(orbit_error(self, tw)**2))),
+        readings = orbit_error(self, tw)
+        return dict(bpm_rms=float(np.sqrt(np.mean(readings**2))),
+                    bpm_max=float(np.max(np.abs(readings))),
                     kick_rms=float(np.sqrt(np.mean(theta**2))),
                     kick_max=float(np.max(np.abs(theta))))
 
 
 def cleanup_closed_orbit(line, corrections, penalties, *, initial_twiss=None,
                          max_iterations=15, min_step=1 / 128,
-                         max_bpm_rms=100e-6, max_orbit=2e-3,
-                         relative_tolerance=1e-6, accept_trial=None, log=print):
+                         max_bpm_rms=100e-6, max_bpm_abs=2e-3,
+                         relative_tolerance=1e-6, accept_trial=None,
+                         on_accept=None, log=print):
     """Increase the strength penalty with stable-Twiss acceptance and rollback.
 
     The same correction objects/SVDs serve every stage. Accept only decreases
     in that stage's measured orbit-plus-strength objective, within the supplied
-    per-plane BPM RMS and absolute orbit bounds. A stalled stage keeps its last
+    per-plane BPM RMS and maximum absolute BPM-reading bounds. Both use the
+    same offset/roll-transformed readout as the objective; no orbit values away
+    from BPMs enter these bounds. A stalled stage keeps its last
     accepted state; the next penalty is then tried from that state. Return the
     last accepted Twiss and per-stage diagnostics, including stopping reasons.
     Errors, sextupoles, BPM targets and response optics stay fixed throughout.
     An optional accept_trial(current_twiss, trial_twiss) can impose additional
     optics safeguards when orbit correction is interleaved with other stages.
+    on_accept(twiss, penalty, iteration) observes every accepted state, with
+    the corresponding corrector settings still installed.
     """
     penalties = list(penalties)
     if (not penalties or any(not np.isfinite(p) or p <= 0 for p in penalties)
@@ -412,8 +419,10 @@ def cleanup_closed_orbit(line, corrections, penalties, *, initial_twiss=None,
 
     history = []
     for penalty in penalties:
-        stage = dict(penalty=float(penalty), iterations=[], stop_reason='iteration_limit')
+        stage = dict(penalty=float(penalty), iterations=[], stop_reason='iteration_limit',
+                     iterations_attempted=0, twiss_trials=0)
         for iteration in range(max_iterations):
+            stage['iterations_attempted'] += 1
             baseline = {name: float(line[name]) for name in knobs}
             before = objective(tw, penalty)
             direction = np.concatenate([c.correction(tw, penalty) for c in corrections])
@@ -425,18 +434,19 @@ def cleanup_closed_orbit(line, corrections, penalties, *, initial_twiss=None,
                     line.set({name: baseline[name] + step * delta
                               for name, delta in zip(knobs, direction)})
                     try:
+                        stage['twiss_trials'] += 1
                         trial = line.twiss4d(chrom=False, co_guess=tw.particle_on_co)
                         after = objective(trial, penalty)
-                        rms = [c.metrics(trial)['bpm_rms'] for c in corrections]
-                        within_bounds = (max(rms) <= max_bpm_rms
-                            and max(np.max(np.abs(trial.x)),
-                                    np.max(np.abs(trial.y))) <= max_orbit)
+                        metrics = [c.metrics(trial) for c in corrections]
+                        within_bounds = (
+                            max(m['bpm_rms'] for m in metrics) <= max_bpm_rms
+                            and max(m['bpm_max'] for m in metrics) <= max_bpm_abs)
                         acceptable_optics = (accept_trial is None or accept_trial(tw, trial))
                         if np.isfinite(after) and after < before and within_bounds and acceptable_optics:
                             tw, accepted = trial, True
                             break
                         rejection = ('optics_guard' if not acceptable_optics
-                                     else 'objective_or_orbit_bound')
+                                     else 'objective_or_bpm_bound')
                     except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as err:
                         rejection = type(err).__name__
                     step /= 2
@@ -449,6 +459,8 @@ def cleanup_closed_orbit(line, corrections, penalties, *, initial_twiss=None,
                 break
             stage['iterations'].append(dict(step=step, objective_before=before,
                                              objective_after=after))
+            if on_accept is not None:
+                on_accept(tw, penalty, iteration)
             if (before - after) <= relative_tolerance * max(before, 1e-30):
                 stage['stop_reason'] = 'small_objective_change'
                 break
@@ -457,3 +469,126 @@ def cleanup_closed_orbit(line, corrections, penalties, *, initial_twiss=None,
         log(f'Penalty {penalty:g}: {stage["stop_reason"]}, '
             f'{len(stage["iterations"])} accepted steps; {stage["metrics"]}')
     return tw, history
+
+
+def clean_initial_orbit(line, corrections, *, initial_twiss=None,
+                       target_bpm_rms=50e-6, max_bpm_rms=100e-6,
+                       max_bpm_abs=2e-3, penalty_min=1e-3, penalty_max=100.,
+                       max_penalty_trials=12, max_total_iterations=90,
+                       max_iterations=15, penalty_log_tolerance=.1,
+                       min_step=1/128, relative_tolerance=1e-6, log=print):
+    """Best-effort initial cleanup, with bounded adaptive penalty selection.
+
+    Increase lambda by decades from penalty_min while the stage endpoint meets
+    the target; after a miss, bisect the logarithmic bracket. This is a bounded
+    heuristic, not a monotonicity or global-optimality assumption about the
+    erroneous machine. Every stage starts from the best retained state.
+
+    Retain the minimum sum of squared total trims among ALL accepted states
+    meeting the target and outer bounds (including the input). Without a target
+    state, prefer the usable state with smallest worst-plane BPM RMS, then
+    smallest trim norm. If none is usable, restore the input and report not
+    ready. Ordinary stalls/budget exhaustion return diagnostics, not errors.
+    This policy is separate from later interleaved orbit correction.
+    """
+    if (not corrections or not 0 < target_bpm_rms <= max_bpm_rms
+            or not np.isfinite(max_bpm_rms) or not 0 < max_bpm_abs < np.inf
+            or not 0 < penalty_min <= penalty_max < np.inf
+            or not 0 < penalty_log_tolerance < np.inf
+            or min(max_penalty_trials, max_total_iterations, max_iterations) < 1):
+        raise ValueError('Invalid initial orbit cleanup settings')
+    tw = initial_twiss if initial_twiss is not None else line.twiss4d(chrom=False)
+    knobs = [name for c in corrections for name in c.knobs]
+    if len(set(knobs)) != len(knobs):
+        raise ValueError('Correction objects must have disjoint knobs')
+
+    def describe(twiss):
+        metrics = {c.plane: c.metrics(twiss) for c in corrections}
+        finite = all(np.isfinite(v) for m in metrics.values() for v in m.values())
+        rms = max(m['bpm_rms'] for m in metrics.values()) if finite else np.inf
+        ready = (finite and rms <= max_bpm_rms
+                 and max(m['bpm_max'] for m in metrics.values()) <= max_bpm_abs)
+        target = ready and rms <= target_bpm_rms
+        norm = float(sum(np.sum(c.strengths()**2) for c in corrections))
+        rank = ((0, norm, rms) if target else
+                (1, rms, norm) if ready else (2, np.inf, np.inf))
+        return dict(metrics=metrics, ready=bool(ready), target_met=bool(target),
+                    total_trim_squared=norm, rank=rank)
+
+    best = describe(tw)
+    best.update(twiss=tw, strengths={k: float(line[k]) for k in knobs},
+                source=dict(stage='input', penalty=None, iteration=None))
+    history = []
+
+    def retain(twiss, penalty, iteration):
+        nonlocal best
+        candidate = describe(twiss)
+        if candidate['rank'] < best['rank']:
+            candidate.update(twiss=twiss, strengths={k: float(line[k]) for k in knobs},
+                             source=dict(stage=len(history), penalty=float(penalty),
+                                         iteration=iteration))
+            best = candidate
+
+    low, high = None, None
+    penalty = penalty_min
+    attempted = 0
+    stop_reason = 'penalty_budget'
+    try:
+        for _ in range(max_penalty_trials):
+            line.set(best['strengths'])
+            tw, stages = cleanup_closed_orbit(
+                line, corrections, [penalty], initial_twiss=best['twiss'],
+                max_iterations=min(max_iterations, max_total_iterations-attempted),
+                min_step=min_step, relative_tolerance=relative_tolerance,
+                max_bpm_rms=max_bpm_rms, max_bpm_abs=max_bpm_abs,
+                on_accept=retain, log=log)
+            stage = stages[0]
+            stage['endpoint_target_met'] = describe(tw)['target_met']
+            history.append(stage)
+            attempted += stage['iterations_attempted']
+            if attempted >= max_total_iterations:
+                stop_reason = 'iteration_budget'
+                break
+            if stage['endpoint_target_met']:
+                low = penalty
+                if penalty == penalty_max:
+                    stop_reason = 'upper_penalty_bound'
+                    break
+            else:
+                high = penalty
+                if low is None:
+                    stop_reason = ('stalled' if stage['stop_reason'] == 'no_acceptable_step'
+                                   else 'lower_penalty_target_unmet')
+                    break
+            if high is None:
+                penalty = min(penalty * 10., penalty_max)
+            elif np.log10(high/low) <= penalty_log_tolerance:
+                stop_reason = 'penalty_bracket_converged'
+                break
+            else:
+                penalty = float(np.sqrt(low * high))
+    finally:
+        # Also leave the best accepted machine installed on interruption.
+        line.set(best['strengths'])
+
+    search_stop_reason = stop_reason
+    if (not any(s['iterations'] for s in history)
+            and stop_reason not in ('iteration_budget', 'penalty_budget')):
+        stop_reason = 'stalled'
+    report = dict(target_met=best['target_met'], ready_for_optics=best['ready'],
+                  status='ready' if best['ready'] else 'not_ready',
+                  stop_reason=stop_reason, search_stop_reason=search_stop_reason,
+                  selected_state=best['source'],
+                  after=best['metrics'], total_trim_squared=best['total_trim_squared'],
+                  history=history, iterations_attempted=attempted,
+                  twiss_trials=sum(s['twiss_trials'] for s in history),
+                  settings=dict(target_bpm_rms=target_bpm_rms, max_bpm_rms=max_bpm_rms,
+                      max_bpm_abs=max_bpm_abs, penalty_min=penalty_min,
+                      penalty_max=penalty_max, max_penalty_trials=max_penalty_trials,
+                      max_total_iterations=max_total_iterations,
+                      max_iterations=max_iterations,
+                      penalty_log_tolerance=penalty_log_tolerance, min_step=min_step,
+                      relative_tolerance=relative_tolerance))
+    log(f'Initial orbit cleanup: {report["status"]}; target met: '
+        f'{report["target_met"]}; stop: {stop_reason}; selected: {best["source"]}')
+    return best['twiss'], report

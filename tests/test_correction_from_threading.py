@@ -65,6 +65,133 @@ def test_guarded_step_restores_failed_or_interrupted_trials(experiment, failure)
     assert len(calls) == 1
 
 
+@pytest.fixture
+def coupling_trial(experiment, monkeypatch):
+    module, correction, optimizer, initial, calls = experiment
+    correction.line['orbit_trim'] = 0.
+    optimizer.step_scale = .5
+    optimizer.run_lstsq = lambda **kw: correction.line.set(
+        {'trim': correction.line['trim'] + 2*kw['step_scale']})
+    optimizer.compute_metrics = lambda tw: dict(c_minus=tw.c_minus)
+    correction.optimizers = SimpleNamespace(coupling=optimizer)
+    correction.reference = initial
+    initial.c_minus = .02
+    initial.bpm_rms, initial.bpm_max = 25e-6, 100e-6
+    measured = []
+    def measure(**kwargs):
+        assert kwargs['chrom'] is False
+        measured.append(dict(correction.line))
+        return SimpleNamespace(value=correction.line['trim'], particle_on_co=object(),
+                               c_minus=.001, bpm_rms=40e-6, bpm_max=100e-6,
+                               qx=194.5, qy=170.7)
+    correction.twiss = measure
+    orbit = SimpleNamespace(plane='x', knobs=['orbit_trim'], metrics=lambda tw: dict(
+        bpm_rms=tw.bpm_rms, bpm_max=tw.bpm_max))
+    monkeypatch.setattr(module, 'coupling_solve_twiss', lambda ref, tw, **kw: tw)
+    return module, correction, initial, [orbit], measured
+
+
+def test_coupling_startup_skips_unnecessary_orbit_cleanup(coupling_trial, monkeypatch):
+    module, correction, initial, orbits, measured = coupling_trial
+    monkeypatch.setattr(module, 'clean_initial_orbit',
+                        lambda *a, **kw: pytest.fail('Unnecessary orbit cleanup'))
+    result = module.correct_coupling_startup(correction, orbits)
+    assert result.value == 1. and len(measured) == 1
+    assert correction.line['orbit_trim'] == 0.
+    assert correction.coupling_startup_report['stop_reason'] == 'startup_target_met'
+    assert not correction.coupling_step_history[0]['trials'][0]['orbit_cleanup_triggered']
+
+
+@pytest.mark.parametrize('rms,peak,trigger', [(50e-6, 2e-3, False),
+                                          (51e-6, 1e-3, True),
+                                          (40e-6, 2.1e-3, True)])
+def test_coupling_orbit_trigger_and_usable_recovery(coupling_trial, monkeypatch, rms, peak, trigger):
+    module, correction, initial, orbits, measured = coupling_trial
+    measure = correction.twiss
+    def twiss(**kw):
+        tw = measure(**kw)
+        tw.bpm_rms, tw.bpm_max = rms, peak
+        return tw
+    correction.twiss = twiss
+    calls = []
+    def cleanup(line, corrections, *, initial_twiss, **kwargs):
+        assert corrections is orbits
+        assert 'accept_trial' not in kwargs  # No separate tune guard.
+        calls.append(True)
+        line['orbit_trim'] = .1
+        initial_twiss.bpm_rms, initial_twiss.bpm_max = 75e-6, 1e-3
+        return initial_twiss, dict(ready_for_optics=True, target_met=False)
+    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    result, accepted = module.guarded_coupling_step(correction, initial, orbits)
+    assert accepted and len(calls) == int(trigger)
+    assert correction.line['orbit_trim'] == (.1 if trigger else 0.)
+    assert result.qx == 194.5  # Large tune shifts are not vetoed here.
+
+
+@pytest.mark.parametrize('failure', ['not_ready', 'worse_coupling', 'exception'])
+def test_coupling_recovery_failure_backtracks_from_complete_baseline(
+        coupling_trial, monkeypatch, failure):
+    module, correction, initial, orbits, measured = coupling_trial
+    measure = correction.twiss
+    def twiss(**kw):
+        tw = measure(**kw)
+        tw.bpm_rms = 60e-6 if correction.line['trim'] > .75 else 40e-6
+        return tw
+    correction.twiss = twiss
+    calls = []
+    def cleanup(line, corrections, *, initial_twiss, **kwargs):
+        calls.append(True)
+        line['orbit_trim'] = 42.
+        if failure == 'exception':
+            raise RuntimeError('Recovery failed')
+        if failure == 'worse_coupling':
+            initial_twiss.value = -1.
+        return initial_twiss, dict(ready_for_optics=failure != 'not_ready')
+    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    result, accepted = module.guarded_coupling_step(correction, initial, orbits)
+    assert accepted and result.value == .5
+    assert len(calls) == 1
+    assert [m['orbit_trim'] for m in measured] == [0., 0.]
+    assert correction.line['orbit_trim'] == 0.
+    assert correction.last_accepted_twiss is result
+    assert correction.line['on_errors'] == correction.line['on_nonlinear'] == 1.
+
+
+@pytest.mark.parametrize('interrupt', [False, True])
+def test_coupling_recovery_stall_or_interrupt_restores_all_controls(coupling_trial, monkeypatch, interrupt):
+    module, correction, initial, orbits, measured = coupling_trial
+    orbits[0].metrics = lambda tw: dict(bpm_rms=60e-6, bpm_max=1e-3)
+    def cleanup(line, corrections, **kw):
+        line['orbit_trim'] = 42.
+        if interrupt:
+            raise KeyboardInterrupt()
+        return kw['initial_twiss'], dict(ready_for_optics=False)
+    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            module.guarded_coupling_step(correction, initial, orbits)
+    else:
+        result, accepted = module.guarded_coupling_step(correction, initial, orbits)
+        assert not accepted and result is initial
+    assert correction.line == dict(trim=0., orbit_trim=0., on_errors=1., on_nonlinear=1.)
+    assert correction.last_accepted_twiss is initial
+
+
+@pytest.mark.parametrize('changed,reason,nsteps', [(False, 'stalled', 1),
+                                                (True, 'iteration_limit', 10)])
+def test_coupling_startup_retains_existing_stopping_policy(coupling_trial, monkeypatch, changed, reason, nsteps):
+    module, correction, initial, orbits, measured = coupling_trial
+    calls = []
+    def step(*args):
+        calls.append(True)
+        return initial, changed
+    monkeypatch.setattr(module, 'guarded_coupling_step', step)
+    assert module.correct_coupling_startup(correction, orbits) is initial
+    assert len(calls) == nsteps
+    assert correction.coupling_startup_report['stop_reason'] == reason
+    assert correction.last_accepted_twiss is initial
+
+
 def test_reversed_direction_requires_measured_improvement(experiment):
     module, correction, optimizer, initial, calls = experiment
     optimizer.target_status = lambda **kwargs: SimpleNamespace(

@@ -3,7 +3,7 @@
 Stage checkpoints retain full errors and nonlinear strengths. Responses are
 built on clean reference optics; each stage keeps its original cached SVDs.
 """
-from copy import copy
+from copy import copy, deepcopy
 import json
 from pathlib import Path
 from time import perf_counter
@@ -17,11 +17,25 @@ import xtrack as xt
 import corr_optics
 from corr_orbit import (DEFAULT_ORBIT_CORR_SETTINGS,
     build_single_pass_corr_optimizer, correct_single_pass, orbit_error,
-    RegularizedOrbitCorrection, cleanup_closed_orbit)
+    RegularizedOrbitCorrection, clean_initial_orbit)
 from correction_workflow import (FCCeeCorrection, prepare_reference,
     DEFAULT_STEPS_R_MATRIX, disable_arc_octupole_correction)
 from correction_from_threading import correct_from_threading
 from corr_second_turn import SecondTurnOrbitCorrection
+
+
+def make_commissioning_line(line):
+    """Make a septum-first view for a fresh run, sharing magnets and variables.
+
+    Metadata and Twiss defaults belong to this run. An entrance orbit guess
+    from the input ordering is not applicable to the new injection point.
+    """
+    out = line.copy(shallow=True)
+    out.metadata = deepcopy(line.metadata)
+    out._extra_config['twiss_default'] = deepcopy(line.twiss_default)
+    out.twiss_default.pop('co_guess', None)
+    out.cycle('septum')
+    return out
 
 
 def save_orbit_guess(line, tw):
@@ -36,7 +50,8 @@ def commission(line, output_dir, *, start_from='threading', max_iterations=40):
     """Commission an uncorrected line, or resume at a named stage's input.
 
     orbit_cleanup expects the closed-trajectory checkpoint; phase expects the
-    orbit-cleaned checkpoint. Failed stages stop the pipeline immediately.
+    orbit-cleaned checkpoint. A cleanup result that is not ready saves its
+    checkpoint and returns None, without starting optics correction.
     """
     if start_from not in ('threading', 'orbit_cleanup', 'phase'):
         raise ValueError('Unknown commissioning start stage')
@@ -50,7 +65,11 @@ def commission(line, output_dir, *, start_from='threading', max_iterations=40):
         thread_machine(line, output_dir)
     if start_from in ('threading', 'orbit_cleanup'):
         print('STAGE: regularized closed-orbit cleanup', flush=True)
-        clean_orbit(line, output_dir)
+        cleanup = clean_orbit(line, output_dir)
+        if not cleanup['ready_for_optics']:
+            print('Orbit cleanup is not ready for optics; checkpoint saved. '
+                  'Stopping commissioning without optics correction.', flush=True)
+            return None
     print('STAGE: BPM phase, dispersion, coupling, tune and chromaticity correction', flush=True)
     return correct_phase(line, output_dir, max_iterations=max_iterations)
 
@@ -178,17 +197,28 @@ def thread_machine(line, output_dir):
 
 
 def clean_orbit(line, output_dir):
+    """Save the selected cleanup state and return its readiness/report dict."""
     OUTPUT = output_dir / 'fccee_z_lcc_orbit_cleaned.json'
-    PENALTIES = [1e-3, 1e-2, 1e-1, 1., 10., 100.]
     BPM_SCALE = 50e-6  # m
     KICK_SCALE = 100e-6  # rad
+    TARGET_BPM_RMS = 50e-6  # m, best-effort goal per plane
     MAX_BPM_RMS = 100e-6  # m, per plane
-    MAX_ORBIT = 2e-3  # m, anywhere in either plane
+    MAX_BPM_ABS = 2e-3  # m, maximum absolute BPM reading in either plane
     MAX_ITERATIONS = 15
 
     line.configure_radiation(model=None)
     assert line['on_errors'] == line['on_nonlinear'] == line['on_orbit_corr'] == 1.
-    tw_before = line.twiss4d(chrom=False)
+    try:
+        tw_before = line.twiss4d(chrom=False)
+    except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as err:
+        report = dict(status='not_ready', ready_for_optics=False, target_met=False,
+                      stop_reason='initial_periodic_twiss_failed',
+                      twiss_error=f'{type(err).__name__}: {err}', history=[], svd_count=0)
+        line.metadata['orbit_cleanup'] = report
+        line.to_json(OUTPUT, indent=None)
+        (output_dir / 'orbit_cleanup_report.json').write_text(json.dumps(report, indent=2)+'\n')
+        print(f'Initial cleanup unavailable: {report["twiss_error"]}; saved {OUTPUT}', flush=True)
+        return report
 
     # Compute the clean desqueezed reference once, without threading kicks.
     line['on_errors'] = line['on_orbit_corr'] = 0.
@@ -208,17 +238,18 @@ def clean_orbit(line, output_dir):
     metrics_before = {c.plane: c.metrics(tw_before) for c in corrections}
     print('Before cleanup:', metrics_before, flush=True)
 
-    tw, history = cleanup_closed_orbit(
-        line, corrections, PENALTIES, initial_twiss=tw_before,
-        max_iterations=MAX_ITERATIONS, max_bpm_rms=MAX_BPM_RMS, max_orbit=MAX_ORBIT,
+    tw, outcome = clean_initial_orbit(
+        line, corrections, initial_twiss=tw_before, target_bpm_rms=TARGET_BPM_RMS,
+        max_iterations=MAX_ITERATIONS, max_bpm_rms=MAX_BPM_RMS, max_bpm_abs=MAX_BPM_ABS,
         log=lambda message: print(message, flush=True))
     metrics_after = {c.plane: c.metrics(tw) for c in corrections}
     print('After cleanup:', metrics_after, flush=True)
     print('Tunes before / after:', (tw_before.qx, tw_before.qy), (tw.qx, tw.qy), flush=True)
 
-    report = dict(bpm_scale=BPM_SCALE, kick_scale=KICK_SCALE,
-                  max_bpm_rms=MAX_BPM_RMS, max_orbit=MAX_ORBIT,
-                  before=metrics_before, after=metrics_after, history=history,
+    report = dict(outcome, bpm_scale=BPM_SCALE, kick_scale=KICK_SCALE,
+                  max_bpm_rms=MAX_BPM_RMS, max_bpm_abs=MAX_BPM_ABS,
+                  measurement_model='periodic 4D Twiss with BPM offsets/rolls; no added readout noise',
+                  before=metrics_before, after=metrics_after,
                   svd_count=sum(c.svd_count for c in corrections),
                   tunes_before=[float(tw_before.qx), float(tw_before.qy)],
                   tunes_after=[float(tw.qx), float(tw.qy)],
@@ -253,7 +284,7 @@ def clean_orbit(line, output_dir):
     print(f'Saved {OUTPUT}; {report["svd_count"]} SVDs; elapsed {report["elapsed_s"]:.1f} s')
 
     plt.close(fig)
-    return tw
+    return report
 
 
 def correct_phase(line, output_dir, *, max_iterations=40, log=print):
@@ -271,7 +302,7 @@ def correct_phase(line, output_dir, *, max_iterations=40, log=print):
     finally:
         line.set(saved)
     correction.last_accepted_twiss=correction.twiss(
-        co_guess=line.metadata['orbit_guesses'][line.element_names[0]],chrom=True)
+        co_guess=line.metadata['orbit_guesses'][line.element_names[0]],chrom=False)
     before=correction.compute_metrics(correction.last_accepted_twiss)
     success=correct_from_threading(correction,max_iterations=max_iterations,orbit_penalty=10.)
     report=save_phase_result(line,correction,output_dir,before,success)
@@ -289,6 +320,8 @@ def save_phase_result(line,correction,output_dir,before,success):
         goals={name:bool(opt.goal(tw)) for name,opt in vars(correction.optimizers).items()},
         original_optics_goal_diagnostic=bool(corr_optics.goal(correction.optimizers.optics,tw)),
         phase_settings=vars(correction.optimizers.optics.settings),
+        coupling_startup=getattr(correction, 'coupling_startup_report', None),
+        coupling_steps=getattr(correction, 'coupling_step_history', []),
         iterations=correction.fixed_strength_iterations)
     line.metadata['phase_correction']=report
     save_orbit_guess(line, tw)

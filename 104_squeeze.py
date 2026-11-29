@@ -26,6 +26,7 @@ from correction_from_threading import correct_from_threading
 from correction_squeeze import OpticsProgram, retarget_correction, trial_squeeze_step
 from corr_orbit import RegularizedOrbitCorrection
 from corr_phase import configure_phase_measurements
+from commissioning import make_commissioning_line
 
 HERE = Path(__file__).resolve().parent
 
@@ -79,9 +80,12 @@ def main():
         raise ValueError('Invalid final optics position')
     log('Loading corrected large-beta machine and clean reference')
     line = xt.load(args.resume or args.input or HERE / 'analysis/desqueeze/corrected_phase/machine.json')
+    if line.element_names[0] != 'septum':
+        raise ValueError('Squeeze requires a septum-first commissioning checkpoint')
     configure_phase_measurements(line, rms=args.phase_noise_rms, seed=args.phase_noise_seed)
     disable_arc_octupole_correction(line)
-    clean = xt.load(HERE / 'analysis/desqueeze/fccee_z_lcc_desqueezed_errors.json')
+    clean = make_commissioning_line(
+        xt.load(HERE / 'analysis/desqueeze/fccee_z_lcc_desqueezed_errors.json'))
     for machine in (line, clean):
         machine.configure_radiation(model=None)
         machine.twiss_default['steps_R_matrix'] = DEFAULT_STEPS_R_MATRIX.copy()
@@ -120,7 +124,7 @@ def main():
             program.apply(old_position)
             line.set(saved)
         correction.last_accepted_twiss = accepted_tw if accepted_tw is not None else correction.twiss(
-            co_guess=line.metadata['orbit_guesses'][line.element_names[0]], chrom=True)
+            co_guess=line.metadata['orbit_guesses'][line.element_names[0]], chrom=False)
         retarget_correction(correction, reference_at(old_position))
         svd_count = (sum(opt.response._svd is not None
                          for opt in vars(correction.optimizers).values())

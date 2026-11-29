@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 import xtrack as xt
-from commissioning import commission
+from commissioning import commission, make_commissioning_line
 from corr_phase import configure_phase_measurements
 
 HERE = Path(__file__).resolve().parent
@@ -49,6 +49,11 @@ def main():
         with redirect_stdout(Tee(sys.stdout, progress)), redirect_stderr(Tee(sys.stderr, progress)):
             print(f'Starting at {args.start_from}; input: {source}', flush=True)
             line = xt.load(source)
+            if args.start_from == 'threading':
+                line = make_commissioning_line(line)
+            elif line.element_names[0] != 'septum':
+                raise ValueError('Resume requires a septum-first commissioning checkpoint')
+            print('Commissioning entrance: septum', flush=True)
             configure_phase_measurements(line, rms=args.phase_noise_rms, seed=args.phase_noise_seed)
             correction = commission(line, args.output, start_from=args.start_from,
                                     max_iterations=args.max_iterations)

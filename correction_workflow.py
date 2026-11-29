@@ -108,6 +108,7 @@ class FCCeeCorrection:
         self.optimizers.coupling = corr_coupling.build_coupling_corr_optimizer(
             self.line, self.reference, observation_names=self.obs_names,
             ip_names=self.ip_names, log=_silent_log,
+            include_ip_targets=optics_observables != 'phase',
             settings=optimizer_settings.get('coupling'), **twiss_kwargs)
 
         self.optimizers.tunes = corr_tune.build_tune_corr_optimizer(
@@ -410,12 +411,13 @@ class FCCeeCorrection:
         self.control_names = self.correction_knobs + ['on_errors', 'on_nonlinear']
 
 
-def prepare_reference(line, *, delta_chrom=2e-4, steps_R_matrix=None, method='4d'):
-    """Return clean chromatic Twiss and leave the line ready for response preparation.
+def prepare_reference(line, *, delta_chrom=2e-4, steps_R_matrix=None, method='4d', chrom=True):
+    """Return clean Twiss and leave the line ready for response preparation.
 
     Disable errors and zero ordinary correction trims, retaining nominal nonlinear
     strengths, magnet tapers and dedicated tapering orbit trims. Call before
     constructing FCCeeCorrection to inspect the reference.
+    Set chrom=False when preparing only non-chromatic responses.
     """
     if steps_R_matrix is None:
         steps_R_matrix = DEFAULT_STEPS_R_MATRIX
@@ -434,7 +436,7 @@ def prepare_reference(line, *, delta_chrom=2e-4, steps_R_matrix=None, method='4d
         line.configure_radiation(model='mean')
         co_guess = compensate_rf_phases(line)
     return line.twiss(
-        **twiss_settings(dict(method=method)), chrom=True, radiation_integrals=False,
+        **twiss_settings(dict(method=method)), chrom=chrom, radiation_integrals=False,
         co_guess=co_guess,
         delta_chrom=delta_chrom, steps_R_matrix=steps_R_matrix.copy())
 
