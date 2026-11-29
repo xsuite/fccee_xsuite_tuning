@@ -64,12 +64,16 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
 
 
 def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
-                                     init, settings=None, endpoint_targets=None,
+                                     init, launch_start=None, settings=None, endpoint_targets=None,
                                      endpoint_tolerances=(1e-8, 1e-9),
                                      endpoint_weights=(1000., 1000.)):
     """Correct one non-wrapping section with the existing physical orbit knobs.
 
-    Use a clean reference, nominal BPM geometry and fixed incoming coordinates.
+    `start:end` selects the BPMs and correctors to use. Trajectories start at
+    `launch_start` (default: `start`), with `init` defined at that launch point.
+    This allows downstream sections to be corrected using fresh trajectories
+    from injection, without supplying their incoming coordinates.
+    Use a clean reference and nominal BPM geometry.
     Injected BPM offsets and rolls enter only the simulated readings, never the
     response model. Iterative corrections in both planes handle model mismatch.
     Keep this optimizer to reuse its cached SVD for all iterations/backtracking.
@@ -83,6 +87,11 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
         raise ValueError('Orbit plane must be x or y')
     if settings is None:
         settings = copy(DEFAULT_ORBIT_CORR_SETTINGS)
+    launch_start = start if launch_start is None else launch_start
+    launch_index, start_index, end_index = reference.rows.indices[[launch_start, start, end]]
+    if not launch_index <= start_index <= end_index:
+        raise ValueError('Require launch_start <= start <= end in tracking order')
+    trajectory_reference = reference.rows[launch_start:end]
     section = reference.rows[start:end]
     names = set(section.name)
     circuit = line.metadata['correction_knobs']['orbit'][plane]
@@ -116,8 +125,8 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
                                      tag=f'endpoint_{coordinate}'))
 
     optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=section, settings=settings,
-        method='4d', start=start, end=end, init=init,
+        line=line, reference_twiss=trajectory_reference, settings=settings,
+        method='4d', start=launch_start, end=end, init=init,
         only_orbit=True, chrom=False, radiation_integrals=False,
         allow_twiss_failure=False,
         compute_metrics=compute_metrics, goal=single_pass_goal, print_metrics=print_metrics,
@@ -127,7 +136,7 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
     )
     optimizer.plane = plane
     optimizer.monitor_names = monitors
-    optimizer.monitor_indices = section.rows.indices[monitors]
+    optimizer.monitor_indices = trajectory_reference.rows.indices[monitors]
     optimizer.alignment_variables = alignment
     optimizer.rcond = settings.rcond
     optimizer.orbit_tol = settings.orbit_tol
@@ -150,10 +159,12 @@ def single_pass_goal(optimizer, tw):
 
 def correct_single_pass(line, optimizers, *, start, end, init,
                         max_iterations=12, min_step=1 / 128, log=print):
-    """Iterate a fixed section, reusing responses and rolling back worse trials.
+    """Relaunch from `start` for each trial, reusing responses and rolling back.
 
     Return the accepted trajectory and whether both BPM RMS goals were met.
-    Only the supplied orbit knobs are changed. No closed orbit is searched for.
+    Optimizers can select BPMs and knobs in a downstream section only; their
+    launch_start must match `start` here. Only their orbit knobs are changed.
+    No closed orbit is searched for.
     """
     if not 0 < min_step <= 1:
         raise ValueError('min_step must be in (0, 1]')

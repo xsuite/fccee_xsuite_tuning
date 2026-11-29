@@ -138,7 +138,7 @@ plots by default. For interactive plotting, start IPython and run:
 | [`response_builders.py`](response_builders.py) | Analytical orbit, normal-quadrupole, and skew-quadrupole responses. |
 | [`tests/`](tests/) | Focused installation, response, workflow, and analysis checks. |
 
-Read the [response-matrix note](doc/response_matrices.pdf) for the equations,
+Read the [response-matrix note](docs/response_matrices.pdf) for the equations,
 signs, units, knob mapping, and numerical derivatives. Its appendices explain
 Gauss–Legendre integration and optics propagation within quadrupoles.
 

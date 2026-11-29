@@ -47,6 +47,22 @@ def single_pass_orbit_response(reference, monitors, correctors, plane, *, moment
     return np.where(im[:, None] > ic[None, :], response, 0.)
 
 
+def second_turn_orbit_response(reference, monitors, correctors, plane):
+    """BPM displacement on turn two per static kick, from a periodic clean model.
+
+    Include the kick encountered on turn one and, when upstream of the BPM,
+    the second encounter on turn two. Phases and tunes are in turns.
+    """
+    if plane not in ('x', 'y'):
+        raise ValueError('Orbit plane must be x or y')
+    im = reference.rows.indices[monitors]
+    ic = reference.rows.indices[correctors]
+    beta, mu = reference['bet'+plane], reference['mu'+plane]
+    first_encounter = np.sqrt(beta[im, None]*beta[None, ic]) * np.sin(
+        2*np.pi*(mu[im, None]+reference['q'+plane]-mu[None, ic]))
+    return first_encounter + single_pass_orbit_response(reference, monitors, correctors, plane)
+
+
 def normal_quadrupole_response(
     line, reference, quadrupoles, beta_at, alpha_at, dispersion_at, phase_at=()
 ):

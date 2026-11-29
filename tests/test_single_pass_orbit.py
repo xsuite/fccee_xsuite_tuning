@@ -161,3 +161,69 @@ def test_single_pass_response_does_not_know_bpm_alignment(problem, plane):
     x, y = reference['x', 'b0']-2e-3, reference['y', 'b0']+3e-3
     assert reading == pytest.approx(x*np.cos(.4)+y*np.sin(.4) if plane=='x'
                                    else -x*np.sin(.4)+y*np.cos(.4))
+
+
+@pytest.mark.parametrize('close_endpoint', [False, True])
+def test_downstream_section_relaunches_from_injection(problem, monkeypatch, close_endpoint):
+    module, line, reference, _ = problem
+    init = xt.TwissInit(element_name='h0', betx=2., bety=3.,
+                        x=1e-4, px=2e-5, y=-2e-4, py=-3e-5)
+    settings = SimpleNamespace(orbit_tol=5e-5 if close_endpoint else 1e-9,
+                               rcond=1e-10)
+    endpoint = dict(x=0., px=0., y=0., py=0.) if close_endpoint else None
+    optimizers = [module.build_single_pass_corr_optimizer(
+        line, reference, plane=p, start='h2', end='b5', launch_start='h0',
+        init=init, settings=settings, endpoint_targets=endpoint) for p in 'xy']
+    for p, opt in zip('xy', optimizers):
+        assert opt.monitor_names == ['b2', 'b3', 'b4', 'b5']
+        assert [v.name for v in opt.vary] == [f'k{p}{i}' for i in range(2, 6)]
+        # Starting the simulated measurement further upstream must not change
+        # the nominal local response, including optional closure rows.
+        local = module.build_single_pass_corr_optimizer(
+            line, reference, plane=p, start='h2', end='b5',
+            init=xt.TwissInit(element_name='h2', betx=2., bety=3.),
+            settings=settings, endpoint_targets=endpoint)
+        np.testing.assert_array_equal(opt.response.matrix, local.response.matrix)
+    decompositions = [opt.response.svd for opt in optimizers]
+    original = line.twiss4d
+    launches = []
+
+    def measure(**kwargs):
+        assert kwargs['start'] == 'h0'
+        assert kwargs['init'] is init
+        launches.append(kwargs['end'])
+        return original(**kwargs)
+
+    monkeypatch.setattr(line, 'twiss4d', measure)
+    before = measure(start='h0', end='b5', init=init, only_orbit=True, chrom=False)
+    for kick in [3e-5, -4e-5]:
+        # Change the upstream trajectory after building the optimizers. Every
+        # subsequent acquisition must see it, without an updated boundary state.
+        line['kx0'], line['ky1'] = kick, -kick
+        upstream = {f'k{p}{i}': float(line[f'k{p}{i}']) for p in 'xy' for i in range(2)}
+        fresh = measure(start='h0', end='b5', init=init, only_orbit=True, chrom=False)
+        assert abs(fresh['x', 'b2'] - before['x', 'b2']) > 1e-5
+        for opt in optimizers:
+            residual = opt.target_status(ret=True, action_results=[fresh]).residue
+            np.testing.assert_allclose(module.orbit_error(opt, fresh), residual[:4], atol=1e-15)
+        count = len(launches)
+        tw, success = module.correct_single_pass(
+            line, optimizers, start='h0', end='b5', init=init)
+        assert success
+        assert len(launches) > count + 1  # Includes correction trial measurements.
+        assert all(opt.goal(tw) for opt in optimizers)
+        assert all(line[name] == value for name, value in upstream.items())
+        assert all(opt.response.svd is svd for opt, svd in zip(optimizers, decompositions))
+        if close_endpoint:
+            for p in 'xy':
+                assert abs(tw[p, 'b5']) < 1e-8
+                assert abs(tw['p'+p, 'b5']) < 1e-9
+        before = tw
+
+
+def test_launch_cannot_be_downstream_of_correction_section(problem):
+    module, line, reference, init = problem
+    with pytest.raises(ValueError, match='tracking order'):
+        module.build_single_pass_corr_optimizer(
+            line, reference, plane='x', start='h2', end='b5',
+            launch_start='h3', init=init)

@@ -21,6 +21,7 @@ from corr_orbit import (DEFAULT_ORBIT_CORR_SETTINGS,
 from correction_workflow import (FCCeeCorrection, prepare_reference,
     DEFAULT_STEPS_R_MATRIX, disable_arc_octupole_correction)
 from correction_from_threading import correct_from_threading
+from corr_second_turn import SecondTurnOrbitCorrection
 
 
 def save_orbit_guess(line, tw):
@@ -60,6 +61,7 @@ def thread_machine(line, output_dir):
     SECTION_LENGTH = 500.  # m
     MAX_ITERATIONS = 12
     CLOSURE_SECTION_LENGTH = 2000.  # m upstream of the ring end
+    SECOND_TURN_LENGTH = 500.  # m from injection, observed on the second turn
     CLOSURE_MAX_ITERATIONS = 30
     LAUNCH = dict(x=0., px=0., y=0., py=0., zeta=0., delta=0.)
     settings = copy(DEFAULT_ORBIT_CORR_SETTINGS)
@@ -75,7 +77,8 @@ def thread_machine(line, output_dir):
         line['on_errors'] = 1.
     line['on_nonlinear'] = 1.
 
-    coordinates = LAUNCH.copy()
+    entrance = line.element_names[0]
+    launch_init = xt.TwissInit(element_name=entrance, betx=1., bety=1., **LAUNCH)
     start_index = 0
     n_svd = 0
     history = []
@@ -87,12 +90,12 @@ def thread_machine(line, output_dir):
                 tw_ref.s, tw_ref.s[start_index] + SECTION_LENGTH)),
                 len(line.element_names) - 1)
             start, end = tw_ref.name[[start_index, end_index]]
-            init = xt.TwissInit(element_name=start, betx=1., bety=1., **coordinates)
             optimizers = [build_single_pass_corr_optimizer(
-                line, tw_ref, plane=plane, start=start, end=end, init=init,
+                line, tw_ref, plane=plane, start=start, end=end,
+                launch_start=entrance, init=launch_init,
                 settings=settings) for plane in 'xy']
             tw_section, converged = correct_single_pass(
-                line, optimizers, start=start, end=end, init=init,
+                line, optimizers, start=entrance, end=end, init=launch_init,
                 max_iterations=MAX_ITERATIONS)
             n_svd += sum(opt.response._svd is not None for opt in optimizers)
             rms = [float(np.sqrt(np.mean(orbit_error(opt, tw_section)**2)))
@@ -101,22 +104,19 @@ def thread_machine(line, output_dir):
             print(f's = {tw_ref.s[end_index]:.1f} m: BPM RMS = '
                   f'{1e6*rms[0]:.1f}, {1e6*rms[1]:.1f} um; '
                   f'goal met = {converged}; SVDs = {n_svd}', flush=True)
-            coordinates = {key: float(tw_section[key, end]) for key in coordinates}
             start_index = end_index
 
         # Remove section-boundary residuals with just two full-ring decompositions,
         # cached across every iteration and backtracking attempt.
         print('Refining the full single-pass trajectory (two cached SVDs)', flush=True)
         start, end = line.element_names[0], line.element_names[-1]
-        launch_init = xt.TwissInit(element_name=start, betx=1., bety=1., **LAUNCH)
-        init = launch_init
         full_settings = copy(settings)
         full_settings.rcond = 1e-6
         optimizers_full = [build_single_pass_corr_optimizer(
-            line, tw_ref, plane=plane, start=start, end=end, init=init,
+            line, tw_ref, plane=plane, start=start, end=end, init=launch_init,
             settings=full_settings) for plane in 'xy']
         tw_pass, full_converged = correct_single_pass(
-            line, optimizers_full, start=start, end=end, init=init,
+            line, optimizers_full, start=entrance, end=end, init=launch_init,
             max_iterations=MAX_ITERATIONS)
         n_svd += sum(opt.response._svd is not None for opt in optimizers_full)
         rms_full = [float(np.sqrt(np.mean(orbit_error(opt, tw_pass)**2)))
@@ -128,44 +128,31 @@ def thread_machine(line, output_dir):
     finally:
         line.metadata['single_pass_threading'] = dict(
             complete=threading_complete, last_s=float(tw_ref.s[start_index]),
-            history=history, svd_count=n_svd)
+            history=history, svd_count=n_svd,
+            launch_start=entrance, launch_coordinates=LAUNCH.copy(),
+            measurement_propagation='from_injection_each_trial')
         output = (THREADED_OUTPUT if threading_complete
                   else THREADED_OUTPUT.with_name('threading_partial.json'))
         line.to_json(output, indent=None)
         print(f'Saved {output}; elapsed {perf_counter() - t0:.1f} s', flush=True)
 
-    # Close the endpoint using only the final section; keep upstream threading fixed.
-    entrance, end = line.element_names[0], line.element_names[-1]
-    tw_before = tw_pass
+    # Use BPM readings across the turn boundary, with no true endpoint targets.
     closure_start_index = int(np.searchsorted(
         tw_ref.s, tw_ref.s[-1] - CLOSURE_SECTION_LENGTH))
     start = tw_ref.name[closure_start_index]
-    incoming = {key: float(tw_before[key, start]) for key in LAUNCH}
-    init = xt.TwissInit(element_name=start, betx=1., bety=1., **incoming)
-    closure_settings = copy(settings)
-    closure_settings.rcond = 1e-10
-    optimizers_closure = [build_single_pass_corr_optimizer(
-        line, tw_ref, plane=plane, start=start, end=end, init=init,
-        settings=closure_settings, endpoint_targets=LAUNCH,
-        endpoint_weights=(1000., 1000.)) for plane in 'xy']
-
-    print('Correcting final section:', start, 'to', end, flush=True)
-    print('Initial endpoint x, px, y, py:',
-          [float(tw_before[key, end]) for key in ('x', 'px', 'y', 'py')], flush=True)
+    second_end_index = int(np.searchsorted(tw_ref.s, tw_ref.s[0]+SECOND_TURN_LENGTH))
+    second_end = tw_ref.name[second_end_index]
+    closure = SecondTurnOrbitCorrection(line, tw_ref, correction_start=start,
+        second_turn_end=second_end, launch=LAUNCH, orbit_tol=settings.orbit_tol, rcond=1e-10)
+    print('Correcting final section:', start, 'to', line.element_names[-1], flush=True)
+    print('Second-turn BPM window:', entrance, 'to', second_end, flush=True)
     closure_t0 = perf_counter()
-    tw_section, closure_converged = correct_single_pass(
-        line, optimizers_closure, start=start, end=end, init=init,
-        max_iterations=CLOSURE_MAX_ITERATIONS, min_step=1 / 1024)
-    tw_pass = line.twiss4d(start=entrance, end=end, init=launch_init,
-                           only_orbit=True, chrom=False)
-    endpoint_error = {key: float(tw_pass[key, end] - LAUNCH[key])
-                      for key in ('x', 'px', 'y', 'py')}
-    print('Final endpoint mismatch:', endpoint_error, flush=True)
-    print('Final-section BPM RMS [um]:', [
-        1e6 * np.sqrt(np.mean(orbit_error(opt, tw_section)**2))
-        for opt in optimizers_closure], flush=True)
-    print('All closure goals met:', closure_converged,
+    closure_report = closure.correct(max_iterations=CLOSURE_MAX_ITERATIONS, min_step=1/1024)
+    closure_report.update(correction_start=start, second_turn_end=second_end,
+                          seconds=perf_counter()-closure_t0, method='second_turn_bpm')
+    print('All first-/second-turn BPM goals met:', closure_report['goals_met'],
           'elapsed [s]:', perf_counter() - closure_t0, flush=True)
+    (output_dir/'second_turn_report.json').write_text(json.dumps(closure_report, indent=2)+'\n')
 
     tw = None
     twiss_error = None
@@ -178,10 +165,8 @@ def thread_machine(line, output_dir):
         print('Periodic 4D Twiss converged (chrom=False). Tunes:', tw.qx, tw.qy)
         print(tw.rows[['ipa', 'ipd', 'ipg', 'ipj']].cols['betx bety x y'])
 
-    line.metadata['trajectory_closure'] = dict(
-        goals_met=bool(closure_converged), endpoint_error=endpoint_error,
-        periodic_twiss_succeeded=tw is not None, twiss_error=twiss_error,
-        svd_count=sum(opt.response._svd is not None for opt in optimizers_closure))
+    line.metadata['trajectory_closure'] = dict(closure_report,
+        periodic_twiss_succeeded=tw is not None, twiss_error=twiss_error)
     if tw is not None:
         save_orbit_guess(line, tw)
     line.to_json(OUTPUT, indent=None)
