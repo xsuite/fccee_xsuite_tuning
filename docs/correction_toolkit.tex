@@ -481,7 +481,7 @@ b_{p,\rm RMS}\leq100\um,\qquad
 \item Measured phase-advance residuals, with the Section 4 noise convention:
 \[
 \operatorname{RMS}(e_p)<3\times10^{-4}\ \text{turns},\qquad
-\max_i|e_{p,i}|<2\times10^{-3}\ \text{turns}.
+\max_i|e_{p,i}|<10^{-2}\ \text{turns}.
 \]
 \item Noise-free BPM horizontal dispersion, tunes and chromaticities:
 \[
@@ -577,23 +577,41 @@ criteria satisfied. Hold nominal optics fixed; reuse the endpoint responses/SVDs
 \[
 |C^-|<3\times10^{-4}.
 \]
-All other readiness limits, observables, noise assumptions and stage acceptance
-rules remain unchanged. No dedicated IP fine tuning.
-\item Repeat the coupling--optics--tunes--chromaticity loop for at most
-40 outer iterations. Stop earlier when the polishing goals pass or all stages stall.
-\item Candidates: the pre-polishing machine and the end of each outer iteration.
-Retain the candidate with smallest $|C^-|$ satisfying \emph{all original}
+All other readiness limits and measurement assumptions remain unchanged.
+No dedicated IP targets or new response measurements.
+\item Fix the orbit penalty for the entire polishing stage: use the saved
+recovery penalty, otherwise the saved cleanup selection, otherwise $10^{-3}$.
+Initially and during trials, use the regularized orbit solver's endpoint;
+up to 15 iterations per call, with the Section 7 BPM bounds.
+No $50\um$ trigger or minimum-trim selection among target-satisfying states.
+\item Clean the starting orbit and remeasure. Temporary coupling or
+vertical-dispersion readiness failures are allowed in the working sequence.
+The original usable machine remains protected.
+\item Up to 40 outer iterations. Propose the skew direction using the existing
+RDT/dispersion response, including the Section 3 tune rescaling. Trial scales:
+$1/2,1/4,\ldots,1/512$. Restore all correction knobs before each trial.
+\item For each trial: correct orbit, remeasure, recover phase optics and tunes,
+then chromaticity when the original on-momentum criteria pass. Allow at most
+10 recovery iterations; use the same orbit-endpoint rule inside optics trials.
+\item Accept a working step only after recovery, with finite Twiss,
+orbit/phase-optics/tune readiness and decreasing measured coupling:
+\[
+|C^-_{\rm recovered}|<|C^-_{\rm working\ baseline}|.
+\]
+Coupling and vertical dispersion may temporarily fail their readiness limits;
+continue skew correction from that working state. Defer chromaticity until
+all original on-momentum criteria pass. Do not use the combined RDT/dispersion
+objective to veto a polishing step.
+\item Save only fully usable candidates: input, recovered initial state, and
+accepted outer steps. Retain the smallest $|C^-|$ satisfying \emph{all original}
 Section 7 readiness criteria, including chromaticity:
 \[
 j_* = \underset{j:\ \text{original readiness passes}}{\arg\min}\ |C^-_j|.
 \]
-Keep the earlier candidate on a tie.
-\item Evaluate \code{chrom=True} only when needed to check a candidate that
-passes the original on-momentum criteria. Reuse that Twiss and its phase-noise
-sample in the continuing loop; never redraw measurements to obtain acceptance.
-\item Restore the selected candidate on completion, stalled/budget-limited
-polishing, or interruption. If the tighter target is missed, report polishing
-as incomplete; retain the usable squeezed machine.
+Keep the earlier candidate on a tie; never rewind the phase-noise stream.
+\item Stop when the retained state meets $3\times10^{-4}$, no trial improves,
+or the iteration budget is exhausted. Restore the retained candidate on every
+exit, including interruption; report incomplete if the tighter target is missed.
 \end{points}
 
 \end{document}

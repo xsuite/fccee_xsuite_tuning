@@ -149,106 +149,11 @@ def test_resumed_step_and_minimum_boundary(module):
         module.BetaSqueezeSteps([5., 1.], log_step=.001)
 
 
-@pytest.fixture
-def polishing_toy():
-    from dataclasses import dataclass
-
-    class Twiss(dict):
-        __getattr__ = dict.__getitem__
-
-    def twiss(cminus, *, usable=True, chromatic=True):
-        return Twiss(c_minus=cminus, usable=usable, chromatic=chromatic,
-                     particle_on_co=object(), dqx=0., dqy=0.)
-
-    @dataclass(frozen=True)
-    class Readiness:
-        c_minus: float = .003
-        def goals(self, correction, tw, *, chrom=True):
-            return dict(coupling=abs(tw.c_minus) < self.c_minus,
-                        optics=tw.usable, chromaticity=not chrom or tw.chromatic)
-
-    baseline = twiss(.002)
-    correction = SimpleNamespace(commissioning_readiness=Readiness(),
-        last_accepted_twiss=baseline, trim=0., fixed_strength_iterations=0,
-        correction_errors=(ValueError,), failure_reason='budget exhausted')
-    correction.snapshot = lambda: SimpleNamespace(
-        trim=correction.trim, last_accepted_twiss=correction.last_accepted_twiss)
-    def restore(snapshot):
-        correction.trim, correction.last_accepted_twiss = snapshot.trim, snapshot.last_accepted_twiss
-    correction.restore = restore
-    return correction, twiss
-
-
-@pytest.mark.parametrize('finish', ['budget', 'interrupt', 'success', 'all_unusable'])
-def test_polishing_retains_best_fully_usable_state(module, polishing_toy, monkeypatch, finish):
-    import correction_from_threading
-    correction, twiss = polishing_toy
-    policy = correction.commissioning_readiness
-    baseline = correction.last_accepted_twiss
-    candidates = [twiss(.001, usable=finish != 'all_unusable'),
-                  twiss(.0001, usable=False),
-                  twiss(.0002, chromatic=False), twiss(.0015)]
-    if finish == 'success':
-        candidates.append(twiss(.00025))
-    if finish == 'all_unusable':
-        candidates[-1]['usable'] = False
-    def run(c, *, max_iterations, orbit_corrections, startup_iterations, on_iteration):
-        assert max_iterations == 40 and startup_iterations == 0
-        assert orbit_corrections is orbit
-        assert c.commissioning_readiness.c_minus == .0003
-        for index, candidate in enumerate(candidates, 1):
-            c.fixed_strength_iterations = index
-            c.trim = index
-            c.last_accepted_twiss = on_iteration(candidate)
-        if finish == 'interrupt':
-            raise KeyboardInterrupt()
-        return finish == 'success'
-    monkeypatch.setattr(correction_from_threading, 'correct_from_threading', run)
-    orbit = [object(), object()]
-    if finish == 'interrupt':
-        with pytest.raises(KeyboardInterrupt):
-            module.polish_final_optics(correction, orbit, log=lambda *a: None)
-    else:
-        assert module.polish_final_optics(correction, orbit, log=lambda *a: None) == (finish == 'success')
-    expected = 0 if finish == 'all_unusable' else 5 if finish == 'success' else 1
-    assert correction.trim == expected
-    assert correction.last_accepted_twiss is (baseline if expected == 0 else candidates[expected-1])
-    assert correction.commissioning_readiness is policy
-    report = correction.polishing_report
-    assert report['selected_iteration'] == expected
-    assert all(report['retained_readiness'].values())
-    assert report['status'] == ('interrupted' if finish == 'interrupt' else
-                                'complete' if finish == 'success' else 'incomplete')
-
-
-def test_polishing_reuses_fresh_chromatic_measurement(module, polishing_toy, monkeypatch):
-    import correction_from_threading
-    correction, twiss = polishing_toy
-    candidate = twiss(.0002)
-    candidate.pop('dqx')
-    fresh = twiss(.0002)
-    calls = []
-    def evaluate(**kwargs):
-        calls.append(kwargs)
-        return fresh
-    correction.twiss = evaluate
-    def run(c, **kwargs):
-        c.fixed_strength_iterations = 1
-        c.trim = 1.
-        assert kwargs['on_iteration'](candidate) is fresh
+def test_polishing_entry_uses_recovered_coupling_procedure(module, monkeypatch):
+    import correction_polishing
+    correction, orbit, log = object(), [object()], object()
+    def run(c, o, *, max_iterations, log):
+        assert c is correction and o is orbit and max_iterations == 40
         return True
-    monkeypatch.setattr(correction_from_threading, 'correct_from_threading', run)
-    assert module.polish_final_optics(correction, [], log=lambda *a: None)
-    assert calls == [dict(co_guess=candidate.particle_on_co, chrom=True)]
-    assert correction.last_accepted_twiss is fresh
-
-
-def test_polishing_skips_satisfied_target(module, polishing_toy, monkeypatch):
-    import correction_from_threading
-    correction, twiss = polishing_toy
-    correction.last_accepted_twiss = twiss(.0001)
-    def unexpected(*a, **kw):
-        pytest.fail('Already satisfied polishing target must not run correction')
-    monkeypatch.setattr(correction_from_threading, 'correct_from_threading', unexpected)
-    assert module.polish_final_optics(correction, [], log=lambda *a: None)
-    assert correction.polishing_report['iterations'] == 0
+    monkeypatch.setattr(correction_polishing, 'polish_coupling_after_recovery', run)
+    assert module.polish_final_optics(correction, orbit, log=log)
