@@ -123,17 +123,17 @@ def test_rejected_trajectory_steps_restore_knobs(problem, monkeypatch):
     module, line, reference, init = problem
     optimizers = [module.build_single_pass_corr_optimizer(
         line, reference, plane=p, start='h0', end='b5', init=init) for p in 'xy']
-    original = line.twiss4d
+    original = module.SinglePassTrajectory.run
     count = 0
 
-    def fail_trials(**kwargs):
+    def fail_trials(self):
         nonlocal count
         count += 1
         if count > 1:
             raise ValueError('Lost trial trajectory')
-        return original(**kwargs)
+        return original(self)
 
-    monkeypatch.setattr(line, 'twiss4d', fail_trials)
+    monkeypatch.setattr(module.SinglePassTrajectory, 'run', fail_trials)
     _, success = module.correct_single_pass(
         line, optimizers, start='h0', end='b5', init=init, min_step=.25)
     assert not success
@@ -185,23 +185,23 @@ def test_downstream_section_relaunches_from_injection(problem, monkeypatch, clos
             settings=settings, endpoint_targets=endpoint)
         np.testing.assert_array_equal(opt.response.matrix, local.response.matrix)
     decompositions = [opt.response.svd for opt in optimizers]
-    original = line.twiss4d
+    original = module.SinglePassTrajectory.run
     launches = []
 
-    def measure(**kwargs):
-        assert kwargs['start'] == 'h0'
-        assert kwargs['init'] is init
-        launches.append(kwargs['end'])
-        return original(**kwargs)
+    def measure(self):
+        assert self.start == 0
+        assert self.launch.x[0] == 1e-4 and self.launch.y[0] == -2e-4
+        launches.append(self.end)
+        return original(self)
 
-    monkeypatch.setattr(line, 'twiss4d', measure)
-    before = measure(start='h0', end='b5', init=init, only_orbit=True, chrom=False)
+    monkeypatch.setattr(module.SinglePassTrajectory, 'run', measure)
+    before = line.twiss4d(start='h0', end='b5', init=init, only_orbit=True, chrom=False)
     for kick in [3e-5, -4e-5]:
         # Change the upstream trajectory after building the optimizers. Every
         # subsequent acquisition must see it, without an updated boundary state.
         line['kx0'], line['ky1'] = kick, -kick
         upstream = {f'k{p}{i}': float(line[f'k{p}{i}']) for p in 'xy' for i in range(2)}
-        fresh = measure(start='h0', end='b5', init=init, only_orbit=True, chrom=False)
+        fresh = line.twiss4d(start='h0', end='b5', init=init, only_orbit=True, chrom=False)
         assert abs(fresh['x', 'b2'] - before['x', 'b2']) > 1e-5
         for opt in optimizers:
             residual = opt.target_status(ret=True, action_results=[fresh]).residue
@@ -227,3 +227,79 @@ def test_launch_cannot_be_downstream_of_correction_section(problem):
         module.build_single_pass_corr_optimizer(
             line, reference, plane='x', start='h2', end='b5',
             launch_start='h3', init=init)
+
+
+def test_optimizer_construction_does_not_measure_trajectory(problem, monkeypatch):
+    module, line, reference, init = problem
+    def unexpected(*a, **kw):
+        pytest.fail('Optimizer construction must use the supplied reference without tracking')
+    monkeypatch.setattr(line, 'twiss', unexpected)
+    monkeypatch.setattr(line, 'twiss4d', unexpected)
+    monkeypatch.setattr(line, 'track', unexpected)
+    for plane in 'xy':
+        opt = module.build_single_pass_corr_optimizer(
+            line, reference, plane=plane, start='h0', end='b5', init=init)
+        assert opt.actions[0].monitor is None
+
+
+def test_single_particle_measurements_match_twiss_and_keep_baselines(problem, monkeypatch):
+    module, line, reference, _ = problem
+    init = xt.TwissInit(element_name='h0', betx=2., bety=3.,
+                        x=1e-4, px=2e-5, y=-2e-4, py=-3e-5, delta=1e-3, zeta=.02)
+    expected = line.twiss4d(start='h0', end='b5', init=init, only_orbit=True, chrom=False)
+    acquisition = module.SinglePassTrajectory(line, start='h0', end='b5', init=init)
+    original = line.track
+    launches = []
+    def track(particle, **kwargs):
+        assert len(particle.x) == 1
+        launches.append(float(particle.x[0]))
+        return original(particle, **kwargs)
+    monkeypatch.setattr(line, 'track', track)
+    first = acquisition.run()
+    for key in ('x', 'px', 'y', 'py', 'zeta', 'delta'):
+        np.testing.assert_allclose(first[key], expected[key], rtol=1e-12, atol=1e-15)
+    baseline = first.x.copy()
+    monitor = acquisition.monitor
+    line['kx0'] = 1e-4
+    second = acquisition.run()
+    assert acquisition.monitor is monitor
+    assert launches == [1e-4, 1e-4]
+    np.testing.assert_array_equal(first.x, baseline)
+    assert np.max(np.abs(second.x-first.x)) > 1e-5
+    assert not np.shares_memory(first.x, second.x)
+
+
+def test_single_particle_rf_convention_and_flag_restoration(temp_context_default_func):
+    import corr_orbit as module
+    line = xt.Line(elements=[xt.Drift(length=1.),
+        xt.Cavity(voltage=1e8, frequency=400e6, phase=np.pi/2), xt.Drift(length=2.), xt.Marker()],
+        element_names=['start', 'rf', 'drift', 'end'], particle_ref=xt.Particles(p0c=10e9))
+    init = xt.TwissInit(element_name='start', x=1e-4, px=2e-5, delta=1e-3, zeta=.02)
+    expected = line.twiss4d(start='start', end='end', init=init, only_orbit=True, chrom=False)
+    acquisition = module.SinglePassTrajectory(line, start='start', end='end', init=init)
+    before = line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK
+    actual = acquisition.run()
+    assert line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK == before
+    for key in ('x', 'px', 'y', 'py', 'zeta', 'delta'):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=1e-15)
+    assert actual.zeta[-1] != actual.zeta[0]  # RF disabled does not freeze zeta.
+
+
+@pytest.mark.parametrize('failure', ['loss', 'nonfinite', 'interrupt'])
+def test_bad_measurement_rejected_and_rf_flags_restored(problem, monkeypatch, failure):
+    module, line, _, init = problem
+    acquisition = module.SinglePassTrajectory(line, start='h0', end='b5', init=init)
+    original = line.track
+    before = line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK
+    def track(particle, **kw):
+        if failure == 'interrupt':
+            raise KeyboardInterrupt()
+        original(particle, **kw)
+        if failure == 'loss':
+            particle.state = 0
+        else:
+            line.record_last_track.x[0, 2] = np.nan
+    monkeypatch.setattr(line, 'track', track)
+    with pytest.raises(KeyboardInterrupt if failure == 'interrupt' else ValueError):
+        acquisition.run()
+    assert line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK == before

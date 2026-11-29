@@ -3,6 +3,7 @@
 from copy import copy
 from types import SimpleNamespace
 import numpy as np
+import xdeps as xd
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
@@ -63,6 +64,57 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
     return optimizer
 
 
+class SinglePassTrajectory(xd.Action):
+    """Fresh single-particle acquisition from a fixed launch, with 4D RF flags.
+
+    Reuse only the element-by-element monitor allocation. Every acquisition
+    resets the particle to the supplied launch and traverses the full range.
+    Returned arrays are copies, so rejected trials cannot overwrite a baseline.
+    """
+
+    def __init__(self, line, *, start, end, init):
+        if init.reference_frame == 'reverse' or line.twiss_default.get('reverse', False):
+            raise ValueError('Single-pass acquisition requires forward tracking')
+        if init.element_name not in (None, start):
+            raise ValueError('Initial coordinates must be defined at the launch start')
+        if line.tracker is None:
+            line.build_tracker()
+        names = list(line._element_names_unique)
+        self.start = names.index(start)
+        self.end = names.index(end)
+        if self.end < self.start:
+            raise ValueError('Single-pass acquisition requires a non-wrapping range')
+        self.line = line
+        self.names = np.array(names[self.start:self.end+1] + ['_end_point'])
+        launch = init.copy()
+        launch._finish_initialization(line, start)
+        self.launch = launch.particle_on_co.copy()
+        if len(self.launch.x) != 1:
+            raise ValueError('Single-pass acquisition needs exactly one launch particle')
+        self.launch.at_element = self.start
+        self.launch.s = line.tracker._tracker_data_base.element_s_locations[self.start]
+        self.launch.at_turn = xt.twiss.AT_TURN_FOR_TWISS
+        self.monitor = None
+
+    def run(self):
+        particle = self.launch.copy()
+        with xt.line._preserve_track_flags(self.line):
+            self.line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = True
+            self.line.track(particle, ele_start=self.start,
+                num_elements=self.end-self.start+1,
+                turn_by_turn_monitor=(self.monitor if self.monitor is not None else 'ONE_TURN_EBE'))
+        self.monitor = self.line.record_last_track
+        rows = slice(self.start, self.end+2)
+        if (np.any(np.asarray(particle.state) != 1)
+                or np.any(np.asarray(self.monitor.state)[0, rows] != 1)):
+            raise ValueError('Beam lost or missing trajectory readings')
+        data = {key: np.asarray(getattr(self.monitor, key))[0, rows].copy()
+                for key in ('x', 'px', 'y', 'py', 'zeta', 'delta', 's')}
+        if any(len(v) != len(self.names) or not np.all(np.isfinite(v)) for v in data.values()):
+            raise ValueError('Missing or non-finite trajectory readings')
+        return xd.Table(dict(name=self.names.copy(), **data))
+
+
 def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
                                      init, launch_start=None, settings=None, endpoint_targets=None,
                                      endpoint_tolerances=(1e-8, 1e-9),
@@ -102,6 +154,7 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
         raise ValueError('Section needs BPMs and correctors')
     correctors, knobs = map(list, zip(*pairs))
     alignment = line.metadata['tuning_errors']['bpm_alignment_variables']
+    acquisition = SinglePassTrajectory(line, start=launch_start, end=end, init=init)
 
     def reading(tw, name):
         variables = alignment[name]
@@ -112,7 +165,7 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
                 else -x * np.sin(roll) + y * np.cos(roll))
 
     targets = [xt.Target(lambda tw, name=name: reading(tw, name),
-                         value=0., tol=1e-15, weight=1., tag=f'{plane}@{name}')
+                         action=acquisition, value=0., tol=1e-15, weight=1., tag=f'{plane}@{name}')
                for name in monitors]
     endpoint = []
     if endpoint_targets is not None:
@@ -121,6 +174,7 @@ def build_single_pass_corr_optimizer(line, reference, *, plane, start, end,
             target = float(endpoint_targets[coordinate])
             endpoint.append((coordinate, target, tolerance, weight))
             targets.append(xt.Target(coordinate, at=end, value=target,
+                                     action=acquisition,
                                      tol=tolerance, weight=weight,
                                      tag=f'endpoint_{coordinate}'))
 
@@ -169,9 +223,7 @@ def correct_single_pass(line, optimizers, *, start, end, init,
     if not 0 < min_step <= 1:
         raise ValueError('min_step must be in (0, 1]')
 
-    def measure():
-        return line.twiss4d(start=start, end=end, init=init,
-                            only_orbit=True, chrom=False)
+    measure = SinglePassTrajectory(line, start=start, end=end, init=init).run
 
     def score(tw):
         # Use the same weighted residual norm as the least-squares solver.
