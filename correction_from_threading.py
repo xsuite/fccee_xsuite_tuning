@@ -7,13 +7,16 @@ from corr_orbit import RegularizedOrbitCorrection, cleanup_closed_orbit, clean_i
 
 def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
                  min_step=1 / 256, allow_reverse=False, solve_twiss=None,
-                 extra_knobs=(), recover_trial=None, trial_history=None):
+                 extra_knobs=(), recover_trial=None, trial_history=None,
+                 improvement_margin=None):
     """Apply one cached-response step with stable Twiss and objective decrease.
 
     recover_trial(trial, event), if supplied, may adjust extra_knobs and return
     a recovered Twiss or None to reject. Acceptance rechecks the objective on
     that final state. Every trial starts from the complete baseline; rejected
     or interrupted trials restore the optimizer and extra knobs together.
+    improvement_margin(before_twiss, trial_twiss) can require an objective
+    decrease beyond measurement uncertainty, before and after recovery.
     """
     line = correction.line
     baseline = {v.name: float(v.get_value()) for v in optimizer.vary}
@@ -34,18 +37,27 @@ def guarded_step(correction, optimizer, tw, *, chrom=False, step_scale=1.,
                     trial = correction.twiss(co_guess=tw.particle_on_co, chrom=chrom)
                     after = optimizer.target_status(ret=True, action_results=[trial]).penalty**2
                     event.update(objective_before=float(before), objective_after=float(after))
-                    if np.isfinite(after) and after < before and recover_trial is not None:
+                    margin = (float(improvement_margin(tw, trial))
+                              if improvement_margin is not None else 0.)
+                    event['required_improvement'] = margin
+                    if (np.isfinite(after) and np.isfinite(margin)
+                            and before - after > margin and recover_trial is not None):
                         trial = recover_trial(trial, event)
                         after = (optimizer.target_status(ret=True, action_results=[trial]).penalty**2
                                  if trial is not None else np.inf)
                         event['objective_after_recovery'] = float(after) if np.isfinite(after) else None
-                    if np.isfinite(after) and after < before:
+                        if trial is not None and improvement_margin is not None:
+                            margin = float(improvement_margin(tw, trial))
+                            event['required_improvement_after_recovery'] = margin
+                    if np.isfinite(after) and np.isfinite(margin) and before - after > margin:
                         accepted = True
                         event['accepted'] = True
                         correction.last_accepted_twiss = trial
                         correction.log(f'{optimizer.name}: accepted scale {sign * step * step_scale:g}')
                         return trial, True
-                    event.setdefault('rejection', 'objective_did_not_improve')
+                    event.setdefault('rejection', 'insignificant_objective_improvement'
+                                     if improvement_margin is not None
+                                     else 'objective_did_not_improve')
                 except correction.correction_errors as err:
                     event['rejection'] = f'{type(err).__name__}: {err}'
                 finally:
@@ -78,6 +90,30 @@ def coupling_solve_twiss(reference, tw, *, response_reference=None):
     return out
 
 
+def recover_trial_orbit(correction, orbit_corrections, trial, event):
+    """Shared BPM-triggered recovery, with no separate tune guard."""
+    metrics = {c.plane: c.metrics(trial) for c in orbit_corrections}
+    event['orbit_before_recovery'] = metrics
+    finite = all(np.isfinite(m[k]) for m in metrics.values()
+                 for k in ('bpm_rms', 'bpm_max'))
+    if not finite:
+        event['rejection'] = 'nonfinite_bpm_readings'
+        return None
+    triggered = any(m['bpm_rms'] > 50e-6 or m['bpm_max'] > 2e-3
+                    for m in metrics.values())
+    event['orbit_cleanup_triggered'] = triggered
+    if not triggered:
+        return trial
+    recovered, report = clean_initial_orbit(
+        correction.line, orbit_corrections, initial_twiss=trial,
+        log=correction.log)
+    event['orbit_cleanup'] = report
+    if not report['ready_for_optics']:
+        event['rejection'] = 'orbit_recovery_not_ready'
+        return None
+    return recovered
+
+
 def guarded_coupling_step(correction, tw, orbit_corrections):
     """Accept coupling plus any required orbit recovery as one operation.
 
@@ -88,38 +124,75 @@ def guarded_coupling_step(correction, tw, orbit_corrections):
     optimizer = correction.optimizers.coupling
     history = []
 
-    def recover(trial, event):
-        metrics = {c.plane: c.metrics(trial) for c in orbit_corrections}
-        event['orbit_before_recovery'] = metrics
-        finite = all(np.isfinite(m[k]) for m in metrics.values()
-                     for k in ('bpm_rms', 'bpm_max'))
-        if not finite:
-            event['rejection'] = 'nonfinite_bpm_readings'
-            return None
-        triggered = any(m['bpm_rms'] > 50e-6 or m['bpm_max'] > 2e-3
-                        for m in metrics.values())
-        event['orbit_cleanup_triggered'] = triggered
-        if not triggered:
-            return trial
-        recovered, report = clean_initial_orbit(
-            correction.line, orbit_corrections, initial_twiss=trial,
-            log=correction.log)
-        event['orbit_cleanup'] = report
-        if not report['ready_for_optics']:
-            event['rejection'] = 'orbit_recovery_not_ready'
-            return None
-        return recovered
-
     solve = coupling_solve_twiss(correction.reference, tw,
         response_reference=getattr(optimizer, 'response_reference', correction.reference))
     result, changed = guarded_step(
         correction, optimizer, tw, chrom=False, step_scale=optimizer.step_scale,
         solve_twiss=solve, extra_knobs=[k for c in orbit_corrections for k in c.knobs],
-        recover_trial=recover, trial_history=history)
+        recover_trial=lambda trial, event: recover_trial_orbit(
+            correction, orbit_corrections, trial, event), trial_history=history)
     if not hasattr(correction, 'coupling_step_history'):
         correction.coupling_step_history = []
     correction.coupling_step_history.append(dict(accepted=changed, trials=history))
     return result, changed
+
+
+def guarded_optics_step(correction, tw, orbit_corrections):
+    """Noise-aware phase fit and any orbit cleanup accepted as one operation."""
+    from corr_phase import phase_improvement_margin
+
+    optimizer = correction.optimizers.optics
+    if optimizer.goal(tw):
+        return tw, False
+    history = []
+    result, changed = guarded_step(
+        correction, optimizer, tw, chrom=False,
+        extra_knobs=[k for c in orbit_corrections for k in c.knobs],
+        recover_trial=lambda trial, event: recover_trial_orbit(
+            correction, orbit_corrections, trial, event),
+        improvement_margin=lambda baseline, trial: phase_improvement_margin(
+            optimizer, baseline, trial), trial_history=history)
+    if not hasattr(correction, 'optics_step_history'):
+        correction.optics_step_history = []
+    correction.optics_step_history.append(dict(accepted=changed, trials=history))
+    return result, changed
+
+
+def correct_phase_optics(correction, orbit_corrections, *, max_iterations=40):
+    """Run only the nominal-response phase/Dx/tune fit, stopping on goal or stall.
+
+    This stage entry point allows validation before later interleaved correction,
+    separate tune fitting, chromaticity correction or beta squeezing.
+    """
+    optimizer = correction.optimizers.optics
+    tw = correction.last_accepted_twiss
+    before = optimizer.compute_metrics(tw)
+    history = []
+    reason = 'iteration_limit'
+    for iteration in range(max_iterations):
+        if optimizer.goal(tw):
+            reason = 'optics_target_met'
+            break
+        tw, changed = guarded_optics_step(correction, tw, orbit_corrections)
+        metrics = optimizer.compute_metrics(tw)
+        history.append(dict(iteration=iteration+1, accepted=changed, metrics=metrics))
+        correction.log(f'Normal optics {iteration+1}: accepted={changed}; '
+                       f'phase RMS={metrics["phase_err_rms"]}; '
+                       f'Dx RMS={metrics["dx_err_rms"]}')
+        if optimizer.goal(tw):
+            reason = 'optics_target_met'
+            break
+        if not changed:
+            reason = 'stalled'
+            break
+    correction.optics_stage_report = dict(
+        stop_reason=reason, target_met=bool(optimizer.goal(tw)),
+        before=before, after=optimizer.compute_metrics(tw), history=history,
+        settings=dict(max_iterations=max_iterations,
+                      acceptance_nsigma=optimizer.settings.acceptance_nsigma,
+                      orbit_trigger_rms=50e-6, orbit_outer_rms=100e-6,
+                      orbit_peak_limit=2e-3))
+    return tw
 
 
 def correct_coupling_startup(correction, orbit_corrections, *, max_iterations=10):
@@ -175,6 +248,7 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
     correction.failure_reason = None
     correction.fixed_strength_iterations = 0
     opts = correction.optimizers
+    phase_mode = hasattr(opts.optics, 'phase_measurements')
     opts.optics.dx_err_rms_tol = opts.optics.settings.horizontal_dispersion_rms_tol
     opts.optics.dx_err_ip_tol = opts.optics.settings.horizontal_dispersion_ip_tol
     opts.coupling.rdt_rms_tol = opts.coupling.settings.coupling_rms_tol
@@ -209,12 +283,16 @@ def correct_from_threading(correction, *, max_iterations=60, orbit_penalty=10.,
     for iteration in range(1, max_iterations + 1):
         correction.fixed_strength_iterations = iteration
         before_controls = {name: float(line[name]) for name in correction.correction_knobs}
-        tw = correct_orbit(tw)
+        if not phase_mode:
+            tw = correct_orbit(tw)
         if not opts.coupling.goal(tw):
             tw, _ = guarded_coupling_step(correction, tw, orbit_corrections)
         if not opts.optics.goal(tw):
-            tw, _ = guarded_step(correction, opts.optics, tw)
-            tw = correct_orbit(tw)
+            if phase_mode:
+                tw, _ = guarded_optics_step(correction, tw, orbit_corrections)
+            else:
+                tw, _ = guarded_step(correction, opts.optics, tw)
+                tw = correct_orbit(tw)
         if not opts.tunes.goal(tw):
             tw, _ = guarded_step(correction, opts.tunes, tw)
         if correction.goals_met(tw, chrom=False):

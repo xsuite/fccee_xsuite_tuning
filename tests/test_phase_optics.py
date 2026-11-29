@@ -155,3 +155,64 @@ def test_noisy_correction_uses_clean_response_and_reduces_optics_error(phase_pro
     assert np.linalg.norm(after_error) < np.linalg.norm(before_error)
     assert opt.phase_measurements.record['draws'] == 2
     assert opt.response.svd is svd
+
+
+def test_objective_noise_variance_matches_gaussian_sampling_with_weights(phase_problem):
+    module, line, reference, opt = phase_problem
+    measurements = enable_noise(module, line, reference, opt)
+    n = len(opt.monitor_names)
+    opt.targets[0].weight *= 5.
+    tw = deepcopy(reference)
+    tw.mux[opt.monitor_indices[2]] += .01
+    tw.muy[opt.monitor_indices[3]] += .008
+    status = opt.target_status(ret=True, action_results=[tw])
+    weights = np.array([t.weight for t in opt.targets[:2*n]])
+    # Independent ensemble checks the variance of the actual weighted objective.
+    true = status.residue[:2*n] - measurements.errors(tw).ravel()
+    rng = np.random.default_rng(123)
+    samples = true + rng.normal(0., measurements.rms, (50000, 2*n))
+    objectives = np.sum((samples*weights)**2, axis=1)
+    variance = module.phase_objective_noise_variance(opt, tw)
+    assert variance == pytest.approx(np.var(objectives), rel=.06)
+    # The estimate uses existing measured residuals, without another noise draw.
+    draws = measurements.record['draws']
+    assert module.phase_objective_noise_variance(opt, tw) == variance
+    assert measurements.record['draws'] == draws
+    # Tuned/noiseless observables contribute no measurement variance.
+    opt.targets[-2].value += .1
+    tw.dx[:] += .2
+    assert module.phase_objective_noise_variance(opt, tw) == variance
+
+
+def test_noise_margin_has_finite_floor_and_vanishes_without_noise(phase_problem):
+    module, line, reference, opt = phase_problem
+    measurements = enable_noise(module, line, reference, opt)
+    a, b = deepcopy(reference), deepcopy(reference)
+    measurements.errors(a)[:] = 0.
+    measurements.errors(b)[:] = 0.
+    w4 = sum(t.weight**4 for t in opt.targets[:2*len(opt.monitor_names)])
+    expected = 3*np.sqrt(4*measurements.rms**4*w4)
+    assert module.phase_improvement_margin(opt, a, b) == pytest.approx(expected)
+    measurements.rms = 0.
+    assert module.phase_improvement_margin(opt, a, b) == 0.
+
+
+def test_guarded_phase_step_uses_margin_and_reuses_response(phase_problem):
+    from types import SimpleNamespace
+    from correction_from_threading import guarded_optics_step
+    module, line, reference, opt = phase_problem
+    enable_noise(module, line, reference, opt)
+    svd = opt.response.svd
+    line['trim'] += 1e-3
+    before = line.twiss4d(chrom=False)
+    correction = SimpleNamespace(line=line, optimizers=SimpleNamespace(optics=opt),
+        last_accepted_twiss=before, correction_errors=(ValueError, RuntimeError),
+        log=lambda *a: None, twiss=lambda **kw: line.twiss4d(**kw))
+    after, changed = guarded_optics_step(correction, before, [])
+    assert changed and after is correction.last_accepted_twiss
+    assert opt.response.svd is svd
+    accepted = [t for t in correction.optics_step_history[0]['trials'] if t['accepted']]
+    assert len(accepted) == 1
+    trial = accepted[0]
+    assert (trial['objective_before'] - trial['objective_after_recovery']
+            > trial['required_improvement_after_recovery'] > 0.)

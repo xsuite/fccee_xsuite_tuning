@@ -28,6 +28,7 @@ DEFAULT_PHASE_CORR_SETTINGS.ir_phase_weight = 5.
 DEFAULT_PHASE_CORR_SETTINGS.rcond = 1e-5
 DEFAULT_PHASE_CORR_SETTINGS.phase_noise_rms = 1e-4  # per advance, per plane, turns
 DEFAULT_PHASE_CORR_SETTINGS.phase_noise_seed = 20261128
+DEFAULT_PHASE_CORR_SETTINGS.acceptance_nsigma = 3.
 
 
 def configure_phase_measurements(line, *, rms=None, seed=None):
@@ -111,6 +112,34 @@ def phase_advances(optimizer, tw, plane, *, measured=True):
     if measured:
         out += optimizer.phase_measurements.errors(tw)['xy'.index(plane)]
     return out
+
+
+def phase_objective_noise_variance(optimizer, tw):
+    """Estimate Var(J) from noisy readout and the actual phase-target weights.
+
+    For independent Gaussian noise the variance is the sum of
+    w**4 * (4 * true_residual**2 * sigma**2 + 2 * sigma**4).
+    Estimate the weighted true squared residual with measured e**2-sigma**2,
+    clipping its aggregate at zero. No noise-free diagnostic enters this rule.
+    Dispersion and tune readouts have no noise in the current measurement model.
+    """
+    sigma = optimizer.phase_measurements.rms
+    if sigma == 0:
+        return 0.
+    targets = [t for t in optimizer.targets
+               if isinstance(t.tar, PhaseAdvance) and t.active]
+    residuals = np.array([t.eval({t.action: tw}) - t.value for t in targets])
+    weights = np.array([t.weight if t.weight is not None else 1. for t in targets])
+    w4 = weights**4
+    signal_squared = max(float(np.sum(w4 * (residuals**2 - sigma**2))), 0.)
+    return float(4*sigma**2*signal_squared + 2*sigma**4*np.sum(w4))
+
+
+def phase_improvement_margin(optimizer, before, after):
+    """Estimated margin for independent baseline/trial readouts."""
+    variance = (phase_objective_noise_variance(optimizer, before)
+                + phase_objective_noise_variance(optimizer, after))
+    return optimizer.settings.acceptance_nsigma * np.sqrt(variance)
 
 
 def build_phase_corr_optimizer(line, reference, *, knobs, observation_names,

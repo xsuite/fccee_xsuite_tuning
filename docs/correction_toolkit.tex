@@ -7,7 +7,7 @@
 \usepackage{microtype}
 \clubpenalty=10000
 \widowpenalty=10000
-\hypersetup{pdftitle={FCC-ee correction toolkit: threading, orbit cleanup and coupling}}
+\hypersetup{pdftitle={FCC-ee correction toolkit: commissioning procedure}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\um}{\,\mu\mathrm{m}}
 \title{FCC-ee correction toolkit}
@@ -227,6 +227,79 @@ restore both skew/orbit trims and reduce step. Reject non-finite BPM readings.
 One iteration is attempted even if the entry state meets the target.
 \item $C^-$ is a stopping criterion, not part of $J$; no monotonicity requirement.
 \item Return last accepted state to optics/tune correction, including usable stalls.
+\end{points}
+
+\clearpage
+\section{Normal optics: nominal-response correction}
+
+\block{Observables and objective}
+\begin{points}
+\item Adjacent-BPM phase advances in both planes, including the ring-closing pair;
+horizontal BPM dispersion; tunes. Residuals relative to clean targets:
+\[
+e_{p,i}=\Delta\mu_{p,i}^{\rm measured}-\Delta\mu_{p,i}^{\rm target},\quad
+d_i=D_{x,i}-D_{x,i}^{\rm target},\quad q_p=Q_p-Q_p^{\rm target}.
+\]
+\item Independent Gaussian noise per phase advance/plane: $\sigma=10^{-4}$ turns.
+Fresh draw per new Twiss measurement; reuse that draw for all its evaluations.
+Tunes, dispersion and reference are noise-free; advance errors need not sum to zero.
+\item $a_i=5$ if the pair spans an IP or its starting BPM lies within 500 m
+of an IP; otherwise $a_i=1$. No beta/alpha or dedicated IP targets.
+\[
+J=\frac1N\sum_{p,i}\left(\frac{a_i e_{p,i}}{10^{-4}}\right)^2
++\frac1N\sum_i\left(\frac{d_i}{10^{-3}\,\mathrm m}\right)^2
++\sum_p\left(\frac{q_p}{10^{-5}}\right)^2.
+\]
+\end{points}
+
+\block{Direction and noise margin}
+\begin{points}
+\item Vary installed normal-quadrupole $k_1$ trims. Fixed clean-model response,
+SVD cutoff $10^{-5}$; maximum proposed trim change $0.5\,\mathrm{m}^{-2}$
+(scale the whole direction to respect this bound). Reuse the SVD.
+\item Keep the baseline measurement fixed throughout backtracking.
+Estimate objective variance from measured residuals and actual phase weights:
+\[
+\omega_{p,i}=\frac{a_i}{10^{-4}\sqrt N},\qquad [u]_+=\max(u,0),
+\]
+\[
+\widehat v(e)=4\sigma^2
+\left[\sum_{p,i}\omega_{p,i}^4(e_{p,i}^2-\sigma^2)\right]_+
++2\sigma^4\sum_{p,i}\omega_{p,i}^4.
+\]
+\item Require improvement beyond the estimated three-sigma difference margin:
+\[
+J_{\rm baseline}-J_{\rm trial}>
+3\sqrt{\widehat v(e_{\rm baseline})+\widehat v(e_{\rm trial})}.
+\]
+Uses measured residuals only; no noise-free optics or additional acquisitions.
+At zero configured noise the margin is zero.
+\end{points}
+
+\block{Combined optics/orbit acceptance}
+\begin{points}
+\item Try full direction, then $1/2,\ldots,1/256$ on rejection.
+Require periodic Twiss success and the improvement margin above.
+\item Trigger Section 2 orbit cleanup if RMS $>50\um$ in either plane or
+peak $>2$ mm. Reuse orbit SVDs; require recovered RMS $\leq100\um$ per plane
+and peak $\leq2$ mm. No separate tune-displacement guard.
+\item After cleanup, recompute $J$ and its noise margin against the same
+pre-trial baseline. Accept optics and orbit changes together only if the margin
+still passes. Reject non-finite readings/objectives.
+\item On rejection: restore both quadrupole and orbit trims before the smaller
+trial. On interruption or exhausted backtracking: retain the baseline.
+\end{points}
+
+\block{Stopping and handoff}
+\begin{points}
+\item Skip correction if all measured criteria already pass:
+\[
+\operatorname{RMS}(e_p)<3\times10^{-4},\quad
+\max_i|e_{p,i}|<10^{-3},\quad
+\operatorname{RMS}(d)<1\,\mathrm{mm},\quad |q_p|<10^{-5}.
+\]
+\item Otherwise repeat until criteria pass, a stall, or 40 iterations at this
+stage entry point. Retain the last accepted state and report the stopping reason.
 \end{points}
 
 \end{document}

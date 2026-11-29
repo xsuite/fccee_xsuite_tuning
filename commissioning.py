@@ -322,6 +322,7 @@ def save_phase_result(line,correction,output_dir,before,success):
         phase_settings=vars(correction.optimizers.optics.settings),
         coupling_startup=getattr(correction, 'coupling_startup_report', None),
         coupling_steps=getattr(correction, 'coupling_step_history', []),
+        optics_steps=getattr(correction, 'optics_step_history', []),
         iterations=correction.fixed_strength_iterations)
     line.metadata['phase_correction']=report
     save_orbit_guess(line, tw)

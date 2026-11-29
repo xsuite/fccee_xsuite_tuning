@@ -260,3 +260,110 @@ def test_initial_orbit_cleanup_can_run_despite_satisfied_bpm_goal(experiment, mo
         max_iterations=1, orbit_corrections=[object()], force_initial_orbit=force)
     assert len(calls) == int(force)
     assert correction.line == dict(trim=0., on_errors=1., on_nonlinear=1.)
+
+
+@pytest.fixture
+def optics_trial(coupling_trial, monkeypatch):
+    import corr_phase
+    module, correction, initial, orbits, measured = coupling_trial
+    opt = correction.optimizers.coupling
+    correction.optimizers.optics = opt
+    opt.goal = lambda tw: False
+    monkeypatch.setattr(corr_phase, 'phase_improvement_margin', lambda *a: .1)
+    return module, correction, initial, orbits, measured
+
+
+def test_optics_skips_satisfied_goal_without_trial(optics_trial):
+    module, correction, initial, orbits, measured = optics_trial
+    correction.optimizers.optics.goal = lambda tw: True
+    result, changed = module.guarded_optics_step(correction, initial, orbits)
+    assert result is initial and not changed and measured == []
+
+
+def test_optics_noise_margin_rejects_small_improvements_and_keeps_baseline(optics_trial, monkeypatch):
+    import corr_phase
+    module, correction, initial, orbits, measured = optics_trial
+    baseline_ids = []
+    def margin(opt, before, after):
+        baseline_ids.append(id(before))
+        return 2.
+    monkeypatch.setattr(corr_phase, 'phase_improvement_margin', margin)
+    result, changed = module.guarded_optics_step(correction, initial, orbits)
+    assert result is initial and not changed
+    assert len(measured) == 9 and set(baseline_ids) == {id(initial)}
+    assert correction.line['trim'] == correction.line['orbit_trim'] == 0.
+    assert all(t['rejection'] == 'insignificant_objective_improvement'
+               for t in correction.optics_step_history[0]['trials'])
+
+
+def test_optics_rechecks_noise_margin_after_cleanup_and_restores_both_trims(optics_trial, monkeypatch):
+    import corr_phase
+    module, correction, initial, orbits, measured = optics_trial
+    correction.optimizers.optics.run_lstsq = lambda **kw: correction.line.set({'trim': 1.})
+    measure = correction.twiss
+    def twiss(**kw):
+        tw = measure(**kw)
+        tw.bpm_rms = 60e-6 if tw.value > .75 else 40e-6
+        return tw
+    correction.twiss = twiss
+    def cleanup(line, corrections, *, initial_twiss, **kw):
+        assert 'accept_trial' not in kw
+        line['orbit_trim'] = 42.
+        initial_twiss.value = .8
+        initial_twiss.recovered = True
+        initial_twiss.bpm_rms = 75e-6
+        return initial_twiss, dict(ready_for_optics=True)
+    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    monkeypatch.setattr(corr_phase, 'phase_improvement_margin',
+                        lambda opt, a, b: 1. if getattr(b, 'recovered', False) else .1)
+    result, changed = module.guarded_optics_step(correction, initial, orbits)
+    assert changed and result.value == .5
+    assert correction.line['trim'] == .5 and correction.line['orbit_trim'] == 0.
+    assert [m['orbit_trim'] for m in measured] == [0., 0.]
+    trials = correction.optics_step_history[0]['trials']
+    assert trials[0]['objective_after_recovery'] < trials[0]['objective_before']
+    assert trials[0]['required_improvement_after_recovery'] == 1.
+    assert not trials[0]['accepted'] and trials[1]['accepted']
+
+
+def test_optics_interruption_during_cleanup_restores_both_trims(optics_trial, monkeypatch):
+    module, correction, initial, orbits, measured = optics_trial
+    correction.optimizers.optics.run_lstsq = lambda **kw: correction.line.set({'trim': 1.})
+    orbits[0].metrics = lambda tw: dict(bpm_rms=60e-6, bpm_max=1e-3)
+    def cleanup(*a, **kw):
+        correction.line['orbit_trim'] = 42.
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    with pytest.raises(KeyboardInterrupt):
+        module.guarded_optics_step(correction, initial, orbits)
+    assert correction.line['trim'] == correction.line['orbit_trim'] == 0.
+    assert correction.last_accepted_twiss is initial
+
+
+def test_phase_workflow_uses_combined_step_without_legacy_orbit_cleanup(experiment, monkeypatch):
+    import corr_optics
+    import corr_coupling
+    module, correction, _, initial, _ = experiment
+    def opt(goal=True, settings=None):
+        return SimpleNamespace(goal=lambda tw: goal, settings=settings)
+    correction.optimizers = SimpleNamespace(
+        optics=opt(False, corr_optics.DEFAULT_OPTICS_CORR_SETTINGS),
+        coupling=opt(True, corr_coupling.DEFAULT_COUPLING_CORR_SETTINGS),
+        orbit_x=opt(False), orbit_y=opt(False), tunes=opt(), chromaticity=opt())
+    correction.optimizers.optics.phase_measurements = object()
+    correction.correction_knobs = ['trim']
+    correction.goals_met = lambda *a, **kw: True
+    correction.log_iteration = lambda *a: None
+    correction.twiss = lambda **kw: initial
+    calls = []
+    orbits = [object()]
+    def combined(state, tw, orbit_corrections):
+        assert state is correction and tw is initial and orbit_corrections is orbits
+        calls.append(True)
+        return initial, True
+    monkeypatch.setattr(module, 'guarded_optics_step', combined)
+    monkeypatch.setattr(module, 'cleanup_closed_orbit',
+                        lambda *a, **kw: pytest.fail('Legacy loose-bounds/tune-guard cleanup'))
+    assert module.correct_from_threading(correction, startup_iterations=0,
+                                        max_iterations=1, orbit_corrections=orbits)
+    assert calls == [True]
