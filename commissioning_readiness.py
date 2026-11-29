@@ -12,7 +12,7 @@ class CommissioningReadiness:
     orbit_rms: float = 100e-6
     orbit_peak: float = 2e-3
     c_minus: float = 3e-3
-    dy_rms: float = 1e-3
+    dy_rms: float = 3e-3
     phase_max: float = 2e-3
 
     def settings(self):

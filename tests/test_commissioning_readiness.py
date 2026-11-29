@@ -65,7 +65,8 @@ def test_peak_gate_is_independent_of_rms(state):
 
 
 @pytest.mark.parametrize('cminus,dy,ready', [(.002, .0009, True),
-    (.003, .0009, False), (.002, .001, False), (np.nan, .0009, False)])
+    (.002, .001, True), (.002, .002999, True), (.002, .003, False),
+    (.003, .0009, False), (np.nan, .0009, False), (.002, np.nan, False)])
 def test_coupling_ignores_rdt_gate_but_requires_dispersion(state, cminus, dy, ready):
     correction, tw = state
     tw.c_minus, tw.dy_rms = cminus, dy
