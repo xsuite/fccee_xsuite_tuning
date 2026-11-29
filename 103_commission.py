@@ -10,6 +10,7 @@ import sys
 
 import xtrack as xt
 from commissioning import commission
+from corr_phase import configure_phase_measurements
 
 HERE = Path(__file__).resolve().parent
 
@@ -35,6 +36,10 @@ def main():
     parser.add_argument('--output', type=Path, default=HERE/'analysis/desqueeze/corrected_phase')
     parser.add_argument('--start-from', choices=['threading', 'orbit_cleanup', 'phase'], default='threading')
     parser.add_argument('--max-iterations', type=int, default=40)
+    parser.add_argument('--phase-noise-rms', type=float,
+                        help='RMS per measured phase advance in turns (default 1e-4, or saved value; 0 disables)')
+    parser.add_argument('--phase-noise-seed', type=int,
+                        help='Start a new phase-measurement random stream with this seed')
     args = parser.parse_args()
     if args.start_from != 'threading' and args.input is None:
         parser.error('--input is required when resuming a later stage')
@@ -44,6 +49,7 @@ def main():
         with redirect_stdout(Tee(sys.stdout, progress)), redirect_stderr(Tee(sys.stderr, progress)):
             print(f'Starting at {args.start_from}; input: {source}', flush=True)
             line = xt.load(source)
+            configure_phase_measurements(line, rms=args.phase_noise_rms, seed=args.phase_noise_seed)
             correction = commission(line, args.output, start_from=args.start_from,
                                     max_iterations=args.max_iterations)
     return line, correction

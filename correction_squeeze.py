@@ -60,6 +60,8 @@ def retarget_correction(correction, reference):
     if not np.array_equal(reference.name, correction.reference.name):
         raise ValueError('Reference element ordering changed')
     for name, optimizer in vars(correction.optimizers).items():
+        if hasattr(optimizer, 'phase_measurements'):
+            optimizer.phase_measurements.reference = reference
         if not hasattr(optimizer, 'response_reference'):
             optimizer.response_reference = optimizer.reference
         if name not in ('orbit_x', 'orbit_y'):

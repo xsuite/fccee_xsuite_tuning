@@ -1,0 +1,83 @@
+{
+  "status": "complete",
+  "error_seed": 12345,
+  "phase_noise_rms_turns": 0.0001,
+  "phase_noise_seed": 20261128,
+  "b4_enabled": true,
+  "systematic_sign_convention": "aperture_parity_v1",
+  "initial_standard_commissioning": "stalled",
+  "small_measured_probes": "stalled",
+  "recovery": "Noisy measured response with tune restoration; maximum quadrupole probe trim 1e-3 instead of 1e-5, stability backtracking enabled",
+  "recovery_script": "analysis/desqueeze/phase_noise_1e4/retry_larger_probes.py",
+  "squeeze_used_measured_response_fallback": false,
+  "phase_rms_tolerance": 0.0003,
+  "phase_max_tolerance": 0.001,
+  "accepted_steps": 11,
+  "rejected_trials": 3,
+  "minimum_accepted_optics_step": 5.0,
+  "squeeze_seconds": 741.9766380829969,
+  "response_build_seconds": 449.19098583294544,
+  "final_metrics": {
+    "beta_err_rms": [
+      0.0011773519715328434,
+      0.002318453112383757
+    ],
+    "beta_err_max": [
+      0.008094404500565644,
+      0.1476972515953776
+    ],
+    "alpha_err_ip": [
+      0.06839641381422398,
+      0.39718333439825965
+    ],
+    "dx_err_rms": 0.0004949582250147524,
+    "dx_err_ip": 0.0002098748634108469,
+    "phase_err_rms": [
+      0.00012235827087251074,
+      0.00012461382157731948
+    ],
+    "phase_err_max": [
+      0.0005228908560533652,
+      0.0005183164553142494
+    ],
+    "beta_err_ip": [
+      0.007046878132043188,
+      0.1476972515953776
+    ],
+    "phase_true_err_rms_diagnostic": [
+      7.092574947013481e-05,
+      7.522755741139698e-05
+    ],
+    "coupling_rms": [
+      0.0021405771568298033,
+      0.0020688126369051187
+    ],
+    "coupling_ip": 0.001046694159219968,
+    "c_minus": 0.00014965149423856728,
+    "dy_rms": 0.00084545554198945,
+    "dy_ip": 3.3389399323211724e-06,
+    "tunes": [
+      194.16014747595636,
+      170.19989946088398
+    ],
+    "tune_error": [
+      -5.512467851076508e-07,
+      1.5650657019250502e-06
+    ],
+    "chromaticities": [
+      12.109555803268256,
+      5.239227358588649
+    ],
+    "chromaticity_error": [
+      8.508322935085744e-06,
+      0.00012201319066207361
+    ],
+    "orbit_x_rms": 8.01505773847317e-06,
+    "orbit_y_rms": 8.019956496948701e-06
+  },
+  "independent_phase_readouts": 32,
+  "independent_phase_goal_passes": 32,
+  "all_final_goals_pass": true,
+  "machine": "analysis/desqueeze/phase_noise_1e4/squeezed/machine.json",
+  "da_ma_evaluated": false
+}

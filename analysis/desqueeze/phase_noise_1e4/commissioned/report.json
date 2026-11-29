@@ -1,0 +1,150 @@
+{
+  "success": false,
+  "failure_reason": "All correction stages stalled at fixed strengths",
+  "optics_observables": "phase",
+  "on_errors": 1.0,
+  "on_nonlinear": 1.0,
+  "before": {
+    "beta_err_rms": [
+      0.8766835870545058,
+      0.8786912002428181
+    ],
+    "beta_err_max": [
+      0.9419617734282786,
+      0.9353984617757898
+    ],
+    "alpha_err_ip": [
+      0.056366258411415904,
+      0.04665085497209407
+    ],
+    "dx_err_rms": 0.08369674330126248,
+    "dx_err_ip": 0.0030425291992779197,
+    "phase_err_rms": [
+      0.016958372635671834,
+      0.01318940869101012
+    ],
+    "phase_err_max": [
+      0.07204775208610364,
+      0.06103741906377097
+    ],
+    "beta_err_ip": [
+      0.8881867637614206,
+      0.9035530281831103
+    ],
+    "phase_true_err_rms_diagnostic": [
+      0.016959632740873674,
+      0.013187127430623183
+    ],
+    "orbit_x_rms": 2.626854901908542e-05,
+    "orbit_y_rms": 2.4167979813193157e-05,
+    "coupling_rms": [
+      1.3926656903712473,
+      0.1942019881359359
+    ],
+    "coupling_ip": 1.5311792063397764,
+    "c_minus": 0.01148795542066523,
+    "dy_rms": 0.0665028188741259,
+    "dy_ip": 0.0006445451580292913,
+    "tunes": [
+      194.16106387927573,
+      170.1788669121488
+    ],
+    "tune_error": [
+      0.0009158514718308197,
+      -0.021030848249722567
+    ],
+    "chromaticities": [
+      -4.508125984587579,
+      21.26501923691507
+    ],
+    "chromaticity_error": [
+      -16.61976149826861,
+      16.02379778291318
+    ]
+  },
+  "after": {
+    "beta_err_rms": [
+      0.022252783303751904,
+      0.0428626606216794
+    ],
+    "beta_err_max": [
+      0.060367175373352566,
+      0.17597257663802512
+    ],
+    "alpha_err_ip": [
+      0.02923031850078222,
+      0.0740091196585798
+    ],
+    "dx_err_rms": 0.015370468233630814,
+    "dx_err_ip": 0.0017629745120306092,
+    "phase_err_rms": [
+      0.001558107588088589,
+      0.0028369215397061804
+    ],
+    "phase_err_max": [
+      0.0065924850605001695,
+      0.01969538191805531
+    ],
+    "beta_err_ip": [
+      0.03826796299618496,
+      0.026999971423979252
+    ],
+    "phase_true_err_rms_diagnostic": [
+      0.0015561773708746376,
+      0.002834610353372305
+    ],
+    "orbit_x_rms": 8.111086735693488e-06,
+    "orbit_y_rms": 8.32538371020166e-06,
+    "coupling_rms": [
+      0.0019897189452942007,
+      0.0009364715410227456
+    ],
+    "coupling_ip": 0.0018000211014028622,
+    "c_minus": 0.00029251339923443126,
+    "dy_rms": 0.00047177078032824917,
+    "dy_ip": 1.7636760821302836e-06,
+    "tunes": [
+      194.16014725632766,
+      170.1999059393679
+    ],
+    "tune_error": [
+      -7.714762375599094e-07,
+      8.178969380878698e-06
+    ],
+    "chromaticities": null,
+    "chromaticity_error": null
+  },
+  "goals": {
+    "optics": false,
+    "orbit_x": true,
+    "orbit_y": true,
+    "coupling": true,
+    "tunes": true,
+    "chromaticity": false
+  },
+  "original_optics_goal_diagnostic": false,
+  "phase_settings": {
+    "beta_err_rms_tol": 0.03,
+    "beta_err_max_tol": 0.5,
+    "tune_tol": 1e-05,
+    "alpha_weight": 0.1,
+    "alpha_ip_weight": 10.0,
+    "alpha_ip_tol": 0.001,
+    "ir_beta_weight": 5.0,
+    "ir_half_length": 500.0,
+    "horizontal_dispersion_rms_tol": 0.001,
+    "horizontal_dispersion_ip_tol": 0.0001,
+    "intermediate_horizontal_dispersion_rms_tol": 0.005,
+    "intermediate_horizontal_dispersion_ip_tol": 0.0005,
+    "rcond": 1e-05,
+    "phase_rms_tol": 0.0003,
+    "phase_max_tol": 0.001,
+    "phase_scale": 0.0001,
+    "phase_weight": 1.0,
+    "dispersion_weight": 1.0,
+    "ir_phase_weight": 5.0,
+    "phase_noise_rms": 0.0001,
+    "phase_noise_seed": 20261128
+  },
+  "iterations": 8
+}

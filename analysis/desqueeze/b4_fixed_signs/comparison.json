@@ -1,0 +1,108 @@
+{
+  "second_order_convention": "Q double-prime / 2",
+  "second_order_chromaticity": {
+    "fixed_signs": [
+      -38.610069114272655,
+      39.20069672589364
+    ],
+    "old_signs_b4_on": [
+      1071.2651718432144,
+      -1148.9666167900339
+    ],
+    "old_signs_b4_off": [
+      23.155482137147228,
+      -62.58664627288841
+    ]
+  },
+  "failed_scan_points": {
+    "fixed_signs": [],
+    "old_signs_b4_on": [],
+    "old_signs_b4_off": []
+  },
+  "max_abs_tune_departure_from_clean": {
+    "fixed_signs": [
+      0.049891677391912026,
+      0.06938136458364852
+    ],
+    "old_signs_b4_on": [
+      0.13115892862421674,
+      0.12723655799382527
+    ],
+    "old_signs_b4_off": [
+      0.0077608037219647485,
+      0.012523598715063144
+    ]
+  },
+  "da": {
+    "clean": {
+      "survivors": 176,
+      "launches": 176
+    },
+    "corrected": {
+      "survivors": 170,
+      "launches": 176,
+      "all_sampled_angles_survive_through_radius_sigma": 16.0,
+      "first_sampled_loss_radius_sigma": 18.0
+    }
+  },
+  "ma": {
+    "clean": {
+      "survivors": 304,
+      "launches": 572,
+      "sampled_contiguous_delta_percent_all_phases_both_signs": {
+        "0": [
+          -1.2,
+          1.2
+        ],
+        "4": [
+          -0.8,
+          0.9999999999999998
+        ],
+        "8": [
+          -0.4,
+          0.5999999999999999
+        ],
+        "12": [
+          -0.4,
+          0.3999999999999999
+        ],
+        "16": [
+          -0.20000000000000007,
+          0.19999999999999996
+        ],
+        "20": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "corrected": {
+      "survivors": 226,
+      "launches": 572,
+      "sampled_contiguous_delta_percent_all_phases_both_signs": {
+        "0": [
+          -1.2,
+          0.9999999999999998
+        ],
+        "4": [
+          -0.8,
+          0.5999999999999999
+        ],
+        "8": [
+          -0.4,
+          0.3999999999999999
+        ],
+        "12": [
+          -0.20000000000000007,
+          0.19999999999999996
+        ],
+        "16": [
+          0.0,
+          0.0
+        ],
+        "20": null
+      }
+    }
+  },
+  "settings": {}
+}

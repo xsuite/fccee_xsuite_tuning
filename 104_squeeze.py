@@ -25,6 +25,7 @@ from correction_workflow import (FCCeeCorrection, prepare_reference, DEFAULT_STE
 from correction_from_threading import correct_from_threading
 from correction_squeeze import OpticsProgram, retarget_correction, trial_squeeze_step
 from corr_orbit import RegularizedOrbitCorrection
+from corr_phase import configure_phase_measurements
 
 HERE = Path(__file__).resolve().parent
 
@@ -43,6 +44,10 @@ def main():
     parser.add_argument('--initial-step', type=float, default=10.)
     parser.add_argument('--max-step', type=float, default=10.)
     parser.add_argument('--min-step', type=float, default=1/64)
+    parser.add_argument('--phase-noise-rms', type=float,
+                        help='RMS per measured phase advance in turns (default 1e-4, or saved value; 0 disables)')
+    parser.add_argument('--phase-noise-seed', type=int,
+                        help='Start a new phase-measurement random stream with this seed')
     args = parser.parse_args()
     if not 0 < args.min_step <= args.initial_step <= args.max_step:
         parser.error('Require 0 < min-step <= initial-step <= max-step')
@@ -74,6 +79,7 @@ def main():
         raise ValueError('Invalid final optics position')
     log('Loading corrected large-beta machine and clean reference')
     line = xt.load(args.resume or args.input or HERE / 'analysis/desqueeze/corrected_phase/machine.json')
+    configure_phase_measurements(line, rms=args.phase_noise_rms, seed=args.phase_noise_seed)
     disable_arc_octupole_correction(line)
     clean = xt.load(HERE / 'analysis/desqueeze/fccee_z_lcc_desqueezed_errors.json')
     for machine in (line, clean):

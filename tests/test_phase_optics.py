@@ -1,5 +1,5 @@
 """Phase-only fitting, including thick responses and the ring-closing pair."""
-from copy import deepcopy
+from copy import copy, deepcopy
 import importlib
 import numpy as np
 import pytest
@@ -11,8 +11,10 @@ def phase_problem(optics_problem):
     _, line, reference, _, _ = optics_problem
     module = importlib.import_module('corr_phase')
     names = [n for n in line.element_names if n.startswith(('qf','qd'))]
+    settings = copy(module.DEFAULT_PHASE_CORR_SETTINGS)
+    settings.phase_noise_rms = 0.
     optimizer = module.build_phase_corr_optimizer(line, reference, knobs=['trim','family','unused'],
-        observation_names=names[::-1], interaction_points=['bendf3'], ip_names=['bendf3'])
+        observation_names=names[::-1], interaction_points=['bendf3'], ip_names=['bendf3'], settings=settings)
     return module, line, reference, optimizer
 
 
@@ -66,3 +68,90 @@ def test_phase_retarget_reuses_svd_and_changes_pair_targets(phase_problem):
     assert opt.response.svd is svd
     changed = np.array([t.value for t in opt.targets])-before
     np.testing.assert_allclose(changed[1:3], [.01,-.01],atol=1e-14)
+
+
+def enable_noise(module, line, reference, opt, rms=1e-4):
+    module.configure_phase_measurements(line, rms=rms, seed=42)
+    measurements = module.PhaseMeasurements(line, reference, opt.monitor_names, opt.settings)
+    opt.phase_measurements = measurements
+    for target in opt.targets:
+        if isinstance(target.tar, module.PhaseAdvance):
+            old = target.tar
+            target.tar = module.PhaseAdvance(old.plane, old.start, old.end, old.wrap, measurements)
+    return measurements
+
+
+def test_noise_readout_shared_by_objective_metrics_goal_and_repeated_calls(phase_problem):
+    module, line, reference, opt = phase_problem
+    measurements = enable_noise(module, line, reference, opt)
+    tw = deepcopy(reference)
+    original = tw.mux.copy()
+    status = opt.target_status(ret=True, action_results=[tw])
+    noise = measurements.errors(tw)
+    n = len(opt.monitor_names)
+    np.testing.assert_allclose(status.residue[:2*n], noise.ravel(), atol=1e-14)
+    np.testing.assert_array_equal(status.residue[2*n:], 0.)
+    metrics = opt.compute_metrics(tw)
+    np.testing.assert_allclose(metrics['phase_err_rms'], np.sqrt(np.mean(noise**2, axis=1)))
+    np.testing.assert_array_equal(metrics['phase_true_err_rms_diagnostic'], 0.)
+    assert opt.goal(tw)
+    opt.phase_rms_tol = 1e-10
+    assert not opt.goal(tw)  # perfect true optics cannot bypass noisy stopping
+    np.testing.assert_array_equal(tw.mux, original)
+    np.testing.assert_array_equal(measurements.errors(reference), 0.)
+    np.testing.assert_array_equal(measurements.errors(tw), noise)
+    assert measurements.record['draws'] == 1
+    assert not np.array_equal(measurements.errors(deepcopy(reference)), noise)
+
+
+def test_noise_rms_independence_and_restart_stream(phase_problem):
+    module, line, reference, opt = phase_problem
+    measurements = enable_noise(module, line, reference, opt)
+    samples = np.array([measurements.errors(deepcopy(reference)) for _ in range(2000)])
+    assert np.std(samples) == pytest.approx(1e-4, rel=.02)
+    assert abs(np.corrcoef(samples[:,0,0], samples[:,0,1])[0,1]) < .08
+    assert abs(np.corrcoef(samples[:,0,0], samples[:,1,0])[0,1]) < .08
+    # Round-trip the saved metadata, then compare the next measurement.
+    import json
+    from types import SimpleNamespace
+    saved_line = SimpleNamespace(metadata=json.loads(json.dumps(line.metadata)))
+    restarted = module.PhaseMeasurements(saved_line, reference, opt.monitor_names, opt.settings)
+    expected = measurements.errors(deepcopy(reference))
+    np.testing.assert_array_equal(restarted.errors(deepcopy(reference)), expected)
+
+
+def test_retarget_does_not_add_noise_to_reference_or_rebuild_svd(phase_problem):
+    module, line, reference, opt = phase_problem
+    measurements = enable_noise(module, line, reference, opt)
+    from correction_squeeze import retarget_correction
+    from types import SimpleNamespace
+    svd = opt.response.svd
+    new_reference = deepcopy(reference)
+    new_reference.mux[opt.monitor_indices[2]] += .01
+    correction = SimpleNamespace(reference=reference, optimizers=SimpleNamespace(
+        optics=opt, chromaticity=SimpleNamespace(targets=[], reference=reference)))
+    retarget_correction(correction, new_reference)
+    assert measurements.record.get('draws', 0) == 0
+    np.testing.assert_allclose(opt.target_status(ret=True, action_results=[new_reference]).residue, 0.)
+    assert opt.response.svd is svd
+    assert opt.goal(new_reference)
+
+
+def test_noisy_correction_uses_clean_response_and_reduces_optics_error(phase_problem):
+    module, line, reference, ideal = phase_problem
+    module.configure_phase_measurements(line, rms=1e-4, seed=42)
+    opt = module.build_phase_corr_optimizer(line, reference,
+        knobs=['trim','family','unused'], observation_names=ideal.monitor_names,
+        interaction_points=['bendf3'], ip_names=['bendf3'])
+    np.testing.assert_array_equal(opt.response.matrix, ideal.response.matrix)
+    assert opt.phase_measurements.record.get('draws', 0) == 0
+    svd = opt.response.svd
+    line['trim'] += 1e-3
+    before = line.twiss(method='4d')
+    before_error = opt.compute_metrics(before)['phase_true_err_rms_diagnostic']
+    opt.run_lstsq(action_results=[before])
+    after = line.twiss(method='4d')
+    after_error = opt.compute_metrics(after)['phase_true_err_rms_diagnostic']
+    assert np.linalg.norm(after_error) < np.linalg.norm(before_error)
+    assert opt.phase_measurements.record['draws'] == 2
+    assert opt.response.svd is svd

@@ -1,0 +1,211 @@
+{
+  "input": "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/squeezed/machine.json",
+  "clean_input": "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/squeezed/machine.json",
+  "on_momentum": {
+    "phase_error_rms_turns": [
+      4.511549532236917e-05,
+      2.716493038373468e-05
+    ],
+    "beta_beating_rms_bpm": [
+      0.0007756507274817432,
+      0.0005723298427880959
+    ],
+    "dispersion_error_rms_bpm_m": [
+      0.00038611592991265504,
+      0.0009903521320394884
+    ],
+    "tunes": [
+      194.1601501817029,
+      170.19990259069127
+    ],
+    "tune_error": [
+      2.1544997537148447e-06,
+      4.694872984600806e-06
+    ],
+    "chromaticities": [
+      12.109437947249978,
+      5.239248665988938
+    ],
+    "second_order_chromaticity": [
+      -38.610069114272655,
+      39.20069672589364
+    ],
+    "second_order_convention": "Q double-prime / 2; diagnostic only",
+    "ip": {
+      "ipa": {
+        "betx": {
+          "corrected": 0.08998904066051631,
+          "clean": 0.09000155976438495
+        },
+        "bety": {
+          "corrected": 0.0007024047185884,
+          "clean": 0.0007000099647448863
+        },
+        "alfx": {
+          "corrected": -0.0036419948552373995,
+          "clean": -6.634030334797261e-05
+        },
+        "alfy": {
+          "corrected": 0.060317498836040796,
+          "clean": 8.087229401602842e-06
+        },
+        "dx": {
+          "corrected": 0.00018554296010463538,
+          "clean": 6.512751900482944e-07
+        },
+        "dy": {
+          "corrected": -2.557670221626032e-06,
+          "clean": -2.123816080134013e-13
+        },
+        "x": {
+          "corrected": -3.564839585448675e-05,
+          "clean": 0.0
+        },
+        "y": {
+          "corrected": -2.658970055298785e-05,
+          "clean": 0.0
+        }
+      },
+      "ipd": {
+        "betx": {
+          "corrected": 0.09001861654468205,
+          "clean": 0.08999425909887071
+        },
+        "bety": {
+          "corrected": 0.0007072859169064248,
+          "clean": 0.0007000079242488412
+        },
+        "alfx": {
+          "corrected": -0.024508191385939626,
+          "clean": -2.0309436306756906e-05
+        },
+        "alfy": {
+          "corrected": 0.10989281621671165,
+          "clean": 9.950102057552521e-07
+        },
+        "dx": {
+          "corrected": -6.777137887278326e-05,
+          "clean": 2.103797123387514e-08
+        },
+        "dy": {
+          "corrected": 1.245550726070642e-06,
+          "clean": -6.423783212439896e-14
+        },
+        "x": {
+          "corrected": 1.730819676637809e-05,
+          "clean": 9.042099789435138e-18
+        },
+        "y": {
+          "corrected": -2.7789152155614986e-06,
+          "clean": 7.73416199430244e-26
+        }
+      },
+      "ipg": {
+        "betx": {
+          "corrected": 0.08999635549336414,
+          "clean": 0.08999580065388679
+        },
+        "bety": {
+          "corrected": 0.0007027653823301996,
+          "clean": 0.0007000051890291265
+        },
+        "alfx": {
+          "corrected": -0.016304066094414982,
+          "clean": -4.634002329646208e-05
+        },
+        "alfy": {
+          "corrected": 0.07234010635395419,
+          "clean": 1.1045406138616814e-05
+        },
+        "dx": {
+          "corrected": -2.6468875757955532e-05,
+          "clean": 5.498932075905026e-07
+        },
+        "dy": {
+          "corrected": 1.1513629181974627e-06,
+          "clean": 3.0888369300262495e-13
+        },
+        "x": {
+          "corrected": 1.6083798529550844e-05,
+          "clean": 5.721704587914013e-19
+        },
+        "y": {
+          "corrected": 1.7317857431689684e-06,
+          "clean": 4.227094725805174e-27
+        }
+      },
+      "ipj": {
+        "betx": {
+          "corrected": 0.09007264230311385,
+          "clean": 0.08999850223518412
+        },
+        "bety": {
+          "corrected": 0.0007583289128090196,
+          "clean": 0.0007000135097728861
+        },
+        "alfx": {
+          "corrected": 0.024578722320444567,
+          "clean": -6.588420757731406e-05
+        },
+        "alfy": {
+          "corrected": -0.28513500405770753,
+          "clean": 1.0612994199340744e-05
+        },
+        "dx": {
+          "corrected": 0.00015811713618361787,
+          "clean": 3.6397591198075245e-08
+        },
+        "dy": {
+          "corrected": 2.4175419638127772e-06,
+          "clean": -1.826032834357558e-13
+        },
+        "x": {
+          "corrected": 4.548163574653046e-06,
+          "clean": 6.981672511965133e-18
+        },
+        "y": {
+          "corrected": 1.1395881926660199e-05,
+          "clean": 1.6189802920993525e-25
+        }
+      }
+    }
+  },
+  "squeeze_position": 99.0,
+  "clean_reference": "same saved optics with errors and correction trims removed",
+  "artificial_arc_octupoles": false,
+  "radiation": null,
+  "tapering": "off",
+  "method": "4d",
+  "start_at": "ipa",
+  "delta_definition": "offset from each machine starting momentum",
+  "observation_points": "BPM entrances plus ipa/ipd/ipg/ipj",
+  "orbit_coordinates": "lattice frame [m], no BPM alignment subtraction",
+  "beta_reference": "clean prepared machine at zero momentum offset",
+  "ideal_tunes": [
+    194.16014802720315,
+    170.19989789581828
+  ],
+  "max_continuation_step": 0.0005,
+  "min_continuation_step": 1e-06,
+  "max_tune_step": 0.25,
+  "failed_points": [
+    {
+      "delta": 0.008000000000000002,
+      "last_reached_delta": 0.007285156250000001,
+      "error": "ValueError: Discontinuous tune branch: \u0394Q=[-1.00000443e+00  1.60586868e-05]"
+    },
+    {
+      "delta": 0.009,
+      "last_reached_delta": 0.007285156250000001,
+      "error": "Not reached beyond failed delta=+0.008000"
+    },
+    {
+      "delta": 0.01,
+      "last_reached_delta": 0.007285156250000001,
+      "error": "Not reached beyond failed delta=+0.008000"
+    }
+  ],
+  "clean_failed_points": [],
+  "clean_comparison": "clean and corrected evaluated at the same delta grid",
+  "elapsed_seconds": 56.07409216702217
+}

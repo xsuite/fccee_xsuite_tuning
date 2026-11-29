@@ -1,0 +1,132 @@
+{
+  "status": "complete",
+  "started": "2026-11-28T22:44:40+01:00",
+  "pid": 66783,
+  "source": "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/fccee_z_lcc_desqueezed_errors.json",
+  "source_sha256": "bef20487bd71d44ac95f28de57c5880fe74c2eacc129a978a1e695d8d2043e07",
+  "stages": [
+    {
+      "name": "commissioned",
+      "status": "failed",
+      "started": "2026-11-28T22:44:40+01:00",
+      "command": [
+        "/Users/giadarol/miniforge3/envs/py313/bin/python",
+        "-u",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/103_commission.py",
+        "--input",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/uncorrected.json",
+        "--output",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/commissioned"
+      ],
+      "pid": 66907,
+      "exit_code": 1,
+      "seconds": 256.9929976669955,
+      "finished": "2026-11-28T22:48:57+01:00"
+    },
+    {
+      "name": "squeezed",
+      "status": "complete",
+      "started": "2026-11-28T22:58:50+01:00",
+      "command": [
+        "/Users/giadarol/miniforge3/envs/py313/bin/python",
+        "-u",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/run_squeeze.py",
+        "--input",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/commissioned_measured_tunes/machine.json",
+        "--output",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/squeezed"
+      ],
+      "pid": 69266,
+      "exit_code": 0,
+      "seconds": 572.2154242920224,
+      "finished": "2026-11-28T23:08:23+01:00"
+    },
+    {
+      "name": "validate_squeezed",
+      "status": "complete",
+      "started": "2026-11-28T23:08:23+01:00",
+      "command": [
+        "/Users/giadarol/miniforge3/envs/py313/bin/python",
+        "-u",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/validate.py",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/squeezed",
+        "--position",
+        "99"
+      ],
+      "pid": 70514,
+      "exit_code": 0,
+      "seconds": 35.985881333006546,
+      "finished": "2026-11-28T23:08:59+01:00"
+    },
+    {
+      "name": "momentum_scan",
+      "status": "complete",
+      "started": "2026-11-28T23:08:59+01:00",
+      "command": [
+        "/Users/giadarol/miniforge3/envs/py313/bin/python",
+        "-u",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/scan.py",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/squeezed/machine.json",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/momentum_scan"
+      ],
+      "pid": 70587,
+      "exit_code": 0,
+      "seconds": 60.84045129199512,
+      "finished": "2026-11-28T23:09:59+01:00"
+    },
+    {
+      "name": "da_ma",
+      "status": "complete",
+      "started": "2026-11-28T23:09:59+01:00",
+      "command": [
+        "/Users/giadarol/miniforge3/envs/py313/bin/python",
+        "-u",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/run_da_ma.py"
+      ],
+      "pid": 70733,
+      "exit_code": 0,
+      "seconds": 248.78952700004447,
+      "finished": "2026-11-28T23:14:08+01:00"
+    },
+    {
+      "name": "comparison",
+      "status": "complete",
+      "started": "2026-11-28T23:14:08+01:00",
+      "command": [
+        "/Users/giadarol/miniforge3/envs/py313/bin/python",
+        "-u",
+        "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/compare.py"
+      ],
+      "pid": 71311,
+      "exit_code": 0,
+      "seconds": 0.9207847499637865,
+      "finished": "2026-11-28T23:14:09+01:00"
+    }
+  ],
+  "seed": 12345,
+  "git_commit": "27cef2ab28707d36f1325c914a331bbd9ab88766",
+  "settings": {
+    "b4_enabled": true,
+    "systematic_sign_convention": "aperture_parity_v1",
+    "disk_response_cache": false,
+    "da_ma_turns": 300,
+    "twiss_method": "4d",
+    "radiation": null
+  },
+  "elapsed_seconds": 1176.1171859169845,
+  "retry_note": "Reuse the nominal SVD with alternative singular-value cutoffs, retaining all errors and thresholds.",
+  "initial_failure": "RuntimeError: commissioned exited with 1; see commissioned_console.log",
+  "recovery": {
+    "machine": "/Users/giadarol/xsuite_packages/fccee_xsuite_tuning/analysis/desqueeze/b4_fixed_signs/commissioned_measured_tunes/machine.json",
+    "method": "Nominal SVD cutoff retry, then measured phase/Dx/tune directions with tune restoration within each trial",
+    "thresholds_unchanged": true,
+    "errors_unchanged": true
+  },
+  "finished": "2026-11-28T23:14:09+01:00",
+  "wall_seconds_including_recovery": 1769.0,
+  "elapsed_seconds_note": "Driver-accounted time; excludes intervening recovery experiments. Use wall_seconds_including_recovery for total wall time.",
+  "plotted_tune_scan": {
+    "directory": "momentum_scan_unwrapped",
+    "method": "Integer unwrap only when fractional tune increments <0.01 and same-mode transverse subspace overlaps >0.99; raw tunes and shifts retained."
+  }
+}

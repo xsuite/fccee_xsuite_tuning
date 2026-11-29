@@ -1,0 +1,12 @@
+[2026-11-28T23:29:45+01:00] START commissioned
+[2026-11-28T23:33:52+01:00] RuntimeError: commissioned exited with 1; see commissioned_console.log
+[2026-11-28T23:43:11+01:00] START retry_phase
+[2026-11-28T23:44:49+01:00] START retry_measured_tunes
+[2026-11-28T23:46:24+01:00] RuntimeError: retry_measured_tunes exited with 1; see retry_measured_tunes_console.log
+[2026-11-28T23:47:13+01:00] START retry_larger_probes
+[2026-11-28T23:48:42+01:00] COMPLETE retry_larger_probes: 88.8 s
+[2026-11-28T23:48:42+01:00] START squeezed
+[2026-11-29T00:01:37+01:00] COMPLETE squeezed: 751.9 s
+[2026-11-29T00:01:37+01:00] START validate_squeezed
+[2026-11-29T00:02:15+01:00] COMPLETE validate_squeezed: 38.0 s
+[2026-11-29T00:02:15+01:00] COMPLETE: noisy phase commissioning, squeeze and reload checks
