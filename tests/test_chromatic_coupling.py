@@ -9,6 +9,57 @@ import xdeps as xd
 import corr_chromatic_coupling as module
 
 
+def test_direct_momentum_derivative_complex_components_and_step_convergence():
+    calls = []
+    slope = np.array([[2.+3j], [-1.+4j]])
+    cubic = np.array([[5.-2j], [3.+1j]])
+    class Line:
+        def twiss(self, **kwargs):
+            calls.append(kwargs)
+            delta = kwargs['delta0']
+            values = 7. + slope*delta + 9.*delta**2 + cubic*delta**3
+            return {(f, 'septum'): values[i, 0]
+                    for i, f in enumerate(('f1001', 'f1010'))}
+    tw = SimpleNamespace(particle_on_co=object())
+    for h in (.01, .005):
+        result = module.momentum_derivative_rdts(Line(), tw, ['septum'], delta_step=h)
+        np.testing.assert_allclose(result, slope + cubic*h**2, atol=1e-12)
+    assert all(c['chrom'] is False and c['method'] == '4d'
+               and c['co_guess'] is tw.particle_on_co for c in calls)
+
+
+def test_direct_response_recovers_four_targets_and_restores_controls(monkeypatch):
+    class Line(dict):
+        def set(self, values):
+            self.update(values)
+    names = [f'k{i}' for i in range(8)]
+    line = Line({k: .01*i for i, k in enumerate(names)})
+    line.metadata = dict(correction_knobs=dict(chromatic_coupling=dict(
+        kind='eight_arc_circuits', knobs=names, magnet_groups=[[k] for k in names])))
+    baseline = dict(line)
+    response = np.random.default_rng(19).normal(size=(4, 8))
+    def measure(line, *args, **kwargs):
+        v = response @ np.array([line[k] for k in names])
+        return np.array([[v[0]+1j*v[1]], [v[2]+1j*v[3]]])
+    monkeypatch.setattr(module, 'momentum_derivative_rdts', measure)
+    knobs = module.DirectArcChromaticCouplingKnobs(line, None, targets='both',
+                                                 log=lambda *a: None)
+    np.testing.assert_allclose(knobs.response, response, atol=1e-11)
+    np.testing.assert_allclose(knobs.response @ knobs.matrix, np.eye(4), atol=1e-12)
+    assert line == baseline
+    single = module.DirectArcChromaticCouplingKnobs(line, None, log=lambda *a: None)
+    np.testing.assert_allclose(response[:2] @ single.matrix[:, :2], np.eye(2), atol=1e-12)
+    np.testing.assert_array_equal(single.matrix[:, 2:], 0.)
+    np.testing.assert_allclose(single.matrix[:, :2], np.linalg.pinv(response[:2]), atol=1e-12)
+    assert line == baseline
+    def failed(*args, **kwargs):
+        raise ValueError('off-momentum failure')
+    knobs.measure = failed
+    with pytest.raises(ValueError, match='off-momentum failure'):
+        knobs.build_response(line, None, 1e-4, lambda *a: None)
+    assert line == baseline
+
+
 def test_arc_circuits_preserve_layout_and_solve_global_targets(tmp_path):
     elements = {'septum': xt.Marker(), 'drift': xt.Drift(length=20.)}
     names, records = ['septum'], {}
@@ -182,6 +233,30 @@ def test_default_goal_is_point_zero_five_on_each_complex_magnitude(machine, monk
     assert module.correct_chromatic_coupling(c, knobs, unexpected, log=lambda *a: None)
     assert c.chromatic_coupling_report['tolerance'] == .05
     assert c.chromatic_coupling_report['trials'] == []
+
+
+def test_direct_observable_is_used_after_refinement(machine):
+    c, knobs = machine
+    knobs.observable = 'off_momentum_twiss_derivative'
+    knobs.measure = lambda line, tw: np.array([[2.+line['skew']], [0.]])
+    assert module.correct_chromatic_coupling(c, knobs, lambda *args: True,
+                                             log=lambda *args: None)
+    assert c.line['skew'] == -2.
+    assert c.chromatic_coupling_report['observable'] == knobs.observable
+    assert c.chromatic_coupling_report['after_peak'] == 0.
+
+
+def test_single_target_ignores_sum_derivative_but_reports_it(machine):
+    c, knobs = machine
+    knobs.target_indices, knobs.target_names = [0], ['f1001']
+    knobs.measure = lambda line, tw: np.array([[2.+line['skew']], [100.+3j]])
+    assert module.correct_chromatic_coupling(c, knobs, lambda *args: True,
+                                             log=lambda *args: None)
+    report = c.chromatic_coupling_report
+    assert report['targets'] == ['f1001']
+    assert report['after_peak'] == 0.
+    assert report['after_real'] == [[0.], [100.]]
+    assert report['trials'][0]['trials'][0]['refined_magnitudes'][1][0] > 100.
 
 
 @pytest.mark.parametrize('mode', ['readiness', 'coupling', 'exception', 'interrupt'])

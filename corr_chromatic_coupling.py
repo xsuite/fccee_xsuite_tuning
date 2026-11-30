@@ -1,7 +1,8 @@
-"""Model-based dispersive coupling sources and skew-sextupole knobs.
+"""Chromatic coupling observables and skew-sextupole knobs.
 
-This is the ESRF source approximation, not the full momentum derivative of
-matrix-equivalent coupling RDTs. All optics are evaluated at delta=0.
+The default direct correction targets df1001/ddelta from off-momentum Twiss,
+monitoring df1010/ddelta. The source observable retains the ESRF approximation
+with optics at delta=0 for comparisons.
 """
 
 from math import factorial
@@ -70,6 +71,105 @@ class ArcChromaticCouplingKnobs:
         self.matrix = (vh[keep].T / singular[keep]) @ u[:, keep].T
         self.response_info = dict(singular_values=singular.tolist(), rcond=rcond,
                                   condition_number=float(singular[0]/singular[-1]))
+
+
+def momentum_derivative_rdts(line, tw, observations, *, delta_step=1e-4,
+                            steps_r_matrix=None):
+    """Complex central derivatives at fixed controls, using 4D periodic Twiss.
+
+    Both momenta use the on-momentum orbit as their search seed. Retain Xtrack's
+    mode/phase convention and extract only the requested RDTs, not whole tables.
+    This is a simulated observable without measurement noise.
+    """
+    if not np.isfinite(delta_step) or delta_step <= 0:
+        raise ValueError('delta_step must be finite and positive')
+    values = []
+    for sign in (-1, 1):
+        off = line.twiss(method='4d', chrom=False, delta0=sign*delta_step,
+                         co_guess=tw.particle_on_co, radiation_integrals=False,
+                         steps_R_matrix=steps_r_matrix)
+        values.append(np.array([[off[field, name] for name in observations]
+                                for field in ('f1001', 'f1010')]))
+        del off
+    result = (values[1] - values[0]) / (2*delta_step)
+    if not np.all(np.isfinite(result)):
+        raise ValueError('Non-finite off-momentum RDT derivative')
+    return result
+
+
+class DirectArcChromaticCouplingKnobs:
+    """Numerical response of complex df/delta to the eight installed circuits.
+
+    Probe the current corrected machine, holding every other control fixed.
+    Reuse this small response throughout the correction; retain no Twiss tables.
+    """
+
+    observable = 'off_momentum_twiss_derivative'
+
+    def __init__(self, line, tw, *, delta_step=1e-4, knob_step=1e-2,
+                 steps_r_matrix=None, rcond=1e-9, targets='f1001', log=print):
+        if targets not in ('both', 'f1001'):
+            raise ValueError('Direct targets must be both or f1001')
+        self.target_indices = [0, 1] if targets == 'both' else [0]
+        self.target_names = ['f1001', 'f1010'] if targets == 'both' else ['f1001']
+        rows = [0, 1, 2, 3] if targets == 'both' else [0, 1]
+        if not np.isfinite(knob_step) or knob_step <= 0:
+            raise ValueError('knob_step must be finite and positive')
+        circuits = line.metadata['correction_knobs']['chromatic_coupling']
+        if circuits['kind'] != 'eight_arc_circuits':
+            raise ValueError('Arc circuits must be installed before building responses')
+        self.knobs, self.groups = circuits['knobs'], circuits['magnet_groups']
+        self.observation_names = ['septum']
+        self.layout = [dict(arc=a, circuit=k, magnets=len(g))
+                       for a, (k, g) in enumerate(zip(self.knobs, self.groups))]
+        self.delta_step, self.knob_step = delta_step, knob_step
+        self.steps_r_matrix = steps_r_matrix
+        # These checks expose finite-difference sensitivity before correcting.
+        samples = [momentum_derivative_rdts(line, tw, self.observation_names,
+                   delta_step=delta_step*factor, steps_r_matrix=steps_r_matrix)
+                   for factor in (.5, 1., 2.)]
+        delta_checks = [float(np.linalg.norm(v-samples[1]) /
+                             max(np.linalg.norm(samples[1]), 1e-15)) for v in samples]
+        log('Direct derivative momentum-step relative differences (half, base, double):',
+            delta_checks)
+        self.response = self.build_response(line, tw, knob_step, log)
+        half_response = self.build_response(line, tw, knob_step/2, log)
+        column_checks = (np.linalg.norm(half_response-self.response, axis=0)
+                         / np.maximum(np.linalg.norm(self.response, axis=0), 1e-15))
+        log('Direct response circuit-step relative differences (half versus base):',
+            column_checks.tolist())
+        u, singular, vh = np.linalg.svd(self.response[rows], full_matrices=False)
+        keep = singular > rcond*singular[0]
+        if np.count_nonzero(keep) != len(rows):
+            raise ValueError('Arc circuits do not span the selected direct derivative targets')
+        self.matrix = np.zeros((len(self.knobs), 4))
+        self.matrix[:, rows] = (vh[keep].T / singular[keep]) @ u[:, keep].T
+        self.response_info = dict(observable=self.observable, delta_step=delta_step,
+            knob_step=knob_step, targets=self.target_names,
+            momentum_step_relative_differences=delta_checks,
+            circuit_step_relative_differences=column_checks.tolist(),
+            singular_values=singular.tolist(), rcond=rcond,
+            condition_number=float(singular[0]/singular[-1]))
+
+    def measure(self, line, tw):
+        return momentum_derivative_rdts(line, tw, self.observation_names,
+            delta_step=self.delta_step, steps_r_matrix=self.steps_r_matrix)
+
+    def build_response(self, line, tw, step, log):
+        saved = {k: float(line[k]) for k in self.knobs}
+        columns = []
+        try:
+            for knob in self.knobs:
+                values = []
+                for sign in (-1, 1):
+                    line.set(saved)
+                    line[knob] = saved[knob] + sign*step
+                    values.append(real_vector(self.measure(line, tw)))
+                columns.append((values[1]-values[0])/(2*step))
+                log(f'Direct response: {knob}, circuit step {step:g} m^-2')
+        finally:
+            line.set(saved)
+        return np.column_stack(columns)
 
 
 def midpoint_optics(tw, indices):
@@ -227,18 +327,25 @@ def correct_chromatic_coupling(correction, knobs, refine, *, max_iterations=5,
     best = correction.snapshot()
     observations = (knobs.observation_names if hasattr(knobs, 'observation_names')
                     else knobs.ip_names)
-    rdts = chromatic_rdts(line, tw, observations)
+    measure = getattr(knobs, 'measure',
+                      lambda line, tw: chromatic_rdts(line, tw, observations))
+    target_indices = getattr(knobs, 'target_indices', [0, 1])
+    def objective(values):
+        selected = values[target_indices]
+        return float(np.linalg.norm(selected)), float(np.max(np.abs(selected)))
+    rdts = measure(line, tw)
     initial = rdts.copy()
-    log(f'Chromatic coupling input: norm {np.linalg.norm(rdts):.6g}; '
-        f'peak {np.max(np.abs(rdts)):.6g}; target {tolerance:g}')
+    log('Chromatic coupling targets:', getattr(knobs, 'target_names', ['f1001', 'f1010']))
+    log(f'Chromatic coupling input: norm {objective(rdts)[0]:.6g}; '
+        f'peak {objective(rdts)[1]:.6g}; target {tolerance:g}')
     events = []
     reason, interrupted = 'iteration_limit', True
     try:
         for iteration in range(1, max_iterations + 1):
-            if np.max(np.abs(rdts)) < tolerance:
+            if objective(rdts)[1] < tolerance:
                 reason = 'target_met'
                 break
-            before = float(np.linalg.norm(rdts))
+            before = objective(rdts)[0]
             direction = -knobs.matrix @ real_vector(rdts)
             event = dict(iteration=iteration, before_norm=before, trials=[], accepted=False)
             events.append(event)
@@ -253,11 +360,14 @@ def correct_chromatic_coupling(correction, knobs, refine, *, max_iterations=5,
                 try:
                     correction.last_accepted_twiss = correction.twiss(
                         co_guess=best.last_accepted_twiss.particle_on_co, chrom=False)
+                    if hasattr(knobs, 'measure'):
+                        raw = measure(line, correction.last_accepted_twiss)
+                        trial['unrefined_magnitudes'] = np.abs(raw).tolist()
                     if refine(correction, trial):
                         tw = correction.last_accepted_twiss
-                        trial_rdts = chromatic_rdts(line, tw, observations)
-                        trial['norm'] = float(np.linalg.norm(trial_rdts))
-                        trial['peak'] = float(np.max(np.abs(trial_rdts)))
+                        trial_rdts = measure(line, tw)
+                        trial['norm'], trial['peak'] = objective(trial_rdts)
+                        trial['refined_magnitudes'] = np.abs(trial_rdts).tolist()
                         trial['c_minus'] = abs(float(tw.c_minus))
                         usable = all(policy.goals(correction, tw).values())
                         if (usable and trial['c_minus'] <= coupling_limit
@@ -280,15 +390,17 @@ def correct_chromatic_coupling(correction, knobs, refine, *, max_iterations=5,
         interrupted = False
     finally:
         correction.restore(best)
-        complete = bool(np.max(np.abs(rdts)) < tolerance)
+        complete = bool(objective(rdts)[1] < tolerance)
         correction.chromatic_coupling_report = dict(
             status='interrupted' if interrupted else 'complete' if complete else 'incomplete',
             stop_reason='interrupted' if interrupted else 'target_met' if complete else reason,
-            observable='model_dispersive_feeddown_source', tolerance=tolerance,
+            observable=getattr(knobs, 'observable', 'model_dispersive_feeddown_source'),
+            tolerance=tolerance,
+            targets=getattr(knobs, 'target_names', ['f1001', 'f1010']),
             coupling_limit=coupling_limit, max_iterations=max_iterations, min_step=min_step,
             before_real=initial.real.tolist(), before_imag=initial.imag.tolist(),
             after_real=rdts.real.tolist(), after_imag=rdts.imag.tolist(),
-            before_peak=float(np.max(np.abs(initial))), after_peak=float(np.max(np.abs(rdts))),
+            before_peak=objective(initial)[1], after_peak=objective(rdts)[1],
             observation_names=observations, layout=knobs.layout, trials=events,
             response=getattr(knobs, 'response_info', None),
             circuit_strengths={k: float(line[k]) for k in knobs.knobs},

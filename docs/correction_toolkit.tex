@@ -629,66 +629,82 @@ exit, including interruption; report incomplete if the tighter target is missed.
 
 \clearpage
 \section{Post-polishing global chromatic coupling}
+\block{Setup and observables}
 \begin{points}
 \item Run \code{105_chromatic_coupling.py} after \code{104_squeeze.py},
-on the fully squeezed, polished machine. Keep nominal optics, errors and nonlinear
-master strengths fixed. Save a separate output machine.
-\item Model-informed observables: use the simulated closed orbit, magnet
-offsets/rolls, multipoles and on-momentum optics; no measurement noise is added
-to this estimate. Average entrance/exit optics and orbit on each lattice piece.
-This is an additional assumption, distinct from the phase-measurement model.
-\item For integrated Xsuite strengths $K_{n,j}=k_nL+i k_{ns}L$, roll $\theta_j$,
-and orbit relative to magnet displacement $z_j=(x_j-\Delta x_j)+i(y_j-\Delta y_j)$,
-compute the dispersive skew-gradient source
+on the fully squeezed, polished machine. Require original readiness at entry.
+Keep nominal optics, errors (including $b_4$) and nonlinear master strengths
+fixed. Save a separate output machine.
+\item At the septum, measure complex central differences of the
+matrix-equivalent RDTs from periodic off-momentum Twiss:
 \[
-G_j=\Im\left[\left(\sum_{n=2}^{5}
- \frac{K_{n,j}e^{-i(n+1)\theta_j}z_j^{n-2}}{(n-2)!}\right)
- (D_{x,j}+iD_{y,j})\right].
+g_-=\frac{f_{1001}(+h)-f_{1001}(-h)}{2h},\qquad
+g_+=\frac{f_{1010}(+h)-f_{1010}(-h)}{2h},\qquad h=10^{-4}.
 \]
-Include octupole and higher feed-down through order five; retain installed
-$b_4$ errors. For an unrolled sextupole, $G_j=k_2L D_y+k_{2s}L D_x$.
-\item At the septum, evaluate
-\[
-F_{\mp}(s)=\frac{\sum_j G_j\sqrt{\beta_{x,j}\beta_{y,j}}
- e^{i(\Delta\phi_{x,j\to s}\mp\Delta\phi_{y,j\to s})}}
- {4[1-e^{2\pi i(Q_x\mp Q_y)}]}.
-\]
-$F_-=f_{1001,\mathrm{chrom}}$ and $F_+=f_{1010,\mathrm{chrom}}$.
-This is the dispersive feed-down approximation: omit chromatic changes of
-beta, phase, resonance denominators and explicit rigidity scaling of existing
-skew gradients. It is not the full derivative $df/d\delta$.
+Use 4D Twiss with \code{chrom=False}, the existing transfer-matrix steps and
+the on-momentum closed orbit as the search seed for both momenta. Retain the
+Twiss mode and phase conventions. No measurement noise is added to these
+observables; the existing phase-noise model remains active during refinement.
+\item Correct only $\Re g_-,\Im g_-$ toward zero. Measure and report $g_+$,
+but exclude it from the correction direction, acceptance objective and stopping
+criterion. Compare derivatives at $h/2,h,2h$ at entry and log the differences.
+\end{points}
+
+\block{Correctors and response}
+\begin{points}
 \item Install ideal thin skew sextupoles at the entrances of \code{qf3a.*}
 in the sextupole-free arc cells: 216 magnets, 27 per arc. Preserve existing
 magnet strengths and longitudinal positions. Assume no alignment/field errors
 on the new correctors, no physical length and no hardware strength limit.
 \item One independently powered circuit per arc: all 27 magnets have the
-same signed integrated strength $u_a=k_{2s}L$ in $\mathrm{m}^{-2}$.
-The circuit value is the strength of each magnet, not their summed strength.
+same signed integrated strength $u_a=k_{2s}L$ in $\mathrm{m}^{-2}$ per magnet.
 No local IR chromatic-coupling knobs or downstream closure constraints.
-\item Build the $4\times8$ response once on clean final optics. Sum the
-individual $R_jD_{x,j}$ responses over each arc. Target
-$\mathbf r=(\Re F_-,\Im F_-,\Re F_+,\Im F_+)^T$ at the septum.
-Use $\Delta\mathbf u=-R^+\mathbf r$, with relative SVD cutoff $10^{-9}$;
-require rank four and minimize the circuit-strength Euclidean norm.
-\item Up to five outer iterations. Remeasure the septum residuals and propose
-the eight circuit changes. Backtrack with scales $1,1/2,1/4,1/8,1/16$, restoring
-all ordinary and new trims before each trial.
+\item Build the numerical response on the input corrected machine, keeping
+all other controls fixed. For $\mathbf r=(\Re g_-,\Im g_-)^T$,
+\[
+R_{ia}\simeq\frac{r_i(u_a+\epsilon)-r_i(u_a-\epsilon)}{2\epsilon},
+\qquad \epsilon=10^{-2}\,\mathrm{m}^{-2}\ \text{per magnet}.
+\]
+Restore every circuit after probing, including on failure. Compare responses
+at $\epsilon$ and $\epsilon/2$ and log column differences. Each response
+requires 32 off-momentum Twiss evaluations; both RDT derivatives are recorded.
+\item Factorize the selected $2\times8$ response once; require rank two.
+Use the minimum-Euclidean-norm trim change
+\[
+\Delta\mathbf u=-R^+\mathbf r,\qquad
+\text{relative SVD cutoff }10^{-9}.
+\]
+Reuse the response and SVD throughout this stage. Probes do not include the
+subsequent on-momentum refinement. Build the ordinary refinement responses
+once on clean optics, separately from this corrected-machine response.
+\end{points}
+
+\block{Trials, refinement and acceptance}
+\begin{points}
+\item Allow up to ten outer iterations. Remeasure the septum derivatives
+and propose the eight circuit changes. Backtrack with scales
+$1,1/2,1/4,1/8,1/16$, restoring all ordinary and new trims before each trial.
 \item After each trial, run up to ten iterations of the existing fixed-optics
 correction loop (orbit, coupling, phase/dispersion, tunes, chromaticity), then
 up to 40 iterations of the existing coupling polishing. Reuse responses/SVDs;
 retain the existing phase noise and never rewind its random stream.
-\item Recompute $F_\mp$ after refinement. Accept only if original readiness
-passes, $|C^-|\leq\max(3\times10^{-4},|C^-_{\rm input}|)$, and
+\item Record both derivatives before and after refinement. Accept only if
+original readiness passes and
 \[
-J=\sqrt{|F_-|^2+|F_+|^2}\big|_{\rm septum}
-\quad\hbox{decreases by more than }10^{-6}J_{\rm before}.
+|C^-|\leq\max(3\times10^{-4},|C^-_{\rm input}|),\qquad
+J_{\rm trial}<(1-10^{-6})J_{\rm before},\qquad J=|g_-|.
 \]
-Target $\max_{\mp}|F_\mp(\mathrm{septum})|<5\times10^{-2}$; this is a source-estimate target,
-not a DA/MA or full off-momentum coupling guarantee.
+Evaluate acceptance on the refined machine. The stopping target is
+\[
+\boxed{|g_-|<5\times10^{-2}.}
+\]
 \item Stop at the target, a stalled direction or the iteration budget. On
 rejection, failure or interruption, restore the last accepted complete state,
 including the input as fallback. Report incomplete if the target is missed;
-save before/after complex residuals, strengths and trial history.
+save both complex derivatives, strengths and trial history.
+\item This controls the local momentum slope at the septum. Momentum-step
+convergence at the final state, coupling and tunes across a finite momentum
+range, DA and MA require separate checks; they are not acceptance targets.
 \end{points}
 
 \clearpage
