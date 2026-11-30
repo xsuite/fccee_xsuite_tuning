@@ -451,6 +451,7 @@ def prepare_reference(line, *, delta_chrom=2e-4, steps_R_matrix=None, method='4d
     line['on_nonlinear'] = 1.0
     line.set(circuits['tunes']['nominal_values'])
     line.set(dict.fromkeys(circuits['chromaticity']['knobs'], 0.))
+    line.set(dict.fromkeys(circuits.get('chromatic_coupling', {}).get('knobs', []), 0.))
     disable_arc_octupole_correction(line)
     co_guess = dict(x=0, px=0, y=0, py=0, zeta=0, delta=0)
     if method == '5d':

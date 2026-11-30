@@ -12,7 +12,7 @@
 \newcommand{\um}{\,\mu\mathrm{m}}
 \title{FCC-ee correction toolkit}
 \author{}
-\date{29 November 2026}
+\date{30 November 2026}
 
 \newenvironment{points}{\begin{list}{$\bullet$}{%
 \setlength{\leftmargin}{1.4em}\setlength{\topsep}{3pt}%
@@ -21,7 +21,7 @@
 \begin{document}
 \begin{center}
 {\Large\bfseries FCC-ee correction procedure}\\[3pt]
-29 November 2026
+30 November 2026
 \end{center}
 
 \section{Threading}
@@ -622,6 +622,70 @@ Keep the earlier candidate on a tie; never rewind the phase-noise stream.
 \item Stop when the retained state meets $3\times10^{-4}$, no trial improves,
 or the iteration budget is exhausted. Restore the retained candidate on every
 exit, including interruption; report incomplete if the tighter target is missed.
+\end{points}
+
+\clearpage
+\section{Post-polishing global chromatic coupling}
+\begin{points}
+\item Run \code{105_chromatic_coupling.py} after \code{104_squeeze.py},
+on the fully squeezed, polished machine. Keep nominal optics, errors and nonlinear
+master strengths fixed. Save a separate output machine.
+\item Model-informed observables: use the simulated closed orbit, magnet
+offsets/rolls, multipoles and on-momentum optics; no measurement noise is added
+to this estimate. Average entrance/exit optics and orbit on each lattice piece.
+This is an additional assumption, distinct from the phase-measurement model.
+\item For integrated Xsuite strengths $K_{n,j}=k_nL+i k_{ns}L$, roll $\theta_j$,
+and orbit relative to magnet displacement $z_j=(x_j-\Delta x_j)+i(y_j-\Delta y_j)$,
+compute the dispersive skew-gradient source
+\[
+G_j=\Im\left[\left(\sum_{n=2}^{5}
+ \frac{K_{n,j}e^{-i(n+1)\theta_j}z_j^{n-2}}{(n-2)!}\right)
+ (D_{x,j}+iD_{y,j})\right].
+\]
+Include octupole and higher feed-down through order five; retain installed
+$b_4$ errors. For an unrolled sextupole, $G_j=k_2L D_y+k_{2s}L D_x$.
+\item At the septum, evaluate
+\[
+F_{\mp}(s)=\frac{\sum_j G_j\sqrt{\beta_{x,j}\beta_{y,j}}
+ e^{i(\Delta\phi_{x,j\to s}\mp\Delta\phi_{y,j\to s})}}
+ {4[1-e^{2\pi i(Q_x\mp Q_y)}]}.
+\]
+$F_-=f_{1001,\mathrm{chrom}}$ and $F_+=f_{1010,\mathrm{chrom}}$.
+This is the dispersive feed-down approximation: omit chromatic changes of
+beta, phase, resonance denominators and explicit rigidity scaling of existing
+skew gradients. It is not the full derivative $df/d\delta$.
+\item Install ideal thin skew sextupoles at the entrances of \code{qf3a.*}
+in the sextupole-free arc cells: 216 magnets, 27 per arc. Preserve existing
+magnet strengths and longitudinal positions. Assume no alignment/field errors
+on the new correctors, no physical length and no hardware strength limit.
+\item One independently powered circuit per arc: all 27 magnets have the
+same signed integrated strength $u_a=k_{2s}L$ in $\mathrm{m}^{-2}$.
+The circuit value is the strength of each magnet, not their summed strength.
+No local IR chromatic-coupling knobs or downstream closure constraints.
+\item Build the $4\times8$ response once on clean final optics. Sum the
+individual $R_jD_{x,j}$ responses over each arc. Target
+$\mathbf r=(\Re F_-,\Im F_-,\Re F_+,\Im F_+)^T$ at the septum.
+Use $\Delta\mathbf u=-R^+\mathbf r$, with relative SVD cutoff $10^{-9}$;
+require rank four and minimize the circuit-strength Euclidean norm.
+\item Up to five outer iterations. Remeasure the septum residuals and propose
+the eight circuit changes. Backtrack with scales $1,1/2,1/4,1/8,1/16$, restoring
+all ordinary and new trims before each trial.
+\item After each trial, run up to ten iterations of the existing fixed-optics
+correction loop (orbit, coupling, phase/dispersion, tunes, chromaticity), then
+up to 40 iterations of the existing coupling polishing. Reuse responses/SVDs;
+retain the existing phase noise and never rewind its random stream.
+\item Recompute $F_\mp$ after refinement. Accept only if original readiness
+passes, $|C^-|\leq\max(3\times10^{-4},|C^-_{\rm input}|)$, and
+\[
+J=\sqrt{|F_-|^2+|F_+|^2}\big|_{\rm septum}
+\quad\hbox{decreases by more than }10^{-6}J_{\rm before}.
+\]
+Target $\max_{\mp}|F_\mp(\mathrm{septum})|<5\times10^{-2}$; this is a source-estimate target,
+not a DA/MA or full off-momentum coupling guarantee.
+\item Stop at the target, a stalled direction or the iteration budget. On
+rejection, failure or interruption, restore the last accepted complete state,
+including the input as fallback. Report incomplete if the target is missed;
+save before/after complex residuals, strengths and trial history.
 \end{points}
 
 \end{document}

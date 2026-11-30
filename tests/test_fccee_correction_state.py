@@ -1052,12 +1052,14 @@ def test_orbit_targets_use_monitor_names_and_live_offsets(correction, monkeypatc
 def test_shared_reference_keeps_nominal_nonlinear_strength(correction, monkeypatch, chrom):
     line = correction.line
     line['orbit_y'], line['chrom'], line['chrom2'] = .1, .2, .3
+    line['chrom_coupling'] = .4
     line.metadata['correction_knobs'] = {
         'orbit': {'x': {'knobs': ['orbit']}, 'y': {'knobs': ['orbit_y']}},
         'optics': {'knobs': ['quad']}, 'coupling': {'knobs': ['skew']},
         'tunes': {'nominal_values': {'tune': 0.}},
-        'chromaticity': {'knobs': ['chrom']}, 'second_order_chrom': {'knobs': ['chrom2']}}
-    knobs = ['orbit', 'orbit_y', 'quad', 'skew', 'tune', 'chrom', 'chrom2']
+        'chromaticity': {'knobs': ['chrom']}, 'second_order_chrom': {'knobs': ['chrom2']},
+        'chromatic_coupling': {'knobs': ['chrom_coupling']}}
+    knobs = ['orbit', 'orbit_y', 'quad', 'skew', 'tune', 'chrom', 'chrom2', 'chrom_coupling']
     reference = stub_twiss(dqx=2., dqy=3., ddqx=40., ddqy=-150.)
     calls = []
 
