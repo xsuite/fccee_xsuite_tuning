@@ -216,11 +216,11 @@ Accept trials using \emph{unscaled} $J$.
 \begin{points}
 \item Calculate one direction; try scales $1/2,1/4,\ldots,1/512$ (nine trials).
 Keep direction and tune factors fixed during backtracking.
-\item Require successful periodic Twiss and finite, strictly decreased $J$.
-\item For an improving trial: trigger orbit recovery (Sections 2, 5) if RMS $>50\um$ in
-either plane or peak $>2$ mm. Reuse orbit responses/SVDs; require recovered
-RMS $\leq100\um$ per plane and peak $\leq2$ mm. No tune-displacement veto.
-\item After recovery, require $J$ still below pre-trial baseline. Otherwise
+\item Require successful periodic Twiss. Always correct the orbit to the fixed-penalty
+solver endpoint (Section 5), then remeasure with \code{chrom=False}.
+Reuse orbit responses/SVDs; require recovered RMS $\leq100\um$ per plane
+and peak $\leq2$ mm. No tune-displacement veto.
+\item Evaluate finite $J$ only after recovery; require it below the cleaned baseline. Otherwise
 restore both skew/orbit trims and reduce step. Reject non-finite BPM readings.
 \item Exhausted backtracking or interruption: restore last accepted state.
 \end{points}
@@ -284,8 +284,8 @@ At zero configured noise the margin is zero.
 \begin{points}
 \item Try full direction, then $1/2,\ldots,1/256$ on rejection.
 Require periodic Twiss success; use \code{chrom=False} throughout.
-\item Trigger orbit recovery (Sections 2, 5) if BPM RMS $>50\um$ in either plane or
-peak $>2$ mm. Reuse orbit SVDs; no tune-displacement veto.
+\item Always correct orbit to the fixed-penalty solver endpoint (Section 5)
+and remeasure. Reuse orbit SVDs; no tune-displacement veto.
 \item After orbit recovery, if tunes miss their goals, attempt one Section 5
 tune direction with backtracking. Reuse its clean-model response/SVD; no
 phase/Dx RMS gate inside this provisional combined trial.
@@ -355,15 +355,17 @@ dispersion or coupling veto.
 \item After initial coupling recovery, each outer iteration attempts, in order:
 coupling, normal optics, then two-family tunes. Skip a stage whose goal passes.
 Each stage attempts one direction with backtracking.
-\item Coupling/optics trials retain their conditional orbit cleanup.
-Optics trials also contain provisional tune restoration (Section 4).
-\item Interleaved orbit recovery, including startup: first try the last selected
-target-meeting cleanup penalty. If the best tested state meets $50\um$ RMS and
-the peak bound, retain it; otherwise scan from $10^{-3}$ as in Section 2.
-Count the first attempt within the same budgets.
-\item Keep that penalty as a search hint across rebuilds/checkpoints, including
-rejected enclosing trials. Always recheck BPMs; no optimum over untried penalties
-is claimed. Without a hint, use the full search.
+\item Clean the baseline before starting the loop, including initial coupling
+recovery and each trial squeeze destination. Always clean orbit after each
+coupling or optics trial. Optics trials also restore tunes (Section 4).
+\item Freeze one orbit penalty for the correction loop: saved recovery penalty,
+otherwise the initial-cleanup selected penalty, otherwise $10^{-3}$.
+Use the regularized solver endpoint, up to 15 iterations per call; reuse SVDs.
+No $50\um$ trigger, penalty scan or minimum-trim selection during this loop.
+\item Remeasure after cleanup with \code{chrom=False}. Require finite BPM readings,
+RMS $\leq100\um$ per plane and peak $\leq2$ mm. Baseline cleanup may temporarily
+worsen coupling/dispersion; subsequent stages correct them. If baseline orbit
+cleanup fails, restore its input trims and stop the correction attempt.
 \item A tune-stage stall retains the last accepted state and does not alone
 abort the loop. Repeat while goals remain unmet, controls change, and the
 configured outer-iteration budget remains.
@@ -495,9 +497,9 @@ Chromaticity requires all on-momentum readiness criteria, including tunes.
 
 \block{Orbit handling and stopping}
 \begin{points}
-\item Keep the preferred orbit-cleanup target of $50\um$ RMS per plane.
-Coupling/optics trials trigger cleanup above $50\um$ RMS or 2 mm peak,
-with the Section 2 acceptance and rollback rules.
+\item Initial standalone orbit cleanup retains its $50\um$ preferred target
+(Section 2). The correction loop uses unconditional fixed-penalty endpoint
+cleanup for the baseline and coupling/optics trials (Section 5).
 \item Tune/chromaticity trials retain their own acceptance rules. Recheck
 combined readiness after each outer iteration; a stage need not improve
 every observable.
@@ -524,8 +526,16 @@ tune polishing only after measured phase RMS and horizontal-dispersion RMS pass;
 tunes remain in the normal-optics objective throughout.
 \item Allow up to ten outer correction iterations per trial destination.
 Stop early when all goals pass or all stages stall.
-\item Use conditional orbit cleanup during coupling/optics correction
-(Sections 2, 5). No forced-cleanup retry or tune-displacement veto.
+\item Three consecutive failed orbit-recovery calls stop backtracking that
+correction direction; continue with the next stage. Six failures across the
+trial reject the destination immediately. Reset the total for each destination
+attempt, and the consecutive count for each direction or successful recovery.
+\item Count a recovery failure only when invoked cleanup fails to produce an
+orbit within the readiness bounds or raises a handled correction exception.
+Ordinary objective rejections after successful cleanup do not count. These limits
+apply only to squeeze trials, not initial commissioning or final polishing.
+\item Clean the destination baseline and every coupling/optics trial using
+the same fixed-penalty endpoint rule (Section 5). No tune-displacement veto.
 \item On failure, restore the last accepted optics and correction state,
 then reduce the squeeze step.
 \end{points}
@@ -538,9 +548,9 @@ both planes. Parameterize the proposed step by
 h=\log\!\left(\frac{f_{\rm current}}{f_{\rm next}}\right),\qquad
 f_{\rm next}=f_{\rm current}e^{-h}.
 \]
-\item Initial reduction 50\%; maximum reduction 50\%; minimum reduction 1\%:
+\item Initial reduction 30\%; maximum reduction 50\%; minimum reduction 1\%:
 \[
-h_0=h_{\max}=-\log(0.50),\qquad
+h_0=-\log(0.70),\qquad h_{\max}=-\log(0.50),\qquad
 h_{\min}=-\log(0.99).
 \]
 Limits refer to the nominal beta factor, independently of optics-file spacing.

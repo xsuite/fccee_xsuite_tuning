@@ -106,9 +106,9 @@ def test_trial_restores_all_state_unless_accepted(module, toy, outcome):
 
 
 @pytest.mark.parametrize('count', [2, 13, 100])
-@pytest.mark.parametrize('initial,maximum', [(.1, .2), (.15, .3), (.5, .5)])
+@pytest.mark.parametrize('initial,maximum', [(.1, .2), (.15, .3), (.3, .5), (.5, .5)])
 def test_steps_depend_on_factor_not_grid(module, count, initial, maximum):
-    settings = ({} if initial == .5 else
+    settings = ({} if initial == .3 else
                 dict(initial_reduction=initial, max_reduction=maximum))
     steps = module.BetaSqueezeSteps(np.geomspace(5., 1., count), **settings)
     target = steps.target(0., count-1)
@@ -129,9 +129,9 @@ def test_endpoint_clipping_halves_actual_interval_and_stops_at_minimum(module):
     target = steps.target(start, 1.)
     assert target == 1.
     assert steps.attempted_log_step(start, target) == pytest.approx(np.log(1.02))
-    # Half of the clipped 1.96% reduction is below 1%, despite a 50% proposal.
+    # Half of the clipped 1.96% reduction is below 1%, despite a 30% proposal.
     assert not steps.reject(start, target)
-    assert steps.log_step == pytest.approx(-np.log(.5))
+    assert steps.log_step == pytest.approx(-np.log(.7))
 
 
 @pytest.mark.parametrize('factors', [[1], [1, 2], [2, 2], [2, 0], [2, np.nan]])
@@ -147,6 +147,25 @@ def test_resumed_step_and_minimum_boundary(module):
     assert not steps.reject(0., steps.target(0., 1.))
     with pytest.raises(ValueError, match='bounds'):
         module.BetaSqueezeSteps([5., 1.], log_step=.001)
+
+
+def test_recovery_budget_rolls_back_destination_and_resets_for_next_trial(module,toy):
+    line,program,c,old,new,target,svd=toy
+    budgets=[]
+    def exhausted(c):
+        budgets.append(c.orbit_recovery_budget)
+        assert c.orbit_recovery_budget.failures==0
+        line['trim']=.2
+        for _ in range(6):
+            c.orbit_recovery_budget.record(False,{})
+    for _ in range(2):
+        assert not module.trial_squeeze_step(c,program,.5,new,exhausted)
+        assert program.position==0. and line['trim']==.03
+        assert c.reference is old and c.last_accepted_twiss is old
+        assert c.last_orbit_recovery_budget['failures']==6
+        assert not hasattr(c,'orbit_recovery_budget')
+        assert '6 times' in c.failure_reason
+    assert budgets[0] is not budgets[1]
 
 
 def test_polishing_entry_uses_recovered_coupling_procedure(module, monkeypatch):

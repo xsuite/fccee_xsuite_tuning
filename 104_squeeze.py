@@ -45,8 +45,8 @@ def main():
                         help='Optional early stop at this optics index (default: nominal endpoint)')
     parser.add_argument('--max-iterations', type=int, default=10)
     parser.add_argument('--polish-max-iterations', type=int, default=40)
-    parser.add_argument('--initial-reduction', type=float, default=.50,
-                        help='Initial fractional reduction in nominal beta (0.50 means 50%%)')
+    parser.add_argument('--initial-reduction', type=float, default=.30,
+                        help='Initial fractional reduction in nominal beta (0.30 means 30%%)')
     parser.add_argument('--max-reduction', type=float, default=.50)
     parser.add_argument('--min-reduction', type=float, default=.01)
     parser.add_argument('--phase-noise-rms', type=float,
@@ -233,6 +233,7 @@ def main():
             start = perf_counter()
             reason = None
             correction.fixed_strength_iterations = 0
+            correction.last_orbit_recovery_budget = None
             try:
                 reference = reference_at(target)
                 with redirect_stdout(detail), redirect_stderr(detail):
@@ -247,6 +248,7 @@ def main():
             iterations = correction.fixed_strength_iterations
             attempts.append(dict(start=start_position, target=target, success=success, iterations=iterations,
                                  seconds=perf_counter()-start, reason=reason,
+                                 orbit_recovery_budget=correction.last_orbit_recovery_budget,
                                  log_step=attempted_log_step,
                                  beta_reduction=float(-np.expm1(-attempted_log_step))))
             if success:

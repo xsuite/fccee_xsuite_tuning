@@ -25,6 +25,8 @@ def experiment(monkeypatch):
                                  last_accepted_twiss=initial, log=lambda *args: None)
     correction.twiss = lambda **kwargs: SimpleNamespace(
         value=line['trim'], particle_on_co=object())
+    correction.prepare_orbit_baseline = module.prepare_orbit_baseline
+    monkeypatch.setattr(module, 'prepare_orbit_baseline', lambda c, orbit, tw: tw)
     calls = []
 
     def propose(**kwargs):
@@ -89,85 +91,133 @@ def coupling_trial(experiment, monkeypatch):
     orbit = SimpleNamespace(plane='x', knobs=['orbit_trim'], metrics=lambda tw: dict(
         bpm_rms=tw.bpm_rms, bpm_max=tw.bpm_max))
     monkeypatch.setattr(module, 'coupling_solve_twiss', lambda ref, tw, **kw: tw)
+    monkeypatch.setattr(module, 'cleanup_closed_orbit',
+                        lambda line, orbit, penalties, **kw: (kw['initial_twiss'], []))
+    # Atomic acceptance tests isolate recovery; endpoint measurements are tested separately.
+    monkeypatch.setattr(module, 'recover_trial_orbit', lambda c, orbit, tw, event: tw)
     return module, correction, initial, [orbit], measured
 
 
-def test_coupling_startup_skips_unnecessary_orbit_cleanup(coupling_trial, monkeypatch):
+@pytest.mark.parametrize('failure', ['not_ready', 'exception'])
+def test_squeeze_recovery_limits_skip_direction_then_abort_trial(coupling_trial, monkeypatch, failure):
     module, correction, initial, orbits, measured = coupling_trial
-    monkeypatch.setattr(module, 'clean_initial_orbit',
-                        lambda *a, **kw: pytest.fail('Unnecessary orbit cleanup'))
-    result = module.correct_coupling_startup(correction, orbits)
-    assert result.value == 1. and len(measured) == 1
-    assert correction.line['orbit_trim'] == 0.
-    assert correction.coupling_startup_report['stop_reason'] == 'startup_target_met'
-    assert not correction.coupling_step_history[0]['trials'][0]['orbit_cleanup_triggered']
-
-
-@pytest.mark.parametrize('rms,peak,trigger', [(50e-6, 2e-3, False),
-                                          (51e-6, 1e-3, True),
-                                          (40e-6, 2.1e-3, True)])
-def test_coupling_orbit_trigger_and_usable_recovery(coupling_trial, monkeypatch, rms, peak, trigger):
-    module, correction, initial, orbits, measured = coupling_trial
-    measure = correction.twiss
-    def twiss(**kw):
-        tw = measure(**kw)
-        tw.bpm_rms, tw.bpm_max = rms, peak
-        return tw
-    correction.twiss = twiss
-    calls = []
-    def cleanup(line, corrections, *, initial_twiss, **kwargs):
-        assert corrections is orbits
-        assert 'accept_trial' not in kwargs  # No separate tune guard.
+    correction.orbit_recovery_budget = module.OrbitRecoveryBudget()
+    calls=[]
+    def cleanup(c, orbit, tw, event):
         calls.append(True)
-        line['orbit_trim'] = .1
-        initial_twiss.bpm_rms, initial_twiss.bpm_max = 75e-6, 1e-3
-        return initial_twiss, dict(ready_for_optics=True, target_met=False)
-    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
-    result, accepted = module.guarded_coupling_step(correction, initial, orbits)
-    assert accepted and len(calls) == int(trigger)
-    assert correction.line['orbit_trim'] == (.1 if trigger else 0.)
-    assert result.qx == 194.5  # Large tune shifts are not vetoed here.
+        c.line['orbit_trim']=42.
+        c.orbit_recovery_budget.record(False, event)
+        if failure=='exception':
+            raise RuntimeError('failed recovery')
+        return None
+    monkeypatch.setattr(module,'recover_trial_orbit',cleanup)
+    result,changed=module.guarded_coupling_step(correction,initial,orbits)
+    assert not changed and result is initial
+    assert len(calls)==3
+    assert correction.orbit_recovery_budget.direction_stops==1
+    assert correction.line['trim']==correction.line['orbit_trim']==0.
+    with pytest.raises(module.OrbitRecoveryBudgetExceeded):
+        module.guarded_coupling_step(correction,initial,orbits)
+    assert len(calls)==6
+    assert correction.line['trim']==correction.line['orbit_trim']==0.
+    assert correction.last_accepted_twiss is initial
+
+
+def test_successful_recovery_resets_direction_streak(experiment):
+    module,c,opt,initial,_=experiment
+    budget=c.orbit_recovery_budget=module.OrbitRecoveryBudget(trial_limit=20)
+    calls=[]
+    def recover(tw,event):
+        calls.append(True)
+        success=len(calls)==3
+        budget.record(success,event)
+        if success:
+            # Orbit recovery succeeds but the outer objective rejects this trial.
+            return SimpleNamespace(value=10.)
+        return None
+    result,changed=module.guarded_step(c,opt,initial,recover_trial=recover,
+                                      recover_before_objective=True)
+    assert not changed and result is initial
+    assert len(calls)==6 and budget.failures==5 and budget.successes==1
+    assert c.line['trim']==0.
+
+
+def test_objective_rejections_do_not_charge_recovery_budget(experiment):
+    module,c,opt,initial,_=experiment
+    c.orbit_recovery_budget=module.OrbitRecoveryBudget()
+    c.twiss=lambda **kw: SimpleNamespace(value=10.)
+    result,changed=module.guarded_step(c,opt,initial)
+    assert not changed and result is initial
+    assert c.orbit_recovery_budget.failures==c.orbit_recovery_budget.successes==0
+
+
+def test_coupling_startup_cleans_baseline_before_direction(coupling_trial, monkeypatch):
+    module, correction, initial, orbits, measured = coupling_trial
+    order=[]
+    def baseline(c, orbit, tw):
+        order.append('baseline')
+        c.line['orbit_trim'] = .1
+        return tw
+    def recovery(c, orbit, tw, event):
+        order.append('trial')
+        assert c.line['orbit_trim'] == .1
+        return tw
+    monkeypatch.setattr(module, 'prepare_orbit_baseline', baseline)
+    monkeypatch.setattr(module, 'recover_trial_orbit', recovery)
+    result = module.correct_coupling_startup(correction, orbits)
+    assert result.value == 1. and order == ['baseline', 'trial']
+    assert correction.coupling_startup_report['stop_reason'] == 'startup_target_met'
 
 
 @pytest.mark.parametrize('failure', ['not_ready', 'worse_coupling', 'exception'])
 def test_coupling_recovery_failure_backtracks_from_complete_baseline(
         coupling_trial, monkeypatch, failure):
     module, correction, initial, orbits, measured = coupling_trial
-    measure = correction.twiss
-    def twiss(**kw):
-        tw = measure(**kw)
-        tw.bpm_rms = 60e-6 if correction.line['trim'] > .75 else 40e-6
-        return tw
-    correction.twiss = twiss
     calls = []
-    def cleanup(line, corrections, *, initial_twiss, **kwargs):
+    def cleanup(c, orbit, trial, event):
         calls.append(True)
-        line['orbit_trim'] = 42.
-        if failure == 'exception':
-            raise RuntimeError('Recovery failed')
-        if failure == 'worse_coupling':
-            initial_twiss.value = -1.
-        return initial_twiss, dict(ready_for_optics=failure != 'not_ready', target_met=False)
-    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+        assert c.line['orbit_trim'] == 0.
+        c.line['orbit_trim'] = 42.
+        if trial.value > .75:
+            if failure == 'exception':
+                raise RuntimeError('Recovery failed')
+            if failure == 'not_ready':
+                return None
+            trial.value = -1.
+        return trial
+    monkeypatch.setattr(module, 'recover_trial_orbit', cleanup)
     result, accepted = module.guarded_coupling_step(correction, initial, orbits)
     assert accepted and result.value == .5
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert [m['orbit_trim'] for m in measured] == [0., 0.]
-    assert correction.line['orbit_trim'] == 0.
+    assert correction.line['orbit_trim'] == 42.
     assert correction.last_accepted_twiss is result
     assert correction.line['on_errors'] == correction.line['on_nonlinear'] == 1.
+
+
+def test_coupling_accepts_only_post_cleanup_objective(coupling_trial, monkeypatch):
+    module, c, initial, orbit, measured = coupling_trial
+    c.optimizers.coupling.run_lstsq = lambda **kw: c.line.set({'trim': 3.})
+    def recover(c, orbit, tw, event):
+        # Raw value=3 worsens objective; recovered value=1 improves it.
+        tw.value = 1.
+        c.line['orbit_trim'] = .2
+        return tw
+    monkeypatch.setattr(module, 'recover_trial_orbit', recover)
+    result, accepted = module.guarded_coupling_step(c, initial, orbit)
+    assert accepted and len(measured) == 1 and result.value == 1.
+    assert c.line['orbit_trim'] == .2
 
 
 @pytest.mark.parametrize('interrupt', [False, True])
 def test_coupling_recovery_stall_or_interrupt_restores_all_controls(coupling_trial, monkeypatch, interrupt):
     module, correction, initial, orbits, measured = coupling_trial
-    orbits[0].metrics = lambda tw: dict(bpm_rms=60e-6, bpm_max=1e-3)
-    def cleanup(line, corrections, **kw):
-        line['orbit_trim'] = 42.
+    def cleanup(c, orbit, tw, event):
+        c.line['orbit_trim'] = 42.
         if interrupt:
             raise KeyboardInterrupt()
-        return kw['initial_twiss'], dict(ready_for_optics=False, target_met=False)
-    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+        return None
+    monkeypatch.setattr(module, 'recover_trial_orbit', cleanup)
     if interrupt:
         with pytest.raises(KeyboardInterrupt):
             module.guarded_coupling_step(correction, initial, orbits)
@@ -308,14 +358,14 @@ def test_optics_rechecks_noise_margin_after_cleanup_and_restores_both_trims(opti
         tw.bpm_rms = 60e-6 if tw.value > .75 else 40e-6
         return tw
     correction.twiss = twiss
-    def cleanup(line, corrections, *, initial_twiss, **kw):
-        assert 'accept_trial' not in kw
-        line['orbit_trim'] = 42.
-        initial_twiss.value = .8
-        initial_twiss.recovered = True
-        initial_twiss.bpm_rms = 75e-6
-        return initial_twiss, dict(ready_for_optics=True, target_met=False)
-    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    def cleanup(c, orbit, trial, event):
+        if trial.value > .75:
+            c.line['orbit_trim'] = 42.
+            trial.value = .8
+            trial.recovered = True
+            trial.bpm_rms = 75e-6
+        return trial
+    monkeypatch.setattr(module, 'recover_trial_orbit', cleanup)
     monkeypatch.setattr(corr_phase, 'phase_improvement_margin',
                         lambda opt, a, b: 1. if getattr(b, 'recovered', False) else .1)
     result, changed = module.guarded_optics_step(correction, initial, orbits)
@@ -335,7 +385,7 @@ def test_optics_interruption_during_cleanup_restores_both_trims(optics_trial, mo
     def cleanup(*a, **kw):
         correction.line['orbit_trim'] = 42.
         raise KeyboardInterrupt()
-    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
+    monkeypatch.setattr(module, 'recover_trial_orbit', cleanup)
     with pytest.raises(KeyboardInterrupt):
         module.guarded_optics_step(correction, initial, orbits)
     assert correction.line['trim'] == correction.line['orbit_trim'] == 0.
@@ -546,19 +596,57 @@ def test_tune_gate_reopens_and_closes_after_each_optics_step(experiment, monkeyp
     assert correction.last_accepted_twiss is candidates[-1]
 
 
-def test_recovery_reuses_measured_penalty_hint(coupling_trial, monkeypatch):
-    module, correction, initial, orbits, _ = coupling_trial
-    initial.bpm_rms = 60e-6
-    correction.line.metadata['orbit_cleanup'] = dict(
-        target_met=True, selected_state=dict(penalty=10.))
-    preferred = []
-    def cleanup(line, corrections, *, initial_twiss, preferred_penalty, **kw):
-        preferred.append(preferred_penalty)
-        return initial_twiss, dict(ready_for_optics=True, target_met=True,
-                                  selected_state=dict(penalty=100.))
-    monkeypatch.setattr(module, 'clean_initial_orbit', cleanup)
-    module.recover_trial_orbit(correction, orbits, initial, {})
-    # A fresh correction object still obtains the hint from the machine metadata.
-    replacement = SimpleNamespace(line=correction.line, log=correction.log)
-    module.recover_trial_orbit(replacement, orbits, initial, {})
-    assert preferred == [10., 100.]
+@pytest.mark.parametrize('rms', [25e-6, 50e-6, 51e-6])
+def test_endpoint_always_cleans_and_remeasures_with_frozen_penalty(experiment, monkeypatch, rms):
+    module, c, opt, initial, _ = experiment
+    c.line['orbit_trim'] = 0.
+    c.line.metadata['orbit_cleanup'] = dict(selected_state=dict(penalty=10.))
+    initial.bpm_rms, initial.bpm_max = rms, 1e-3
+    orbit = [SimpleNamespace(plane='y', knobs=['orbit_trim'], metrics=lambda tw: dict(
+        bpm_rms=tw.bpm_rms, bpm_max=tw.bpm_max))]
+    penalties=[]
+    def cleanup(line, corrections, selected, **kw):
+        penalties.append(selected)
+        assert kw['max_iterations'] == 15 and 'accept_trial' not in kw
+        line['orbit_trim'] = .1
+        return kw['initial_twiss'], []
+    monkeypatch.setattr(module, 'cleanup_closed_orbit', cleanup)
+    fresh = SimpleNamespace(particle_on_co=object(), bpm_rms=25e-6, bpm_max=1e-3)
+    measures=[]
+    def measure(**kw):
+        assert kw['chrom'] is False
+        measures.append(True)
+        return fresh
+    c.twiss=measure
+    c.orbit_recovery_budget=module.OrbitRecoveryBudget()
+    for _ in range(2):
+        event={}
+        assert module.recover_trial_orbit(c, orbit, initial, event) is fresh
+        assert event['orbit_after_recovery']['y']['bpm_rms'] == 25e-6
+        c.line.metadata['orbit_recovery_penalty'] = 100.
+    assert penalties == [[10.], [10.]] and len(measures)==2
+    assert c.orbit_recovery_budget.successes==2
+
+
+@pytest.mark.parametrize('failure', ['bounds', 'nan', 'exception', 'interrupt'])
+def test_baseline_cleanup_failure_restores_orbit(experiment, monkeypatch, failure):
+    module, c, opt, initial, _ = experiment
+    prepare=c.prepare_orbit_baseline
+    initial.bpm_rms=25e-6
+    c.line['orbit_trim']=0.
+    orbit=[SimpleNamespace(plane='x', knobs=['orbit_trim'], metrics=lambda tw: dict(
+        bpm_rms=tw.bpm_rms, bpm_max=1e-3))]
+    def cleanup(line, corrections, penalties, **kw):
+        line['orbit_trim']=42.
+        if failure=='exception': raise RuntimeError('orbit failed')
+        if failure=='interrupt': raise KeyboardInterrupt()
+        return initial, []
+    monkeypatch.setattr(module, 'cleanup_closed_orbit', cleanup)
+    c.twiss=lambda **kw: SimpleNamespace(bpm_rms=np.nan if failure=='nan' else 101e-6)
+    c.orbit_recovery_budget=module.OrbitRecoveryBudget()
+    if failure=='interrupt':
+        with pytest.raises(KeyboardInterrupt): prepare(c, orbit, initial)
+    else:
+        assert prepare(c, orbit, initial) is None
+        assert c.orbit_recovery_budget.failures==1
+    assert c.line['orbit_trim']==0. and c.last_accepted_twiss is initial

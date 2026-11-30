@@ -6,7 +6,7 @@ import numpy as np
 class BetaSqueezeSteps:
     """Adapt logarithmic changes in the scheduled beta factor, not file indices."""
 
-    def __init__(self, factors, *, initial_reduction=.50, max_reduction=.50,
+    def __init__(self, factors, *, initial_reduction=.30, max_reduction=.50,
                  min_reduction=.01, log_step=None):
         factors = np.asarray(factors, dtype=float)
         if (factors.ndim != 1 or len(factors) < 2
@@ -134,10 +134,14 @@ def trial_squeeze_step(correction, program, position, reference, correct):
     `correct(correction)` must return a boolean; fresh Twiss is computed after
     moving the optics and before correction. Includes rollback on interruption.
     """
+    from correction_from_threading import OrbitRecoveryBudget, OrbitRecoveryBudgetExceeded
     old_position = program.position
     old_reference = correction.reference
     snapshot = correction.snapshot()
     accepted = False
+    missing = object()
+    previous_budget = getattr(correction, 'orbit_recovery_budget', missing)
+    budget = correction.orbit_recovery_budget = OrbitRecoveryBudget()
     try:
         program.apply(position)
         retarget_correction(correction, reference)
@@ -148,7 +152,16 @@ def trial_squeeze_step(correction, program, position, reference, correct):
             raise RuntimeError('Correction reported success without satisfying all goals')
         accepted = success
         return accepted
+    except OrbitRecoveryBudgetExceeded as err:
+        correction.failure_reason = str(err)
+        getattr(correction, 'log', print)(correction.failure_reason)
+        return False
     finally:
+        correction.last_orbit_recovery_budget = budget.report()
+        if previous_budget is missing:
+            del correction.orbit_recovery_budget
+        else:
+            correction.orbit_recovery_budget = previous_budget
         if not accepted:
             program.apply(old_position)
             correction.restore(snapshot)

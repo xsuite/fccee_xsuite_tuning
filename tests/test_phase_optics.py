@@ -238,7 +238,7 @@ def test_noise_margin_has_finite_floor_and_vanishes_without_noise(phase_problem)
     assert module.phase_improvement_margin(opt, a, b) == 0.
 
 
-def test_guarded_phase_step_uses_margin_and_reuses_response(phase_problem):
+def test_guarded_phase_step_uses_margin_and_reuses_response(phase_problem, monkeypatch):
     from types import SimpleNamespace
     from correction_from_threading import guarded_optics_step
     module, line, reference, opt = phase_problem
@@ -250,7 +250,16 @@ def test_guarded_phase_step_uses_margin_and_reuses_response(phase_problem):
         optics=opt, tunes=SimpleNamespace(goal=lambda tw: True, vary=[])),
         last_accepted_twiss=before, correction_errors=(ValueError, RuntimeError),
         log=lambda *a: None, twiss=lambda **kw: line.twiss4d(**kw))
+    # This phase-only lattice has no orbit correctors. Model a converged orbit
+    # solver while exercising the fresh post-cleanup measurement and margin.
+    cleanups = []
+    def clean_orbit(line, orbit, penalties, **kwargs):
+        assert orbit == []
+        cleanups.append(penalties)
+        return kwargs['initial_twiss'], []
+    monkeypatch.setattr('correction_from_threading.cleanup_closed_orbit', clean_orbit)
     after, changed = guarded_optics_step(correction, before, [])
+    assert cleanups
     assert changed and after is correction.last_accepted_twiss
     assert opt.response.svd is svd
     accepted = [t for t in correction.optics_step_history[0]['trials'] if t['accepted']]
