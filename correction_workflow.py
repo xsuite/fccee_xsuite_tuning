@@ -7,6 +7,7 @@ Optimizers consume supplied Twiss tables and apply least-squares changes.
 
 from copy import copy
 from dataclasses import dataclass, field
+import gc
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -67,7 +68,8 @@ class FCCeeCorrection:
         self.line = line
         self.method = method
         self.reference = reference_twiss
-        self.log = self._default_log if log is None else log
+        if log is not None:
+            self.log = log
         optimizer_settings = optimizer_settings or {}
         self.delta_chrom = delta_chrom
         disable_arc_octupole_correction(line)
@@ -199,10 +201,25 @@ class FCCeeCorrection:
                 return tw, iteration
         raise RuntimeError(f'Correction goals not met after {max_iterations} iterations')
 
-    def _default_log(self, *args, **kwargs):
+    def log(self, *args, **kwargs):
         """Print elapsed time since construction, flushing output by default."""
         kwargs.setdefault('flush', True)
         print(f'[+{perf_counter() - self._start_time:8.1f} s]', *args, **kwargs)
+
+    def release_responses(self, orbit_corrections=()):
+        """Retire dense arrays before constructing the next optics responses.
+
+        Keep the accepted Twiss, controls, goals and metrics available so an
+        interrupted/failed rebuild can still checkpoint the accepted machine.
+        Solving on a retired optimizer is an error, never a numerical-response
+        fallback. Collect temporary cycles once per rebuild, not per iteration.
+        """
+        for optimizer in vars(self.optimizers).values():
+            optimizer.release_response()
+        orbits = list(orbit_corrections) + list(getattr(self, 'regularized_orbit', ()))
+        for orbit in {id(o): o for o in orbits}.values():
+            orbit.release_response()
+        gc.collect()
 
     def run(self, *, target_error_fraction=1., initial_increment=0.0125,
             min_increment=1e-5, max_increment=0.10):

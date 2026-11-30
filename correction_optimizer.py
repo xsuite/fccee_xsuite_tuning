@@ -1,7 +1,5 @@
 """Common interface for the independently defined corrections."""
 
-from functools import partial
-
 from xtrack.match import OptimizeLine
 
 
@@ -20,17 +18,46 @@ class CorrectionOptimizer(OptimizeLine):
                          assert_within_tol=False, show_call_counter=False, **kwargs)
         self.reference = reference_twiss
         self.settings = settings
-        self.compute_metrics = partial(compute_metrics, self)
-        self.goal = partial(goal, self)
-        if print_metrics is not None:
-            self.print_metrics = partial(print_metrics, self)
+        # Store functions, not partials containing self: the latter create
+        # optimizer -> callback -> optimizer cycles retaining dense responses.
+        self._compute_metrics_function = compute_metrics
+        self._goal_function = goal
+        self._print_metrics_function = print_metrics
         self.nominal_knob_values = dict.fromkeys((v.name for v in self.vary), 0.)
         if nominal_knob_values is not None:
             self.nominal_knob_values.update(nominal_knob_values)
 
     def run_lstsq(self, *args, tag_outcome=False, **kwargs):
         """Apply a correction without evaluating or tagging its outcome by default."""
+        self._check_response_lifetime()
         return super().run_lstsq(*args, tag_outcome=tag_outcome, **kwargs)
 
+    def step(self, *args, **kwargs):
+        self._check_response_lifetime()
+        return super().step(*args, **kwargs)
+
+    def set_response(self, response):
+        result = super().set_response(response)
+        self._response_released = False
+        return result
+
+    def release_response(self):
+        """Free dense response/SVD caches, keeping diagnostics and knob state."""
+        self.set_response(None)
+        self._response_released = True
+
+    def _check_response_lifetime(self):
+        if getattr(self, '_response_released', False):
+            raise RuntimeError('Correction response released; rebuild before solving')
+
+    def compute_metrics(self, tw):
+        return self._compute_metrics_function(self, tw)
+
+    def goal(self, tw):
+        return self._goal_function(self, tw)
+
     def print_metrics(self, tw, *, log=print):
-        log(f'{self.name}:', self.compute_metrics(tw))
+        if self._print_metrics_function is None:
+            log(f'{self.name}:', self.compute_metrics(tw))
+        else:
+            self._print_metrics_function(self, tw, log=log)

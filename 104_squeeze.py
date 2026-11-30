@@ -225,6 +225,9 @@ def main():
             attempted_log_step = steps.attempted_log_step(start_position, target)
             # Use the response for the destination optics before the first trial.
             if abs(target-refreshed_at) > 1e-10:
+                # Keep accepted state/diagnostics for failure checkpointing, but
+                # never hold two generations of dense matrices/SVDs together.
+                correction.release_responses(orbit)
                 correction, orbit = build_responses(target, correction.last_accepted_twiss)
                 refreshed_at = target
             log(f'Trying {start_position:.6f} -> {target:.6f}; '

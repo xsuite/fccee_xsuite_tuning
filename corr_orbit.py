@@ -407,11 +407,17 @@ class RegularizedOrbitCorrection:
         self.u, self.singular_values, self.vh = np.linalg.svd(scaled, full_matrices=False)
         self.svd_count = 1
 
+    def release_response(self):
+        """Drop the retired response and SVD; retain orbit metrics for reporting."""
+        self.response = self.u = self.singular_values = self.vh = None
+
     def strengths(self):
         return np.array([float(self.line[name]) for name in self.knobs])
 
     def correction(self, tw, penalty):
         """Return dtheta without changing the line or recomputing an SVD."""
+        if self.u is None:
+            raise RuntimeError('Orbit response released; rebuild before solving')
         if not np.isfinite(penalty) or penalty <= 0:
             raise ValueError('penalty must be finite and positive')
         theta = self.strengths()

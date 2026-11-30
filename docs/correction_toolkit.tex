@@ -208,6 +208,7 @@ D_\pm=
 for matrix construction.
 \item Solve with transformed residuals and unchanged nominal response/SVD.
 Complex factors adjust amplitude and phase through resonance denominators only.
+First-order derivation: Appendix~\ref{app:coupling-rescaling}.
 \item Beta functions, local phase advances and dispersion response stay nominal.
 Accept trials using \emph{unscaled} $J$.
 \end{points}
@@ -572,6 +573,8 @@ only; do not track the beam during the magnet ramp.
 \item Rebuild clean-model response matrices and SVDs
 once per new trial destination, including a destination changed by halving.
 Reuse those responses and SVDs throughout its correction iterations.
+Release the previous destination's response matrices and SVDs before building
+their replacements; retain the accepted Twiss and controls for checkpointing.
 \item Reuse across different optics destinations is a later speed improvement
 to review after validation. No response/SVD disk cache.
 \item Overwrite one restart checkpoint after each accepted step; retain the
@@ -686,6 +689,71 @@ not a DA/MA or full off-momentum coupling guarantee.
 rejection, failure or interruption, restore the last accepted complete state,
 including the input as fallback. Report incomplete if the target is missed;
 save before/after complex residuals, strengths and trial history.
+\end{points}
+
+\clearpage
+\appendix
+\section{Derivation of the coupling-residual rescaling}
+\label{app:coupling-rescaling}
+
+\begin{points}
+\item Write $f_-=f_{1001}$, $f_+=f_{1010}$, $\nu_\pm=Q_x\pm Q_y$
+and $\kappa_j=k_{1s,j}L_j$. The first-order skew-quadrupole formula is
+\[
+f_{\pm,i}=\frac{\sum_j A_{\pm,ij}\kappa_j}{d_\pm},\qquad
+ d_\pm=1-e^{2\pi i\nu_\pm},
+\]
+\[
+A_{\pm,ij}=\frac14\sqrt{\beta_{x,j}\beta_{y,j}}\,
+ e^{i(\Delta\phi_{x,j\to i}\pm\Delta\phi_{y,j\to i})}.
+\]
+Here $i$ is a BPM, $j$ a skew quadrupole, and $\Delta\phi$ the forward
+source-to-BPM phase advance in radians. Hence, at fixed optics,
+\[
+R_{\pm,ij}=\frac{\partial f_{\pm,i}}{\partial\kappa_j}
+=\frac{A_{\pm,ij}}{d_\pm}.
+\]
+\item Let $0$ denote the optics used to build the stored response and $c$
+the current machine. Keep the numerator fixed and update only the resonance
+denominator:
+\[
+A_{\pm,c}\simeq A_{\pm,0}
+\quad\Longrightarrow\quad
+R_{\pm,c}\simeq\frac{d_{\pm,0}}{d_{\pm,c}}R_{\pm,0}.
+\]
+This is an additional approximation: beta functions and phase advances,
+including their tune-dependent wrapping, remain those of the response model.
+The vertical-dispersion response is also kept nominal.
+\item For $r_\pm=f_{\pm,c}-f_\pm^{\rm target}$, the linear correction equation
+becomes
+\[
+r_\pm+R_{\pm,c}\Delta\boldsymbol\kappa=0
+\quad\Longrightarrow\quad
+\frac{d_{\pm,c}}{d_{\pm,0}}r_\pm
++R_{\pm,0}\Delta\boldsymbol\kappa\simeq0.
+\]
+Thus, reusing the stored response requires the transformed residual
+\[
+\boxed{\widetilde r_\pm=D_\pm r_\pm,\qquad
+D_\pm=\frac{1-e^{2\pi i(Q_x\pm Q_y)_c}}
+{1-e^{2\pi i(Q_x\pm Q_y)_0}}.}
+\]
+Apply the factor to the residual, not to the target; leave the dispersion
+residual unchanged. The denominator uses the tunes at response construction.
+\item The factor changes both amplitude and phase:
+\[
+D_\pm=e^{\pi i(\nu_{\pm,c}-\nu_{\pm,0})}
+\frac{\sin(\pi\nu_{\pm,c})}{\sin(\pi\nu_{\pm,0})}.
+\]
+Near the same integer resonance, $\nu_c=m+\epsilon_c$ and
+$\nu_0=m+\epsilon_0$, so $D\simeq\epsilon_c/\epsilon_0$.
+Crossing the resonance reverses the leading response sign. Nonzero
+denominators are required; the first-order formula is unreliable at resonance.
+\item This proves the rescaling within the stated approximation, not descent
+of the acceptance objective $J$. In least squares it also changes the RDT
+weights by $|D_-|^2$ and $|D_+|^2$ relative to dispersion. The code therefore
+remeasures the recovered trial and checks the original, unscaled $J$ before
+acceptance in the initial coupling correction.
 \end{points}
 
 \end{document}
