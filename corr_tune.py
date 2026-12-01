@@ -6,6 +6,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
+from correction_knobs import install_correction_knob
 
 
 DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
@@ -51,8 +52,8 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, **twiss_kwargs)
 def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
     """Install new family trims initialized to zero and return their names.
 
-    Append to the existing family expressions so all dependent magnets follow
-    the corrections without changing their individual strength expressions.
+    Keep family variables nominal; dependent magnets follow family.total,
+    which includes the trims and survives loading new optics strengths.
     """
     knobs = [f'd{family}_tune' for family in families]
     switch = 'on_tune_corr'
@@ -60,7 +61,7 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
     line[switch] = 1.
     for family, knob in zip(families, knobs):
         line[knob] = 0.
-        line.ref[family] += line.ref[switch] * line.ref[knob]
+        install_correction_knob(line.env, family, line.ref[switch] * line.ref[knob])
     line.metadata.setdefault('correction_knobs', {})['tunes'] = dict(
         knobs=knobs, nominal_values=dict.fromkeys(knobs, 0.),
         family_knobs=list(families), units='m^-2')

@@ -35,14 +35,15 @@ def sextupole_line():
 def test_chromaticity_offsets_follow_family_expressions_and_reload(
         chromaticity_module, tmp_path):
     line = sextupole_line()
-    element_expressions = {name: str(line.ref[name].k2.xdeps.expr)
-                           for name in line.element_names}
     install = chromaticity_module.install_chromaticity_knobs
     knobs = install(line)
+    element_expressions = {name: str(line.ref[name].k2.xdeps.expr)
+                           for name in line.element_names}
     assert knobs == ['dksf1_chromaticity', 'dksf2_chromaticity',
                      'dksd1_chromaticity', 'dksd2_chromaticity']
     line[knobs[0]] = .02
-    assert line['ksf1'] == pytest.approx(.22)
+    assert line['ksf1'] == .2
+    assert line['ksf1.total'] == pytest.approx(.22)
     assert line['base_sf1'] == .2
     assert line['sf1a.0'].k2 == pytest.approx(.055)
     assert line['sf1a.1'].k2 == pytest.approx(.055)

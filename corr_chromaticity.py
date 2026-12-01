@@ -7,6 +7,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
+from correction_knobs import install_correction_knob
 
 
 DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
@@ -57,8 +58,8 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, **twiss
 def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
     """Install new family trims initialized to zero and return their names.
 
-    Append to the existing family expressions. All dependent sextupoles inherit
-    the trims and their existing on_nonlinear scaling.
+    Keep family variables nominal; dependent sextupoles follow family.total,
+    including the trims and their existing on_nonlinear scaling.
     """
     knobs = [f'd{family}_chromaticity' for family in families]
     switch = 'on_chromaticity_corr'
@@ -66,7 +67,7 @@ def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
     line[switch] = 1.
     for family, knob in zip(families, knobs):
         line[knob] = 0.
-        line.ref[family] += line.ref[switch] * line.ref[knob]
+        install_correction_knob(line.env, family, line.ref[switch] * line.ref[knob])
     line.metadata.setdefault('correction_knobs', {})['chromaticity'] = dict(
         knobs=knobs, family_knobs=list(families), units='m^-3')
     return knobs

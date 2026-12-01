@@ -25,14 +25,15 @@ def test_tune_offsets_preserve_expressions_and_reload(tune_module, tmp_path, fam
     line.ref['qf'].k1 = line.ref['kqf2']
     line.ref['qf2'].k1 = line.ref['derived']
     line.ref['qd'].k1 = line.ref['kqd1']
-    element_expressions = {name: str(line.ref[name].k1.xdeps.expr) for name in line.element_names}
     line['on_tune_corr'] = 0.
     knobs = tune_module.install_tune_knobs(line)
+    element_expressions = {name: str(line.ref[name].k1.xdeps.expr) for name in line.element_names}
     assert knobs == ['dkqf2_tune', 'dkqd1_tune']
     assert line['on_tune_corr'] == 1.
     np.testing.assert_array_equal(line.get(knobs), [0., 0.])
     line.set(knobs, [.03, -.02])
-    np.testing.assert_allclose(line.get(['kqf2', 'kqd1']), [.53, -.42])
+    np.testing.assert_allclose(line.get(['kqf2', 'kqd1']), [.5, -.4])
+    np.testing.assert_allclose(line.get(['kqf2.total', 'kqd1.total']), [.53, -.42])
     np.testing.assert_allclose([line[name].k1 for name in ('qf', 'qd', 'qf2')],
                                [.53, -.42, 1.16])
     assert {name: str(line.ref[name].k1.xdeps.expr) for name in line.element_names} == element_expressions
@@ -88,7 +89,7 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
         calls.append(co_guess)
         return xd.Table(dict(name=np.array(['ip']), particle_on_co=orbit,
                              completed_init='periodic', periodic=True,
-                             qx=line['kqf2'], qy=2 * line['kqd1']), col_names=['name'])
+                             qx=line['kqf2.total'], qy=2 * line['kqd1.total']), col_names=['name'])
 
     reference = evaluate()
     monkeypatch.setattr(line, 'twiss', evaluate)
