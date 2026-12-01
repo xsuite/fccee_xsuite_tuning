@@ -8,19 +8,26 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
-from squeeze_optics import OPTICS_KNOBS
+from squeeze_optics import IPS, OPTICS_KNOBS
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE / 'optics'
 PLOT_DIR = HERE / 'plots'
-points = [json.loads((ROOT / f'optics_{i:03d}.json').read_text()) for i in range(50)]
+files = [ROOT / f'optics_{i:03d}.json' for i in range(50)]
+points = [json.loads(path.read_text()) for path in files]
+scan_summary = json.loads((ROOT / 'scan_summary.json').read_text())
 knobs = OPTICS_KNOBS
-nominal = points[0]['strengths']
-factors = np.array([point['beta_factor'] for point in points])
+nominal = points[0]
+factors = np.array([scan_summary[path.name]['beta_factor'] for path in files])
 np.testing.assert_allclose(factors, np.geomspace(1., 5., 50), rtol=1e-14)
-assert all(set(point['strengths']) == set(knobs) for point in points)
-values = np.array([[point['strengths'][key] for key in knobs] for point in points])
+beta_keys = [f'{field}_{ip}' for field in ('betx', 'bety') for ip in IPS]
+assert all(set(point) == set(knobs) | set(beta_keys) for point in points)
+for path, point in zip(files, points):
+    for key in beta_keys:
+        assert np.isfinite(point[key]) and point[key] > 0
+        assert point[key] == scan_summary[path.name][key]
+values = np.array([[point[key] for key in knobs] for point in points])
 assert np.all(np.isfinite(values))
 steps = np.diff(values, axis=0)
 

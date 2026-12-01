@@ -1,6 +1,8 @@
 """Generate 50 optics in one run, from nominal to five times nominal beta*.
 
-Each optics_NNN.json holds absolute knob strengths and its Twiss summary.
+Each optics_NNN.json holds absolute knob strengths and IP beta-star values,
+ready for vars.load.
+Twiss summaries are stored separately in scan_summary.json, keyed by filename.
 Every match starts from the previous point's strengths.
 """
 
@@ -83,8 +85,17 @@ def main():
 
         # Publish the complete set only after every point passes the optics checks.
         for index, point in enumerate(points):
+            variables = dict(point['strengths'])
+            variables.update({f'{field}_{ip}': point[f'{field}_{ip}']
+                              for field in ('betx', 'bety') for ip in IPS})
             (OUTPUT_DIR / f'optics_{index:03d}.json').write_text(
-                json.dumps(point, indent=2, allow_nan=False) + '\n')
+                json.dumps(variables, indent=2, allow_nan=False) + '\n')
+        summary = {
+            f'optics_{index:03d}.json': {
+                key: value for key, value in point.items() if key != 'strengths'}
+            for index, point in enumerate(points)}
+        (OUTPUT_DIR / 'scan_summary.json').write_text(
+            json.dumps(summary, indent=2, allow_nan=False) + '\n')
         log(f'COMPLETE: {N_OPTICS} validated optics in {perf_counter() - started:.1f} s')
 
 

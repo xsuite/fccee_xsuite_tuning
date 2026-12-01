@@ -70,23 +70,25 @@ adjacent-point strength changes for checking continuity.
 ## Load a setting
 
 `optics_000.json` is nominal and `optics_049.json` is the largest-beta setting.
-Each file contains **absolute knob values** in `strengths`, plus `beta_factor`,
-`delta_chrom`, the tunes and chromaticities, maximum beta functions, and
+Each file is a plain dictionary of **absolute knob values** and beta-star
+variables (`betx_ipa`, `bety_ipa`, likewise for IPD, IPG, and IPJ), directly
+loadable with `env.vars.load(...)`. These beta-star values record the matched
+optics in metres; they are informational variables, not matching knobs.
+`scan_summary.json`, keyed by optics filename,
+stores `beta_factor`, `delta_chrom`, tunes and chromaticities, maximum beta functions, and
 `betx_ipa`, `bety_ipa`, `alfx_ipa`, `alfy_ipa` (likewise for IPD, IPG, and IPJ).
 Beta functions are in metres. Each setting can be loaded independently into
 the prepared environment, which includes the extra right-side family controls:
 
 ```python
-import json
 from pathlib import Path
 import xtrack as xt
 
 root = Path('optics')
 env = xt.load(root / 'fccee_z_lcc_nominal.json')
-optics = json.loads((root / 'optics_049.json').read_text())
-env.vars.update(optics['strengths'])
+env.vars.load(root / 'optics_049.json')
 line = env.z_p
-tw = line.twiss4d(delta_chrom=optics['delta_chrom'])
+tw = line.twiss4d(delta_chrom=1e-6)
 ```
 
 The beta scan validates clean linear and chromatic optics. Commissioning with
