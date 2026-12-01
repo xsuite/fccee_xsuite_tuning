@@ -80,9 +80,9 @@ goals are rechecked after changes.
 The separate `100_`, `101_`, ... series starts with full errors and nonlinear
 strengths. Run `python 100_prepare_machine.py` to load the largest saved beta
 setting, install errors with seed 12345 and zero-valued correction trims, and
-save `commissioning/prepared.json` as the input to threading. Radiation is off;
-`on_rf=0` disables cavity voltages while preserving their nominal expressions.
-The script checks the clean optics using an explicit `twiss4d(...)` call. It
+save `commissioning/prepared.json` as the input to threading. Radiation is off
+and cavity settings are unchanged. The script checks the clean optics using
+an explicit `twiss4d(...)` call, which suppresses RF kicks during the calculation. It
 does not require a closed orbit on the erroneous machine or perform correction.
 Second-order chromaticity knobs are not installed in this workflow.
 
