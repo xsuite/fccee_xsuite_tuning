@@ -4,13 +4,9 @@ Keep exact nominal strengths and separate the right matching families.
 The subsequent scan matches every point from the previous accepted strengths.
 """
 
-import json
 from pathlib import Path
 
 import xtrack as xt
-
-from squeeze_optics import OPTICS_KNOBS
-
 
 HERE = Path(__file__).resolve().parent
 LATTICE_DIR = HERE.parent / 'lattice'
@@ -40,9 +36,6 @@ for family in ['qd8m', 'qf9m', 'qd10m']:
     env[f'k{family}r.p'] = env[f'k{family}.p']
     env.set([f'{family}.{ii}.p' for ii in [0, 2, 4, 6]], k1=f'k{family}r.p')
 
-nominal_strengths = {name: float(env[name]) for name in OPTICS_KNOBS}
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-(OUTPUT_DIR / 'optics_nominal.json').write_text(
-    json.dumps(nominal_strengths, indent=2, allow_nan=False) + '\n')
 env.to_json(OUTPUT_DIR / 'fccee_z_lcc_nominal.json')
-print(f'Saved nominal lattice and strengths in {OUTPUT_DIR}')
+print(f'Saved nominal lattice in {OUTPUT_DIR}')

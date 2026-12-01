@@ -8,27 +8,21 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
+from squeeze_optics import OPTICS_KNOBS
+
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE / 'optics'
 PLOT_DIR = HERE / 'plots'
-manifest = json.loads((ROOT / 'manifest.json').read_text())
-assert manifest['status'] == 'complete'
-points = manifest['points']
-assert len(points) == manifest['n_optics'] == 50
-knobs = manifest['knobs']
-nominal = manifest['nominal_strengths']
+points = [json.loads((ROOT / f'optics_{i:03d}.json').read_text()) for i in range(50)]
+knobs = OPTICS_KNOBS
+nominal = points[0]['strengths']
 factors = np.array([point['beta_factor'] for point in points])
 np.testing.assert_allclose(factors, np.geomspace(1., 5., 50), rtol=1e-14)
-offsets = [json.loads((ROOT / point['file']).read_text()) for point in points]
-assert all(value == 0. for value in offsets[0].values())
-values = np.array([[nominal[key] + point[key] for key in knobs]
-                   for point in offsets])
+assert all(set(point['strengths']) == set(knobs) for point in points)
+values = np.array([[point['strengths'][key] for key in knobs] for point in points])
 assert np.all(np.isfinite(values))
 steps = np.diff(values, axis=0)
-for i, point in enumerate(points[1:]):
-    np.testing.assert_allclose(steps[i],
-        [point['knob_steps'][key] for key in knobs], atol=1e-14, rtol=1e-10)
 
 fig, axes = plt.subplots(5, 4, figsize=(14, 14), sharex=True,
                          constrained_layout=True)
@@ -36,7 +30,7 @@ summary = {}
 for j, (key, ax) in enumerate(zip(knobs, axes.flat)):
     ax.plot(factors, values[:, j], '.-', markersize=3, linewidth=1)
     ax.set_title(key)
-    ax.set_ylabel(manifest['units'][key])
+    ax.set_ylabel('m^-3' if key.startswith('ks') else 'm^-2')
     ax.grid(alpha=.25)
     ax.ticklabel_format(axis='y', style='sci', scilimits=(-3, 3), useOffset=False)
     scale = max(abs(nominal[key]), 1e-8)
@@ -56,10 +50,7 @@ fig.suptitle('LCC_108.4.0 — 50 optics from nominal to 5× beta*\n'
 PLOT_DIR.mkdir(parents=True, exist_ok=True)
 fig.savefig(PLOT_DIR / 'strengths.png', dpi=160)
 fig.savefig(PLOT_DIR / 'strengths.pdf')
-(ROOT / 'strength_steps.json').write_text(
-    json.dumps(summary, indent=2, allow_nan=False) + '\n')
-print(f'Validated {len(points)} strength files; wrote plots/strengths.png/.pdf '
-      'and optics/strength_steps.json')
+print(f'Validated {len(points)} strength files; wrote plots/strengths.png/.pdf')
 for key in knobs:
     item = summary[key]
     print(f'{key}: max step {item["max_abs_step"]:.6g} '

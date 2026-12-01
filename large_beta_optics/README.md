@@ -18,7 +18,7 @@ large_beta_optics/
 ├── 101_optics_scan.py
 ├── 102_check_strengths.py
 ├── squeeze_optics.py          # Shared matching functions
-├── optics/                   # Prepared lattice, 50 settings, manifest, checks
+├── optics/                   # Prepared lattice and 50 optics files
 ├── plots/                    # Strength plots (PNG and PDF)
 ├── logs/                     # Preparation, matching, progress, reload logs
 └── README.md
@@ -46,7 +46,7 @@ python 102_check_strengths.py
 
 The first script separates the right-side matching quadrupole families while
 preserving their exact nominal strengths. It writes the common nominal
-environment and nominal strengths to `optics/`.
+environment to `optics/fccee_z_lcc_nominal.json`.
 
 The scan starts at exact nominal optics and increases beta continuously,
 initializing every match with all strengths from the preceding accepted point.
@@ -57,29 +57,24 @@ values to zero. It checks the periodic beta factors at all
 IPs (0.5% relative tolerance), tunes (2e-8 absolute), chromaticities (1e-3
 absolute), increasing IP betas, and the right-half horizontal beta ceiling.
 The ceiling is 2000 m or 1.01 times the nominal peak divided by the beta factor,
-whichever is larger. The first point has exactly zero strength offsets.
+whichever is larger. The first point keeps the exact nominal strengths.
 
-`optics/manifest.json` records progress, settings, and
-validated Twiss summaries, including each knob's change from the previous
-point and the largest step normalized to nominal strength (with a 1e-8 floor).
-`logs/progress.log` records completion of each point;
-`logs/matching.log` contains optimizer output. Resume an interrupted scan with:
+All 50 optics are generated in one run. The files are written after all points
+pass the checks. `logs/progress.log` records completion of each point;
+`logs/matching.log` contains optimizer output.
 
-```sh
-python 101_optics_scan.py --resume
-```
-
-After completion, `102_check_strengths.py` validates the saved strength steps
-and produces `plots/strengths.png`, `plots/strengths.pdf`, and
-`optics/strength_steps.json`. These show each varied strength across the scan and report
-the largest adjacent-point changes for checking continuity.
+After completion, `102_check_strengths.py` reads the optics files directly,
+produces `plots/strengths.png` and `plots/strengths.pdf`, and prints the largest
+adjacent-point strength changes for checking continuity.
 
 ## Load a setting
 
 `optics_000.json` is nominal and `optics_049.json` is the largest-beta setting.
-Each file contains **absolute offsets from the common nominal strengths**,
-not changes from the preceding point. Use the generated environment, which
-includes the extra right-side family controls:
+Each file contains **absolute knob values** in `strengths`, plus `beta_factor`,
+`delta_chrom`, the tunes and chromaticities, maximum beta functions, and
+`betx_ipa`, `bety_ipa`, `alfx_ipa`, `alfy_ipa` (likewise for IPD, IPG, and IPJ).
+Beta functions are in metres. Each setting can be loaded independently into
+the prepared environment, which includes the extra right-side family controls:
 
 ```python
 import json
@@ -87,14 +82,11 @@ from pathlib import Path
 import xtrack as xt
 
 root = Path('optics')
-manifest = json.loads((root / 'manifest.json').read_text())
-assert manifest['status'] == 'complete'
-env = xt.load(root / manifest['reference_environment'])
-offsets = json.loads((root / 'optics_049.json').read_text())
-env.vars.update({name: value + offsets[name]
-                 for name, value in manifest['nominal_strengths'].items()})
+env = xt.load(root / 'fccee_z_lcc_nominal.json')
+optics = json.loads((root / 'optics_049.json').read_text())
+env.vars.update(optics['strengths'])
 line = env.z_p
-tw = line.twiss4d(delta_chrom=manifest['delta_chrom'])
+tw = line.twiss4d(delta_chrom=optics['delta_chrom'])
 ```
 
 The beta scan validates clean linear and chromatic optics. Commissioning with
