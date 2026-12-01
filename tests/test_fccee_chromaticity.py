@@ -78,6 +78,22 @@ def test_chromaticity_installer_rejects_existing_knob(chromaticity_module):
     assert 'on_chromaticity_corr' not in line.vars
 
 
+def test_beam_specific_chromaticity_families(chromaticity_module):
+    line = xt.Line(elements={'s.p': xt.Sextupole(length=.3),
+                             's.e': xt.Sextupole(length=.3)})
+    families = [name + '.p' for name in chromaticity_module.SEXTUPOLE_FAMILY_KNOBS]
+    for family in families:
+        line[family] = .2
+    line['ksf1.e'] = -.2
+    line.ref['s.p'].k2 = line.ref['ksf1.p']
+    line.ref['s.e'].k2 = line.ref['ksf1.e']
+    knobs = chromaticity_module.install_chromaticity_knobs(line, families=families)
+    line[knobs[0]] = .03
+    assert line['s.p'].k2 == pytest.approx(.23)
+    assert line['s.e'].k2 == pytest.approx(-.2)
+    assert line.metadata['correction_knobs']['chromaticity']['family_knobs'] == families
+
+
 def test_chromaticity_response_and_ideal_targets(chromaticity_module, monkeypatch):
     line = sextupole_line()
     line['on_nonlinear'] = 1.

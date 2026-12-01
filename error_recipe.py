@@ -71,7 +71,7 @@ def _inventory(line):
     groups = []
     previous_thick = None
     for name, kind, s, end in zip(tt.env_name, tt.element_type, tt.s_start, tt.s_end):
-        if kind not in ('Bend', 'RBend', 'Quadrupole', 'Sextupole', 'Multipole'):
+        if kind not in ('Bend', 'RBend', 'Quadrupole', 'Sextupole', 'Octupole', 'Multipole'):
             continue
         if name.startswith(('hcor_', 'vcor_', 'inj_kick')):
             continue
@@ -82,8 +82,10 @@ def _inventory(line):
                 raise ValueError(f'Unclassified multipole {name}')
             order = 4 if name.startswith('dec') else 3
         else:
-            order = {'Bend': 0, 'RBend': 0, 'Quadrupole': 1, 'Sextupole': 2}[kind]
-        family = name.rsplit('.', 1)[0]
+            order = {'Bend': 0, 'RBend': 0, 'Quadrupole': 1, 'Sextupole': 2,
+                     'Octupole': 3}[kind]
+        # Beam suffixes follow the piece index in the combined lattice.
+        family = name.removesuffix('.p').removesuffix('.e').rsplit('.', 1)[0]
         strength = float(el.main_strength) / (float(el.length) or 1.0)
         signature = (family, kind, strength)
         # An octupole/decapole at the centre of an IR sextupole is a separate
@@ -128,13 +130,18 @@ def _classify(tt, groups):
         if straight is None:
             group['category'] = {0: 'arc_dipole', 1: 'arc_quad', 2: 'arc_sext'}.get(
                 group['order'], 'arc_other')
+            # Auxiliary SSXT sextupoles are not the SF/SD chromatic families;
+            # use Other elt. tolerances, including relative strength errors.
+            if group['order'] == 2 and group['names'][0].startswith('ssxt.'):
+                group['category'] = 'arc_other'
         elif group['order'] == 0:
             group['category'] = 'straight_dipole'
         else:
             group['category'] = 'straight_other'
-            if straight not in ('ipa', 'ipd', 'ipg', 'ipj'):
+            ip = straight.removesuffix('.p').removesuffix('.e')
+            if ip not in ('ipa', 'ipd', 'ipg', 'ipj'):
                 continue
-            ip_s = positions[straight]
+            ip_s = positions[ip]
             signed = lambda x: (x - ip_s + circumference / 2) % circumference - circumference / 2
             distance = signed(s)
             side = 1 if distance >= 0 else -1
@@ -305,7 +312,7 @@ def install_errors(line, seed=12345):
             'Lattice-frame harmonics; alternate dipole a2/b3/a4 and quad dx signs.',
             'Contiguous pieces of the same family share errors across zero-length inserts.',
             'Arc quad and nearest sextupole share girder translations and roll.',
-            'Auxiliary arc/DS octupoles and decapoles use Other elt. tolerances.',
+            'Auxiliary arc/DS SSXT sextupoles, octupoles and decapoles use Other elt. tolerances.',
             'BPM offsets are post-BBA relative to quadrupole magnetic centres.',
             'No radiation/tapering, correction, or measurement noise applied.',
         ])

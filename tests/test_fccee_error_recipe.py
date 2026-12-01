@@ -77,6 +77,50 @@ def test_bpm_alignment_uses_line_metadata_after_reload(recipe, tmp_path):
     assert recipe.get_bpm_alignment(loaded) == {'bpm_q': {'shift_x': 2e-5}}
 
 
+@pytest.mark.parametrize('suffix', ['.p', '.e'])
+def test_beam_suffix_preserves_split_magnet_grouping(recipe, suffix):
+    original = split_sextupole()
+    elements = {name + suffix: original[name].copy() for name in original.element_names}
+    line = xt.Line(elements=elements, element_names=list(elements))
+    _, groups = recipe._inventory(line)
+    assert groups[0]['names'] == [f'sfx1r.{i}{suffix}' for i in range(4)]
+    assert groups[0]['end'] - groups[0]['s'] == pytest.approx(.6)
+
+
+def test_thick_octupoles_receive_alignment_and_relative_field_errors(recipe, monkeypatch):
+    line = xt.Line(elements={'oc1mr.0.p': xt.Octupole(length=.39, k3=2.)})
+    def classify(tt, groups):
+        for group in groups:
+            group.update(category='arc_other', arc_index=0)
+    monkeypatch.setattr(recipe, '_classify', classify)
+    metadata = recipe.install_errors(line)
+    assert metadata['magnets']['oc1mr.0.p']['names'] == ['oc1mr.0.p']
+    assert line['oc1mr.0.p'].shift_x != 0.
+    assert line['oc1mr.0.p'].knl_rel[3] != 0.
+    line['on_errors'] = 0.
+    assert line['oc1mr.0.p'].shift_x == 0.
+    assert line['oc1mr.0.p'].knl_rel[3] == 0.
+
+
+@pytest.mark.parametrize('suffix', ['', '.p', '.e'])
+def test_beam_suffixed_boundaries_classify_experimental_straight(recipe, suffix):
+    from types import SimpleNamespace
+
+    positions = {'ipa': 100.}
+    for i, ip in enumerate(('ipa', 'ipb', 'ipd', 'ipf', 'ipg', 'iph', 'ipj', 'ipl')):
+        positions[f'end_ds_start_straight_{ip}{suffix}'] = 1000. * i
+        positions[f'end_straight_start_ds_{ip}{suffix}'] = 1000. * i + 200.
+    positions['_end_point'] = 8000.
+    table = SimpleNamespace(name=list(positions), s=list(positions.values()))
+    groups = [dict(names=[name + suffix], order=order, s=s-1., end=s+1., centre=s)
+              for name, order, s in [('qd0.0', 1, 90.), ('qf2.0', 1, 70.),
+                                     ('scrabl.0', 2, 50.), ('qf9.0', 1, 30.),
+                                     ('qf2a.0', 1, 300.), ('ssxt.0', 2, 400.)]]
+    recipe._classify(table, groups)
+    assert [g['category'] for g in groups] == [
+        'ip_to_fd', 'fd_to_cs', 'fd_to_cs', 'straight_other', 'arc_quad', 'arc_other']
+
+
 @pytest.mark.parametrize('barrier', ['gap', 'magnet', 'family', 'strength'])
 def test_distinct_magnets_are_not_merged(recipe, barrier):
     elements = {'sd.0': xt.Sextupole(length=.3, k2=-.4),

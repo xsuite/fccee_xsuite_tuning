@@ -54,13 +54,12 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, **twiss
     return optimizer
 
 
-def install_chromaticity_knobs(line):
+def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
     """Install new family trims initialized to zero and return their names.
 
     Append to the existing family expressions. All dependent sextupoles inherit
     the trims and their existing on_nonlinear scaling.
     """
-    families = SEXTUPOLE_FAMILY_KNOBS
     knobs = [f'd{family}_chromaticity' for family in families]
     switch = 'on_chromaticity_corr'
     assert all(knob not in line.vars for knob in knobs), 'Chromaticity correction knobs already exist'

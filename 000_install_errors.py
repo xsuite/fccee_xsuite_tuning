@@ -11,12 +11,14 @@ from error_recipe import install_errors, get_bpm_alignment
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'fccee_z_lcc.json'
+INPUT = HERE / 'lattice' / 'fccee.json'
+OPTICS = HERE / 'lattice' / 'optics_z.json'
 OUTPUT = HERE / 'fccee_z_lcc_errors.json'
 SEED = 12345
 
 env = xt.load(INPUT)
-line = env.fccee_p_ring
+env.vars.load(OPTICS)
+line = env.z_p
 # Keep the input lattice's tracking models and integration settings.
 line.configure_radiation(model=None)
 install_errors(line, seed=SEED)

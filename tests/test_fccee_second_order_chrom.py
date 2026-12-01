@@ -86,6 +86,21 @@ def test_installer_rejects_existing_knobs_before_changes(module):
     assert line['qd1a.0'].knl[3] == 0.
 
 
+def test_beam_specific_arc_families(module):
+    line = xt.Line(elements={name: xt.Quadrupole(length=2., order=3)
+                            for name in ('qf.p', 'qd.p', 'qf.e')})
+    for name, family, strength in [('qf.p', 'kqf2.p', .1),
+                                    ('qd.p', 'kqd1.p', -.1),
+                                    ('qf.e', 'kqf2.e', .1)]:
+        line[family] = strength
+        line.ref[name].k1 = line.ref[family]
+    families = ['kqf2.p', 'kqd1.p']
+    knobs = module.install_second_order_chrom_knobs(line, families=families)
+    line.set(knobs, [3., -2.])
+    np.testing.assert_allclose([line[n].knl[3] for n in line.element_names], [6., -4., 0.])
+    assert line.metadata['correction_knobs']['second_order_chrom']['family_knobs'] == families
+
+
 def test_response_targets_and_metrics_use_consistent_derivative_conventions(module, monkeypatch):
     line = quad_line()
     line['on_nonlinear'] = 1.

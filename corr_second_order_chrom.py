@@ -52,7 +52,7 @@ def build_second_order_chrom_optimizer(line, reference, *, settings=None, **twis
     return optimizer
 
 
-def install_second_order_chrom_knobs(line):
+def install_second_order_chrom_knobs(line, *, families=ARC_QUADRUPOLE_KNOBS):
     """Install shared k3 trims on quadrupoles controlled by the arc family knobs.
 
     Use xdeps to find all controlled quadrupoles, including through derived
@@ -66,8 +66,8 @@ def install_second_order_chrom_knobs(line):
     quad_refs = {line.ref[name]: name for name in
                  table.rows.match(element_type='Quadrupole').env_name}
     groups = [[quad_refs[ref] for ref in line.ref[family].xdeps.controlled_targets
-               if ref in quad_refs] for family in ARC_QUADRUPOLE_KNOBS]
-    for family, names in zip(ARC_QUADRUPOLE_KNOBS, groups):
+               if ref in quad_refs] for family in families]
+    for family, names in zip(families, groups):
         if not names:
             raise ValueError(f'No quadrupoles controlled by {family}')
         for name in names:
@@ -80,7 +80,7 @@ def install_second_order_chrom_knobs(line):
             line.ref[name].knl[3] += line.ref[SWITCH] * line.ref[knob] * line[name].length
     circuits = line.metadata.setdefault('correction_knobs', {})
     circuits['second_order_chrom'] = dict(
-        knobs=list(KNOBS), family_knobs=list(ARC_QUADRUPOLE_KNOBS),
+        knobs=list(KNOBS), family_knobs=list(families),
         quadrupole_groups=groups, units='m^-4')
     circuits.setdefault('switches', {})['second_order_chrom'] = SWITCH
     return list(KNOBS)

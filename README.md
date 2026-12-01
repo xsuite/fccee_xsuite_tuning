@@ -32,7 +32,26 @@ below from its root, with the intended Python environment activated.
 
 ## Run the correction
 
-An example lattice without errors, [`fccee_z_lcc.json`](fccee_z_lcc.json), is included in the repository.
+The local **LCC_108.4.0** lattice without solenoids is in [`lattice/`](lattice/):
+[`fccee.json`](lattice/fccee.json) contains the sequence and
+[`optics_z.json`](lattice/optics_z.json) supplies the Z-pole strengths and energy.
+Load both files and select `env.z_p` for the positron commissioning workflow:
+
+```python
+import xtrack as xt
+
+env = xt.load('lattice/fccee.json')
+env.vars.load('lattice/optics_z.json')
+line = env.z_p
+```
+
+The model uses beam-suffixed element and family names (for example `septum.p`
+and `kqf2.p`). `000` loads this model; the subsequent scripts consume the
+error-installed, correction-ready, and corrected outputs in order.
+The [large-beta optics workflow](large_beta_optics/README.md) uses the same
+local lattice inputs.
+Auxiliary `ssxt` sextupoles use the error recipe's existing “other arc element”
+tolerances; SF/SD-specific trim-coil errors remain restricted to SF/SD magnets.
 Settings such as the random seed, correction tolerances, and ramp increments
 are near the top of the scripts or in the corresponding `corr_*` module.
 Input and output paths are resolved relative to the scripts.

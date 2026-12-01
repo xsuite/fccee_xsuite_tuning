@@ -20,7 +20,8 @@ from correction_workflow import install_nonlinear_switch
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'fccee_z_lcc_errors.json'
 OUTPUT = HERE / 'fccee_z_lcc_correction_knobs.json'
-TUNE_KNOBS = ['kqf2', 'kqd1']
+TUNE_KNOBS = ['kqf2.p', 'kqd1.p']
+CHROMATICITY_KNOBS = ['ksf1.p', 'ksf2.p', 'ksd1.p', 'ksd2.p']
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--input', type=Path, default=INPUT)
@@ -30,7 +31,7 @@ INPUT, OUTPUT = args.input, args.output
 
 # Load the lattice and error metadata needed by the installers.
 loaded = xt.load(INPUT)
-line = loaded if isinstance(loaded, xt.Line) else loaded.fccee_p_ring
+line = loaded if isinstance(loaded, xt.Line) else loaded.z_p
 if 'tuning_errors' not in line.metadata:
     raise ValueError('Run 000_install_errors.py first')
 if 'correction_knobs' in line.metadata:
@@ -46,8 +47,8 @@ corr_orbit.install_orbit_knobs(line)
 corr_optics.install_optics_knobs(line)
 corr_coupling.install_coupling_knobs(line)
 corr_tune.install_tune_knobs(line, families=TUNE_KNOBS)
-corr_chromaticity.install_chromaticity_knobs(line)
-corr_second_order_chrom.install_second_order_chrom_knobs(line)
+corr_chromaticity.install_chromaticity_knobs(line, families=CHROMATICITY_KNOBS)
+corr_second_order_chrom.install_second_order_chrom_knobs(line, families=TUNE_KNOBS)
 
 # Complete the metadata after installing all correction circuits.
 circuits = line.metadata['correction_knobs']
