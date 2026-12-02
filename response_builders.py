@@ -24,6 +24,54 @@ def orbit_response(reference, monitors, correctors, plane):
     )
 
 
+def trajectory_response(reference, monitors, correctors, plane):
+    """Build the single-pass displacement response to physical corrector kicks.
+
+    Parameters
+    ----------
+    reference : xtrack.TwissTable
+        Clean, uncoupled reference optics in tracking order, starting at the
+        injection point. Phase advances ``mux`` and ``muy`` are in turns.
+        Open-line or periodic optics can be used.
+    monitors : sequence of str
+        BPM names in the desired row order.
+    correctors : sequence of str
+        Thin corrector names in the desired column order.
+    plane : {'x', 'y'}
+        Transverse plane.
+
+    Returns
+    -------
+    response : numpy.ndarray
+        Matrix of shape ``(len(monitors), len(correctors))`` in metres per
+        radian. Columns correspond to positive physical kicks: ``-knl[0]``
+        horizontally and ``+ksl[0]`` vertically, as for installed orbit trims.
+
+    Notes
+    -----
+    For a downstream BPM, the response is
+    ``sqrt(beta_bpm * beta_cor) * sin(2*pi*(mu_bpm - mu_cor))``.
+    Causality follows element order, including elements sharing the same s.
+    A BPM at or before the corrector entrance has zero response. There is no
+    wraparound to a later turn, and the injection coordinates stay fixed.
+
+    This is a lab-frame model response with no BPM offsets, rolls or coupling.
+    Like ``orbit_response``, it contains no target weights, knob scales or SVD
+    truncation; these belong to the correction optimizer.
+    """
+    if plane not in ('x', 'y'):
+        raise ValueError('Trajectory plane must be x or y')
+    monitors = reference.rows.indices[list(monitors)]
+    correctors = reference.rows.indices[list(correctors)]
+    beta = reference['bet' + plane]
+    mu = reference['mu' + plane]
+    response = (
+        np.sqrt(beta[monitors, None] * beta[None, correctors])
+        * np.sin(2 * np.pi * (mu[monitors, None] - mu[None, correctors]))
+    )
+    return np.where(monitors[:, None] > correctors[None, :], response, 0.)
+
+
 def normal_quadrupole_response(
     line, reference, quadrupoles, beta_at, alpha_at, dispersion_at
 ):

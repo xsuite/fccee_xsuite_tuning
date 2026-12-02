@@ -14,14 +14,14 @@
 
 \title{Response matrices for the FCC-ee correction workflow}
 \author{FCC-ee Xsuite tuning}
-\date{25 October 2026}
+\date{2 December 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
 This note describes the response matrices implemented in this repository:
-closed orbit, normal optics and horizontal dispersion, coupling and vertical
+single-pass trajectory, closed orbit, normal optics and horizontal dispersion, coupling and vertical
 dispersion, tunes, and first- and second-order chromaticities. Equations use
 the same signs, coordinates, and knob units as the code. Analytical responses
 are local, uncoupled-optics approximations; numerical family responses are
@@ -37,9 +37,12 @@ Gauss--Legendre integration and the propagation of optics inside a quadrupole.
 reference with errors off, correction trims zero, and nominal nonlinear
 strengths (\code{on_nonlinear=1}). It computes periodic 4D Twiss at
 \code{delta0=0} with chromatic quantities enabled. Correction is performed
-without radiation or tapering. All response builders use this clean reference;
+without radiation or tapering. The periodic correction builders use this clean reference;
 the resulting matrices remain fixed during correction, while residuals are
 evaluated on the current machine.
+The single-pass trajectory builder also accepts clean open-line optics,
+with the reference table ordered from the injection point and
+\code{chrom=False}; it needs no closed orbit on the erroneous machine.
 
 Let $\boldsymbol{u}$ be the physical correction knobs, $F_a$ an observable,
 and $T_a$ its target. The stored matrix is
@@ -50,7 +53,7 @@ and $T_a$ its target. The stored matrix is
  \simeq\boldsymbol{r}(\boldsymbol{u})+R\Delta\boldsymbol{u}.
  \label{eq:definition}
 \end{equation}
-Targets are independent of the correction knobs. Orbit targets are live BPM
+Targets are independent of the correction knobs. Closed-orbit targets are live BPM
 offset expressions: they change with the error ramp, but not with an orbit
 trim at a fixed ramp setting. Thus the stored responses are derivatives of
 the observables themselves.
@@ -73,6 +76,7 @@ and checks its correction goals separately.
 \toprule
 Module & Observables & Response construction \\
 \midrule
+Trajectory ($x$, $y$) & $x$, $y$ at BPMs & Single-pass transport \\
 Orbit ($x$, $y$) & $x$, $y$ at BPMs & Closed-orbit Green function \\
 Optics & $\beta_{x,y},\alpha_{x,y},D_x,Q_{x,y}$ & Thick-quadrupole integrals \\
 Coupling & $\Re f,\Im f,D_y$ & Skew-coil midpoint model \\
@@ -88,6 +92,47 @@ $\sigma_x=+1$, $\sigma_y=-1$, and $Q_p$ is its tune. The phase $\mu_p(s)$
 is measured in \emph{turns}, as in Twiss, so its radian value is $2\pi\mu_p$.
 All optics functions in the following kernels are reference quantities.
 The longitudinal coordinate is $s$; $\delta$ is the relative momentum deviation.
+
+\section{Single-pass trajectory response}
+
+\begin{itemize}
+\item Implementation: \code{trajectory_response} in \code{response_builders.py}.
+Rows follow the supplied BPM list; columns follow the supplied corrector list.
+The returned matrix is unweighted, in metres per radian.
+\item Reference: clean, uncoupled, on-momentum optics, without radiation;
+open-line or periodic Twiss can supply $\beta_p$ and $\mu_p$.
+Injection coordinates are fixed when varying corrector strengths.
+\item Knobs: thin, positive physical kicks $\theta_{pj}$, with
+\begin{equation}
+ \Delta\code{knl[0]}=-\theta_{xj},\qquad
+ \Delta\code{ksl[0]}=+\theta_{yj}.
+\end{equation}
+\item Let $n_i$ and $n_j$ be the BPM and corrector element indices in
+tracking order from injection, with $q_x=x$ and $q_y=y$. The response is
+\begin{equation}
+ R^{\rm traj}_{p,ij}
+ =\frac{\partial q_p(s_i)}{\partial\theta_{pj}}
+ =\begin{cases}
+ \sqrt{\beta_p(s_i)\beta_p(s_j)}\,
+ \sin\!\left(2\pi[\mu_p(s_i)-\mu_p(s_j)]\right), & n_i>n_j,\\
+ 0, & n_i\leq n_j,
+ \end{cases}
+ \label{eq:trajectory}
+\end{equation}
+The downstream expression is the $(1,2)$ element of the linear transport
+matrix acting on the added momentum kick. Phases are in turns.
+\item Causality uses element indices, including for elements sharing the same
+$s$. An observation at the corrector entrance has zero position response.
+The builder describes one pass: no ring wrap or contribution from earlier turns.
+\item The model matrix is in the laboratory frame and contains no BPM offsets,
+rolls, or cross-plane blocks. Simulated BPM readings include installed offsets
+and rolls through \code{TrajectoryMeasurement.bpm_readings}; their true values
+are not used to construct this matrix. The intended trajectory targets are
+zero BPM readings.
+\item This addition supplies the response kernel. Its correction-optimizer
+integration is not yet implemented; weights, scales, SVD cutoff and correction
+step acceptance are not part of the kernel.
+\end{itemize}
 
 \section{Closed-orbit response}
 
@@ -343,8 +388,10 @@ The unweighted matrices are installed with \code{set_response} by
 \code{CorrectionOptimizer}. Evaluations and the correction sequence belong
 to \code{FCCeeCorrection}.
 
-The analytical formulas describe a stable periodic reference away from their
-resonant denominators. They are not exact responses of a strongly coupled,
+The periodic analytical formulas describe a stable reference away from their
+resonant denominators. The single-pass formula instead uses forward transport
+with fixed injection coordinates and has no resonant denominator.
+These models are not exact responses of a strongly coupled,
 misaligned, nonlinear, radiating machine. Finite-difference Twiss tests in
 \code{tests/test_fccee_optics_response.py} check normal-optics responses,
 including compound knobs and distinct beta/alpha locations. The coupling
