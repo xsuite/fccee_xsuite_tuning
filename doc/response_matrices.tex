@@ -129,9 +129,27 @@ rolls, or cross-plane blocks. Simulated BPM readings include installed offsets
 and rolls through \code{TrajectoryMeasurement.bpm_readings}; their true values
 are not used to construct this matrix. The intended trajectory targets are
 zero BPM readings.
-\item This addition supplies the response kernel. Its correction-optimizer
-integration is not yet implemented; weights, scales, SVD cutoff and correction
-step acceptance are not part of the kernel.
+\item \code{TrajectoryMeasurement} is an \code{xt.Action}. Its \code{run()}
+returns a table with BPM-reading columns \code{bx}, \code{by}, a \code{valid}
+mask, and the final particle as metadata. Each target is built with
+\code{measurement.target}, using a zero value and unit weight.
+\item \code{build_trajectory_corr_optimizer} builds one
+\code{CorrectionOptimizer} per plane. It varies installed orbit trims preceding
+the last selected BPM and installs Eq.~\eqref{eq:trajectory} with
+\code{set_response}. The relative SVD cutoff is $10^{-6}$ by default.
+\item Both plane solves consume the same acquired table through
+\code{action_results}; a fresh acquisition then measures the combined change.
+Construction and solves perform no additional tracking when supplied this
+table. The existing solver reuses its SVD while the response, weights and active
+selections remain fixed.
+\item The caller supplies a BPM tolerance $\epsilon$ in metres. Each target
+uses this tolerance; the separate RMS goal, following the orbit module, is
+\begin{equation}
+ \sqrt{\frac{1}{N}\sum_{i=1}^{N}b_{p,i}^{2}}\leq\epsilon,
+ \qquad \text{all selected BPM readings valid and finite}.
+\end{equation}
+Missing readings remain NaN and cannot enter a correction solve. Step
+acceptance, rollback and iteration belong to the calling workflow.
 \end{itemize}
 
 \section{Closed-orbit response}

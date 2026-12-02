@@ -23,8 +23,9 @@ installed_bpms = set(line.metadata['correction_knobs']['orbit']['x']['monitors']
 bpm_names = [name for name in table.name[:stop] if name in installed_bpms]
 
 measurement = TrajectoryMeasurement(line, bpm_names, end=stop)
-trajectory, particle = measurement.run()
-bx, by = measurement.bpm_readings(trajectory)
+trajectory = measurement.run()
+particle = trajectory.particle
+bx, by = trajectory.bx, trajectory.by
 print('Starting at:', line.element_names[0])
 print('Recorded BPMs:', int(trajectory.valid.sum()), '/', len(trajectory))
 print('Particle state:', int(particle.state[0]))

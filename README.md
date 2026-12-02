@@ -95,12 +95,37 @@ Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
 
 For repeated acquisitions, build a measurement once with
 `TrajectoryMeasurement(line, bpm_names, end=stop)`, then call
-`measurement.run()` and `measurement.bpm_readings(trajectory)`. Geometry and
-BPM indices are prepared once; every call launches a fresh particle and reads
+`trajectory = measurement.run()`. The measurement is an `xt.Action`; its result
+contains BPM-reading columns `bx`, `by` and the final `trajectory.particle` as
+metadata. Geometry and BPM indices are prepared once; every call launches a fresh particle and reads
 current BPM alignment values. Rebuild the measurement after changing the
 lattice geometry, reference particle or observation range. Corrector changes
 do not require rebuilding. The multi-element monitor uses a cached location
 mapping in Xtrack, with fresh recording data on each call.
+
+`build_trajectory_corr_optimizer` builds a single-turn optimizer for one plane,
+using `measurement.target(...)`, the installed orbit trims and the nominal
+single-pass response. The caller supplies the BPM tolerance in metres; the
+relative SVD cutoff defaults to `1e-6`. Both planes can share an acquisition:
+
+```python
+trajectory = measurement.run()
+horizontal = build_trajectory_corr_optimizer(
+    measurement, reference, trajectory, plane='x', bpm_tol=bpm_tol)
+vertical = build_trajectory_corr_optimizer(
+    measurement, reference, trajectory, plane='y', bpm_tol=bpm_tol)
+results = {measurement: trajectory}
+horizontal.run_lstsq(action_results=results)
+vertical.run_lstsq(action_results=results)
+trajectory = measurement.run()
+```
+
+`reference` is the clean-model Twiss table in the same element order. Construction
+and the two solves above perform no additional tracking. The solver reuses its
+SVD while the response, weights and active selections stay fixed. Each optimizer
+reports BPM RMS and requires all readings to be valid for its RMS goal; target
+tolerances apply individually. Step acceptance and iteration remain the caller's
+responsibility. `101_thread.py` still performs acquisition only.
 
 ## Analyze the corrected machine
 

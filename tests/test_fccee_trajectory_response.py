@@ -36,6 +36,10 @@ def test_trajectory_response_matches_tracking(plane, monkeypatch):
     monitors = ['bpm3', 'bpm0', 'bpm2', 'cor1', 'bpm1']
     correctors = ['cor1', 'cor2', 'cor0']
     response = response_builder(reference, monitors, correctors, plane)
+    line['bpm_zero'] = 0.
+    line.metadata['tuning_errors'] = dict(bpm_alignment_variables={
+        name: dict(shift_x='bpm_zero', shift_y='bpm_zero', rot_s_rad='bpm_zero')
+        for name in monitors})
     measurement = measurement_class(line, monitors)
     field, sign = ('knl', -1.) if plane == 'x' else ('ksl', 1.)
     step = 1e-7
@@ -43,9 +47,9 @@ def test_trajectory_response_matches_tracking(plane, monkeypatch):
     for column, name in enumerate(correctors):
         kicks = getattr(line[name], field)
         kicks[0] = sign * step
-        plus, _ = measurement.run()
+        plus = measurement.run()
         kicks[0] = -sign * step
-        minus, _ = measurement.run()
+        minus = measurement.run()
         kicks[0] = 0.
         assert plus.valid.all() and minus.valid.all()
         measured[:, column] = (plus[plane] - minus[plane]) / (2 * step)

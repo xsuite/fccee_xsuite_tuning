@@ -10,13 +10,16 @@ class CorrectionOptimizer(OptimizeLine):
 
     Builders supply ordinary functions from their correction modules. Each
     function receives this optimizer as its first argument; callers only supply
-    Twiss and any reporting options. Diagnostics never run actions.
+    action results and any reporting options. Diagnostics never run actions.
     The workflow owns evaluation, sequencing and whole-machine rollback.
     """
 
     def __init__(self, line, reference_twiss, *, settings, compute_metrics, goal,
-                 print_metrics=None, nominal_knob_values=None, **kwargs):
-        super().__init__(line=line, action_results=[reference_twiss],
+                 print_metrics=None, nominal_knob_values=None,
+                 action_results=None, **kwargs):
+        if action_results is None:
+            action_results = [reference_twiss]
+        super().__init__(line=line, action_results=action_results,
                          assert_within_tol=False, show_call_counter=False, **kwargs)
         self.reference = reference_twiss
         self.settings = settings
