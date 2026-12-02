@@ -1,7 +1,6 @@
 """Initial closed-orbit cleanup: weight search, iterations, then trial steps."""
 
 from copy import copy
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,7 +20,6 @@ DEFAULT_ORBIT_CLEANUP_SETTINGS = SimpleNamespace(
 )
 
 
-@dataclass(frozen=True)
 class OrbitState:
     """A measured machine state, kept independently of subsequent trials.
 
@@ -44,17 +42,47 @@ class OrbitState:
         Stage, weight and iteration that produced the state.
     """
 
-    orbit: xt.Table
-    strengths_x: np.ndarray
-    strengths_y: np.ndarray
-    metrics: dict
-    ready: bool
-    target_met: bool
-    worst_bpm_rms: float
-    total_trim_squared: float
-    source: dict
-    scaled_bpm_sum_squared: float
-    scaled_trim_sum_squared: float
+    def __init__(self, *, orbit, optimizers, settings, source):
+        """Evaluate the supplied measurement without tracking or changing the machine.
+
+        Parameters
+        ----------
+        orbit : xtrack.Table
+            BPM readings, corrector readbacks and the closed-orbit particle.
+        optimizers : sequence of CorrectionOptimizer
+            BPM selections and corrector knob names for each plane.
+        settings : types.SimpleNamespace
+            BPM and kick normalization scales, bounds and preferred RMS target.
+        source : dict
+            Stage, corrector strength weight and iteration for the report.
+        """
+        metrics, strengths = {}, {}
+        scaled_bpm_sum_squared = scaled_trim_sum_squared = 0.
+        for opt in optimizers:
+            readings = orbit['b' + opt.plane][opt.monitor_indices]
+            theta = np.array([orbit[name] for name in opt.knob_names])
+            strengths[opt.plane] = theta
+            scaled_bpm_sum_squared += np.sum((readings / settings.bpm_scale)**2)
+            scaled_trim_sum_squared += np.sum((theta / settings.kick_scale)**2)
+            metrics[opt.plane] = dict(
+                bpm_rms=float(np.sqrt(np.mean(readings**2))), bpm_max=float(np.max(np.abs(readings))),
+                kick_rms=float(np.sqrt(np.mean(theta**2))), kick_max=float(np.max(np.abs(theta))))
+        finite = all(np.isfinite(value) for plane in metrics.values() for value in plane.values())
+        worst_rms = max(plane['bpm_rms'] for plane in metrics.values()) if finite else np.inf
+        peak = max(plane['bpm_max'] for plane in metrics.values()) if finite else np.inf
+        ready = bool(finite and worst_rms <= settings.max_bpm_rms and peak <= settings.max_bpm_abs)
+        all_strengths = np.concatenate([strengths['x'], strengths['y']])
+        self.orbit = orbit
+        self.strengths_x = strengths['x']
+        self.strengths_y = strengths['y']
+        self.metrics = metrics
+        self.ready = ready
+        self.target_met = bool(ready and worst_rms <= settings.target_bpm_rms)
+        self.worst_bpm_rms = worst_rms
+        self.total_trim_squared = float(np.sum(all_strengths**2))
+        self.source = source
+        self.scaled_bpm_sum_squared = float(scaled_bpm_sum_squared)
+        self.scaled_trim_sum_squared = float(scaled_trim_sum_squared)
 
     def better_than(self, other):
         """Compare states using the specification's priority order.
@@ -165,9 +193,9 @@ class OrbitCleanup:
         self.knob_names = [name for opt in self.optimizers for name in opt.knob_names]
         if len(set(self.knob_names)) != len(self.knob_names):
             raise ValueError('The two planes must have disjoint correction knobs')
-        self.initial_state = describe_state(
-            orbit, self.optimizers, self.settings,
-            dict(stage='input', corrector_strength_weight=None, iteration=None))
+        self.initial_state = OrbitState(
+            orbit=orbit, optimizers=self.optimizers, settings=self.settings,
+            source=dict(stage='input', corrector_strength_weight=None, iteration=None))
         self.current_state = self.best_state = self.initial_state
 
     def run(self):
@@ -266,7 +294,7 @@ class OrbitCleanup:
             strengths_at_start_iter = np.concatenate(plane_strengths)
 
             # Solve for total strengths in each plane using the cached SVD.
-            direction = []
+            kick_change = []
             for opt, kicks in zip(self.optimizers, plane_strengths):
                 svd = opt.response.svd
                 readings = state_at_start_iter.orbit['b' + opt.plane][opt.monitor_indices]
@@ -282,38 +310,43 @@ class OrbitCleanup:
                 inverse_response = svd.s / (svd.s**2 + corrector_strength_weight)
                 new_kick_modes = inverse_response * rhs
                 new_kicks = settings.kick_scale * (svd.Vh.T @ new_kick_modes)
-                direction.append(new_kicks - kicks)
-            direction = np.concatenate(direction)
-            if not np.all(np.isfinite(direction)):
-                raise ValueError('Non-finite regularized orbit direction')
+                kick_change.append(new_kicks - kicks)
+            kick_change = np.concatenate(kick_change)
+            if not np.all(np.isfinite(kick_change)):
+                raise ValueError('Non-finite corrector kick change')
 
-            before = (state_at_start_iter.scaled_bpm_sum_squared
-                      + corrector_strength_weight * state_at_start_iter.scaled_trim_sum_squared)
+            objective_before = (
+                state_at_start_iter.scaled_bpm_sum_squared
+                + corrector_strength_weight * state_at_start_iter.scaled_trim_sum_squared)
             accepted = False
             try:
                 # Retry smaller steps from the iteration-start state in both planes.
                 for backtrack in range(settings.max_backtracks + 1):
                     gain = 2.**(-backtrack)
-                    self.line.set(self.knob_names, strengths_at_start_iter + gain * direction)
-                    record = dict(iteration=iteration, gain=gain,
-                                  objective_before=before, accepted=False)
+                    self.line.set(self.knob_names, strengths_at_start_iter + gain * kick_change)
+                    trial_log = dict(iteration=iteration, gain=gain,
+                                     objective_before=objective_before, accepted=False)
                     try:
                         orbit = self.measurement.run(co_guess=state_at_start_iter.orbit.particle_on_co)
-                        candidate = describe_state(
-                            orbit, self.optimizers, settings,
-                            dict(stage=stage_index,
-                                 corrector_strength_weight=float(corrector_strength_weight),
-                                 iteration=iteration))
-                        after = (candidate.scaled_bpm_sum_squared
-                                 + corrector_strength_weight * candidate.scaled_trim_sum_squared)
-                        accepted = bool(np.isfinite(after) and after < before and candidate.ready)
-                        record.update(objective_after=after, within_bounds=candidate.ready,
-                                      metrics=candidate.metrics, accepted=accepted)
+                        candidate_state = OrbitState(
+                            orbit=orbit, optimizers=self.optimizers, settings=settings,
+                            source=dict(stage=stage_index,
+                                        corrector_strength_weight=float(corrector_strength_weight),
+                                        iteration=iteration))
+                        objective_after = (
+                            candidate_state.scaled_bpm_sum_squared
+                            + corrector_strength_weight * candidate_state.scaled_trim_sum_squared)
+                        accepted = bool(
+                            np.isfinite(objective_after)
+                            and objective_after < objective_before and candidate_state.ready)
+                        trial_log.update(
+                            objective_after=objective_after, within_bounds=candidate_state.ready,
+                            metrics=candidate_state.metrics, accepted=accepted)
                     except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-                        record['error'] = str(error)
-                    stage['trials'].append(record)
+                        trial_log['error'] = str(error)
+                    stage['trials'].append(trial_log)
                     self.log(f'  Iteration {iteration}, gain {gain:g}: '
-                             f'{"accepted" if accepted else "rejected"}; {record}')
+                             f'{"accepted" if accepted else "rejected"}; {trial_log}')
                     if accepted:
                         break
                     self.line.set(self.knob_names, strengths_at_start_iter)
@@ -324,10 +357,11 @@ class OrbitCleanup:
             if not accepted:
                 stage['stop_reason'] = 'no_acceptable_step'
                 break
-            self.current_state = candidate
-            if candidate.better_than(self.best_state):
-                self.best_state = candidate
-            if before - after <= settings.relative_tolerance * max(before, 1e-30):
+            self.current_state = candidate_state
+            if candidate_state.better_than(self.best_state):
+                self.best_state = candidate_state
+            if objective_before - objective_after <= (
+                    settings.relative_tolerance * max(objective_before, 1e-30)):
                 stage['stop_reason'] = 'small_objective_change'
                 break
 
@@ -336,52 +370,6 @@ class OrbitCleanup:
         self.log(f'Corrector strength weight {corrector_strength_weight:g}: '
                  f'{stage["stop_reason"]}; {self.current_state.metrics}')
         return stage
-
-
-def describe_state(orbit, optimizers, settings, source):
-    """Calculate metrics, bounds and objective terms from one measurement.
-
-    Parameters
-    ----------
-    orbit : xtrack.Table
-        BPM readings and trim readbacks; never read live machine values here.
-    optimizers : sequence of CorrectionOptimizer
-        Plane-specific BPM selections and knob names.
-    settings : types.SimpleNamespace
-        BPM and kick normalization scales, bounds and preferred RMS target.
-    source : dict
-        State provenance for the final report.
-
-    Returns
-    -------
-    state : OrbitState
-        Named, immutable fields describing the measurement and its controls.
-    """
-    metrics, strengths = {}, {}
-    scaled_bpm_sum_squared = scaled_trim_sum_squared = 0.
-    for opt in optimizers:
-        readings = orbit['b' + opt.plane][opt.monitor_indices]
-        theta = np.array([orbit[name] for name in opt.knob_names])
-        strengths[opt.plane] = theta
-        scaled_bpm_sum_squared += np.sum((readings / settings.bpm_scale)**2)
-        scaled_trim_sum_squared += np.sum((theta / settings.kick_scale)**2)
-        metrics[opt.plane] = dict(
-            bpm_rms=float(np.sqrt(np.mean(readings**2))), bpm_max=float(np.max(np.abs(readings))),
-            kick_rms=float(np.sqrt(np.mean(theta**2))), kick_max=float(np.max(np.abs(theta))))
-    finite = all(np.isfinite(value) for plane in metrics.values() for value in plane.values())
-    worst_rms = max(plane['bpm_rms'] for plane in metrics.values()) if finite else np.inf
-    peak = max(plane['bpm_max'] for plane in metrics.values()) if finite else np.inf
-    ready = bool(finite and worst_rms <= settings.max_bpm_rms and peak <= settings.max_bpm_abs)
-    all_strengths = np.concatenate([strengths['x'], strengths['y']])
-    return OrbitState(
-        orbit=orbit, strengths_x=strengths['x'], strengths_y=strengths['y'],
-        metrics=metrics, ready=ready,
-        target_met=bool(ready and worst_rms <= settings.target_bpm_rms),
-        worst_bpm_rms=worst_rms,
-        total_trim_squared=float(np.sum(all_strengths**2)),
-        source=source,
-        scaled_bpm_sum_squared=float(scaled_bpm_sum_squared),
-        scaled_trim_sum_squared=float(scaled_trim_sum_squared))
 
 
 def _build_optimizers(line, reference, measurement, orbit, settings):

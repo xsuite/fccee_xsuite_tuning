@@ -1,6 +1,5 @@
 """Specification-level checks for spectral cleanup, bounds, search and restart."""
 from copy import copy
-from dataclasses import replace
 import importlib
 import importlib.util
 import json
@@ -125,15 +124,15 @@ def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem)
     orbit = xt.Table(dict(name=np.array([f'b{i}' for i in range(1000)]),
         bx=np.r_[2.1e-3,np.zeros(999)], by=np.zeros(1000), xtrim=0., ytrim=0.),
         col_names=['name','bx','by'])
-    candidate = module.describe_state(orbit, opts, settings, {})
+    candidate = module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={})
     assert candidate.metrics['x']['bpm_rms'] < settings.max_bpm_rms
     assert not candidate.ready
     orbit.bx[0] = 2e-3
-    assert module.describe_state(orbit, opts, settings, {}).ready
+    assert module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={}).ready
     orbit.bx[:] = 100e-6
-    assert module.describe_state(orbit, opts, settings, {}).ready
+    assert module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={}).ready
     orbit.bx[:] = 101e-6
-    assert not module.describe_state(orbit, opts, settings, {}).ready
+    assert not module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={}).ready
 
 
 def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypatch):
@@ -163,7 +162,8 @@ def test_weight_bracket_uses_stage_endpoints(cleanup_problem, monkeypatch):
     seen = []
     def stage(corrector_strength_weight, **kwargs):
         seen.append(corrector_strength_weight)
-        cleanup.current_state = replace(cleanup.best_state, target_met=corrector_strength_weight <= .1)
+        cleanup.current_state = copy(cleanup.best_state)
+        cleanup.current_state.target_met = corrector_strength_weight <= .1
         return dict(corrector_strength_weight=corrector_strength_weight, iterations_attempted=1, trials=[],
                     endpoint_target_met=cleanup.current_state.target_met)
     monkeypatch.setattr(cleanup, 'correct_at_fixed_weight', stage)
@@ -180,7 +180,8 @@ def test_search_budgets(cleanup_problem,monkeypatch,budget,reason,count):
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
                                   settings=settings, log=lambda *a: None)
     def stage(corrector_strength_weight, **kwargs):
-        cleanup.current_state = replace(cleanup.best_state, target_met=True)
+        cleanup.current_state = copy(cleanup.best_state)
+        cleanup.current_state.target_met = True
         return dict(corrector_strength_weight=corrector_strength_weight,
                     iterations_attempted=kwargs['max_iterations'], trials=[])
     monkeypatch.setattr(cleanup, 'correct_at_fixed_weight', stage)
