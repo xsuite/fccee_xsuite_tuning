@@ -23,6 +23,7 @@ INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
 OPTICS = HERE / 'large_beta_optics' / 'optics' / 'optics_049.json'
 OUTPUT = HERE / 'commissioning' / 'prepared.json'
 SEED = 12345
+START = 'septum.p'
 
 env = xt.load(INPUT)
 env.vars.load(OPTICS)
@@ -43,6 +44,8 @@ corr_chromaticity.install_chromaticity_knobs(
 line.metadata['correction_knobs']['switches'].update(
     optics='on_corr_optics', coupling='on_coupling_corr',
     tunes='on_tune_corr', chromaticity='on_chromaticity_corr', errors='on_errors')
+
+line.cycle(START)
 
 # Check only the clean optics. Full errors are restored before saving.
 line['on_errors'] = 0.

@@ -85,6 +85,22 @@ and cavity settings are unchanged. The script checks the clean optics using
 an explicit `twiss4d(...)` call, which suppresses RF kicks during the calculation. It
 does not require a closed orbit on the erroneous machine or perform correction.
 Second-order chromaticity knobs are not installed in this workflow.
+The preparation script cycles the saved line to `septum.p`.
+
+`101_thread.py` currently measures the first 500 m from the septum without
+applying corrections. It tracks one particle from zero, suppresses RF kicks
+and aperture checks, and applies the installed BPM offsets and rolls to the
+readings. It saves a trajectory plot and arrays in `commissioning/threading/`.
+Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
+
+For repeated acquisitions, build a measurement once with
+`build_trajectory_measurement(line, bpm_names, end=stop)`, then call
+`measurement.run()` and `measurement.bpm_readings(trajectory)`. Geometry and
+BPM indices are prepared once; every call launches a fresh particle and reads
+current BPM alignment values. Rebuild the measurement after changing the
+lattice geometry, reference particle or observation range. Corrector changes
+do not require rebuilding. The multi-element monitor uses a cached location
+mapping in Xtrack, with fresh recording data on each call.
 
 ## Analyze the corrected machine
 
