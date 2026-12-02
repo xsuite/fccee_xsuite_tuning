@@ -53,10 +53,10 @@ and $T_a$ its target. The stored matrix is
  \simeq\boldsymbol{r}(\boldsymbol{u})+R\Delta\boldsymbol{u}.
  \label{eq:definition}
 \end{equation}
-Targets are independent of the correction knobs. Closed-orbit targets are live BPM
-offset expressions: they change with the error ramp, but not with an orbit
-trim at a fixed ramp setting. Thus the stored responses are derivatives of
-the observables themselves.
+Targets are independent of the correction knobs. Closed-orbit targets are zero
+BPM readings and, optionally, zero correction trims. BPM offsets and rolls
+enter the simulated readout and remain live during the error ramp. Thus the
+stored responses model derivatives of the observables themselves.
 
 Rows and columns follow the optimizer's target and vary lists. The matrix
 contains neither target weights nor knob scales. If $W$ contains the target
@@ -77,7 +77,7 @@ and checks its correction goals separately.
 Module & Observables & Response construction \\
 \midrule
 Trajectory ($x$, $y$) & $x$, $y$ at BPMs & Single-pass transport \\
-Orbit ($x$, $y$) & $x$, $y$ at BPMs & Closed-orbit Green function \\
+Orbit ($x$, $y$) & BPM readings, optional trims & Green function, optional identity \\
 Optics & $\beta_{x,y},\alpha_{x,y},D_x,Q_{x,y}$ & Thick-quadrupole integrals \\
 Coupling & $\Re f,\Im f,D_y$ & Skew-coil midpoint model \\
 Tune & $Q_x,Q_y$ & Forward Twiss probes \\
@@ -198,7 +198,7 @@ retried at a smaller gain.
 \subsection{Sequential threading around the ring}
 
 \begin{itemize}
-\item \code{101_thread.py} calls \code{thread_trajectory} with nominal
+\item \code{101_correct.py} calls \code{thread_trajectory} with nominal
 section length $L_{\rm sec}=2000\,\mathrm{m}$, including the first section.
 Each endpoint is the first element at or beyond $kL_{\rm sec}$; the final
 endpoint is ring end. Tracking stops before the endpoint element.
@@ -274,13 +274,16 @@ with gains $1,1/2,\ldots,1/1024$. The stopping goal is four separate inequalitie
 An unmet goal is nonfatal: retain the best accepted settings. Missing or
 invalid readings anywhere on the acquired path are fatal; restore the trial
 baseline and stop.
-\item Attempt periodic \code{twiss4d(chrom=False)} from a zero orbit guess at
-the septum, even if the RMS goals were missed. On success, save
-\code{threaded.json} and \code{orbit_guess.json}. A failed Twiss stops the run;
-the script saves the accepted corrector values for diagnosis.
-\item The present sequence is local pass, turn-boundary correction, then
-periodic Twiss. The prototype's intervening full-pass refinement has not yet
-been added to this workflow.
+\item Save \code{threading/threaded.json} before any closed-orbit search.
+Then check the closed orbit with \code{only_orbit=True}, \code{chrom=False},
+at the septum, even if threading RMS goals were missed. Orbit-search failure
+is fatal; the threading checkpoint and retained trims remain available.
+\item Continue with initial orbit cleanup, then full periodic Twiss as a
+separate diagnostic. Its failure does not veto a valid orbit. The prototype's
+intervening full-pass trajectory refinement is not included.
+\item \code{101_correct.py --resume-threaded} reloads the threading checkpoint
+and skips both trajectory stages. Model calculation temporarily disables errors
+and accumulated orbit trims, restoring both switches before machine trials.
 \end{itemize}
 
 \section{Closed-orbit response}
@@ -299,11 +302,136 @@ uses $\Delta\code{knl[0]}=-\theta_x$ and
 $\Delta\code{ksl[0]}=+\theta_y$, so a positive knob produces a positive
 canonical transverse momentum kick in either plane.
 
-The matching residual is $x_i-d_{x,i}$ or $y_i-d_{y,i}$, where $d_{p,i}$ is
-the live BPM offset. The stored matrix is in the laboratory frame and has no
-cross-plane blocks. The orbit acceptance diagnostic additionally rotates the
-offset-subtracted coordinates by the BPM roll; that diagnostic rotation is
-not included in the analytical matrix.
+\begin{itemize}
+\item \code{OrbitMeasurement}: 4D closed-orbit acquisition with
+\code{only_orbit=True}, \code{chrom=False}.
+No measurement noise is added.
+Both planes share one acquisition; the correction does not require a normal form
+or stable periodic optics on the erroneous machine.
+\item Readings, for BPM offsets $d_x,d_y$ and roll $\phi$:
+\[
+ b_x=(x-d_x)\cos\phi+(y-d_y)\sin\phi,\qquad
+ b_y=-(x-d_x)\sin\phi+(y-d_y)\cos\phi.
+\]
+Targets and RMS diagnostics use these same readings. The nominal response
+contains neither installed BPM alignment errors nor cross-plane blocks.
+\item \code{from_twiss(tw)} converts an existing current-machine Twiss table
+without tracking. The legacy workflow uses this path. Alignment values and
+trim readbacks must correspond to that table's machine state.
+\item The returned table stores the BPM readings and all correction trims as
+a snapshot. The model response uses only the supplied clean reference optics.
+\end{itemize}
+
+\subsection{Optional correction-strength penalty}
+\begin{itemize}
+\item For each plane, with $N$ BPMs, $M$ correction trims $\theta_j$, and
+$w=\code{corrector_weight}$ in metres/radian:
+\[
+ J=\frac{\|b\|^2}{N}+w^2\frac{\|\theta\|^2}{M},\qquad
+ \min_{\Delta\theta}
+ \frac{\|b+G\Delta\theta\|^2}{N}
+ +w^2\frac{\|\theta+\Delta\theta\|^2}{M}.
+\]
+The penalty acts on the total correction trims, including threading kicks.
+It is not a penalty on the increment alone.
+\item Append zero-valued strength targets to the BPM targets:
+\[
+ r=\begin{pmatrix}b\\\theta\end{pmatrix},\qquad
+ R=\begin{pmatrix}G\\I_M\end{pmatrix},\qquad
+ W=\diag\!\left(\frac{I_N}{\sqrt N},\frac{w I_M}{\sqrt M}\right).
+\]
+Reuse the existing optimizer and SVD cache. The SVD cutoff applies to the
+weighted augmented matrix; changing weights requires a new factorization.
+\item Default $w=0$: omit strength targets and the identity block, as in the
+legacy workflow. The standalone optimizer BPM goal remains
+$\sqrt{\|b\|^2/N}\leq\code{orbit_tol}$, independently of $w$.
+\item The workflow owns iteration, trial evaluation, acceptance and rollback.
+The optimizer only proposes/applies a direction; this extension adds no
+automatic acceptance rule. Initial cleanup uses the spectral procedure below
+instead of repeatedly factorizing the augmented response.
+\end{itemize}
+
+\section{Initial closed-orbit cleanup}
+\begin{itemize}
+\item Implementation: \code{orbit_cleanup.clean_initial_orbit}, called by
+\code{101_correct.py}. Errors and nonlinear strengths remain fixed. Ordinary
+orbit trims include all accumulated threading corrections.
+\item Follow the prototype's bounds, search and selection rules. Explicit
+change: accept using orbit-only Twiss, initialized from the last accepted
+closed-orbit particle. Full periodic Twiss is a separate post-cleanup diagnostic.
+\item Noise-free BPM readings and nominal uncoupled response $R$, as above.
+Installed BPM errors affect the readout only.
+\end{itemize}
+
+\subsection{Direction and SVD reuse}
+\begin{itemize}
+\item Scales $b_s=50\,\mu\mathrm m$, $\theta_s=100\,\mu\mathrm{rad}$;
+minimize the predicted sum over both planes:
+\[
+ \sum_{p=x,y}\left[
+ \left\|\frac{b_p+R_p\Delta\theta_p}{b_s}\right\|^2
+ +\lambda\left\|\frac{\theta_p+\Delta\theta_p}{\theta_s}\right\|^2
+ \right].
+\]
+\item Ordinary orbit optimizers use BPM target weights $1/b_s$ and knob
+scales $\theta_s$. Their cached SVDs give
+\[
+ A=R\theta_s/b_s=U\Sigma V^T,\qquad z=\theta/\theta_s,
+\]
+\[
+ z_{\rm new}=V\diag\!\left(\frac{s_k}{s_k^2+\lambda}\right)
+ \left[\Sigma V^Tz-U^T(b/b_s)\right],\qquad
+ \Delta\theta=\theta_s z_{\rm new}-\theta.
+\]
+Two SVDs serve all penalties and iterations. No identity block or additional
+singular-value truncation. The minimum-norm total solution removes inherited
+null-space kicks. Here $\lambda$ weights scaled sums of squares; it is distinct
+from the optional fixed \code{corrector_weight} above.
+\end{itemize}
+
+\subsection{Acceptance and fixed-penalty stopping}
+\begin{itemize}
+\item Apply both planes together. Try gains $1,1/2,\ldots,1/128$, always from
+the same accepted baseline. Remeasure with orbit-only Twiss.
+\item Require a valid orbit, finite/decreased actual objective, and
+\[
+ b_{x,\mathrm{RMS}},b_{y,\mathrm{RMS}}\leq100\,\mu\mathrm m,
+ \qquad \max_{p,i}|b_{p,i}|\leq2\,\mathrm{mm}.
+\]
+These are BPM-reading bounds. One plane's RMS may increase while the combined
+objective decreases. Trials must enter the bounds even if their input was
+outside them. No tune-displacement guard.
+\item Reject failed searches, non-finite measurements, bound violations and
+nondecreasing objectives. Restore the baseline before reducing the gain.
+\item Stop on exhausted backtracking, relative objective improvement
+$\leq10^{-6}$, or 15 attempted iterations. Reaching the preferred RMS target
+alone does not stop a fixed-penalty stage.
+\end{itemize}
+
+\subsection{Penalty search, selection and checkpoint}
+\begin{itemize}
+\item Preferred target: BPM RMS $\leq50\,\mu\mathrm m$ per plane, with the outer
+bounds above. Start $\lambda=10^{-3}$, increasing by decades up to 100 while
+stage endpoints meet that target.
+\item First miss: bracket with the last target-meeting penalty; refine using
+\[
+ \lambda_{\rm next}=\sqrt{\lambda_{\rm low}\lambda_{\rm high}},\qquad
+ \text{stop when }\log_{10}(\lambda_{\rm high}/\lambda_{\rm low})\leq0.1.
+\]
+Also stop on a miss at the lowest penalty, reaching 100, 12 penalties, or
+90 total attempted iterations. Backtracking trials do not each count as a
+new iteration.
+\item Candidates: input and every accepted state. Prefer smallest
+$\sum_{p,j}\theta_{p,j}^2$ among target-meeting states; break ties by worst-plane
+RMS. Otherwise prefer smallest worst-plane RMS within the outer bounds,
+breaking ties by trim norm. If none is usable, retain the input.
+\item Start every penalty from the best retained state. Restore it on completion,
+unexpected failure or interruption.
+\item A valid orbit within the outer bounds is usable, including after a stall
+or missed preferred target. Save \code{orbit_cleanup/orbit_cleaned.json} and
+its report. Otherwise save \code{not_ready.json} and stop. Full-Twiss success
+is reported separately; this example currently ends before coupling correction.
+\end{itemize}
 
 \section{Normal-quadrupole response}
 \label{sec:normal}

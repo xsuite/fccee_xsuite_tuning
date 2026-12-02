@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
+from bpm_readout import alignment_refs as _alignment_refs, aligned_positions as _aligned_positions
 from correction_optimizer import CorrectionOptimizer
 from response_builders import trajectory_response
 
@@ -783,48 +784,3 @@ def print_metrics(optimizer, trajectory, *, log=print):
         f'(goal {1e6 * optimizer.settings.bpm_tol:.3f} um), '
         f'all BPM RMS {1e6 * metrics["bpm_rms_all"]:.3f} um, '
         f'all BPMs valid: {metrics["all_valid"]}')
-
-
-def _alignment_refs(line, names):
-    """Resolve alignment variable references for the requested BPM visits.
-
-    Parameters
-    ----------
-    line : xtrack.Line
-        Machine with BPM alignment variable names in its tuning metadata.
-    names : sequence of str
-        BPM names in trajectory order, possibly repeated across turns.
-
-    Returns
-    -------
-    refs : list of list
-        Live variable accessors grouped by horizontal offset, vertical offset
-        and roll, with each group ordered like ``names``.
-    """
-    alignment = line.metadata['tuning_errors']['bpm_alignment_variables']
-    variables = line.vars
-    return [[variables[alignment[name][key]].xdeps for name in names]
-            for key in ('shift_x', 'shift_y', 'rot_s_rad')]
-
-
-def _aligned_positions(trajectory, alignment_refs):
-    """Subtract BPM offsets and rotate positions into the BPM frames.
-
-    Parameters
-    ----------
-    trajectory : xtrack.Table
-        Trajectory containing horizontal and vertical positions in metres.
-    alignment_refs : list of list
-        Live accessors for offsets in metres and rolls in radians, grouped by
-        horizontal offset, vertical offset and roll in trajectory order.
-
-    Returns
-    -------
-    x : numpy.ndarray
-        Horizontal BPM readings in metres.
-    y : numpy.ndarray
-        Vertical BPM readings in metres.
-    """
-    dx, dy, roll = np.array([[ref.value for ref in row] for row in alignment_refs])
-    x, y = trajectory.x - dx, trajectory.y - dy
-    return x * np.cos(roll) + y * np.sin(roll), -x * np.sin(roll) + y * np.cos(roll)

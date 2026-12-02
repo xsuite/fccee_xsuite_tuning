@@ -38,6 +38,7 @@ def correction(monkeypatch):
     )
     state.line.vars['bpm_offset'] = 0.001 * state.line.ref['on_errors']
     state.line.metadata['tuning_errors'] = dict(seed=42)
+    state.orbit_measurement = SimpleNamespace(from_twiss=lambda tw: tw)
     state.orbit_knobs, state.quad_knobs, state.skew_knobs, state.tune_knobs = (
         ['orbit'],
         ['quad'],
@@ -878,18 +879,29 @@ def test_module_metrics_match_expected_errors(correction, monkeypatch):
     monitor_indices = np.array([0, 2])
     dispersion_indices = np.array([0, 2, 3])
     ip_indices = np.array([3])
-    alignment = lambda: (np.array([.1e-6, -.2e-6]), np.array([-.3e-6, .4e-6]),
-                         np.array([.1, -.2]))
     optics = diagnostic_optimizer('corr_optics', 'DEFAULT_OPTICS_CORR_SETTINGS', reference)
     optics.dispersion_indices, optics.ip_indices = dispersion_indices, ip_indices
     coupling = diagnostic_optimizer('corr_coupling', 'DEFAULT_COUPLING_CORR_SETTINGS', reference)
     coupling.coupling_indices, coupling.ip_indices = dispersion_indices, ip_indices
     tunes = diagnostic_optimizer('corr_tune', 'DEFAULT_TUNE_CORR_SETTINGS', reference)
-    monkeypatch.setattr(orbit, 'monitor_alignment', lambda optimizer: alignment())
+    line = correction.line
+    line['zero'] = 0.
+    alignment = {}
+    for name, dx, dy, roll in [('bpm1', .1e-6, -.3e-6, .1), ('bpm2', -.2e-6, .4e-6, -.2)]:
+        alignment[name] = {}
+        for key, value in [('shift_x', dx), ('shift_y', dy), ('rot_s_rad', roll)]:
+            variable = name + '_' + key
+            line[variable] = value
+            alignment[name][key] = variable
+    line.metadata['tuning_errors']['bpm_alignment_variables'] = alignment
+    line.metadata['correction_knobs'] = dict(orbit={
+        plane: dict(monitors=['bpm1', 'bpm2'], knobs=['zero']) for plane in 'xy'})
+    correction.orbit_measurement = orbit.OrbitMeasurement(line)
     orbit_opts = []
     for plane in 'xy':
         opt = diagnostic_optimizer('corr_orbit', 'DEFAULT_ORBIT_CORR_SETTINGS', reference)
-        opt.plane, opt.monitor_indices = plane, monitor_indices
+        opt.plane, opt.monitor_indices = plane, np.array([0, 1])
+        opt.knob_names = ['zero']
         orbit_opts.append(opt)
     correction.optimizers = SimpleNamespace(optics=optics, coupling=coupling, tunes=tunes,
                                            orbit_x=orbit_opts[0], orbit_y=orbit_opts[1])
@@ -917,11 +929,14 @@ def test_module_metrics_match_expected_errors(correction, monkeypatch):
         coupling_ip=.0004,
         c_minus=-.0002,
     )
+    for plane in 'xy':
+        expected.update({f'orbit_{plane}_corrector_rms': 0., f'orbit_{plane}_corrector_max': 0.,
+                         f'orbit_{plane}_objective': expected[f'orbit_{plane}_rms']**2})
     actual = correction.compute_metrics(tw)
     assert actual.keys() == expected.keys()
     for key in expected:
         np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=0)
-    orbit_only = SimpleNamespace(x=tw.x, y=tw.y)
+    orbit_only = correction.orbit_measurement.from_twiss(tw)
     for opt in orbit_opts:
         key = f'orbit_{opt.plane}_rms'
         assert opt.compute_metrics(orbit_only)[key] == expected[key]
@@ -1054,36 +1069,6 @@ def test_chromaticity_family_trims_scale_only_through_nonlinear_strength(correct
     assert correction.line['chromaticity_strength'] == pytest.approx(.08)
 
 
-@pytest.mark.parametrize('plane', ['x', 'y'])
-def test_orbit_targets_use_monitor_names_and_live_offsets(correction, monkeypatch, plane):
-    module = importlib.import_module('corr_orbit')
-    line = correction.line
-    line['orbit2'] = 0.
-    line['offset2'] = 2e-6
-    line.metadata['correction_knobs'] = {'orbit': {
-        'x': {'monitors': ['bpm2', 'bpm1'], 'correctors': ['c2', 'c1'],
-              'knobs': ['orbit', 'orbit2']},
-        'y': {'monitors': ['bpm2', 'bpm1'], 'correctors': ['c2', 'c1'],
-              'knobs': ['orbit', 'orbit2']}}}
-    line.metadata['tuning_errors']['bpm_alignment_variables'] = {
-        'bpm1': {'shift_x': 'bpm_offset', 'shift_y': 'bpm_offset'},
-        'bpm2': {'shift_x': 'offset2', 'shift_y': 'offset2'}}
-    reference = xd.Table(dict(name=np.array(['bpm1', 'unused', 'bpm2']),
-        x=np.array([1e-6, 1., 3e-6]), y=np.array([4e-6, 2., 6e-6])),
-        col_names=['name', 'x', 'y'])
-    monkeypatch.setattr(module, 'orbit_response', lambda *args: np.eye(2))
-    reference._data.update(completed_init='periodic', periodic=True)
-    monkeypatch.setattr(line, 'twiss', lambda **kwargs: reference)
-    opt = module.build_orbit_corr_optimizer(line, reference, plane=plane)
-    assert opt.action_twiss.line is line
-    assert opt.action_twiss.kwargs['chrom'] is False
-    assert not opt.action_twiss.allow_twiss_failure
-    line['on_errors'] = .5  # Change the deferred BPM offset after target construction.
-    status = opt.target_status(ret=True, action_results=[reference])
-    np.testing.assert_allclose(status.residue,
-        reference[plane][[2, 0]] - [line['offset2'], line['bpm_offset']])
-    assert [target.tag for target in opt.targets] == [f'{plane}@bpm2', f'{plane}@bpm1']
-
 
 def test_shared_reference_keeps_nominal_nonlinear_strength(correction, monkeypatch):
     line = correction.line
@@ -1125,14 +1110,17 @@ def test_constructor_uses_supplied_reference_before_starting_ramp(correction, mo
     line['on_errors'], line['on_nonlinear'] = 0., 1.
     line.metadata['correction_knobs'] = {
         'orbit': {'x': {'monitors': ['ip']}}, 'optics': {'knobs': ['quad']}}
+    monkeypatch.setattr(module.corr_orbit, 'OrbitMeasurement',
+                        lambda line, **kw: SimpleNamespace(from_twiss=lambda tw: tw))
     reference = stub_twiss(dqx=2., dqy=3., ddqx=40., ddqy=-150.)
     built = []
 
     def build(line, supplied_reference, **kwargs):
         assert supplied_reference is reference
         assert line['on_errors'] == 0. and line['on_nonlinear'] == 1.
-        assert kwargs['delta_chrom'] == 3e-4
-        assert kwargs['steps_R_matrix'] == {'dx': 2e-8}
+        if 'measurement' not in kwargs:
+            assert kwargs['delta_chrom'] == 3e-4
+            assert kwargs['steps_R_matrix'] == {'dx': 2e-8}
         optimizer = SimpleNamespace(reference=supplied_reference, vary=[],
             nominal_knob_values={}, response=SimpleNamespace(svd=object()))
         built.append(optimizer)

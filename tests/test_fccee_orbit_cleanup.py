@@ -1,0 +1,236 @@
+"""Specification-level checks for spectral cleanup, bounds, search and restart."""
+from copy import copy
+import importlib
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import xtrack as xt
+
+from test_fccee_orbit import orbit_problem
+
+
+@pytest.fixture
+def cleanup_problem(orbit_problem):
+    _, line, reference, measurement = orbit_problem
+    module = importlib.import_module('orbit_cleanup')
+    settings = copy(module.DEFAULT_ORBIT_CLEANUP_SETTINGS)
+    line['trim_h0'], line['trim_h_duplicate'] = 1e-4, -1e-4
+    orbit = measurement.run()
+    opts = module._build_optimizers(line, reference, measurement, orbit, settings)
+    return module, line, reference, measurement, orbit, opts, settings
+
+
+def test_spectral_solution_matches_augmented_system_across_penalties(cleanup_problem, monkeypatch):
+    module, line, reference, measurement, orbit, opts, settings = cleanup_problem
+    calls = []
+    svd = np.linalg.svd
+    def counted(*args, **kwargs):
+        calls.append(args[0].shape)
+        return svd(*args, **kwargs)
+    monkeypatch.setattr(np.linalg, 'svd', counted)
+    for penalty in (.001, .01, .1, 1., 10., 100.):
+        for opt in opts:
+            theta = np.array([orbit[name] for name in opt.knob_names])
+            residual = orbit['b'+opt.plane][opt.monitor_indices]/settings.bpm_scale
+            a = opt.response.matrix * settings.kick_scale/settings.bpm_scale
+            # Independent solve for the total strength, including the null space.
+            augmented = np.vstack([a, np.sqrt(penalty)*np.eye(len(theta))])
+            rhs = np.r_[a@(theta/settings.kick_scale)-residual, np.zeros(len(theta))]
+            expected = settings.kick_scale*np.linalg.lstsq(augmented, rhs, rcond=None)[0]-theta
+            actual = module._regularized_direction(opt, orbit, penalty, settings)
+            np.testing.assert_allclose(actual, expected, atol=1e-13)
+    assert len(calls) == 2
+    np.testing.assert_allclose(actual, 0., atol=1e-13)  # Initially zero vertical trims.
+    np.testing.assert_array_equal(line.get(['trim_h0','trim_h_duplicate']), [1e-4,-1e-4])
+
+
+def test_cleanup_search_reuses_svd_and_removes_null_kicks(cleanup_problem, monkeypatch):
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    shapes = []
+    svd = np.linalg.svd
+    def counted(*args, **kwargs):
+        shapes.append(args[0].shape)
+        return svd(*args, **kwargs)
+    monkeypatch.setattr(np.linalg, 'svd', counted)
+    result = module.clean_initial_orbit(line, reference, measurement=measurement,
+                                       orbit=orbit, log=lambda *a: None)
+    assert result.report['ready_for_optics'] and result.report['target_met']
+    assert [s['penalty'] for s in result.report['history']] == [.001,.01,.1,1.,10.,100.]
+    assert shapes.count((8,9)) == shapes.count((4,8)) == 1
+    assert result.report['total_trim_squared'] < 1e-22
+    assert line['on_errors'] == line['on_nonlinear'] == 1.
+    np.testing.assert_allclose(line.get(['trim_h0','trim_h_duplicate']), 0., atol=1e-13)
+    assert result.orbit.particle_on_co is not None
+
+
+def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_problem, monkeypatch):
+    module, line, reference, measurement, orbit, opts, settings = cleanup_problem
+    baseline = module._candidate(orbit, opts, settings, dict(stage='input',penalty=None,iteration=None))
+    run = measurement.run
+    calls = []
+    def fail_first(**kwargs):
+        calls.append(line.get(['trim_h0','trim_h_duplicate']))
+        assert kwargs['co_guess'] is orbit.particle_on_co
+        if len(calls) == 1:
+            raise ValueError('Closed orbit search failed')
+        return run(**kwargs)
+    monkeypatch.setattr(measurement, 'run', fail_first)
+    candidate, trials = module._try_step(measurement, opts, baseline, 1., settings, 1, lambda *a: None)
+    assert candidate is not None and len(trials) == 2
+    assert trials[0]['error'] == 'Closed orbit search failed'
+    assert trials[1]['accepted'] and trials[1]['gain'] == .5
+    np.testing.assert_allclose(calls[1], [5e-5,-5e-5], atol=1e-13)
+
+
+def test_exhausted_backtracking_restores_every_trim(cleanup_problem, monkeypatch):
+    module, line, reference, measurement, orbit, opts, settings = cleanup_problem
+    baseline = module._candidate(orbit, opts, settings, dict(stage='input',penalty=None,iteration=None))
+    def fail(**kwargs):
+        raise ValueError('No closed orbit')
+    monkeypatch.setattr(measurement, 'run', fail)
+    candidate, trials = module._try_step(measurement, opts, baseline, 1., settings, 1, lambda *a: None)
+    assert candidate is None and len(trials) == 8
+    assert [t['gain'] for t in trials] == [2.**-i for i in range(8)]
+    np.testing.assert_array_equal(line.get([k for o in opts for k in o.knob_names]), baseline['strengths'])
+
+
+def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem):
+    module, _, _, _, _, _, settings = cleanup_problem
+    opts = [SimpleNamespace(plane=p, monitor_indices=np.arange(1000), knob_names=[p+'trim']) for p in 'xy']
+    orbit = xt.Table(dict(name=np.array([f'b{i}' for i in range(1000)]),
+        bx=np.r_[2.1e-3,np.zeros(999)], by=np.zeros(1000), xtrim=0., ytrim=0.),
+        col_names=['name','bx','by'])
+    candidate = module._candidate(orbit, opts, settings, {})
+    assert candidate['metrics']['x']['bpm_rms'] < settings.max_bpm_rms
+    assert not candidate['ready']
+    orbit.bx[0] = 2e-3
+    assert module._candidate(orbit, opts, settings, {})['ready']
+    orbit.bx[:] = 100e-6
+    assert module._candidate(orbit, opts, settings, {})['ready']
+    orbit.bx[:] = 101e-6
+    assert not module._candidate(orbit, opts, settings, {})['ready']
+
+
+def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypatch):
+    module, line, _, measurement, orbit, opts, settings = cleanup_problem
+    orbit.bx[:], orbit.by[:] = 20e-6,20e-6
+    baseline = module._candidate(orbit, opts, settings, dict(stage='input',penalty=None,iteration=None))
+    def trial(**kwargs):
+        data = dict(name=orbit.name.copy(), bx=np.full(len(orbit),10e-6),
+                    by=np.full(len(orbit),30e-6), particle_on_co=orbit.particle_on_co)
+        data.update({k:float(line[k]) for opt in opts for k in opt.knob_names})
+        return xt.Table(data,col_names=['name','bx','by'])
+    monkeypatch.setattr(measurement,'run',trial)
+    candidate, trials = module._try_step(measurement,opts,baseline,1.,settings,1,lambda *a:None)
+    assert candidate is not None and trials[-1]['accepted']
+    assert candidate['metrics']['y']['bpm_rms'] > baseline['metrics']['y']['bpm_rms']
+    assert trials[-1]['objective_after'] < trials[-1]['objective_before']
+
+
+def test_penalty_bracket_uses_stage_endpoints(cleanup_problem, monkeypatch):
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    seen = []
+    def stage(measurement,opts,best,penalty,settings,**kwargs):
+        seen.append(penalty)
+        endpoint = dict(best, target_met=penalty <= .1)
+        record = dict(penalty=penalty, iterations_attempted=1, trials=[],
+                      endpoint_target_met=endpoint['target_met'])
+        return best,endpoint,record
+    monkeypatch.setattr(module,'_run_penalty',stage)
+    result = module.clean_initial_orbit(line,reference,measurement=measurement,orbit=orbit,log=lambda *a:None)
+    np.testing.assert_allclose(seen, [.001,.01,.1,1.,10**-.5,10**-.75,10**-.875,10**-.9375])
+    assert result.report['stop_reason'] == 'penalty_bracket_converged'
+    assert result.report['iterations_attempted'] == 8
+
+
+@pytest.mark.parametrize('budget,reason,count', [(3,'penalty_budget',3),(12,'iteration_budget',6)])
+def test_search_budgets(cleanup_problem,monkeypatch,budget,reason,count):
+    module,line,reference,measurement,orbit,_,settings=cleanup_problem
+    settings.max_penalty_trials=budget
+    def stage(measurement,opts,best,penalty,settings,**kwargs):
+        return best,dict(best,target_met=True),dict(penalty=penalty,
+            iterations_attempted=kwargs['max_iterations'],trials=[])
+    monkeypatch.setattr(module,'_run_penalty',stage)
+    result=module.clean_initial_orbit(line,reference,measurement=measurement,orbit=orbit,
+                                     settings=settings,log=lambda *a:None)
+    assert len(result.report['history'])==count
+    assert result.report['stop_reason']==reason
+    assert result.report['iterations_attempted']==15*count
+
+
+def test_best_intermediate_state_survives_interruption(cleanup_problem,monkeypatch):
+    module,line,reference,measurement,orbit,_,settings=cleanup_problem
+    calls=[]
+    def step(measurement,opts,baseline,penalty,settings,iteration,log):
+        if calls:
+            line['trim_h0']=999.
+            raise KeyboardInterrupt
+        calls.append(1)
+        line['trim_h0'],line['trim_h_duplicate']=5e-5,-5e-5
+        trial=measurement.run(co_guess=orbit.particle_on_co)
+        candidate=module._candidate(trial,opts,settings,dict(stage=0,penalty=penalty,iteration=1))
+        return candidate,[dict(objective_before=1.,objective_after=.5)]
+    monkeypatch.setattr(module,'_try_step',step)
+    with pytest.raises(KeyboardInterrupt):
+        module.clean_initial_orbit(line,reference,measurement=measurement,orbit=orbit,log=lambda *a:None)
+    np.testing.assert_array_equal(line.get(['trim_h0','trim_h_duplicate']),[5e-5,-5e-5])
+
+
+def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem,monkeypatch):
+    module,line,reference,measurement,orbit,_,settings=cleanup_problem
+    orbit.bx[:]=200e-6
+    def fail(*args,**kwargs):
+        return None,[dict(accepted=False)]
+    monkeypatch.setattr(module,'_try_step',fail)
+    before=line.get(measurement.knob_names)
+    result=module.clean_initial_orbit(line,reference,measurement=measurement,orbit=orbit,log=lambda *a:None)
+    assert result.report['status']=='not_ready'
+    assert not result.report['target_met']
+    assert result.report['selected_state']['stage']=='input'
+    assert len(result.report['history'])==1
+    np.testing.assert_array_equal(line.get(measurement.knob_names),before)
+
+
+def test_script_checkpoint_resume_and_full_twiss_failure(orbit_problem,monkeypatch,tmp_path):
+    _,line,_,_=orbit_problem
+    line['on_orbit_corr']=1.
+    # Install a removable orbit switch for the script's model-only calculation.
+    for plane,field in [('x','knl'),('y','ksl')]:
+        for name in line.metadata['correction_knobs']['orbit'][plane]['correctors']:
+            getattr(line.ref[name],field)[0] *= line.ref['on_orbit_corr']
+    prepared=tmp_path/'prepared.json'
+    line.to_json(prepared)
+    path=Path(__file__).resolve().parents[1]/'101_correct.py'
+    spec=importlib.util.spec_from_file_location('commissioning_example',path)
+    script=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(script,'SECTION_LENGTH',7.)
+    monkeypatch.setattr(script,'BOUNDARY_WINDOW',7.)
+    settings=copy(script.CLEANUP_SETTINGS)
+    settings.max_penalty_trials=2
+    monkeypatch.setattr(script,'CLEANUP_SETTINGS',settings)
+    original=xt.Line.twiss4d
+    def fail_full_diagnostic(self,**kwargs):
+        if not kwargs.get('only_orbit') and 'co_guess' in kwargs:
+            raise ValueError('Unstable full optics')
+        return original(self,**kwargs)
+    monkeypatch.setattr(xt.Line,'twiss4d',fail_full_diagnostic)
+    first=script.run(prepared,tmp_path/'run',show_plots=False)
+    assert first.cleanup.report['ready_for_optics']
+    assert first.diagnostic==dict(valid=False,error='Unstable full optics')
+    checkpoint=tmp_path/'run/threading/threaded.json'
+    assert checkpoint.exists()
+    def unexpected(*a,**k):
+        pytest.fail('Resume must skip threading and boundary correction')
+    monkeypatch.setattr(script,'thread_trajectory',unexpected)
+    monkeypatch.setattr(script,'close_trajectory',unexpected)
+    resumed=script.run(output_dir=tmp_path/'run',resume_threaded=True,show_plots=False)
+    assert resumed.cleanup.report['ready_for_optics']
+    summary=json.loads((tmp_path/'run/summary.json').read_text())
+    assert summary['resumed_threading'] and not summary['full_twiss']['valid']
+    assert (tmp_path/'run/orbit_cleanup/orbit_cleaned.json').exists()
+    assert resumed.line['on_errors']==resumed.line['on_nonlinear']==resumed.line['on_orbit_corr']==1.

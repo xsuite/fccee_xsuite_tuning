@@ -86,10 +86,14 @@ class FCCeeCorrection:
             interaction_points=list(self.line.get_table().rows['ip.*'].name),
             ip_names=self.ip_names, settings=optimizer_settings.get('optics'), **twiss_kwargs)
 
+        self.orbit_measurement = corr_orbit.OrbitMeasurement(self.line, **twiss_kwargs)
+        orbit = self.orbit_measurement.from_twiss(self.reference)
         self.optimizers.orbit_x = corr_orbit.build_orbit_corr_optimizer(
-            self.line, self.reference, plane='x', settings=optimizer_settings.get('orbit'), **twiss_kwargs)
+            self.line, self.reference, plane='x', settings=optimizer_settings.get('orbit'),
+            measurement=self.orbit_measurement, orbit=orbit)
         self.optimizers.orbit_y = corr_orbit.build_orbit_corr_optimizer(
-            self.line, self.reference, plane='y', settings=optimizer_settings.get('orbit'), **twiss_kwargs)
+            self.line, self.reference, plane='y', settings=optimizer_settings.get('orbit'),
+            measurement=self.orbit_measurement, orbit=orbit)
 
         self.optimizers.coupling = corr_coupling.build_coupling_corr_optimizer(
             self.line, self.reference, observation_names=self.obs_names,
@@ -143,9 +147,10 @@ class FCCeeCorrection:
         if self.goals_met(tw, chrom=chrom):
             return tw, 0
         for iteration in range(1, max_iterations + 1):
-            if not (orbit_x.goal(tw) and orbit_y.goal(tw)):
-                orbit_x.run_lstsq(action_results=[tw])
-                orbit_y.run_lstsq(action_results=[tw])
+            orbit = self.orbit_measurement.from_twiss(tw)
+            if not (orbit_x.goal(orbit) and orbit_y.goal(orbit)):
+                orbit_x.run_lstsq(action_results=[orbit])
+                orbit_y.run_lstsq(action_results=[orbit])
                 tw = self.twiss(co_guess=tw.particle_on_co, chrom=chrom)
 
             if not optics.goal(tw):
@@ -155,16 +160,18 @@ class FCCeeCorrection:
             if not coupling.goal(tw):
                 # Coupling is very sensitive to orbit errors; need orbit correction
                 # before and after any coupling correction.
-                orbit_x.run_lstsq(action_results=[tw])
-                orbit_y.run_lstsq(action_results=[tw])
+                orbit = self.orbit_measurement.from_twiss(tw)
+                orbit_x.run_lstsq(action_results=[orbit])
+                orbit_y.run_lstsq(action_results=[orbit])
                 tw = self.twiss(co_guess=tw.particle_on_co, chrom=chrom)
                 if not coupling.goal(tw):
                     coupling.run_lstsq(
                         action_results=[tw],
                         step_scale=coupling.step_scale)
                     tw = self.twiss(co_guess=tw.particle_on_co, chrom=chrom)
-                    orbit_x.run_lstsq(action_results=[tw])
-                    orbit_y.run_lstsq(action_results=[tw])
+                    orbit = self.orbit_measurement.from_twiss(tw)
+                    orbit_x.run_lstsq(action_results=[orbit])
+                    orbit_y.run_lstsq(action_results=[orbit])
                     tw = self.twiss(co_guess=tw.particle_on_co, chrom=chrom)
 
             if not tunes.goal(tw):
@@ -337,11 +344,15 @@ class FCCeeCorrection:
 
     def log_iteration(self, iteration, tw):
         self.log('Initial state' if iteration == 0 else f'Iteration {iteration}')
-        for optimizer in vars(self.optimizers).values():
-            optimizer.print_metrics(tw, log=self.log)
+        orbit = self.orbit_measurement.from_twiss(tw)
+        for name, optimizer in vars(self.optimizers).items():
+            data = orbit if name in ('orbit_x', 'orbit_y') else tw
+            optimizer.print_metrics(data, log=self.log)
 
     def goals_met(self, tw, *, chrom=True):
-        return all(opt.goal(tw) for name, opt in vars(self.optimizers).items()
+        orbit = self.orbit_measurement.from_twiss(tw)
+        return all(opt.goal(orbit if name in ('orbit_x', 'orbit_y') else tw)
+                   for name, opt in vars(self.optimizers).items()
                    if chrom or name not in ('chromaticity', 'second_order_chrom'))
 
     def twiss(self, co_guess=None, *, only_orbit=False, chrom=False):
@@ -370,8 +381,10 @@ class FCCeeCorrection:
     def compute_metrics(self, tw):
         """Collect named diagnostics from every configured correction."""
         metrics = {}
-        for optimizer in vars(self.optimizers).values():
-            current = optimizer.compute_metrics(tw)
+        orbit = self.orbit_measurement.from_twiss(tw)
+        for name, optimizer in vars(self.optimizers).items():
+            data = orbit if name in ('orbit_x', 'orbit_y') else tw
+            current = optimizer.compute_metrics(data)
             duplicates = metrics.keys() & current.keys()
             if duplicates:
                 raise ValueError(f'Duplicate correction metrics: {duplicates}')

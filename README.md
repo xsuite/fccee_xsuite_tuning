@@ -87,9 +87,10 @@ does not require a closed orbit on the erroneous machine or perform correction.
 Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
-`101_thread.py` threads in successive 2 km sections, corrects the turn boundary
-and attempts periodic Twiss from the septum. It computes clean
-reference optics with `chrom=False`, restores full errors, and then tracks
+`101_correct.py` threads in successive 2 km sections, corrects the turn boundary,
+checks the closed orbit and runs initial orbit cleanup. It computes clean
+reference optics with errors and orbit trims temporarily off and `chrom=False`,
+restores both switches, and then tracks
 one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
 for local threading and on for turn-boundary correction. They apply the installed BPM offsets and rolls to the
 readings. It saves a BPM plot, the full-turn trajectory and retained corrector
@@ -97,7 +98,7 @@ values, and scalar section/trial histories in `experiments/commissioning/threadi
 The plot's "before" readings are acquired before each local section correction,
 with upstream corrections already applied. They are not an uncorrected full-ring
 trajectory. A fatal failure writes a failed summary and `partial_correctors.npz`
-with the last accepted trims.
+in the experiment output folder with the retained trims.
 Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
 
 For repeated acquisitions, build a measurement once with
@@ -172,12 +173,94 @@ for each window and plane. Limits are 30 iterations, `rcond=1e-10` and gains
 down to 1/1024. An unmet goal retains the best accepted settings; invalid readings
 stop the run after restoring a failed trial's baseline.
 
-The script then attempts periodic `twiss4d(chrom=False)` from a zero orbit guess,
-even if RMS goals were missed. Success saves `threaded.json` and `orbit_guess.json`;
-failure saves accepted trims to `partial_correctors.npz` and raises an error.
+The script saves `threading/threaded.json` before its closed-orbit check,
+then calls `twiss4d(only_orbit=True, chrom=False)` and saves `orbit_guess.json`.
+An orbit-search failure is fatal; the threading checkpoint remains available.
+Full Twiss is a separate diagnostic after cleanup, and its failure does not
+invalidate a usable closed orbit.
 `turn_boundary.npz` records both visits, target masks and before/after readings;
 `turn_boundary.png` shows the two windows. The present sequence does not yet
 include the prototype's full-pass refinement between local threading and closure.
+
+Run the full example or resume only cleanup:
+
+```sh
+python 101_correct.py --no-show
+python 101_correct.py --resume-threaded --no-show
+```
+
+Use `--output-dir experiments/<run>` for another experiment folder and
+`--input <prepared.json>` for another prepared machine. Resume loads
+`<output-dir>/threading/threaded.json` and skips both trajectory stages.
+
+## Initial closed-orbit cleanup
+
+`orbit_cleanup.clean_initial_orbit` follows the prototype specification:
+
+- Use shared, noise-free BPM readings and total orbit trims. Keep errors and
+  nonlinear strengths fixed. Initialize each orbit-only search from the last
+  accepted closed orbit.
+- Minimize the sum over both planes of `sum((b/bpm_scale)**2) +
+  penalty * sum((theta/kick_scale)**2)`, with `bpm_scale=50e-6` m and
+  `kick_scale=100e-6` rad.
+- Reuse the ordinary orbit optimizers' **two SVDs across all penalties** via the
+  spectral regularization formula. No augmented matrix or extra SVD cutoff.
+- Accept only a finite, strictly decreased objective, BPM RMS <=100 um in each
+  plane and every absolute BPM reading <=2 mm. No tune guard. Restore rejected
+  trials, including failed orbit searches, and halve the gain down to 1/128.
+- At fixed penalty, stop on exhausted backtracking, relative objective
+  improvement <=1e-6, or 15 attempted iterations. The preferred 50 um RMS
+  target does not stop a fixed-penalty stage early.
+- Start lambda at 1e-3; increase by decades up to 100 while stage endpoints
+  meet 50 um RMS per plane. After a miss, refine the logarithmic bracket to
+  <=0.1 decades. Limits: 12 penalties and 90 total attempted iterations.
+- Consider the input and every accepted state. Prefer minimum squared total
+  trims among target-meeting states. Otherwise prefer the smallest worst-plane
+  RMS within the outer bounds, breaking ties by trim norm. Start every penalty
+  from the best retained state, restoring it on completion or interruption.
+- Usable stalls and missed preferred targets are nonfatal. If none is usable,
+  retain the input and save a not-ready checkpoint.
+
+The selected machine is `orbit_cleanup/orbit_cleaned.json`, or `not_ready.json`
+when outside the bounds. Its `summary.json` records readiness, the separate
+full-Twiss diagnostic, selected state, penalties and all trials. The explicit
+change from the prototype PDF is orbit-only acceptance instead of requiring
+full periodic Twiss. This example stops after cleanup and that diagnostic;
+coupling and optics correction will follow later.
+
+## Closed-orbit correction interface
+
+`corr_orbit.OrbitMeasurement` is a shared action for both planes. Its `run()`
+uses `line.twiss4d(only_orbit=True, chrom=False)` and returns an `xt.Table`
+with `name`, `bx`, `by` columns, scalar correction-trim readbacks and a
+closed-orbit particle as metadata. BPM
+offsets and rolls are applied inside the simulated readout, without noise.
+`from_twiss(tw)` converts an existing current-machine Twiss table without
+tracking; the legacy workflow uses this path.
+
+```python
+measurement = corr_orbit.OrbitMeasurement(line)
+orbit = measurement.run()
+optimizers = [corr_orbit.build_orbit_corr_optimizer(
+    line, reference, plane=plane, measurement=measurement, orbit=orbit,
+    settings=orbit_settings) for plane in 'xy']
+
+# One proposed correction; the caller owns acceptance and rollback.
+for optimizer in optimizers:
+    optimizer.run_lstsq(action_results={measurement: orbit})
+trial = measurement.run()
+```
+
+Copy `DEFAULT_ORBIT_CORR_SETTINGS` to define `orbit_settings`. Its optional
+`corrector_weight` (metres/radian) adds a penalty on total correction trims:
+`mean(bpm_readings**2) + corrector_weight**2 * mean(corrector_trims**2)`.
+The default is zero, preserving unregularized correction. Positive weights
+add zero-strength targets and an identity response block. Both targets and
+diagnostics use the same BPM readings; the response remains the clean-model
+Green function, without installed BPM errors. The solver reuses its SVD while
+the response, weights and active selections remain fixed. The stopping goal
+is still BPM RMS. This fixed-weight interface remains available; initial cleanup
+uses the separate spectral penalty search described above.
 
 ## Experiments
 

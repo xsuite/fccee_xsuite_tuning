@@ -1,0 +1,113 @@
+"""Checkpoint and plot output for the staged commissioning example."""
+
+import json
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+def save_threading(line, reference, local, closure, directory):
+    """Save a restartable machine and the local/boundary threading diagnostics.
+
+    Parameters
+    ----------
+    line : xtrack.Line
+        Machine with the retained threading and boundary trims installed.
+    reference : xtrack.TwissTable
+        Clean optics, used for longitudinal positions only.
+    local, closure : types.SimpleNamespace
+        Results of ``thread_trajectory`` and ``close_trajectory``.
+    directory : path-like
+        Destination for the machine, summary, arrays and plots.
+    """
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    line.metadata.setdefault('commissioning', {})['stage'] = 'threaded'
+    line.to_json(directory / 'threaded.json')
+    boundary = closure.trajectory
+    trajectory = boundary.rows[boundary.turn == 0]
+    circuits = line.metadata['correction_knobs']['orbit']
+    knobs = circuits['x']['knobs'] + circuits['y']['knobs']
+    np.savez_compressed(directory / 'trajectory.npz', name=trajectory.name.astype(str),
+        s=trajectory.s, x=trajectory.x, y=trajectory.y, bx=trajectory.bx, by=trajectory.by,
+        valid=trajectory.valid, before_local_bx=local.before_bx, before_local_by=local.before_by,
+        correctable_x=local.mask_correctable['x'], correctable_y=local.mask_correctable['y'],
+        corrector_knobs=np.array(knobs), corrector_values=line.get(knobs))
+    np.savez_compressed(directory / 'turn_boundary.npz', name=boundary.name.astype(str),
+        turn=boundary.turn, s=boundary.s, bx=boundary.bx, by=boundary.by,
+        initial_bx=closure.initial_trajectory.bx, initial_by=closure.initial_trajectory.by,
+        valid=boundary.valid, target_mask=closure.target_mask,
+        state=boundary.particle.state, at_turn=boundary.particle.at_turn,
+        at_element=boundary.particle.at_element)
+    summary = dict(status='threaded', local_goals_met=local.converged,
+        closure_goals_met=closure.converged, sections=local.sections,
+        closure=dict(status=closure.status, iterations=closure.iterations,
+                     window_rms=closure.window_rms.tolist(), history=closure.history))
+    (directory / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(10, 6), layout='constrained')
+    for ax, plane, before in zip(axes, 'xy', (local.before_bx, local.before_by)):
+        ax.plot(trajectory.s, 1e3 * before, '.-', label='Before local section correction')
+        ax.plot(trajectory.s, 1e3 * trajectory['b' + plane], '.-', label='After turn-boundary correction')
+        ax.set_ylabel(f'{plane} [mm]')
+        ax.grid()
+        ax.legend()
+    axes[-1].set_xlabel('Distance from septum [m]')
+    fig.suptitle('Threading and turn-boundary correction')
+    fig.savefig(directory / 'trajectory.png')
+    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(10, 6), layout='constrained')
+    mask = closure.target_mask
+    distance = boundary.s[mask] - reference.s[-1]
+    for ax, plane in zip(axes, 'xy'):
+        ax.plot(distance, 1e3 * closure.initial_trajectory['b' + plane][mask], '.-', label='Before closure')
+        ax.plot(distance, 1e3 * boundary['b' + plane][mask], '.-', label='After closure')
+        ax.axvline(0., color='grey', linestyle='--')
+        ax.set_ylabel(f'{plane} [mm]')
+        ax.grid()
+        ax.legend()
+    axes[-1].set_xlabel('Distance from turn boundary [m]')
+    fig.suptitle(f'Turn-boundary correction — {closure.status}')
+    fig.savefig(directory / 'turn_boundary.png')
+
+
+def save_orbit_cleanup(line, reference, cleanup, diagnostic, directory):
+    """Save the selected cleanup state, readiness report and before/after BPMs.
+
+    Parameters
+    ----------
+    line : xtrack.Line
+        Selected machine, already restored by the cleanup workflow.
+    reference : xtrack.TwissTable
+        Clean optics providing BPM positions.
+    cleanup : types.SimpleNamespace
+        Result of ``clean_initial_orbit``.
+    diagnostic : dict
+        Separate full-Twiss success/failure and tunes if available.
+    directory : path-like
+        Destination for ``orbit_cleaned.json`` or ``not_ready.json`` and diagnostics.
+    """
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    ready = cleanup.report['ready_for_optics']
+    line.metadata.setdefault('commissioning', {})['stage'] = (
+        'orbit_cleaned' if ready else 'orbit_cleanup_not_ready')
+    machine_file = 'orbit_cleaned.json' if ready else 'not_ready.json'
+    line.to_json(directory / machine_file)
+    report = dict(cleanup.report, full_twiss=diagnostic, machine_file=machine_file)
+    (directory / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
+    orbit = cleanup.orbit
+    orbit.particle_on_co.to_json(directory / 'orbit_guess.json')
+    s = reference.s[reference.rows.indices[list(orbit.name)]]
+    np.savez_compressed(directory / 'bpm_readings.npz', name=orbit.name.astype(str), s=s,
+        before_bx=cleanup.initial_orbit.bx, before_by=cleanup.initial_orbit.by,
+        bx=orbit.bx, by=orbit.by)
+    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(10, 6), layout='constrained')
+    for ax, plane in zip(axes, 'xy'):
+        ax.plot(s, 1e3 * cleanup.initial_orbit['b' + plane], '.', label='Before cleanup')
+        ax.plot(s, 1e3 * orbit['b' + plane], '.', label='Selected cleanup state')
+        ax.set_ylabel(f'BPM {plane} [mm]')
+        ax.grid()
+        ax.legend()
+    axes[-1].set_xlabel('Distance from septum [m]')
+    fig.suptitle(f'Orbit cleanup — {cleanup.report["status"]}')
+    fig.savefig(directory / 'bpm_readings.png')
