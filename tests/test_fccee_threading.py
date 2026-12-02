@@ -180,7 +180,7 @@ def trajectory_problem(threading, temp_context_default_func):
         names = [prefix + str(i) for i in range(3)]
         knobs = ['trim_' + name for name in names]
         line.metadata['correction_knobs']['orbit'][plane] = dict(
-            correctors=names, knobs=knobs)
+            correctors=names, knobs=knobs, monitors=['bpm_start', 'bpm0', 'bpm1'])
         for name, knob in zip(names, knobs):
             line[knob] = 0.
             getattr(line.ref[name], field)[0] = sign * line.ref[knob]
@@ -264,10 +264,10 @@ def test_trajectory_optimizer_rejects_missing_readings_and_multiple_turns(
     with pytest.raises(ValueError, match='non-finite'):
         opt.run_lstsq(action_results={measurement: trajectory})
     np.testing.assert_array_equal(line.get(['trim_h0', 'trim_h1']), before)
-    two_turns = threading.TrajectoryMeasurement(line, ['bpm0'], num_turns=2)
-    with pytest.raises(ValueError, match='one turn'):
+    three_turns = threading.TrajectoryMeasurement(line, ['bpm0'], num_turns=3)
+    with pytest.raises(ValueError, match='one or two turns'):
         threading.build_trajectory_corr_optimizer(
-            two_turns, reference, two_turns.run(), plane='x', bpm_tol=1e-6)
+            three_turns, reference, three_turns.run(), plane='x', bpm_tol=1e-6)
 
 
 def test_section_corrects_and_stops_at_rms_goal(threading, trajectory_problem):
@@ -443,3 +443,87 @@ def test_excluded_bpm_readings_remain_fatal(
         threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
     assert len(calls) == failed_acquisition
     np.testing.assert_array_equal(line.get(knobs), baseline)
+
+
+def test_threading_keeps_upstream_fixed_and_uses_unused_boundary_correctors(
+        threading, trajectory_problem, monkeypatch):
+    line, reference, _ = trajectory_problem
+    section_results = []
+    correct_section = threading.correct_trajectory_section
+
+    def correct(*args, **kwargs):
+        result = correct_section(*args, **kwargs)
+        section_results.append((result, line.get(['trim_h0', 'trim_v0'])))
+        return result
+
+    monkeypatch.setattr(threading, 'correct_trajectory_section', correct)
+    track = line.track
+    launches = []
+
+    def track_from_injection(particle, **kwargs):
+        np.testing.assert_array_equal(
+            [particle.x[0], particle.px[0], particle.y[0], particle.py[0],
+             particle.zeta[0], particle.delta[0], particle.at_element[0], particle.at_turn[0]], 0.)
+        launches.append(kwargs['ele_stop'])
+        return track(particle, **kwargs)
+
+    monkeypatch.setattr(line, 'track', track_from_injection)
+    result = threading.thread_trajectory(line, reference, section_length=1.5, log=lambda msg: None)
+    assert result.status == 'completed' and result.converged
+    assert len(result.sections) == len(section_results) == 2
+    assert result.sections[0]['corrector_knobs'] == ['trim_h0', 'trim_v0']
+    assert result.sections[1]['corrector_knobs'] == ['trim_h1', 'trim_v1']
+    # h1/v1 are before the old tracking endpoint but after its last BPM.
+    assert line.element_names.index('h1') < result.sections[0]['stop']
+    assert result.sections[1]['corrector_start'] == line.element_names.index('bpm0') + 1
+    np.testing.assert_array_equal(section_results[0][1], section_results[1][1])
+    for coordinate in ('x', 'px', 'y', 'py', 'bx', 'by'):
+        np.testing.assert_array_equal(result.trajectory[coordinate][:2],
+                                      section_results[0][0].trajectory[coordinate])
+    assert result.trajectory.name.tolist() == ['bpm_start', 'bpm0', 'bpm1']
+    assert result.trajectory.particle.at_turn[0] == 1
+    assert launches[-1] == len(line.element_names)
+    np.testing.assert_array_equal(result.before_bx[:2], section_results[0][0].initial_trajectory.bx)
+    assert result.before_bx[2] == section_results[1][0].initial_trajectory.bx[2]
+    np.testing.assert_array_equal(result.mask_correctable['x'], [False, True, True])
+    np.testing.assert_array_equal(line.get(['trim_h2', 'trim_v2']), [2e-4, -1e-4])
+
+
+def test_threading_continues_after_unmet_section_goals(threading, trajectory_problem):
+    line, reference, _ = trajectory_problem
+    result = threading.thread_trajectory(
+        line, reference, section_length=1.5, max_iterations=0, log=lambda msg: None)
+    assert result.status == 'completed' and not result.converged
+    assert len(result.sections) == 2
+    assert all(section['status'] == 'iteration_limit' for section in result.sections)
+    assert result.trajectory.particle.at_turn[0] == 1
+
+
+def test_threading_tracks_final_range_without_new_bpms(threading, trajectory_problem):
+    line, reference, _ = trajectory_problem
+    for plane in 'xy':
+        line.metadata['correction_knobs']['orbit'][plane]['monitors'] = ['bpm_start', 'bpm0']
+    result = threading.thread_trajectory(
+        line, reference, section_length=1.5, log=lambda msg: None)
+    assert len(result.sections) == 1
+    assert result.sections[0]['stop'] < len(line.element_names)
+    assert result.trajectory.name.tolist() == ['bpm_start', 'bpm0']
+    assert result.trajectory.particle.at_turn[0] == 1
+
+
+def test_threading_propagates_fatal_section_failure(threading, trajectory_problem, monkeypatch):
+    line, reference, _ = trajectory_problem
+    correct_section = threading.correct_trajectory_section
+    completed = []
+
+    def correct(*args, **kwargs):
+        if completed:
+            raise RuntimeError('Invalid BPM in second section')
+        result = correct_section(*args, **kwargs)
+        completed.append(line.get(['trim_h0', 'trim_v0']))
+        return result
+
+    monkeypatch.setattr(threading, 'correct_trajectory_section', correct)
+    with pytest.raises(RuntimeError, match='Invalid BPM in second section'):
+        threading.thread_trajectory(line, reference, section_length=1.5, log=lambda msg: None)
+    np.testing.assert_array_equal(line.get(['trim_h0', 'trim_v0']), completed[0])

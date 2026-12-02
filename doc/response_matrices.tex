@@ -123,7 +123,8 @@ The downstream expression is the $(1,2)$ element of the linear transport
 matrix acting on the added momentum kick. Phases are in turns.
 \item Causality uses element indices, including for elements sharing the same
 $s$. An observation at the corrector entrance has zero position response.
-The builder describes one pass: no ring wrap or contribution from earlier turns.
+Equation~\eqref{eq:trajectory} describes the first turn. The second-turn
+extension used for turn-boundary correction is given below.
 \item The model matrix is in the laboratory frame and contains no BPM offsets,
 rolls, or cross-plane blocks. Simulated BPM readings include installed offsets
 and rolls through \code{TrajectoryMeasurement.bpm_readings}; their true values
@@ -192,8 +193,94 @@ are fatal. Restore the last accepted correctors after a failed trial, then
 raise an error identifying the section and affected BPMs. Such a trial is not
 retried at a smaller gain.
 \item Errors and nonlinear strengths remain fixed during correction.
-\code{101_thread.py} currently applies this loop only to the first 500 m
-from the septum; progression to later sections is not yet implemented.
+\end{itemize}
+
+\subsection{Sequential threading around the ring}
+
+\begin{itemize}
+\item \code{101_thread.py} calls \code{thread_trajectory} with nominal
+section length $L_{\rm sec}=2000\,\mathrm{m}$, including the first section.
+Each endpoint is the first element at or beyond $kL_{\rm sec}$; the final
+endpoint is ring end. Tracking stops before the endpoint element.
+\item Every acquisition launches the same initial particle at the septum and
+tracks continuously to the current endpoint. All BPMs before that endpoint
+are read and checked for validity, including those in earlier sections.
+There is no launch or coordinate reset at an intermediate boundary.
+\item If $n_{\rm prev}$ is the last BPM index of the previous section and
+$n_{\rm last}$ the last BPM index of the new section, only correctors satisfying
+\begin{equation}
+ n_{\rm prev}<n_j<n_{\rm last}
+\end{equation}
+may vary. For the first section the lower bound is the injection point.
+All earlier trims stay fixed. In particular, the unused corrector immediately
+after the previous section's last BPM remains available even if it is before
+the previous tracking endpoint.
+\item Earlier BPMs have zero single-pass response to these downstream
+correctors, so they remain diagnostics and validity checks without entering
+the new section's targets or RMS goal. Rebuild the response for each section;
+reuse its SVD throughout that section's iterations and backtracking.
+\item Skip intermediate boundaries with no new BPMs. Always track the final
+range to ring end, even if it contains no new BPM. Unmet RMS goals do not stop
+progression; missing or invalid readings do.
+\item Retain scalar section/trial summaries and the final trajectory.
+The plotted pre-correction reading for a BPM is its reading before its local
+section correction, with upstream corrections already installed.
+\item \code{completed} reports completion of the pass; \code{converged}
+additionally requires every section to have met its RMS goal. Neither status
+establishes a closed orbit or stable periodic optics.
+\end{itemize}
+
+\subsection{Turn-boundary correction and periodic handoff}
+
+\begin{itemize}
+\item After the local pass, \code{close_trajectory} tracks continuously from
+the septum through one full turn and the first $w=2000\,\mathrm m$ of turn two.
+All BPMs on that path are acquired and checked. RF kicks remain disabled;
+local and global aperture checks are enabled for the entire acquisition.
+\item Only correctors in the final $w$ of the ring may vary, including those
+after the last first-turn BPM. Earlier trims remain fixed. Targets are zero
+readings in the final $w$ of turn one and the first $w$ of turn two.
+An explicit row mask selects these windows. Exactly zero-response rows remain
+excluded from targets and RMS goals, but not from validity checks.
+\item Periodic clean optics supply $Q_p$. For a BPM on turn two, the stored
+response includes both the first-pass kick and, if already encountered again,
+the second-pass kick:
+\begin{equation}
+ R^{[2]}_{p,ij}=R^{\rm traj}_{p,ij}
+ +\sqrt{\beta_p(s_i)\beta_p(s_j)}
+ \sin\!\left[2\pi\big(\mu_p(s_i)+Q_p-\mu_p(s_j)\big)\right].
+\end{equation}
+For the final-window correctors and early-second-turn targets, the same-pass
+term $R^{\rm traj}$ is zero. Stack first- and second-turn rows in acquisition
+order. The action distinguishes repeated BPM visits using
+\code{at=(bpm_name, turn_index)}, with zero-based turn indices.
+\item Use two fixed plane responses and reuse their SVDs. Relative cutoff:
+$10^{-10}$. Equal weight per target reading gives the acceptance objective
+\begin{equation}
+ J_{\rm boundary}=\sum_{p\in\{x,y\}}\sum_{k=1}^{2}
+                 \sum_{i\in\mathcal C_{p,k}} b_{p,k,i}^{2},
+ \qquad J_{\rm trial}<J_0.
+\end{equation}
+Here $\mathcal C_{p,k}$ contains the correctable BPMs in window $k$ and plane
+$p$. There is no normalization by window size in this objective.
+\item Up to 30 correction iterations; backtrack from the same accepted baseline
+with gains $1,1/2,\ldots,1/1024$. The stopping goal is four separate inequalities:
+\begin{equation}
+ \sqrt{\frac{1}{|\mathcal C_{p,k}|}
+       \sum_{i\in\mathcal C_{p,k}}b_{p,k,i}^{2}}
+ \leq50\,\mu\mathrm m,
+ \qquad p\in\{x,y\},\quad k\in\{1,2\}.
+\end{equation}
+An unmet goal is nonfatal: retain the best accepted settings. Missing or
+invalid readings anywhere on the acquired path are fatal; restore the trial
+baseline and stop.
+\item Attempt periodic \code{twiss4d(chrom=False)} from a zero orbit guess at
+the septum, even if the RMS goals were missed. On success, save
+\code{threaded.json} and \code{orbit_guess.json}. A failed Twiss stops the run;
+the script saves the accepted corrector values for diagnosis.
+\item The present sequence is local pass, turn-boundary correction, then
+periodic Twiss. The prototype's intervening full-pass refinement has not yet
+been added to this workflow.
 \end{itemize}
 
 \section{Closed-orbit response}

@@ -87,12 +87,17 @@ does not require a closed orbit on the erroneous machine or perform correction.
 Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
-`101_thread.py` corrects the first 500 m from the septum. It computes clean
+`101_thread.py` threads in successive 2 km sections, corrects the turn boundary
+and attempts periodic Twiss from the septum. It computes clean
 reference optics with `chrom=False`, restores full errors, and then tracks
-one particle from zero. Acquisitions suppress RF kicks
-and aperture checks, and apply the installed BPM offsets and rolls to the
-readings. It saves a before/after BPM plot, trajectory arrays and retained
-corrector values, and a scalar trial history in `commissioning/threading/`.
+one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
+for local threading and on for turn-boundary correction. They apply the installed BPM offsets and rolls to the
+readings. It saves a BPM plot, the full-turn trajectory and retained corrector
+values, and scalar section/trial histories in `commissioning/threading/`.
+The plot's "before" readings are acquired before each local section correction,
+with upstream corrections already applied. They are not an uncorrected full-ring
+trajectory. A fatal failure writes a failed summary and `partial_correctors.npz`
+with the last accepted trims.
 Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
 
 For repeated acquisitions, build a measurement once with
@@ -105,7 +110,7 @@ lattice geometry, reference particle or observation range. Corrector changes
 do not require rebuilding. The multi-element monitor uses a cached location
 mapping in Xtrack, with fresh recording data on each call.
 
-`build_trajectory_corr_optimizer` builds a single-turn optimizer for one plane,
+`build_trajectory_corr_optimizer` builds a one- or two-turn optimizer for one plane,
 using `measurement.target(...)`, the installed orbit trims and the nominal
 single-pass response. The caller supplies the BPM tolerance in metres; the
 relative SVD cutoff defaults to `1e-6`. Both planes can share an acquisition:
@@ -142,8 +147,37 @@ are rolled back. Exhausting the iteration or backtracking budget returns the
 best accepted settings with an unmet-goal status, so a caller can proceed to
 the next section. Missing or invalid selected BPM readings, including in a trial,
 are fatal; trial failures restore the baseline before raising an error.
-The correction loop leaves errors and nonlinear strengths fixed. Progression
-beyond the first section is not yet included in `101`.
+The correction loop leaves errors and nonlinear strengths fixed.
+
+`thread_trajectory` advances the endpoint in 2 km increments, with the last
+section ending at ring end. Each acquisition starts at the septum and reads all
+BPMs up to its endpoint. After each section, only correctors strictly after its
+last BPM remain available. This freezes upstream corrections while retaining
+the unused corrector immediately following that BPM, even if it lies before
+the previous tracking endpoint. The fixed response is rebuilt for each new
+section and its SVD is reused within the section. Boundaries with no new BPMs
+are skipped, but the final range to ring end is always tracked. The result
+reports `completed` when the pass finishes; `converged` separately indicates
+whether every section met the RMS goal. Earlier optimizer objects are not
+stored in the result, only scalar summaries and the final trajectory.
+
+`close_trajectory` varies only the final 2 km of correctors, targeting BPMs in
+that last first-turn window and the first 2 km of turn two. It tracks continuously
+from injection without a reset. The nominal response includes the extra tune
+advance for second-turn observations; targets distinguish repeated visits with
+`at=(bpm_name, turn_index)`. Zero-response rows remain excluded, and all acquired
+readings remain mandatory. Acceptance uses the unnormalized sum of squared
+target readings, giving equal weight per reading. The goal is 50 um RMS separately
+for each window and plane. Limits are 30 iterations, `rcond=1e-10` and gains
+down to 1/1024. An unmet goal retains the best accepted settings; invalid readings
+stop the run after restoring a failed trial's baseline.
+
+The script then attempts periodic `twiss4d(chrom=False)` from a zero orbit guess,
+even if RMS goals were missed. Success saves `threaded.json` and `orbit_guess.json`;
+failure saves accepted trims to `partial_correctors.npz` and raises an error.
+`turn_boundary.npz` records both visits, target masks and before/after readings;
+`turn_boundary.png` shows the two windows. The present sequence does not yet
+include the prototype's full-pass refinement between local threading and closure.
 
 ## Analyze the corrected machine
 

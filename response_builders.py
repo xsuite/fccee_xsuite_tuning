@@ -24,8 +24,8 @@ def orbit_response(reference, monitors, correctors, plane):
     )
 
 
-def trajectory_response(reference, monitors, correctors, plane):
-    """Build the single-pass displacement response to physical corrector kicks.
+def trajectory_response(reference, monitors, correctors, plane, *, turns=None):
+    """Build the first- and second-turn response to physical corrector kicks.
 
     Parameters
     ----------
@@ -39,6 +39,9 @@ def trajectory_response(reference, monitors, correctors, plane):
         Thin corrector names in the desired column order.
     plane : {'x', 'y'}
         Transverse plane.
+    turns : array_like of int, optional
+        Zero-based observation turn (0 or 1) for each row. Default is all zero.
+        Second-turn rows require periodic reference optics and tunes.
 
     Returns
     -------
@@ -52,8 +55,10 @@ def trajectory_response(reference, monitors, correctors, plane):
     For a downstream BPM, the response is
     ``sqrt(beta_bpm * beta_cor) * sin(2*pi*(mu_bpm - mu_cor))``.
     Causality follows element order, including elements sharing the same s.
-    A BPM at or before the corrector entrance has zero response. There is no
-    wraparound to a later turn, and the injection coordinates stay fixed.
+    A BPM at or before the corrector entrance has zero same-pass response.
+    On turn two, add ``sqrt(beta_bpm*beta_cor)*sin(2*pi*(mu_bpm+Q-mu_cor))``
+    for the kick on turn one. The same-pass contribution remains present if
+    the corrector has already been passed again. Injection coordinates stay fixed.
 
     This is a lab-frame model response with no BPM offsets, rolls or coupling.
     Like ``orbit_response``, it contains no target weights, knob scales or SVD
@@ -61,6 +66,11 @@ def trajectory_response(reference, monitors, correctors, plane):
     """
     if plane not in ('x', 'y'):
         raise ValueError('Trajectory plane must be x or y')
+    if turns is None:
+        turns = np.zeros(len(monitors), dtype=int)
+    turns = np.asarray(turns)
+    if turns.shape != (len(monitors),) or not np.all(np.isin(turns, [0, 1])):
+        raise ValueError('turns must contain one zero or one per monitor row')
     monitors = reference.rows.indices[list(monitors)]
     correctors = reference.rows.indices[list(correctors)]
     beta = reference['bet' + plane]
@@ -69,7 +79,17 @@ def trajectory_response(reference, monitors, correctors, plane):
         np.sqrt(beta[monitors, None] * beta[None, correctors])
         * np.sin(2 * np.pi * (mu[monitors, None] - mu[None, correctors]))
     )
-    return np.where(monitors[:, None] > correctors[None, :], response, 0.)
+    response = np.where(monitors[:, None] > correctors[None, :], response, 0.)
+    if np.any(turns == 1):
+        if not reference.periodic:
+            raise ValueError('Second-turn response requires periodic reference optics')
+        previous_pass = (
+            np.sqrt(beta[monitors, None] * beta[None, correctors])
+            * np.sin(2 * np.pi * (mu[monitors, None] + reference['q' + plane]
+                                  - mu[None, correctors]))
+        )
+        response += (turns == 1)[:, None] * previous_pass
+    return response
 
 
 def normal_quadrupole_response(
