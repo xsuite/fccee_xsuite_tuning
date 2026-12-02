@@ -186,8 +186,8 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
     plane : {'x', 'y'}
         Plane to correct, using the corresponding installed orbit trims.
     bpm_tol : float
-        BPM target tolerance and RMS goal in metres, chosen by the caller.
-        The RMS goal requires every selected BPM to be valid and finite.
+        Target tolerance and RMS goal over correctable BPMs, in metres, chosen
+        by the caller. Every acquired BPM must still be valid and finite.
     rcond : float, optional
         Relative singular-value cutoff. Default is 1e-6, as for orbit correction.
 
@@ -201,6 +201,9 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
     Notes
     -----
     Only installed correctors preceding the last selected BPM are varied.
+    BPM rows with exactly zero response to all these correctors are excluded
+    from targets and the RMS goal, separately in each plane. No weak-response
+    threshold or rank-based BPM selection is applied.
     Rows follow the measurement table; columns follow the installed knob order.
     Both planes may use the same acquisition to compute a combined correction,
     followed by one fresh acquisition to assess it. SVDs are reused by the
@@ -227,9 +230,13 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
             vary.append(xt.Vary(knob, step=1e-7))
     if not vary:
         raise ValueError('No installed correctors precede the selected BPMs')
+    response = trajectory_response(reference, monitors, correctors, plane)
+    mask_correctable = np.any(response != 0., axis=1)
+    if not np.any(mask_correctable):
+        raise ValueError(f'No BPM has a nonzero trajectory response in plane {plane}')
     targets = [measurement.target('b' + plane, value=0., at=name,
                                   tol=bpm_tol, weight=1., tag=f'b{plane}@{name}')
-               for name in monitors]
+               for name, correctable in zip(monitors, mask_correctable) if correctable]
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference,
         settings=SimpleNamespace(bpm_tol=bpm_tol, rcond=rcond),
@@ -238,13 +245,198 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
         name=f'trajectory {plane}', vary=vary, targets=targets)
     optimizer.plane = plane
     optimizer.measurement = measurement
+    optimizer.mask_correctable = mask_correctable
     optimizer.rcond = rcond
-    optimizer.set_response(trajectory_response(reference, monitors, correctors, plane))
+    optimizer.set_response(response[mask_correctable])
     return optimizer
 
 
+def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
+                               max_iterations=5, max_backtracks=4, rcond=1e-6,
+                               log=print):
+    """Correct one readable section and retain its best accepted settings.
+
+    Parameters
+    ----------
+    measurement : TrajectoryMeasurement
+        Single-turn acquisition from injection to the section endpoint.
+    reference : xtrack.TwissTable
+        Clean reference optics, in the same element order as the tracked line.
+    bpm_tol : float, optional
+        Required RMS over correctable BPMs in each plane, in metres.
+        Default is 50e-6. All acquired BPMs remain subject to validity checks.
+    max_iterations : int, optional
+        Maximum number of correction directions. Default is 5.
+    max_backtracks : int, optional
+        Maximum halvings of each direction. Default is 4, trying gains from
+        1 through 1/16. Trials always start at the same accepted baseline.
+    rcond : float, optional
+        Relative SVD cutoff. Default is 1e-6.
+    log : callable, optional
+        Progress output function. Default is print.
+
+    Returns
+    -------
+    result : types.SimpleNamespace
+        Initial and retained trajectories, plane optimizers, scalar trial
+        history, number of iterations, ``converged`` and ``status``. Status is
+        ``converged``, ``iteration_limit`` or ``stalled``. The latter two are
+        nonfatal and leave the best accepted corrector settings installed.
+
+    Raises
+    ------
+    RuntimeError
+        If selected BPM readings are missing, invalid or non-finite, including
+        during a trial. Trial failures restore the last accepted correctors.
+
+    Notes
+    -----
+    Accept only a strict decrease of the sum of squared correctable-BPM RMS
+    values, using each plane's fixed response-based mask. Both planes use
+    one baseline acquisition and are changed before remeasuring. Responses
+    and SVDs are reused. Errors and nonlinear strengths are never changed.
+    """
+    for name, value in [('max_iterations', max_iterations), ('max_backtracks', max_backtracks)]:
+        if not isinstance(value, (int, np.integer)) or value < 0:
+            raise ValueError(f'{name} must be a nonnegative integer')
+    trajectory = measurement.run()
+    rms_all = _section_rms(measurement, trajectory)
+    initial = trajectory
+    optimizers = [build_trajectory_corr_optimizer(
+        measurement, reference, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond)
+        for plane in 'xy']
+    rms = np.array([opt.compute_metrics(trajectory)['bpm_rms'] for opt in optimizers])
+    history = []
+    iterations = 0
+    status = 'iteration_limit'
+    log(f'Section ending at element {measurement.stop}: '
+        f'initial correctable BPM RMS x/y = {1e6*rms[0]:.3f}/{1e6*rms[1]:.3f} um; '
+        f'all BPMs = {1e6*rms_all[0]:.3f}/{1e6*rms_all[1]:.3f} um')
+    for opt in optimizers:
+        excluded = list(measurement.base_table.name[~opt.mask_correctable])
+        log(f'  Plane {opt.plane}: BPMs excluded from targets/goal (zero response): {excluded}')
+    for iteration in range(1, max_iterations + 1):
+        if np.all(rms <= bpm_tol):
+            break
+        iterations = iteration
+        candidate = _try_trajectory_step(
+            optimizers, measurement, trajectory, rms, iteration=iteration,
+            max_backtracks=max_backtracks, history=history, log=log)
+        if candidate is None:
+            status = 'stalled'
+            break
+        trajectory = candidate
+        rms_all = _section_rms(measurement, trajectory)
+        rms = np.array([opt.compute_metrics(trajectory)['bpm_rms'] for opt in optimizers])
+    converged = bool(np.all(rms <= bpm_tol))
+    if converged:
+        status = 'converged'
+    log(f'Section {status}: correctable BPM RMS x/y = {1e6*rms[0]:.3f}/{1e6*rms[1]:.3f} um; '
+        f'all BPMs = {1e6*rms_all[0]:.3f}/{1e6*rms_all[1]:.3f} um; '
+        f'goal {1e6*bpm_tol:.3f} um per plane; {iterations} iterations')
+    return SimpleNamespace(initial_trajectory=initial, trajectory=trajectory,
+                           optimizers=optimizers, history=history,
+                           iterations=iterations, converged=converged, status=status)
+
+
+def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
+                         max_backtracks, history, log):
+    """Apply one combined direction with backtracking from a fixed baseline.
+
+    Parameters
+    ----------
+    optimizers : sequence of CorrectionOptimizer
+        Horizontal and vertical optimizers with fixed responses.
+    measurement : TrajectoryMeasurement
+        Shared acquisition action.
+    trajectory : xtrack.Table
+        Accepted baseline measurement.
+    rms : numpy.ndarray
+        Baseline horizontal and vertical correctable-BPM RMS in metres.
+    iteration : int
+        Iteration number for reporting.
+    max_backtracks : int
+        Maximum number of halvings after the full-strength trial.
+    history : list of dict
+        Destination for scalar trial records.
+    log : callable
+        Progress output function.
+
+    Returns
+    -------
+    trajectory : xtrack.Table or None
+        Accepted trial, or None with baseline restored if no trial improves.
+    """
+    line = measurement.line
+    knobs = [vary.name for optimizer in optimizers for vary in optimizer.vary]
+    baseline = np.array(line.get(knobs))
+    try:
+        for optimizer in optimizers:
+            optimizer.run_lstsq(action_results={measurement: trajectory})
+        direction = np.array(line.get(knobs)) - baseline
+    finally:
+        line.set(knobs, baseline)
+    objective = np.sum(rms**2)
+    for backtrack in range(max_backtracks + 1):
+        gain = 2.**(-backtrack)
+        try:
+            line.set(knobs, baseline + gain * direction)
+            candidate = measurement.run()
+            candidate_rms_all = _section_rms(measurement, candidate)
+            candidate_rms = np.array([opt.compute_metrics(candidate)['bpm_rms']
+                                      for opt in optimizers])
+        except Exception:
+            line.set(knobs, baseline)
+            raise
+        accepted = bool(np.sum(candidate_rms**2) < objective)
+        history.append(dict(iteration=iteration, gain=gain, accepted=accepted,
+                            rms_x=float(candidate_rms[0]), rms_y=float(candidate_rms[1]),
+                            rms_all_x=float(candidate_rms_all[0]),
+                            rms_all_y=float(candidate_rms_all[1])))
+        log(f'  Iteration {iteration}, gain {gain:g}: '
+            f'correctable BPM RMS x/y = {1e6*candidate_rms[0]:.3f}/{1e6*candidate_rms[1]:.3f} um; '
+            f'all BPMs = {1e6*candidate_rms_all[0]:.3f}/{1e6*candidate_rms_all[1]:.3f} um; '
+            f'{"accepted" if accepted else "rejected"}')
+        if accepted:
+            return candidate
+        line.set(knobs, baseline)
+    return None
+
+
+def _section_rms(measurement, trajectory):
+    """Validate all selected BPM readings and compute the two plane RMS values.
+
+    Parameters
+    ----------
+    measurement : TrajectoryMeasurement
+        Action defining the required BPMs and section endpoint.
+    trajectory : xtrack.Table
+        Acquired trajectory with BPM readings and a validity mask.
+
+    Returns
+    -------
+    rms : numpy.ndarray
+        Horizontal and vertical RMS in metres.
+
+    Raises
+    ------
+    RuntimeError
+        If any required BPM is missing or has an invalid reading.
+    """
+    section = f'Threading section ending at element {measurement.stop}'
+    expected = measurement.base_table.name
+    if not np.array_equal(trajectory.name, expected):
+        missing = [name for name in expected if name not in trajectory.name]
+        raise RuntimeError(f'{section}: missing BPMs {missing} or unexpected BPM order')
+    mask_invalid = ~trajectory.valid | ~np.isfinite(trajectory.bx) | ~np.isfinite(trajectory.by)
+    if np.any(mask_invalid):
+        raise RuntimeError(f'{section}: invalid BPM readings at '
+                           f'{list(trajectory.name[mask_invalid])}')
+    return np.sqrt([np.mean(trajectory.bx**2), np.mean(trajectory.by**2)])
+
+
 def compute_metrics(optimizer, trajectory):
-    """Return BPM RMS in metres and whether all readings are valid.
+    """Return correctable and all-BPM RMS, retaining validity checks on all BPMs.
 
     Parameters
     ----------
@@ -256,16 +448,22 @@ def compute_metrics(optimizer, trajectory):
     Returns
     -------
     metrics : dict
-        ``bpm_rms`` and ``all_valid``. RMS is infinite if a reading is invalid.
+        ``bpm_rms`` over correctable BPMs, ``bpm_rms_all`` over all acquired
+        BPMs, and ``all_valid``. RMS values are in metres and are infinite
+        if any acquired reading is invalid, including at excluded BPMs.
     """
     readings = trajectory['b' + optimizer.plane]
-    all_valid = bool(np.all(trajectory.valid) and np.all(np.isfinite(readings)))
-    rms = float(np.sqrt(np.mean(readings**2))) if all_valid else np.inf
-    return dict(bpm_rms=rms, all_valid=all_valid)
+    all_valid = bool(np.all(trajectory.valid) and np.all(np.isfinite(trajectory.bx))
+                     and np.all(np.isfinite(trajectory.by)))
+    if not all_valid:
+        return dict(bpm_rms=np.inf, bpm_rms_all=np.inf, all_valid=False)
+    rms = float(np.sqrt(np.mean(readings[optimizer.mask_correctable]**2)))
+    rms_all = float(np.sqrt(np.mean(readings**2)))
+    return dict(bpm_rms=rms, bpm_rms_all=rms_all, all_valid=True)
 
 
 def goal(optimizer, trajectory):
-    """Check the caller's RMS tolerance with all BPM readings valid.
+    """Check the correctable-BPM RMS tolerance with all acquired readings valid.
 
     Parameters
     ----------
@@ -295,8 +493,9 @@ def print_metrics(optimizer, trajectory, *, log=print):
         Output function. Default is print.
     """
     metrics = optimizer.compute_metrics(trajectory)
-    log(f'Trajectory {optimizer.plane}: RMS {1e6 * metrics["bpm_rms"]:.3f} um '
+    log(f'Trajectory {optimizer.plane}: correctable BPM RMS {1e6 * metrics["bpm_rms"]:.3f} um '
         f'(goal {1e6 * optimizer.settings.bpm_tol:.3f} um), '
+        f'all BPM RMS {1e6 * metrics["bpm_rms_all"]:.3f} um, '
         f'all BPMs valid: {metrics["all_valid"]}')
 
 

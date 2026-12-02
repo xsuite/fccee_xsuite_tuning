@@ -168,6 +168,7 @@ def test_rebuild_after_geometry_or_tracker_change(threading):
 @pytest.fixture
 def trajectory_problem(threading, temp_context_default_func):
     line = xt.Line(elements={
+        'bpm_start': xt.Marker(),
         'h0': xt.Multipole(knl=[0.]), 'v0': xt.Multipole(ksl=[0.]),
         'd0': xt.Drift(length=1.), 'bpm0': xt.Marker(),
         'h1': xt.Multipole(knl=[0.]), 'v1': xt.Multipole(ksl=[0.]),
@@ -186,7 +187,7 @@ def trajectory_problem(threading, temp_context_default_func):
     line.vars.update({'dx': 1e-4, 'dy': -2e-4, 'roll': .03})
     line.metadata['tuning_errors'] = dict(bpm_alignment_variables={
         name: dict(shift_x='dx', shift_y='dy', rot_s_rad='roll')
-        for name in ('bpm0', 'bpm1')})
+        for name in ('bpm_start', 'bpm0', 'bpm1')})
     line.build_tracker()
     reference = line.twiss4d(init=xt.TwissInit(betx=2., bety=3.), chrom=False)
     line.vars.update({'trim_h0': 3e-4, 'trim_v0': -4e-4,
@@ -267,3 +268,178 @@ def test_trajectory_optimizer_rejects_missing_readings_and_multiple_turns(
     with pytest.raises(ValueError, match='one turn'):
         threading.build_trajectory_corr_optimizer(
             two_turns, reference, two_turns.run(), plane='x', bpm_tol=1e-6)
+
+
+def test_section_corrects_and_stops_at_rms_goal(threading, trajectory_problem):
+    line, reference, measurement = trajectory_problem
+    line['on_errors'], line['on_nonlinear'] = 1., 1.
+    result = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    assert result.converged and result.status == 'converged'
+    assert result.iterations == 1
+    assert all(optimizer.goal(result.trajectory) for optimizer in result.optimizers)
+    assert line['on_errors'] == line['on_nonlinear'] == 1.
+    np.testing.assert_array_equal(line.get(['trim_h2', 'trim_v2']), [2e-4, -1e-4])
+    repeated = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    assert repeated.converged and repeated.iterations == 0
+    assert repeated.history == []
+
+
+def test_section_backtracks_from_baseline_and_continues_at_iteration_limit(
+        threading, trajectory_problem, monkeypatch):
+    line, reference, measurement = trajectory_problem
+    line['roll'] = 0.
+    build = threading.build_trajectory_corr_optimizer
+
+    def inaccurate_response(*args, **kwargs):
+        optimizer = build(*args, **kwargs)
+        # A model response five times too small proposes a fivefold overshoot.
+        optimizer.set_response(.2 * optimizer.response.matrix)
+        return optimizer
+
+    monkeypatch.setattr(threading, 'build_trajectory_corr_optimizer', inaccurate_response)
+    knobs = ['trim_h0', 'trim_h1', 'trim_v0', 'trim_v1']
+    acquisitions = []
+    run = measurement.run
+
+    def acquire():
+        acquisitions.append(np.array(line.get(knobs)))
+        return run()
+
+    monkeypatch.setattr(measurement, 'run', acquire)
+    svd_calls = []
+    svd = np.linalg.svd
+
+    def counted_svd(*args, **kwargs):
+        svd_calls.append(1)
+        return svd(*args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, 'svd', counted_svd)
+    result = threading.correct_trajectory_section(
+        measurement, reference, bpm_tol=1e-12, log=lambda msg: None)
+    assert not result.converged and result.status == 'iteration_limit'
+    assert result.iterations == 5 and len(svd_calls) == 2
+    assert [trial['gain'] for trial in result.history] == [1., .5, .25] * 5
+    assert [trial['accepted'] for trial in result.history] == [False, False, True] * 5
+    baseline = acquisitions[0]
+    for iteration in range(5):
+        full, half, quarter = acquisitions[1 + 3*iteration:4 + 3*iteration]
+        np.testing.assert_allclose(half, baseline + .5 * (full - baseline), atol=1e-18)
+        np.testing.assert_allclose(quarter, baseline + .25 * (full - baseline), atol=1e-18)
+        baseline = quarter
+    np.testing.assert_array_equal(line.get(knobs), acquisitions[-1])
+    accepted = [trial for trial in result.history if trial['accepted']]
+    objectives = [trial['rms_x']**2 + trial['rms_y']**2 for trial in accepted]
+    assert np.all(np.diff(objectives) < 0.)
+
+
+def test_section_stall_restores_baseline_without_raising(threading, trajectory_problem, monkeypatch):
+    line, reference, measurement = trajectory_problem
+    build = threading.build_trajectory_corr_optimizer
+
+    def wrong_sign_response(*args, **kwargs):
+        optimizer = build(*args, **kwargs)
+        optimizer.set_response(-optimizer.response.matrix)
+        return optimizer
+
+    monkeypatch.setattr(threading, 'build_trajectory_corr_optimizer', wrong_sign_response)
+    knobs = ['trim_h0', 'trim_h1', 'trim_v0', 'trim_v1']
+    baseline = line.get(knobs)
+    result = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    assert not result.converged and result.status == 'stalled'
+    assert result.iterations == 1 and len(result.history) == 5
+    assert not any(trial['accepted'] for trial in result.history)
+    assert result.trajectory is result.initial_trajectory
+    np.testing.assert_array_equal(line.get(knobs), baseline)
+
+
+@pytest.mark.parametrize('failed_acquisition', [1, 2])
+@pytest.mark.parametrize('failure', ['invalid', 'missing'])
+def test_section_missing_readings_are_fatal_and_restore_baseline(
+        threading, trajectory_problem, monkeypatch, failed_acquisition, failure):
+    line, reference, measurement = trajectory_problem
+    run = measurement.run
+    calls = []
+
+    def acquire():
+        calls.append(1)
+        trajectory = run()
+        if len(calls) == failed_acquisition:
+            if failure == 'missing':
+                return trajectory.rows[[1]]
+            trajectory.valid[0] = False
+            trajectory.bx[0] = np.nan
+        return trajectory
+
+    monkeypatch.setattr(measurement, 'run', acquire)
+    knobs = ['trim_h0', 'trim_h1', 'trim_v0', 'trim_v1']
+    baseline = line.get(knobs)
+    with pytest.raises(RuntimeError, match=r'Threading section.*bpm1'):
+        threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    assert len(calls) == failed_acquisition  # Fatal trials are not retried.
+    np.testing.assert_array_equal(line.get(knobs), baseline)
+
+
+def test_section_excludes_zero_response_bpm_but_reports_its_reading(
+        threading, trajectory_problem):
+    line, reference, _ = trajectory_problem
+    line['dx_start'], line['dy_start'] = .002, -.003
+    alignment = line.metadata['tuning_errors']['bpm_alignment_variables']['bpm_start']
+    alignment.update(shift_x='dx_start', shift_y='dy_start')
+    measurement = threading.TrajectoryMeasurement(line, ['bpm1', 'bpm_start', 'bpm0'])
+    result = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    assert result.converged and result.iterations == 1
+    for plane, opt in zip('xy', result.optimizers):
+        np.testing.assert_array_equal(opt.mask_correctable, [True, False, True])
+        assert [target.tar for target in opt.targets] == [('b' + plane, 'bpm1'),
+                                                        ('b' + plane, 'bpm0')]
+        assert opt.response.matrix.shape == (2, 2)
+        metrics = opt.compute_metrics(result.trajectory)
+        assert metrics['all_valid']
+        assert metrics['bpm_rms'] < 50e-6
+        assert metrics['bpm_rms_all'] > 1e-3
+        assert result.trajectory['b' + plane, 'bpm_start'] == result.initial_trajectory[
+            'b' + plane, 'bpm_start']
+    assert result.history[0]['rms_all_x'] > result.history[0]['rms_x']
+    assert result.history[0]['rms_all_y'] > result.history[0]['rms_y']
+
+
+def test_correctable_bpm_selection_is_separate_for_each_plane(threading, trajectory_problem):
+    line, reference, measurement = trajectory_problem
+    # This vertical circuit has no corrector before bpm0; horizontal still does.
+    line.metadata['correction_knobs']['orbit']['y'] = dict(
+        correctors=['v1', 'v2'], knobs=['trim_v1', 'trim_v2'])
+    trajectory = measurement.run()
+    horizontal, vertical = [threading.build_trajectory_corr_optimizer(
+        measurement, reference, trajectory, plane=plane, bpm_tol=50e-6) for plane in 'xy']
+    np.testing.assert_array_equal(horizontal.mask_correctable, [True, True])
+    np.testing.assert_array_equal(vertical.mask_correctable, [True, False])
+    assert [target.tar for target in vertical.targets] == [('by', 'bpm1')]
+    assert vertical.compute_metrics(trajectory)['bpm_rms'] == abs(trajectory['by', 'bpm1'])
+
+
+@pytest.mark.parametrize('failed_acquisition', [1, 2])
+@pytest.mark.parametrize('failure', ['invalid', 'missing'])
+def test_excluded_bpm_readings_remain_fatal(
+        threading, trajectory_problem, monkeypatch, failed_acquisition, failure):
+    line, reference, _ = trajectory_problem
+    measurement = threading.TrajectoryMeasurement(line, ['bpm1', 'bpm_start', 'bpm0'])
+    run = measurement.run
+    calls = []
+
+    def acquire():
+        calls.append(1)
+        trajectory = run()
+        if len(calls) == failed_acquisition:
+            if failure == 'missing':
+                return trajectory.rows[[0, 2]]
+            trajectory.valid[1] = False
+            trajectory.bx[1] = np.nan
+        return trajectory
+
+    monkeypatch.setattr(measurement, 'run', acquire)
+    knobs = ['trim_h0', 'trim_h1', 'trim_v0', 'trim_v1']
+    baseline = line.get(knobs)
+    with pytest.raises(RuntimeError, match=r'Threading section.*bpm_start'):
+        threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    assert len(calls) == failed_acquisition
+    np.testing.assert_array_equal(line.get(knobs), baseline)

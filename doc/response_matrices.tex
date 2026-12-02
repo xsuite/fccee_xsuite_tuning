@@ -137,6 +137,16 @@ mask, and the final particle as metadata. Each target is built with
 \code{CorrectionOptimizer} per plane. It varies installed orbit trims preceding
 the last selected BPM and installs Eq.~\eqref{eq:trajectory} with
 \code{set_response}. The relative SVD cutoff is $10^{-6}$ by default.
+\item For each plane, retain only BPMs with a nonzero model response:
+\begin{equation}
+ \mathcal C_p=\{i:\exists j,\ R^{\rm traj}_{p,ij}\ne0\},
+ \qquad N_p=|\mathcal C_p|.
+\end{equation}
+Only these rows enter targets and the correction matrix. This removes exactly
+zero rows, with no weak-response threshold or rank-based selection. The sets
+are fixed throughout a section. Excluded BPMs remain acquired, reported and
+subject to the same validity checks. Both correctable-BPM and all-BPM RMS
+values are reported.
 \item Both plane solves consume the same acquired table through
 \code{action_results}; a fresh acquisition then measures the combined change.
 Construction and solves perform no additional tracking when supplied this
@@ -145,11 +155,45 @@ selections remain fixed.
 \item The caller supplies a BPM tolerance $\epsilon$ in metres. Each target
 uses this tolerance; the separate RMS goal, following the orbit module, is
 \begin{equation}
- \sqrt{\frac{1}{N}\sum_{i=1}^{N}b_{p,i}^{2}}\leq\epsilon,
- \qquad \text{all selected BPM readings valid and finite}.
+ \sqrt{\frac{1}{N_p}\sum_{i\in\mathcal C_p}b_{p,i}^{2}}\leq\epsilon,
+ \qquad \text{all acquired BPM readings valid and finite}.
 \end{equation}
-Missing readings remain NaN and cannot enter a correction solve. Step
-acceptance, rollback and iteration belong to the calling workflow.
+Missing readings remain NaN and cannot enter a correction solve.
+\end{itemize}
+
+\subsection{Section correction loop}
+
+\begin{itemize}
+\item \code{correct_trajectory_section} uses at most five correction
+iterations, stopping once both correctable-BPM RMS values are at most
+$50\,\mu\mathrm{m}$. All acquired BPM readings, including excluded BPMs,
+must be present, valid and finite.
+\item From the current accepted baseline $\boldsymbol{u}_0$, compute both
+plane corrections using one acquisition and the fixed nominal responses.
+Try the combined direction at
+\begin{equation}
+ \boldsymbol{u}_{\rm trial}=\boldsymbol{u}_0+g\Delta\boldsymbol{u},
+ \qquad g\in\left\{1,\tfrac12,\tfrac14,\tfrac18,\tfrac1{16}\right\}.
+\end{equation}
+Every trial starts from the same baseline. One fresh acquisition evaluates
+both planes. These gains correspond to the default of four backtracking halvings.
+\item Accept the first trial satisfying
+\begin{equation}
+ J_{\rm trial}<J_0,\qquad
+ J=\sum_{p\in\{x,y\}}\frac{1}{N_p}\sum_{i\in\mathcal C_p}b_{p,i}^{2}.
+\end{equation}
+Otherwise restore the baseline before trying the next gain. Responses and
+SVDs are retained throughout the section.
+\item Reaching five iterations or finding no improving gain is nonfatal:
+retain the best accepted settings, report the unmet RMS goal, and return so
+the caller can continue to the next section.
+\item Missing or invalid BPM readings at the baseline or in \emph{any} trial
+are fatal. Restore the last accepted correctors after a failed trial, then
+raise an error identifying the section and affected BPMs. Such a trial is not
+retried at a smaller gain.
+\item Errors and nonlinear strengths remain fixed during correction.
+\code{101_thread.py} currently applies this loop only to the first 500 m
+from the septum; progression to later sections is not yet implemented.
 \end{itemize}
 
 \section{Closed-orbit response}

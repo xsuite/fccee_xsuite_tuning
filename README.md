@@ -87,10 +87,12 @@ does not require a closed orbit on the erroneous machine or perform correction.
 Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
-`101_thread.py` currently measures the first 500 m from the septum without
-applying corrections. It tracks one particle from zero, suppresses RF kicks
-and aperture checks, and applies the installed BPM offsets and rolls to the
-readings. It saves a trajectory plot and arrays in `commissioning/threading/`.
+`101_thread.py` corrects the first 500 m from the septum. It computes clean
+reference optics with `chrom=False`, restores full errors, and then tracks
+one particle from zero. Acquisitions suppress RF kicks
+and aperture checks, and apply the installed BPM offsets and rolls to the
+readings. It saves a before/after BPM plot, trajectory arrays and retained
+corrector values, and a scalar trial history in `commissioning/threading/`.
 Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
 
 For repeated acquisitions, build a measurement once with
@@ -123,9 +125,25 @@ trajectory = measurement.run()
 `reference` is the clean-model Twiss table in the same element order. Construction
 and the two solves above perform no additional tracking. The solver reuses its
 SVD while the response, weights and active selections stay fixed. Each optimizer
-reports BPM RMS and requires all readings to be valid for its RMS goal; target
-tolerances apply individually. Step acceptance and iteration remain the caller's
-responsibility. `101_thread.py` still performs acquisition only.
+reports RMS over correctable BPMs and over all acquired BPMs. Targets and the
+RMS goal exclude rows whose nominal response to all available correctors is
+exactly zero, separately in each plane. Weak nonzero responses are retained.
+All acquired readings, including excluded BPMs, must remain valid; target
+tolerances apply individually to correctable BPMs. The fixed selection masks
+are saved with the trajectory arrays and excluded BPM names appear in the log
+and summary.
+
+`correct_trajectory_section` supplies the reviewed section loop used by `101`:
+50 um RMS over correctable BPMs per plane, at most five correction iterations,
+and strict decrease of the sum of the two squared correctable-BPM RMS values
+for acceptance. Each iteration tries the combined
+direction at gains 1, 1/2, 1/4, 1/8 and 1/16 from the same baseline. Failed trials
+are rolled back. Exhausting the iteration or backtracking budget returns the
+best accepted settings with an unmet-goal status, so a caller can proceed to
+the next section. Missing or invalid selected BPM readings, including in a trial,
+are fatal; trial failures restore the baseline before raising an error.
+The correction loop leaves errors and nonlinear strengths fixed. Progression
+beyond the first section is not yet included in `101`.
 
 ## Analyze the corrected machine
 
