@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xtrack as xt
 
-from corr_threading import build_trajectory_measurement
+from corr_threading import TrajectoryMeasurement
 
 
 HERE = Path(__file__).resolve().parent
@@ -22,7 +22,7 @@ stop = int(np.searchsorted(table.s, SECTION_LENGTH))
 installed_bpms = set(line.metadata['correction_knobs']['orbit']['x']['monitors'])
 bpm_names = [name for name in table.name[:stop] if name in installed_bpms]
 
-measurement = build_trajectory_measurement(line, bpm_names, end=stop)
+measurement = TrajectoryMeasurement(line, bpm_names, end=stop)
 trajectory, particle = measurement.run()
 bx, by = measurement.bpm_readings(trajectory)
 print('Starting at:', line.element_names[0])

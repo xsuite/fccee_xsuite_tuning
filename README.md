@@ -94,7 +94,7 @@ readings. It saves a trajectory plot and arrays in `commissioning/threading/`.
 Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
 
 For repeated acquisitions, build a measurement once with
-`build_trajectory_measurement(line, bpm_names, end=stop)`, then call
+`TrajectoryMeasurement(line, bpm_names, end=stop)`, then call
 `measurement.run()` and `measurement.bpm_readings(trajectory)`. Geometry and
 BPM indices are prepared once; every call launches a fresh particle and reads
 current BPM alignment values. Rebuild the measurement after changing the

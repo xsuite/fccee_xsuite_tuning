@@ -29,8 +29,8 @@ def test_trajectory_turns_apertures_and_rf(threading):
     line.build_tracker()
     bpms = ['bpm1', 'bpm2']
 
-    trajectory, particle = threading.measure_trajectory(
-        line, bpms, end='aperture', num_turns=2)
+    trajectory, particle = threading.TrajectoryMeasurement(
+        line, bpms, end='aperture', num_turns=2).run()
     assert trajectory.name.tolist() == ['bpm1', 'bpm2', 'bpm1']
     np.testing.assert_array_equal(trajectory.turn, [0, 0, 1])
     np.testing.assert_allclose(trajectory.s, [1., 2., 3.])
@@ -40,7 +40,8 @@ def test_trajectory_turns_apertures_and_rf(threading):
     np.testing.assert_array_equal(trajectory.delta, 0.)
     assert line['rf'].voltage == 1e6
 
-    trajectory, particle = threading.measure_trajectory(line, bpms, enable_apertures=True)
+    trajectory, particle = threading.TrajectoryMeasurement(
+        line, bpms, enable_apertures=True).run()
     assert particle.state[0] <= 0
     assert particle.at_element[0] == line.element_names.index('aperture')
     np.testing.assert_array_equal(trajectory.valid, [True, False])
@@ -48,31 +49,35 @@ def test_trajectory_turns_apertures_and_rf(threading):
     assert np.isnan(trajectory.x[1]) and np.isnan(trajectory.y[1])
 
     # A new call starts from zero and resets the aperture policy explicitly.
-    trajectory, particle = threading.measure_trajectory(line, bpms)
+    trajectory, particle = threading.TrajectoryMeasurement(line, bpms).run()
     np.testing.assert_allclose(trajectory.x, [1e-4, 2e-4], rtol=1e-6)
     assert trajectory.valid.all() and particle.state[0] > 0
     line['drift1'].length = 2e4  # Exceed the default global aperture before BPM1.
-    trajectory, particle = threading.measure_trajectory(line, bpms, enable_apertures=True)
+    trajectory, particle = threading.TrajectoryMeasurement(
+        line, bpms, enable_apertures=True).run()
     assert particle.state[0] <= 0
     assert not trajectory.valid.any()
-    trajectory, particle = threading.measure_trajectory(line, bpms)
+    trajectory, particle = threading.TrajectoryMeasurement(line, bpms).run()
     assert particle.state[0] > 0 and trajectory.valid.all()
 
 
 def test_bpm_offsets_rolls_and_missing_readings(threading):
-    line = xt.Line(elements=[])
+    line = xt.Line(elements={'bpm': xt.Marker()})
+    line.particle_ref = xt.Particles(p0c=1e9)
+    line.build_tracker()
     line.vars.update({'dx': 1e-3, 'dy': -2e-3, 'roll': np.pi / 2})
     line.metadata['tuning_errors'] = dict(bpm_alignment_variables={
         'bpm': dict(shift_x='dx', shift_y='dy', rot_s_rad='roll')})
+    measurement = threading.TrajectoryMeasurement(line, ['bpm'], num_turns=2)
     trajectory = xt.Table(dict(name=np.array(['bpm', 'bpm']),
                                x=np.array([4e-3, np.nan]),
                                y=np.array([5e-3, np.nan])))
-    bx, by = threading.bpm_readings(line, trajectory)
+    bx, by = measurement.bpm_readings(trajectory)
     assert bx[0] == pytest.approx(7e-3)
     assert by[0] == pytest.approx(-3e-3)
     assert np.isnan(bx[1]) and np.isnan(by[1])
     line['roll'] = 0.
-    bx, by = threading.bpm_readings(line, trajectory)
+    bx, by = measurement.bpm_readings(trajectory)
     assert bx[0] == pytest.approx(3e-3)
     assert by[0] == pytest.approx(7e-3)
 
@@ -90,7 +95,7 @@ def test_reusable_measurement_resets_launch_preserves_results_and_reads_live_val
         name: dict(shift_x='dx', shift_y='dy', rot_s_rad='bpm_roll')
         for name in ('bpm1', 'bpm2')})
     line.build_tracker()
-    measurement = threading.build_trajectory_measurement(
+    measurement = threading.TrajectoryMeasurement(
         line, ['bpm2', 'bpm1'], end='aperture', num_turns=2)
     baseline, first_particle = measurement.run()
     assert baseline.name.tolist() == ['bpm2', 'bpm1', 'bpm1']
@@ -140,12 +145,12 @@ def test_rebuild_after_geometry_or_tracker_change(threading):
                              'bpm': xt.Marker()})
     line.particle_ref = xt.Particles(p0c=1e9)
     line.build_tracker()
-    original = threading.build_trajectory_measurement(line, ['bpm'])
+    original = threading.TrajectoryMeasurement(line, ['bpm'])
     assert original.run()[0].s[0] == 1.
     line.discard_tracker()
     line['drift'].length = 2.
     line.build_tracker()
     with pytest.raises(ValueError, match='rebuild'):
         original.run()
-    rebuilt = threading.build_trajectory_measurement(line, ['bpm'])
+    rebuilt = threading.TrajectoryMeasurement(line, ['bpm'])
     assert rebuilt.run()[0].s[0] == 2.
