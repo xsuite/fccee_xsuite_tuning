@@ -80,7 +80,7 @@ goals are rechecked after changes.
 The separate `100_`, `101_`, ... series starts with full errors and nonlinear
 strengths. Run `python 100_prepare_machine.py` to load the largest saved beta
 setting, install errors with seed 12345 and zero-valued correction trims, and
-save `commissioning/prepared.json` as the input to threading. Radiation is off
+save `experiments/commissioning/prepared.json` as the input to threading. Radiation is off
 and cavity settings are unchanged. The script checks the clean optics using
 an explicit `twiss4d(...)` call, which suppresses RF kicks during the calculation. It
 does not require a closed orbit on the erroneous machine or perform correction.
@@ -93,7 +93,7 @@ reference optics with `chrom=False`, restores full errors, and then tracks
 one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
 for local threading and on for turn-boundary correction. They apply the installed BPM offsets and rolls to the
 readings. It saves a BPM plot, the full-turn trajectory and retained corrector
-values, and scalar section/trial histories in `commissioning/threading/`.
+values, and scalar section/trial histories in `experiments/commissioning/threading/`.
 The plot's "before" readings are acquired before each local section correction,
 with upstream corrections already applied. They are not an uncorrected full-ring
 trajectory. A fatal failure writes a failed summary and `partial_correctors.npz`
@@ -178,6 +178,12 @@ failure saves accepted trims to `partial_correctors.npz` and raises an error.
 `turn_boundary.npz` records both visits, target masks and before/after readings;
 `turn_boundary.png` shows the two windows. The present sequence does not yet
 include the prototype's full-pass refinement between local threading and closure.
+
+## Experiments
+
+Ad-hoc experiments, their runners, logs and result files belong under
+`experiments/`, which is excluded from Git. Keep each experiment in a subfolder
+with its input/settings provenance and a result summary.
 
 ## Analyze the corrected machine
 

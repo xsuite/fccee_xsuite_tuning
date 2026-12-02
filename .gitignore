@@ -14,7 +14,7 @@ fccee_z_lcc_before_dispersion.json
 response_api/
 fccee_z_lcc_correction_knobs.json
 response_api_class/
-commissioning/
+/experiments/
 from_satya/
 .DS_Store
 .pytest_cache/

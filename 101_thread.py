@@ -11,8 +11,8 @@ from corr_threading import thread_trajectory, close_trajectory
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'commissioning' / 'prepared.json'
-OUTPUT_DIR = HERE / 'commissioning' / 'threading'
+INPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
+OUTPUT_DIR = HERE / 'experiments' / 'commissioning' / 'threading'
 SECTION_LENGTH = 2000.  # metres per section, starting from the septum
 BPM_TOL = 50e-6  # metres RMS over correctable BPMs, independently in each plane
 MAX_ITERATIONS = 5

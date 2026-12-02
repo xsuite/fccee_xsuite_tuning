@@ -21,7 +21,7 @@ from correction_workflow import install_nonlinear_switch
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
 OPTICS = HERE / 'large_beta_optics' / 'optics' / 'optics_049.json'
-OUTPUT = HERE / 'commissioning' / 'prepared.json'
+OUTPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
 SEED = 12345
 START = 'septum.p'
 
