@@ -29,26 +29,32 @@ class OrbitState:
     ----------
     orbit : xtrack.Table
         BPM readings, trim readbacks and the closed-orbit particle.
-    strengths : numpy.ndarray
-        Physical trims in the combined optimizer knob order, in radians.
+    strengths_x, strengths_y : numpy.ndarray
+        Horizontal and vertical trims in each optimizer's knob order, in radians.
     metrics : dict
         BPM and kick RMS/peak values for each plane.
     ready, target_met : bool
         Outer-bound and preferred-target checks, respectively.
     worst_bpm_rms, total_trim_squared : float
         Quantities used to select the best usable state.
+    scaled_bpm_sum_squared, scaled_trim_sum_squared : float
+        Sums of squared readings and trims normalized by the cleanup scales.
+        Their weighted sum gives the objective at any corrector strength weight.
     source : dict
         Stage, weight and iteration that produced the state.
     """
 
     orbit: xt.Table
-    strengths: np.ndarray
+    strengths_x: np.ndarray
+    strengths_y: np.ndarray
     metrics: dict
     ready: bool
     target_met: bool
     worst_bpm_rms: float
     total_trim_squared: float
     source: dict
+    scaled_bpm_sum_squared: float
+    scaled_trim_sum_squared: float
 
     def better_than(self, other):
         """Compare states using the specification's priority order.
@@ -212,7 +218,8 @@ class OrbitCleanup:
                     break
                 corrector_strength_weight = float(np.sqrt(lower_weight * upper_weight))
         finally:
-            self.line.set(self.knob_names, self.best_state.strengths)
+            self.line.set(self.knob_names, np.concatenate(
+                [self.best_state.strengths_x, self.best_state.strengths_y]))
 
         best = self.best_state
         report = dict(
@@ -228,12 +235,12 @@ class OrbitCleanup:
                                optimizers=self.optimizers, report=report)
 
     def correct_at_fixed_weight(self, corrector_strength_weight, *, stage_index, max_iterations):
-        """Start from the best state and iterate at one fixed weight.
+        """Correct at one weight, starting from the best retained machine.
 
         Parameters
         ----------
         corrector_strength_weight : float
-            Dimensionless lambda multiplying squared normalized corrector
+            Dimensionless weight multiplying squared normalized corrector
             strengths in the objective, fixed for this stage.
         stage_index, max_iterations : int
             Stage number and iteration allowance.
@@ -243,93 +250,96 @@ class OrbitCleanup:
         stage : dict
             Trial history, stop reason and endpoint metrics.
         """
+        settings = self.settings
         self.current_state = self.best_state
-        self.line.set(self.knob_names, self.current_state.strengths)
+        self.line.set(self.knob_names, np.concatenate(
+            [self.current_state.strengths_x, self.current_state.strengths_y]))
         stage = dict(corrector_strength_weight=float(corrector_strength_weight),
                      iterations_attempted=0, stop_reason='iteration_limit', trials=[])
         self.log(f'Corrector strength weight {corrector_strength_weight:g}, '
                  f'starting from {self.best_state.source}')
+
         for iteration in range(1, max_iterations + 1):
             stage['iterations_attempted'] += 1
-            candidate, trials = self.try_step(corrector_strength_weight, iteration, stage_index=stage_index)
-            stage['trials'].extend(trials)
-            if candidate is None:
+            state_at_start_iter = self.current_state
+            plane_strengths = (state_at_start_iter.strengths_x, state_at_start_iter.strengths_y)
+            strengths_at_start_iter = np.concatenate(plane_strengths)
+
+            # Solve for total strengths in each plane using the cached SVD.
+            direction = []
+            for opt, kicks in zip(self.optimizers, plane_strengths):
+                svd = opt.response.svd
+                readings = state_at_start_iter.orbit['b' + opt.plane][opt.monitor_indices]
+                scaled_kicks = kicks / settings.kick_scale
+                scaled_orbit = readings / settings.bpm_scale
+
+                # Express the required correction in the SVD basis.
+                kick_modes = svd.Vh @ scaled_kicks
+                orbit_modes = svd.U.T @ scaled_orbit
+                rhs = svd.s * kick_modes - orbit_modes
+
+                # Solve for total kicks, with the corrector strength weight.
+                inverse_response = svd.s / (svd.s**2 + corrector_strength_weight)
+                new_kick_modes = inverse_response * rhs
+                new_kicks = settings.kick_scale * (svd.Vh.T @ new_kick_modes)
+                direction.append(new_kicks - kicks)
+            direction = np.concatenate(direction)
+            if not np.all(np.isfinite(direction)):
+                raise ValueError('Non-finite regularized orbit direction')
+
+            before = (state_at_start_iter.scaled_bpm_sum_squared
+                      + corrector_strength_weight * state_at_start_iter.scaled_trim_sum_squared)
+            accepted = False
+            try:
+                # Retry smaller steps from the iteration-start state in both planes.
+                for backtrack in range(settings.max_backtracks + 1):
+                    gain = 2.**(-backtrack)
+                    self.line.set(self.knob_names, strengths_at_start_iter + gain * direction)
+                    record = dict(iteration=iteration, gain=gain,
+                                  objective_before=before, accepted=False)
+                    try:
+                        orbit = self.measurement.run(co_guess=state_at_start_iter.orbit.particle_on_co)
+                        candidate = describe_state(
+                            orbit, self.optimizers, settings,
+                            dict(stage=stage_index,
+                                 corrector_strength_weight=float(corrector_strength_weight),
+                                 iteration=iteration))
+                        after = (candidate.scaled_bpm_sum_squared
+                                 + corrector_strength_weight * candidate.scaled_trim_sum_squared)
+                        accepted = bool(np.isfinite(after) and after < before and candidate.ready)
+                        record.update(objective_after=after, within_bounds=candidate.ready,
+                                      metrics=candidate.metrics, accepted=accepted)
+                    except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+                        record['error'] = str(error)
+                    stage['trials'].append(record)
+                    self.log(f'  Iteration {iteration}, gain {gain:g}: '
+                             f'{"accepted" if accepted else "rejected"}; {record}')
+                    if accepted:
+                        break
+                    self.line.set(self.knob_names, strengths_at_start_iter)
+            finally:
+                if not accepted:
+                    self.line.set(self.knob_names, strengths_at_start_iter)
+
+            if not accepted:
                 stage['stop_reason'] = 'no_acceptable_step'
                 break
-
             self.current_state = candidate
             if candidate.better_than(self.best_state):
                 self.best_state = candidate
-
-            before = trials[-1]['objective_before']
-            after = trials[-1]['objective_after']
-            if before - after <= self.settings.relative_tolerance * max(before, 1e-30):
+            if before - after <= settings.relative_tolerance * max(before, 1e-30):
                 stage['stop_reason'] = 'small_objective_change'
                 break
+
         stage['endpoint_target_met'] = self.current_state.target_met
         stage['metrics'] = self.current_state.metrics
         self.log(f'Corrector strength weight {corrector_strength_weight:g}: '
                  f'{stage["stop_reason"]}; {self.current_state.metrics}')
         return stage
 
-    def try_step(self, corrector_strength_weight, iteration, *, stage_index):
-        """Backtrack one combined direction from the current accepted state.
-
-        Parameters
-        ----------
-        corrector_strength_weight : float
-            Current positive lambda.
-        iteration, stage_index : int
-            Indices for trial reporting and accepted-state provenance.
-
-        Returns
-        -------
-        candidate : OrbitState or None
-            Accepted state, or None with the baseline restored.
-        trials : list of dict
-            Gain, objective, bounds and any orbit-search error for every trial.
-        """
-        baseline = self.current_state
-        direction = np.concatenate([
-            _regularized_direction(opt, baseline.orbit, corrector_strength_weight, self.settings)
-            for opt in self.optimizers])
-        if not np.all(np.isfinite(direction)):
-            raise ValueError('Non-finite regularized orbit direction')
-        before = _objective(baseline.orbit, self.optimizers, corrector_strength_weight, self.settings)
-        trials = []
-        accepted = False
-        try:
-            for backtrack in range(self.settings.max_backtracks + 1):
-                gain = 2.**(-backtrack)
-                self.line.set(self.knob_names, baseline.strengths + gain * direction)
-                record = dict(iteration=iteration, gain=gain, objective_before=before, accepted=False)
-                try:
-                    orbit = self.measurement.run(co_guess=baseline.orbit.particle_on_co)
-                    candidate = describe_state(
-                        orbit, self.optimizers, self.settings,
-                        dict(stage=stage_index,
-                             corrector_strength_weight=float(corrector_strength_weight),
-                             iteration=iteration))
-                    after = _objective(orbit, self.optimizers, corrector_strength_weight, self.settings)
-                    accepted = bool(np.isfinite(after) and after < before and candidate.ready)
-                    record.update(objective_after=after, within_bounds=candidate.ready,
-                                  metrics=candidate.metrics, accepted=accepted)
-                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-                    record['error'] = str(error)
-                trials.append(record)
-                self.log(f'  Iteration {iteration}, gain {gain:g}: '
-                         f'{"accepted" if accepted else "rejected"}; {record}')
-                if accepted:
-                    return candidate, trials
-                self.line.set(self.knob_names, baseline.strengths)
-        finally:
-            if not accepted:
-                self.line.set(self.knob_names, baseline.strengths)
-        return None, trials
-
 
 def describe_state(orbit, optimizers, settings, source):
-    """Calculate bounds and selection quantities from a measured snapshot.
+    """Calculate metrics, bounds and objective terms from one measurement.
 
     Parameters
     ----------
@@ -338,7 +348,7 @@ def describe_state(orbit, optimizers, settings, source):
     optimizers : sequence of CorrectionOptimizer
         Plane-specific BPM selections and knob names.
     settings : types.SimpleNamespace
-        BPM RMS/peak bounds and preferred RMS target.
+        BPM and kick normalization scales, bounds and preferred RMS target.
     source : dict
         State provenance for the final report.
 
@@ -347,11 +357,14 @@ def describe_state(orbit, optimizers, settings, source):
     state : OrbitState
         Named, immutable fields describing the measurement and its controls.
     """
-    metrics, strengths = {}, []
+    metrics, strengths = {}, {}
+    scaled_bpm_sum_squared = scaled_trim_sum_squared = 0.
     for opt in optimizers:
         readings = orbit['b' + opt.plane][opt.monitor_indices]
         theta = np.array([orbit[name] for name in opt.knob_names])
-        strengths.extend(theta)
+        strengths[opt.plane] = theta
+        scaled_bpm_sum_squared += np.sum((readings / settings.bpm_scale)**2)
+        scaled_trim_sum_squared += np.sum((theta / settings.kick_scale)**2)
         metrics[opt.plane] = dict(
             bpm_rms=float(np.sqrt(np.mean(readings**2))), bpm_max=float(np.max(np.abs(readings))),
             kick_rms=float(np.sqrt(np.mean(theta**2))), kick_max=float(np.max(np.abs(theta))))
@@ -359,10 +372,16 @@ def describe_state(orbit, optimizers, settings, source):
     worst_rms = max(plane['bpm_rms'] for plane in metrics.values()) if finite else np.inf
     peak = max(plane['bpm_max'] for plane in metrics.values()) if finite else np.inf
     ready = bool(finite and worst_rms <= settings.max_bpm_rms and peak <= settings.max_bpm_abs)
+    all_strengths = np.concatenate([strengths['x'], strengths['y']])
     return OrbitState(
-        orbit=orbit, strengths=np.array(strengths), metrics=metrics, ready=ready,
+        orbit=orbit, strengths_x=strengths['x'], strengths_y=strengths['y'],
+        metrics=metrics, ready=ready,
         target_met=bool(ready and worst_rms <= settings.target_bpm_rms),
-        worst_bpm_rms=worst_rms, total_trim_squared=float(np.sum(np.square(strengths))), source=source)
+        worst_bpm_rms=worst_rms,
+        total_trim_squared=float(np.sum(all_strengths**2)),
+        source=source,
+        scaled_bpm_sum_squared=float(scaled_bpm_sum_squared),
+        scaled_trim_sum_squared=float(scaled_trim_sum_squared))
 
 
 def _build_optimizers(line, reference, measurement, orbit, settings):
@@ -392,56 +411,6 @@ def _build_optimizers(line, reference, measurement, orbit, settings):
             vary.weight = settings.kick_scale
         optimizers.append(opt)
     return optimizers
-
-
-def _regularized_direction(optimizer, orbit, corrector_strength_weight, settings):
-    """Return the total-strength ridge solution minus the present trims.
-
-    Parameters
-    ----------
-    optimizer : CorrectionOptimizer
-        BPM-only optimizer scaled by ``_build_optimizers``.
-    orbit : xtrack.Table
-        Fixed baseline readings and trim readbacks.
-    corrector_strength_weight : float
-        Positive lambda in the scaled sum-of-squares objective.
-    settings : types.SimpleNamespace
-        Supplies the BPM and kick scales.
-
-    Returns
-    -------
-    delta : numpy.ndarray
-        Physical kick changes in radians, including removal of null-space kicks.
-    """
-    svd = optimizer.response.svd
-    theta = np.array([orbit[name] for name in optimizer.knob_names])
-    residual = orbit['b' + optimizer.plane][optimizer.monitor_indices] / settings.bpm_scale
-    projected = svd.s * (svd.Vh @ (theta / settings.kick_scale)) - svd.U.T @ residual
-    total = settings.kick_scale * (
-        svd.Vh.T @ (svd.s / (svd.s**2 + corrector_strength_weight) * projected))
-    return total - theta
-
-
-def _objective(orbit, optimizers, corrector_strength_weight, settings):
-    """Evaluate the specified summed BPM-plus-strength objective.
-
-    Parameters
-    ----------
-    orbit, optimizers, corrector_strength_weight, settings
-        Snapshot, plane optimizers, lambda and fixed scales.
-
-    Returns
-    -------
-    objective : float
-        Sum of scaled BPM squares plus lambda times scaled total-trim squares.
-    """
-    value = 0.
-    for opt in optimizers:
-        readings = orbit['b' + opt.plane][opt.monitor_indices]
-        strengths = np.array([orbit[name] for name in opt.knob_names])
-        value += np.sum((readings / settings.bpm_scale)**2)
-        value += corrector_strength_weight * np.sum((strengths / settings.kick_scale)**2)
-    return float(value)
 
 
 def _validate_settings(settings):
