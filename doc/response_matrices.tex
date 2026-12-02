@@ -353,7 +353,7 @@ instead of repeatedly factorizing the augmented response.
 
 \section{Initial closed-orbit cleanup}
 \begin{itemize}
-\item Implementation: \code{orbit_cleanup.clean_initial_orbit}, called by
+\item Implementation: \code{orbit_cleanup.OrbitCleanup}, called by
 \code{101_correct.py}. Errors and nonlinear strengths remain fixed. Ordinary
 orbit trims include all accumulated threading corrections.
 \item Follow the prototype's bounds, search and selection rules. Explicit
@@ -366,7 +366,8 @@ Installed BPM errors affect the readout only.
 \subsection{Direction and SVD reuse}
 \begin{itemize}
 \item Scales $b_s=50\,\mu\mathrm m$, $\theta_s=100\,\mu\mathrm{rad}$;
-minimize the predicted sum over both planes:
+these are fixed normalization scales, not measurement uncertainties or hard bounds.
+Minimize the predicted sum over both planes:
 \[
  \sum_{p=x,y}\left[
  \left\|\frac{b_p+R_p\Delta\theta_p}{b_s}\right\|^2
@@ -383,13 +384,13 @@ scales $\theta_s$. Their cached SVDs give
  \left[\Sigma V^Tz-U^T(b/b_s)\right],\qquad
  \Delta\theta=\theta_s z_{\rm new}-\theta.
 \]
-Two SVDs serve all penalties and iterations. No identity block or additional
+Two SVDs serve all weights and iterations. No identity block or additional
 singular-value truncation. The minimum-norm total solution removes inherited
-null-space kicks. Here $\lambda$ weights scaled sums of squares; it is distinct
+null-space kicks. Here $\lambda$ is the dimensionless corrector strength weight; it is distinct
 from the optional fixed \code{corrector_weight} above.
 \end{itemize}
 
-\subsection{Acceptance and fixed-penalty stopping}
+\subsection{Acceptance and fixed-weight stopping}
 \begin{itemize}
 \item Apply both planes together. Try gains $1,1/2,\ldots,1/128$, always from
 the same accepted baseline. Remeasure with orbit-only Twiss.
@@ -405,27 +406,27 @@ outside them. No tune-displacement guard.
 nondecreasing objectives. Restore the baseline before reducing the gain.
 \item Stop on exhausted backtracking, relative objective improvement
 $\leq10^{-6}$, or 15 attempted iterations. Reaching the preferred RMS target
-alone does not stop a fixed-penalty stage.
+alone does not stop a fixed-weight stage.
 \end{itemize}
 
-\subsection{Penalty search, selection and checkpoint}
+\subsection{Corrector strength weight search, selection and checkpoint}
 \begin{itemize}
 \item Preferred target: BPM RMS $\leq50\,\mu\mathrm m$ per plane, with the outer
 bounds above. Start $\lambda=10^{-3}$, increasing by decades up to 100 while
 stage endpoints meet that target.
-\item First miss: bracket with the last target-meeting penalty; refine using
+\item First miss: bracket with the last target-meeting weight; refine using
 \[
  \lambda_{\rm next}=\sqrt{\lambda_{\rm low}\lambda_{\rm high}},\qquad
  \text{stop when }\log_{10}(\lambda_{\rm high}/\lambda_{\rm low})\leq0.1.
 \]
-Also stop on a miss at the lowest penalty, reaching 100, 12 penalties, or
+Also stop on a miss at the lowest weight, reaching 100, 12 weights, or
 90 total attempted iterations. Backtracking trials do not each count as a
 new iteration.
 \item Candidates: input and every accepted state. Prefer smallest
 $\sum_{p,j}\theta_{p,j}^2$ among target-meeting states; break ties by worst-plane
 RMS. Otherwise prefer smallest worst-plane RMS within the outer bounds,
 breaking ties by trim norm. If none is usable, retain the input.
-\item Start every penalty from the best retained state. Restore it on completion,
+\item Start every weight from the best retained state. Restore it on completion,
 unexpected failure or interruption.
 \item A valid orbit within the outer bounds is usable, including after a stall
 or missed preferred target. Save \code{orbit_cleanup/orbit_cleaned.json} and

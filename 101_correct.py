@@ -1,4 +1,4 @@
-"""Thread, check the closed orbit, and clean it using the specified penalty search."""
+"""Thread, check the closed orbit, and clean it using the specified corrector strength weight search."""
 
 import argparse
 from copy import copy
@@ -13,7 +13,7 @@ import xtrack as xt
 from commissioning_io import save_threading, save_orbit_cleanup
 from corr_orbit import OrbitMeasurement
 from corr_threading import thread_trajectory, close_trajectory
-from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS, clean_initial_orbit
+from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS, OrbitCleanup
 
 
 HERE = Path(__file__).resolve().parent
@@ -92,8 +92,8 @@ def run(input_file=INPUT, output_dir=OUTPUT_DIR, *, resume_threaded=False,
         del orbit_twiss
 
         stage = 'orbit_cleanup'
-        cleanup = clean_initial_orbit(line, reference, settings=CLEANUP_SETTINGS,
-                                      measurement=measurement, orbit=orbit)
+        cleanup = OrbitCleanup(line, reference, settings=CLEANUP_SETTINGS,
+                               measurement=measurement, orbit=orbit).run()
 
         stage = 'full_twiss_diagnostic'
         twiss = None

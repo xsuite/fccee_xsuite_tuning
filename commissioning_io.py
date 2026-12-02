@@ -80,7 +80,7 @@ def save_orbit_cleanup(line, reference, cleanup, diagnostic, directory):
     reference : xtrack.TwissTable
         Clean optics providing BPM positions.
     cleanup : types.SimpleNamespace
-        Result of ``clean_initial_orbit``.
+        Result of ``OrbitCleanup.run``.
     diagnostic : dict
         Separate full-Twiss success/failure and tunes if available.
     directory : path-like

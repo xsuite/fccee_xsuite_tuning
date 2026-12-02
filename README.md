@@ -195,35 +195,37 @@ Use `--output-dir experiments/<run>` for another experiment folder and
 
 ## Initial closed-orbit cleanup
 
-`orbit_cleanup.clean_initial_orbit` follows the prototype specification:
+`orbit_cleanup.OrbitCleanup` follows the prototype specification:
 
 - Use shared, noise-free BPM readings and total orbit trims. Keep errors and
   nonlinear strengths fixed. Initialize each orbit-only search from the last
   accepted closed orbit.
 - Minimize the sum over both planes of `sum((b/bpm_scale)**2) +
-  penalty * sum((theta/kick_scale)**2)`, with `bpm_scale=50e-6` m and
-  `kick_scale=100e-6` rad.
-- Reuse the ordinary orbit optimizers' **two SVDs across all penalties** via the
+  corrector_strength_weight * sum((theta/kick_scale)**2)`, with `bpm_scale=50e-6` m and
+  `kick_scale=100e-6` rad. These are fixed normalization scales,
+  not measurement uncertainties or hard bounds; lambda is the dimensionless
+  corrector strength weight.
+- Reuse the ordinary orbit optimizers' **two SVDs across all weights** via the
   spectral regularization formula. No augmented matrix or extra SVD cutoff.
 - Accept only a finite, strictly decreased objective, BPM RMS <=100 um in each
   plane and every absolute BPM reading <=2 mm. No tune guard. Restore rejected
   trials, including failed orbit searches, and halve the gain down to 1/128.
-- At fixed penalty, stop on exhausted backtracking, relative objective
+- At fixed weight, stop on exhausted backtracking, relative objective
   improvement <=1e-6, or 15 attempted iterations. The preferred 50 um RMS
-  target does not stop a fixed-penalty stage early.
+  target does not stop a fixed-weight stage early.
 - Start lambda at 1e-3; increase by decades up to 100 while stage endpoints
   meet 50 um RMS per plane. After a miss, refine the logarithmic bracket to
-  <=0.1 decades. Limits: 12 penalties and 90 total attempted iterations.
+  <=0.1 decades. Limits: 12 weights and 90 total attempted iterations.
 - Consider the input and every accepted state. Prefer minimum squared total
   trims among target-meeting states. Otherwise prefer the smallest worst-plane
-  RMS within the outer bounds, breaking ties by trim norm. Start every penalty
+  RMS within the outer bounds, breaking ties by trim norm. Start every weight
   from the best retained state, restoring it on completion or interruption.
 - Usable stalls and missed preferred targets are nonfatal. If none is usable,
   retain the input and save a not-ready checkpoint.
 
 The selected machine is `orbit_cleanup/orbit_cleaned.json`, or `not_ready.json`
 when outside the bounds. Its `summary.json` records readiness, the separate
-full-Twiss diagnostic, selected state, penalties and all trials. The explicit
+full-Twiss diagnostic, selected state, corrector strength weights and all trials. The explicit
 change from the prototype PDF is orbit-only acceptance instead of requiring
 full periodic Twiss. This example stops after cleanup and that diagnostic;
 coupling and optics correction will follow later.
@@ -260,7 +262,7 @@ diagnostics use the same BPM readings; the response remains the clean-model
 Green function, without installed BPM errors. The solver reuses its SVD while
 the response, weights and active selections remain fixed. The stopping goal
 is still BPM RMS. This fixed-weight interface remains available; initial cleanup
-uses the separate spectral penalty search described above.
+uses the separate spectral weight search described above.
 
 ## Experiments
 
