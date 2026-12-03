@@ -230,6 +230,20 @@ change from the prototype PDF is orbit-only acceptance instead of requiring
 full periodic Twiss. This example stops after cleanup and that diagnostic;
 coupling and optics correction will follow later.
 
+`OrbitCleanup.correct_orbit_at_fixed_weight(orbit, corrector_strength_weight)` provides fixed-penalty
+orbit recovery for subsequent commissioning stages. Supply a measurement of the
+current machine and an explicit lambda. Reuse the same `OrbitCleanup` object to
+reuse its two response SVDs. Recovery runs even below 50 um RMS, stopping at the
+fixed-weight solver endpoint (at most 15 iterations by default). It leaves that
+endpoint installed and returns `orbit` and `report`, including `report['ready']`
+for the 100 um RMS / 2 mm peak bounds. By default it does not select a
+minimum-trim candidate, and leaves initial cleanup's `best_state` unchanged.
+Initial cleanup uses this same method with `select_best=True` to retain candidates
+while its outer `run()` method searches weights.
+Interruption restores the last accepted orbit trims and propagates the exception.
+The calling workflow owns full-Twiss validation and acceptance/rollback of the
+combined magnet and orbit changes. Coupling workflow integration will follow later.
+
 ## Closed-orbit correction interface
 
 `corr_orbit.OrbitMeasurement` is a shared action for both planes. Its `run()`

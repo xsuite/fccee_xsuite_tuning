@@ -54,7 +54,8 @@ def test_spectral_solution_matches_augmented_system_across_weights(cleanup_probl
             expected.extend(settings.kick_scale*np.linalg.lstsq(augmented, rhs, rcond=None)[0])
         cleanup.best_state = initial
         measured_strengths.clear()
-        cleanup.correct_at_fixed_weight(weight, stage_index=0, max_iterations=1)
+        cleanup.correct_orbit_at_fixed_weight(
+            initial.orbit, weight, stage_index=0, max_iterations=1, select_best=True)
         np.testing.assert_allclose(measured_strengths[0], expected, atol=1e-13)
     assert len(calls) == 2
 
@@ -78,6 +79,98 @@ def test_cleanup_search_reuses_svd_and_removes_null_kicks(cleanup_problem, monke
     assert result.orbit.particle_on_co is not None
 
 
+def test_recovery_uses_current_orbit_and_keeps_endpoint_below_target(cleanup_problem, monkeypatch):
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
+                                  settings=settings, log=lambda *a: None)
+    best = cleanup.best_state
+    cached = [opt.response.svd for opt in cleanup.optimizers]
+    def unexpected_selection(*args):
+        pytest.fail('Recovery must not rank candidates by trim strength')
+    monkeypatch.setattr(module.OrbitState, 'better_than', unexpected_selection)
+    shapes = []
+    svd = np.linalg.svd
+    def counted(matrix, **kwargs):
+        shapes.append(matrix.shape)
+        return svd(matrix, **kwargs)
+    monkeypatch.setattr(np.linalg, 'svd', counted)
+
+    # Both fresh inputs already meet 50 um and have the minimum possible trim
+    # norm (zero). Recovery must nevertheless reduce the fixed-weight objective.
+    for offset in (20e-6, 40e-6):
+        line.set(cleanup.knob_names, np.zeros(len(cleanup.knob_names)))
+        line['dx'] = offset
+        current = measurement.run()
+        expected = []
+        for opt in cleanup.optimizers:
+            a = opt.response.matrix * settings.kick_scale / settings.bpm_scale
+            residual = current['b' + opt.plane][opt.monitor_indices] / settings.bpm_scale
+            augmented = np.vstack([a, np.sqrt(.001) * np.eye(a.shape[1])])
+            rhs = np.r_[-residual, np.zeros(a.shape[1])]
+            expected.extend(settings.kick_scale * np.linalg.lstsq(augmented, rhs, rcond=None)[0])
+        result = cleanup.correct_orbit_at_fixed_weight(current, .001, max_iterations=1)
+        assert result.report['ready'] and result.report['trials'][0]['accepted']
+        assert result.report['corrector_strength_weight'] == .001
+        assert result.report['metrics']['x']['bpm_rms'] < offset
+        assert np.linalg.norm(line.get(cleanup.knob_names)) > 0.
+        np.testing.assert_allclose(line.get(cleanup.knob_names), expected, atol=1e-13)
+        np.testing.assert_array_equal(
+            [result.orbit[k] for k in cleanup.knob_names], line.get(cleanup.knob_names))
+    assert cleanup.best_state is best
+    assert all(opt.response.svd is svd for opt, svd in zip(cleanup.optimizers, cached))
+    # The closed-orbit search may decompose its own 6x6 matrix.
+    assert (8, 9) not in shapes and (4, 8) not in shapes
+
+
+@pytest.mark.parametrize('interrupt', [False, True])
+def test_recovery_restores_last_endpoint_on_failure_or_interrupt(cleanup_problem, monkeypatch, interrupt):
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
+                                  settings=settings, log=lambda *a: None)
+    best = cleanup.best_state
+    accepted = []
+    run = measurement.run
+    def fail_after_first(**kwargs):
+        if accepted:
+            assert kwargs['co_guess'] is accepted[0].particle_on_co
+            line['trim_h0'] = 999.
+            if interrupt:
+                raise KeyboardInterrupt
+            raise ValueError('No closed orbit')
+        measured = run(**kwargs)
+        accepted.append(measured)
+        return measured
+    monkeypatch.setattr(measurement, 'run', fail_after_first)
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            cleanup.correct_orbit_at_fixed_weight(orbit, 1.)
+    else:
+        result = cleanup.correct_orbit_at_fixed_weight(orbit, 1.)
+        assert result.report['ready']
+        assert result.report['stop_reason'] == 'no_acceptable_step'
+        assert len(result.report['trials']) == 9
+        assert result.orbit is accepted[0]
+    np.testing.assert_array_equal(line.get(cleanup.knob_names),
+                                  [accepted[0][k] for k in cleanup.knob_names])
+    assert cleanup.best_state is best
+
+
+def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, monkeypatch):
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
+                                  settings=settings, log=lambda *a: None)
+    line['dx'] = 200e-6
+    current = measurement.run()
+    def fail(**kwargs):
+        raise ValueError('No closed orbit')
+    monkeypatch.setattr(measurement, 'run', fail)
+    result = cleanup.correct_orbit_at_fixed_weight(current, 100.)
+    assert not result.report['ready']
+    assert result.orbit is current
+    np.testing.assert_array_equal(line.get(cleanup.knob_names),
+                                  [current[k] for k in cleanup.knob_names])
+
+
 def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
@@ -92,7 +185,7 @@ def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_prob
             raise ValueError('Closed orbit search failed')
         return run(**kwargs)
     monkeypatch.setattr(measurement, 'run', fail_first)
-    stage = cleanup.correct_at_fixed_weight(1., stage_index=0, max_iterations=1)
+    stage = cleanup.correct_orbit_at_fixed_weight(orbit, 1., max_iterations=1).report
     trials = stage['trials']
     candidate = cleanup.current_state
     assert candidate is not baseline and len(trials) == 2
@@ -109,10 +202,10 @@ def test_exhausted_backtracking_restores_every_trim(cleanup_problem, monkeypatch
     def fail(**kwargs):
         raise ValueError('No closed orbit')
     monkeypatch.setattr(measurement, 'run', fail)
-    stage = cleanup.correct_at_fixed_weight(1., stage_index=0, max_iterations=1)
+    stage = cleanup.correct_orbit_at_fixed_weight(orbit, 1., max_iterations=1).report
     trials = stage['trials']
     candidate = cleanup.current_state
-    assert candidate is baseline and len(trials) == 8
+    assert candidate.orbit is baseline.orbit and len(trials) == 8
     assert [t['gain'] for t in trials] == [2.**-i for i in range(8)]
     np.testing.assert_array_equal(line.get(opts[0].knob_names), baseline.strengths_x)
     np.testing.assert_array_equal(line.get(opts[1].knob_names), baseline.strengths_y)
@@ -147,7 +240,7 @@ def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypa
         data.update({k:float(line[k]) for opt in opts for k in opt.knob_names})
         return xt.Table(data,col_names=['name','bx','by'])
     monkeypatch.setattr(measurement,'run',trial)
-    stage = cleanup.correct_at_fixed_weight(1., stage_index=0, max_iterations=1)
+    stage = cleanup.correct_orbit_at_fixed_weight(orbit, 1., max_iterations=1).report
     trials = stage['trials']
     candidate = cleanup.current_state
     assert candidate is not baseline and trials[-1]['accepted']
@@ -160,13 +253,14 @@ def test_weight_bracket_uses_stage_endpoints(cleanup_problem, monkeypatch):
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
                                   settings=settings, log=lambda *a: None)
     seen = []
-    def stage(corrector_strength_weight, **kwargs):
+    def stage(orbit, corrector_strength_weight, **kwargs):
         seen.append(corrector_strength_weight)
         cleanup.current_state = copy(cleanup.best_state)
         cleanup.current_state.target_met = corrector_strength_weight <= .1
-        return dict(corrector_strength_weight=corrector_strength_weight, iterations_attempted=1, trials=[],
-                    endpoint_target_met=cleanup.current_state.target_met)
-    monkeypatch.setattr(cleanup, 'correct_at_fixed_weight', stage)
+        return SimpleNamespace(report=dict(
+            corrector_strength_weight=corrector_strength_weight, iterations_attempted=1,
+            trials=[], endpoint_target_met=cleanup.current_state.target_met))
+    monkeypatch.setattr(cleanup, 'correct_orbit_at_fixed_weight', stage)
     result = cleanup.run()
     np.testing.assert_allclose(seen, [.001,.01,.1,1.,10**-.5,10**-.75,10**-.875,10**-.9375])
     assert result.report['stop_reason'] == 'weight_bracket_converged'
@@ -179,12 +273,12 @@ def test_search_budgets(cleanup_problem,monkeypatch,budget,reason,count):
     settings.max_weight_trials=budget
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
                                   settings=settings, log=lambda *a: None)
-    def stage(corrector_strength_weight, **kwargs):
+    def stage(orbit, corrector_strength_weight, **kwargs):
         cleanup.current_state = copy(cleanup.best_state)
         cleanup.current_state.target_met = True
-        return dict(corrector_strength_weight=corrector_strength_weight,
-                    iterations_attempted=kwargs['max_iterations'], trials=[])
-    monkeypatch.setattr(cleanup, 'correct_at_fixed_weight', stage)
+        return SimpleNamespace(report=dict(corrector_strength_weight=corrector_strength_weight,
+                    iterations_attempted=kwargs['max_iterations'], trials=[]))
+    monkeypatch.setattr(cleanup, 'correct_orbit_at_fixed_weight', stage)
     result = cleanup.run()
     assert len(result.report['history'])==count
     assert result.report['stop_reason']==reason

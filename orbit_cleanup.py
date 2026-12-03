@@ -1,4 +1,4 @@
-"""Initial closed-orbit cleanup: weight search, iterations, then trial steps."""
+"""Initial orbit cleanup and fixed-penalty recovery using shared response SVDs."""
 
 from copy import copy
 from types import SimpleNamespace
@@ -215,11 +215,14 @@ class OrbitCleanup:
         try:
             for stage_index in range(settings.max_weight_trials):
                 remaining = settings.max_total_iterations - iterations_attempted
-                stage = self.correct_at_fixed_weight(
-                    corrector_strength_weight, stage_index=stage_index,
+                result = self.correct_orbit_at_fixed_weight(
+                    orbit=self.best_state.orbit,
+                    corrector_strength_weight=corrector_strength_weight,
+                    stage_index=stage_index, select_best=True,
                     max_iterations=min(settings.max_iterations, remaining))
-                history.append(stage)
-                iterations_attempted += stage['iterations_attempted']
+                report = result.report
+                history.append(report)
+                iterations_attempted += report['iterations_attempted']
                 if iterations_attempted >= settings.max_total_iterations:
                     stop_reason = 'iteration_budget'
                     break
@@ -255,40 +258,46 @@ class OrbitCleanup:
             target_met=best.target_met, stop_reason=stop_reason, selected_state=best.source,
             before=self.initial_state.metrics, after=best.metrics,
             total_trim_squared=best.total_trim_squared, iterations_attempted=iterations_attempted,
-            orbit_trials=sum(len(stage['trials']) for stage in history),
+            orbit_trials=sum(len(report['trials']) for report in history),
             settings=vars(settings), history=history)
         self.log(f'Orbit cleanup: {report["status"]}; preferred target: {best.target_met}; '
                  f'stop: {stop_reason}; selected: {best.source}')
         return SimpleNamespace(initial_orbit=self.initial_state.orbit, orbit=best.orbit,
                                optimizers=self.optimizers, report=report)
 
-    def correct_at_fixed_weight(self, corrector_strength_weight, *, stage_index, max_iterations):
-        """Correct at one weight, starting from the best retained machine.
+    def correct_orbit_at_fixed_weight(self, orbit, corrector_strength_weight, *,
+                                     max_iterations=None, stage_index='orbit_correction',
+                                     select_best=False):
+        """Correct from the supplied orbit at a caller-supplied fixed penalty.
 
-        Parameters
-        ----------
-        corrector_strength_weight : float
-            Dimensionless weight multiplying squared normalized corrector
-            strengths in the objective, fixed for this stage.
-        stage_index, max_iterations : int
-            Stage number and iteration allowance.
+        Restore the orbit's trim readbacks; other machine settings must still
+        match that measurement. Reuse the response SVDs and return the last
+        accepted endpoint, even if the input already meets the 50 um target.
 
-        Returns
-        -------
-        stage : dict
-            Trial history, stop reason and endpoint metrics.
+        Initial cleanup passes ``select_best=True`` to retain candidates in
+        ``best_state``. Other callers leave it false. ``stage_index`` labels
+        the trial history; ``max_iterations`` defaults to the cleanup setting.
+
+        Return ``orbit`` and ``report`` with endpoint metrics, trial history
+        and ``ready`` for the BPM bounds. Restore the last accepted orbit trims
+        on interruption and propagate the exception. The workflow owns full
+        periodic Twiss validation and rollback of combined magnet/orbit trials.
         """
         settings = self.settings
-        self.current_state = self.best_state
+        if max_iterations is None:
+            max_iterations = settings.max_iterations
+        self.current_state = OrbitState(
+            orbit=orbit, optimizers=self.optimizers, settings=settings,
+            source=dict(stage='input', corrector_strength_weight=None, iteration=None))
         self.line.set(self.knob_names, np.concatenate(
             [self.current_state.strengths_x, self.current_state.strengths_y]))
-        stage = dict(corrector_strength_weight=float(corrector_strength_weight),
+        report = dict(corrector_strength_weight=float(corrector_strength_weight),
                      iterations_attempted=0, stop_reason='iteration_limit', trials=[])
         self.log(f'Corrector strength weight {corrector_strength_weight:g}, '
-                 f'starting from {self.best_state.source}')
+                 f'starting from {self.current_state.source}')
 
         for iteration in range(1, max_iterations + 1):
-            stage['iterations_attempted'] += 1
+            report['iterations_attempted'] += 1
             state_at_start_iter = self.current_state
             plane_strengths = (state_at_start_iter.strengths_x, state_at_start_iter.strengths_y)
             strengths_at_start_iter = np.concatenate(plane_strengths)
@@ -344,32 +353,33 @@ class OrbitCleanup:
                             metrics=candidate_state.metrics, accepted=accepted)
                     except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
                         trial_log['error'] = str(error)
-                    stage['trials'].append(trial_log)
+                    report['trials'].append(trial_log)
                     self.log(f'  Iteration {iteration}, gain {gain:g}: '
                              f'{"accepted" if accepted else "rejected"}; {trial_log}')
                     if accepted:
+                        self.current_state = candidate_state
+                        if select_best and candidate_state.better_than(self.best_state):
+                            self.best_state = candidate_state
                         break
                     self.line.set(self.knob_names, strengths_at_start_iter)
             finally:
-                if not accepted:
-                    self.line.set(self.knob_names, strengths_at_start_iter)
+                self.line.set(self.knob_names, np.concatenate(
+                    [self.current_state.strengths_x, self.current_state.strengths_y]))
 
             if not accepted:
-                stage['stop_reason'] = 'no_acceptable_step'
+                report['stop_reason'] = 'no_acceptable_step'
                 break
-            self.current_state = candidate_state
-            if candidate_state.better_than(self.best_state):
-                self.best_state = candidate_state
             if objective_before - objective_after <= (
                     settings.relative_tolerance * max(objective_before, 1e-30)):
-                stage['stop_reason'] = 'small_objective_change'
+                report['stop_reason'] = 'small_objective_change'
                 break
 
-        stage['endpoint_target_met'] = self.current_state.target_met
-        stage['metrics'] = self.current_state.metrics
+        report['endpoint_target_met'] = self.current_state.target_met
+        report['ready'] = self.current_state.ready
+        report['metrics'] = self.current_state.metrics
         self.log(f'Corrector strength weight {corrector_strength_weight:g}: '
-                 f'{stage["stop_reason"]}; {self.current_state.metrics}')
-        return stage
+                 f'{report["stop_reason"]}; {self.current_state.metrics}')
+        return SimpleNamespace(orbit=self.current_state.orbit, report=report)
 
 
 def _build_optimizers(line, reference, measurement, orbit, settings):
