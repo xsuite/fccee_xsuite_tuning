@@ -336,8 +336,10 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     line.to_json(prepared)
     root = Path(__file__).resolve().parents[1]
 
-    def execute(name, input_file):
+    def execute(input_file, start_from='threading'):
+        name = '101_correct.py'
         source = (root / name).read_text()
+        source = source.replace("START_FROM = 'threading'", f'START_FROM = {start_from!r}')
         source = source.replace("HERE = Path(__file__).resolve().parent", f"HERE = Path({str(tmp_path)!r})")
         source = source.replace(next(row for row in source.splitlines() if row.startswith('INPUT = ')),
                                 f"INPUT = Path({str(input_file)!r})")
@@ -352,31 +354,52 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         script.write_text(source)
         return runpy.run_path(str(script))
 
-    first = execute('101_correct.py', prepared)
-    checkpoint = tmp_path / 'run/threading/threaded.json'
-    assert checkpoint.exists() and (checkpoint.parent / 'orbit_guess.json').exists()
-    assert first['report']['closed_orbit_valid']
-    assert 'orbit_cleanup' not in first
-
-    def unexpected(*args, **kwargs):
-        pytest.fail('102 must start at the threading checkpoint without threading again')
-    threading = importlib.import_module('corr_threading')
-    monkeypatch.setattr(threading, 'thread_trajectory', unexpected)
-    monkeypatch.setattr(threading, 'close_trajectory', unexpected)
     calls = []
     class Workflow:
         def __init__(self, current_line, **kwargs):
             self.models = self.correction = None
+            self.line = current_line
             calls.append(kwargs)
         def run(self, **kwargs):
             calls.append(kwargs)
-            return SimpleNamespace(twiss=None, beta_factor=1., report=dict(status='completed'))
+            return SimpleNamespace(twiss=None, beta_star_scale=1., report=dict(status='completed'))
     monkeypatch.setattr(importlib.import_module('commissioning_workflow'),
                         'CommissioningWorkflow', Workflow)
     monkeypatch.setattr(importlib.import_module('optics_scan'), 'OpticsScan',
-        lambda directory: SimpleNamespace(files=['optics_049.json'], factors=np.array([5.])))
-    ns = execute('102_correct_coupling.py', checkpoint)
-    assert isinstance(ns['workflow'], Workflow)
+        lambda directory: SimpleNamespace(files=['optics_049.json'], beta_star_scales=np.array([5.])))
+
+    first = execute(prepared)
+    checkpoint = tmp_path / 'run/threading/threaded.json'
+    assert checkpoint.exists() and (checkpoint.parent / 'orbit_guess.json').exists()
+    assert first['workflow'].line is first['line']
+    assert calls[1]['co_guess'] is first['orbit_twiss'].particle_on_co
     assert calls[0]['initial_max_iterations'] == 40 and calls[0]['max_iterations'] == 10
-    assert calls[1]['beta_factor'] == 5. and calls[1]['co_guess'] is not None
-    assert checkpoint.exists()
+    assert calls[1]['beta_star_scale'] == 5. and not calls[1]['resume']
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('Restart must not repeat threading or turn-boundary correction')
+    threading = importlib.import_module('corr_threading')
+    monkeypatch.setattr(threading, 'thread_trajectory', unexpected)
+    monkeypatch.setattr(threading, 'close_trajectory', unexpected)
+    calls.clear()
+    restarted = execute(checkpoint, 'orbit_cleanup')
+    assert 'local' not in restarted
+    assert calls[1]['beta_star_scale'] == 5. and calls[1]['co_guess'] is not None
+    assert not calls[1]['resume']
+
+    # An accepted beta point restores the step, weight and advanced noise stream.
+    rng = np.random.default_rng(6)
+    rng.normal(size=20)
+    current = first['line']
+    current.metadata['commissioning']['phase_rng_state'] = rng.bit_generator.state
+    current.metadata['squeeze'] = dict(beta_factor=2.5, next_log_step=.2,
+                                       orbit_corrector_strength_weight=17.)
+    accepted = checkpoint.parent / 'accepted.json'
+    current.to_json(accepted)
+    calls.clear()
+    resumed = execute(accepted, 'squeeze')
+    assert 'local' not in resumed and calls[1]['resume']
+    assert calls[1]['beta_star_scale'] == 2.5 and calls[1]['next_log_beta_step'] == .2
+    assert calls[0]['correction_settings']['orbit_corrector_strength_weight'] == 17.
+    assert calls[0]['initial_max_iterations'] == 10
+    assert calls[0]['phase_rng'].bit_generator.state == rng.bit_generator.state

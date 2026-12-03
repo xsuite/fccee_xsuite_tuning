@@ -88,7 +88,8 @@ Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
 `101_correct.py` threads in successive 2 km sections, corrects the turn boundary,
-checks the closed orbit and saves the checkpoint for `102`. It computes clean
+checks the closed orbit, then continues through orbit cleanup, coupling/optics
+correction and the beta squeeze. Before threading, it computes clean
 reference optics with errors and orbit trims temporarily off and `chrom=False`,
 restores both switches, and then tracks
 one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
@@ -176,29 +177,42 @@ stop the run after restoring a failed trial's baseline.
 The script saves `threading/threaded.json` before its closed-orbit check,
 then calls `twiss4d(only_orbit=True, chrom=False)` and saves `orbit_guess.json`.
 An orbit-search failure is fatal; the threading checkpoint remains available.
-`102` computes full Twiss after orbit cleanup; if it fails, it tries the tune grid
+`101` computes full Twiss after orbit cleanup; if it fails, it tries the tune grid
 described below before starting the combined correction.
 `turn_boundary.npz` records both visits, target masks and before/after readings;
 `turn_boundary.png` shows the two windows. The present sequence does not yet
 include the prototype's full-pass refinement between local threading and closure.
 
-Run threading, then commissioning through the beta squeeze:
+Run preparation, then the complete commissioning sequence:
 
 ```sh
+python 100_prepare_machine.py
 python 101_correct.py
-python 102_correct_coupling.py
 ```
 
-Set `INPUT`, `OUTPUT_DIR` and `SHOW_PLOTS` at the top of each script. Both scripts
-execute in the script namespace for `%run` in IPython; there is no argument
-parser or main/run function. `101` retains `line`, `reference`, `local`, `closure`
-and `orbit_twiss` for inspection. Rerun `102` to restart from the threading
-checkpoint without repeating either trajectory stage. To resume an accepted
-beta point instead, use `103_squeeze.py` with its saved `checkpoint.json`.
+`101_correct.py` is the single entry script; the former `102` and `103` scripts
+have been removed. Set `INPUT`, `OUTPUT_DIR`, `START_FROM` and `SHOW_PLOTS` at
+its top. It loads the machine once and executes in the script namespace for
+`%run` in IPython, with no argument parser or main/run function. The threading
+objects (`reference`, `local`, `closure`, `orbit_twiss`) and the subsequent
+`optics_scan`, `orbit_measurement`, `phase_rng`, `workflow`, `models`,
+`correction`, `result` and `report` remain inspectable.
+
+| `START_FROM` | Set `INPUT` to | Sequence |
+| --- | --- | --- |
+| `'threading'` (default) | `prepared.json` | Threading, turn boundary, orbit cleanup, correction and squeeze. |
+| `'orbit_cleanup'` | `threading/threaded.json` | Start from the saved threaded machine without repeating trajectory correction. |
+| `'squeeze'` | `checkpoint.json` or `correction/corrected.json` | Restore the saved state, recheck/correct the current point, and continue the squeeze. |
+
+Phase comments separate threading, turn-boundary correction, checkpoint handoff,
+configuration and commissioning. Checkpoint serialization remains in
+`commissioning_io.py`. Total script time is printed at completion;
+`summary.json` records the orbit-cleanup/correction/squeeze workflow time.
 
 ## Initial closed-orbit cleanup
 
-`102_correct_coupling.py` starts at the threading checkpoint. It acquires the
+`101_correct.py` continues from threading in memory, or starts from its checkpoint
+with `START_FROM = 'orbit_cleanup'`. It acquires the
 closed orbit without requiring full Twiss on the erroneous machine, computes
 the clean reference, builds the orbit, coupling, phase-optics and tune responses,
 and computes all five SVDs before correction starts. Threading responses remain
@@ -232,9 +246,9 @@ Each new beta destination gets its own clean reference and prepared responses.
   RMS within the outer bounds, breaking ties by trim norm. Start every weight
   from the best retained state, restoring it on completion or interruption.
 - Usable stalls and missed preferred targets are nonfatal. If none is usable,
-  the cleanup object retains the input and reports not ready; `102` stops with an error.
+  the cleanup object retains the input and reports not ready; `101` stops with an error.
 
-After checking the orbit bounds, `102` saves the selected machine as
+After checking the orbit bounds, `101` saves the selected machine as
 `orbit_cleanup/orbit_cleaned.json`, before any tune rescue changes. Its
 `summary.json` records the selected state, corrector strength weights and all
 trials; `full_twiss` is `null` because this checkpoint uses orbit-only acceptance.
@@ -253,12 +267,12 @@ Initial cleanup uses this same method with `select_best=True` to retain candidat
 while its outer `run()` method searches weights.
 Interruption restores the last accepted orbit trims and propagates the exception.
 The calling workflow owns full-Twiss validation and acceptance/rollback of the
-combined magnet and orbit changes. `102` uses this operation for its baseline
+combined magnet and orbit changes. `101` uses this operation for its baseline
 and every coupling trial.
 
 ## High-beta combined correction
 
-`102_correct_coupling.py` creates a `CommissioningWorkflow` that owns initial
+`101_correct.py` creates a `CommissioningWorkflow` that owns initial
 orbit cleanup, correction at the starting beta, and the adaptive squeeze to
 nominal. There is no separate initial coupling pass. At every optics point,
 `CommissioningCorrection` alternates coupling and phase-optics correction, with
@@ -307,7 +321,7 @@ C- is a stopping criterion and need not decrease on every accepted step.
 
 ## Phase-optics measurement and response
 
-`102` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
+`101` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
 the orbit and coupling models. It then repeats coupling and optics correction
 directly after orbit cleanup and the full-Twiss check. Both stages use optional inner orbit
 and tune correction, handled by `CorrectionWithOrbit`. There is no dedicated
@@ -336,13 +350,13 @@ All three correction classes accept `orbit_correction=None` and default to
 `alternate_orbit=False` on `.correct()`. With alternation disabled, trials are
 measured and evaluated without orbit cleanup or BPM-bound gates. A supplied
 orbit object remains unused; the flag can change between calls. Enabling it
-requires that object and an explicit `orbit_corrector_strength_weight`. `102` enables
+requires that object and an explicit `orbit_corrector_strength_weight`. `101` enables
 orbit alternation for coupling and optics. Reports record the flag; `orbit_ready` and the
 orbit weight are `None` when alternation is disabled.
 
 Coupling and optics also accept an optional `tune_correction` and expose
 `alternate_tunes=False` on `.correct()`. Enabling it requires a prepared
-`TuneCorrection` object. `tune_gains` defaults to the main trial gains; `102`
+`TuneCorrection` object. `tune_gains` defaults to the main trial gains; `101`
 supplies 1 through 1/256 explicitly. `ALTERNATE_TUNES = True` enables it in the
 combined loop, including its first coupling iteration.
 
@@ -363,7 +377,7 @@ Preparation, stage sequencing and saving stay in the script. The numerical
 both planes, including the last-to-first pair, together with BPM horizontal
 dispersion and tunes. It sorts the supplied BPM names into ring order. Phases
 are in turns; the closing pair includes the full tune. Supply a caller-owned
-NumPy RNG and `noise_std`; `102` uses `PHASE_NOISE_STD = 1e-4` and a separate
+NumPy RNG and `noise_std`; `101` uses `PHASE_NOISE_STD = 1e-4` and a separate
 `PHASE_NOISE_SEED = 12346`.
 
 Each acquisition adds independent Gaussian noise directly to every phase
@@ -385,7 +399,7 @@ The objective uses phase residuals scaled by `1e-4` turns, dispersion residuals
 weighted by `3e3` per metre, and tune residuals scaled by `1e-5`. Phase and
 dispersion terms are averaged over BPMs. Phase-pair amplitude weights are five
 when the pair spans an IP or its starting BPM is within 500 m of an IP,
-otherwise one. `102` supplies the four main IPs explicitly. There are no beta,
+otherwise one. `101` supplies the four main IPs explicitly. There are no beta,
 alpha or dedicated IP targets in this optimizer.
 
 `optics.correction_direction(measured_optics)` returns physical `dk1` increments
@@ -415,7 +429,7 @@ backtracking and requires a strictly smaller squared tune error. It has no
 phase or BPM gate and performs no further orbit cleanup: the parent checks the
 complete trial afterward. Its model remains a clean two-family forward-
 difference response with `h=1e-7 m^-2` and no SVD truncation. The class can still
-be used independently; `102` shares it between the initial stability check and
+be used independently; `101` shares it between the initial stability check and
 the inner correction steps.
 
 `TuneCorrection.scan(co_guess=..., tune_step=.05)` provides a startup
@@ -477,13 +491,13 @@ In the earlier run with a separate initial coupling pass and inner tunes enabled
 this seed reached all on-momentum goals in four
 outer passes: phase RMS `1.21e-4 / 1.73e-4` turns, Dx RMS 0.289 mm, Dy RMS
 1.66 mm, `abs(c_minus)=2.54e-4` and tune errors below `4e-6`. The repeated loop
-took 29.9 s, and the complete `102` run took 130.7 s including loading/saving.
+took 29.9 s, and the former `102` run took 130.7 s including loading/saving.
 All five SVDs were prepared upfront and reused. Chromaticity readiness is still
 outstanding, so this result is not yet marked ready for the squeeze.
 
-Before integrating the squeeze into `102`, the direct-entry workflow converged
+Before integrating the squeeze into the former `102`, the direct-entry workflow converged
 for seeds 12345, 12346 and 12352 in six, seven and six outer passes respectively.
-Seed 12346 used the automatic 0.05 tune scan. Complete `102` script times were
+Seed 12346 used the automatic 0.05 tune scan. Complete former `102` script times were
 134.3, 223.7 and 199.5 s with two concurrent workers; these are not isolated
 speed benchmarks. The follow-up squeeze for 12346 and correction for 12357 were
 stopped by the user; the planned fresh seed 12360 was not started. Logs and
@@ -491,18 +505,24 @@ reports are under `experiments/direct_commissioning/`.
 
 ## Experimental squeeze without chromaticity
 
-`102` now runs orbit cleanup, initial correction and the full squeeze in one
-`CommissioningWorkflow.run(...)` call. A failed initial correction saves its
-partial state in `correction/` and stops; it does not create an accepted squeeze
-checkpoint. The initial correction uses exactly the same coordinator as later
-points, with a larger iteration budget and optional startup tune rescue.
+After threading, `101` runs orbit cleanup, initial correction and the full squeeze
+in one `CommissioningWorkflow.run(...)` call. A failed initial correction saves
+its partial state in `correction/` and stops; it does not create an accepted
+squeeze checkpoint. The initial correction uses exactly the same coordinator as
+later points, with a larger iteration budget and optional startup tune rescue.
 
-`103_squeeze.py` resumes the same workflow with `resume=True`. Its default input
-is `experiments/commissioning/checkpoint.json`; an earlier
-`correction/corrected.json` can also be used. Resume restores the saved phase RNG,
-beta factor, step size and orbit weight, skips startup orbit-weight selection
-and tune rescue, and corrects the entry point if its goals no longer pass.
-Both scripts deliberately skip chromaticity and final polishing.
+Set `START_FROM = 'squeeze'` and `INPUT` to an accepted `checkpoint.json` or an
+earlier `correction/corrected.json` to resume. This restores the saved phase RNG,
+beta factor, step size and orbit weight, skips threading, startup orbit-weight
+selection and tune rescue, and corrects the entry point if its goals no longer
+pass. Chromaticity and final polishing remain unchecked.
+
+`beta_star_scale` is the nominal multiplier of both horizontal and vertical
+beta* at all four IPs. Scale 1 corresponds to approximately 9 cm / 0.8 mm;
+scale 5 corresponds to 45 cm / 4 mm. It selects/interpolates nominal strengths;
+actual beta functions can differ because of errors and correction trims.
+The Python API uses `beta_star_scale` and `next_log_beta_step`; saved scan and
+checkpoint keys remain `beta_factor` and `next_log_step` for existing files.
 
 The saved 50-point optics scan spans scheduled beta factors 1 to 5. The squeeze
 linearly interpolates the saved absolute nominal strengths, carries all accumulated
@@ -515,8 +535,7 @@ measured or corrected in this experiment.
 
 `commissioning_correction.prepare_models()` builds the clean reference and all
 five SVDs. `CommissioningCorrection.correct()` runs the same coupling/optics loop
-used by `102`, with inner orbit and tune correction. Both scripts share these
-implementations. At each new destination, `CommissioningWorkflow` releases the previous
+used at every beta point, with inner orbit and tune correction. At each new destination, `CommissioningWorkflow` releases the previous
 models before building replacements; all responses are reused within a
 destination. There is no cross-destination SVD cache.
 
@@ -529,8 +548,7 @@ count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
 RNG progress is never rolled back. The run stops at exact factor 1, at the
 minimum step, or on interruption/failure, leaving the last accepted machine.
 
-Outputs in `OUTPUT_DIR` (`experiments/commissioning/` for `102`,
-`experiments/squeeze_no_chroma/` for `103`):
+Outputs in `OUTPUT_DIR` (default `experiments/commissioning/`):
 
 - `checkpoint.json`: the accepted machine, replaced after every accepted step.
 - `orbit_guess.json`: its closed-orbit seed.
@@ -538,18 +556,18 @@ Outputs in `OUTPUT_DIR` (`experiments/commissioning/` for `102`,
   readiness metrics, point preparation times and total elapsed time. The initial
   point is under `initial`; later proposals are under `attempts`.
 
-To resume, set `INPUT` to `checkpoint.json`. The machine metadata retains the
+To resume, set `START_FROM = 'squeeze'` and `INPUT` to `checkpoint.json`. The machine metadata retains the
 accepted beta factor, next logarithmic step, orbit weight and phase RNG state.
 Entry correction checks all on-momentum goals again before reducing beta. To follow a run from the terminal:
 
 ```sh
-mkdir -p experiments/squeeze_no_chroma
-python -u 103_squeeze.py > experiments/squeeze_no_chroma/run.log 2>&1
+mkdir -p experiments/commissioning
+python -u 101_correct.py > experiments/commissioning/run.log 2>&1
 ```
 
-In another terminal, use `tail -f experiments/squeeze_no_chroma/run.log`.
+In another terminal, use `tail -f experiments/commissioning/run.log`.
 
-The integrated `102` workflow was checked end to end on seed 12345. Initial
+The integrated workflow, then in `102`, was checked end to end on seed 12345. Initial
 correction took six passes and reproduced the pre-refactor final metrics exactly.
 The squeeze reached nominal in five accepted steps from six proposals; all
 on-momentum goals passed. The workflow took 408.8 s (438.3 s for the full process),

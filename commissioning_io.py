@@ -172,8 +172,8 @@ def save_commissioning_checkpoint(workflow):
     metadata = line.metadata.setdefault('commissioning', {})
     metadata.update(stage='squeeze_without_chromaticity', ready_for_squeeze=False,
         on_momentum_ready=workflow.metrics['on_momentum_ready'], chromaticity_checked=False,
-        phase_rng_state=workflow.rng.bit_generator.state)
-    line.metadata['squeeze'] = dict(beta_factor=workflow.factor, next_log_step=workflow.next_step,
+        phase_rng_state=workflow.phase_rng.bit_generator.state)
+    line.metadata['squeeze'] = dict(beta_factor=workflow.beta_star_scale, next_log_step=workflow.next_log_beta_step,
         orbit_corrector_strength_weight=workflow.correction_settings['orbit_corrector_strength_weight'])
     temporary = workflow.output_dir / 'checkpoint.tmp.json'
     line.to_json(temporary)
@@ -183,9 +183,9 @@ def save_commissioning_checkpoint(workflow):
 
 def save_commissioning_report(workflow, *, elapsed):
     """Assemble the scalar run report separately from correction decisions."""
-    workflow.report.update(status=workflow.status, beta_factor=workflow.factor,
-        next_log_step=workflow.next_step, metrics=workflow.metrics, total_seconds=elapsed,
-        nominal_reached=workflow.factor == 1. and workflow.accepted_values is not None,
+    workflow.report.update(status=workflow.status, beta_factor=workflow.beta_star_scale,
+        next_log_step=workflow.next_log_beta_step, metrics=workflow.metrics, total_seconds=elapsed,
+        nominal_reached=workflow.beta_star_scale == 1. and workflow.accepted_values is not None,
         chromaticity_checked=False, ready_for_squeeze=False,
         accepted_steps=sum(trial['accepted'] for trial in workflow.history),
         initial_max_iterations=workflow.initial_max_iterations, max_iterations=workflow.max_iterations,

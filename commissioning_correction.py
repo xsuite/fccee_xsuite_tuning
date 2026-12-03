@@ -11,8 +11,8 @@ import corr_tune
 import orbit_cleanup as orbit_module
 
 
-def prepare_models(line, *, measurement, orbit, orbit_settings, coupling_settings,
-                   optics_settings, tune_settings, interaction_points, noise_std, rng):
+def prepare_models(line, *, orbit_measurement, orbit, orbit_settings, coupling_settings,
+                   optics_settings, tune_settings, interaction_points, noise_std, phase_rng):
     """Build clean responses and all five SVDs; restore the installed machine."""
     circuits = line.metadata['correction_knobs']
     switches = {name: float(line[name]) for key, name in circuits['switches'].items()
@@ -25,11 +25,11 @@ def prepare_models(line, *, measurement, orbit, orbit_settings, coupling_setting
         bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
                                       + circuits['orbit']['y']['monitors']))
         orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=reference,
-            measurement=measurement, orbit=orbit, settings=orbit_settings, log=lambda *args: None)
+            measurement=orbit_measurement, orbit=orbit, settings=orbit_settings, log=lambda *args: None)
         coupling = corr_coupling.build_coupling_corr_optimizer(line=line, reference=reference,
             observation_names=bpm_names, settings=coupling_settings)
         phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=reference,
-            observation_names=bpm_names, noise_std=noise_std, rng=rng)
+            observation_names=bpm_names, noise_std=noise_std, rng=phase_rng)
         optics = corr_optics.build_phase_optics_corr_optimizer(line=line, reference=reference,
             measurement=phase_measurement, interaction_points=interaction_points, settings=optics_settings)
         line.set(tune_knobs, np.zeros(len(tune_knobs)))
@@ -73,12 +73,12 @@ class CommissioningCorrection:
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
         coupling_settings = coupling.settings
         orbit_settings = self.orbit_cleanup.settings
-        measurement = self.orbit_cleanup.measurement
+        orbit_measurement = self.orbit_cleanup.measurement
         coupling_metrics = coupling.compute_metrics(twiss)
         coupling_metrics = dict(c_minus=coupling_metrics['c_minus'], dy_rms=coupling_metrics['dy_rms'],
                                 coupling_rms=coupling_metrics['coupling_rms'].tolist())
         optics_metrics = optics.compute_metrics(measured_optics)
-        orbit = measurement.from_twiss(twiss)
+        orbit = orbit_measurement.from_twiss(twiss)
         readings = np.array([orbit.bx, orbit.by])
         orbit_ready = bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
