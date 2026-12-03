@@ -6,6 +6,10 @@ import numpy as np
 import xtrack as xt
 
 
+class OrbitCorrectionLimit(Exception):
+    """Abort a squeeze destination after its orbit-failure budget is exhausted."""
+
+
 class CorrectionWithOrbit:
     """Share trial mechanics while subclasses supply measurements and physics rules.
 
@@ -26,6 +30,7 @@ class CorrectionWithOrbit:
         self.knob_names = list(dict.fromkeys(self.correction_knobs + orbit_knobs + tune_knobs))
         self.measured = self.accepted_knob_values = None
         self.direction = self.last_trial = self.report = None
+        self.orbit_failure_budget = None
 
     @property
     def twiss(self):
@@ -73,6 +78,8 @@ class CorrectionWithOrbit:
                 if iteration > min_iterations and self._goal(self.measured):
                     break
                 report['iterations_attempted'] += 1
+                if self.orbit_failure_budget is not None:
+                    self.orbit_failure_budget.consecutive = 0
                 before = self._metrics(self.measured)
                 self.direction = self._direction(self.measured)
                 if not np.all(np.isfinite(self.direction)):
@@ -106,6 +113,9 @@ class CorrectionWithOrbit:
                         f'{"accepted" if accepted else "rejected"}; '
                         f'{trial.get("after", trial.get("error"))}')
                     if accepted:
+                        break
+                    if (self.orbit_failure_budget is not None
+                            and self.orbit_failure_budget.consecutive >= 3):
                         break
                 if iteration >= min_iterations and self._goal(self.measured):
                     break
@@ -162,12 +172,24 @@ class CorrectionWithOrbit:
 
     def _clean_orbit(self, measured):
         cleanup = self.orbit_correction
-        result = cleanup.correct_orbit_at_fixed_weight(
-            orbit=cleanup.measurement.from_twiss(self._twiss(measured)),
-            corrector_strength_weight=self.orbit_corrector_strength_weight)
-        if not result.report['ready']:
-            raise ValueError('Orbit correction endpoint is outside the BPM bounds')
-        return self._measure(co_guess=result.orbit.particle_on_co), result.report
+        budget = self.orbit_failure_budget
+        try:
+            result = cleanup.correct_orbit_at_fixed_weight(
+                orbit=cleanup.measurement.from_twiss(self._twiss(measured)),
+                corrector_strength_weight=self.orbit_corrector_strength_weight)
+            if not result.report['ready']:
+                raise ValueError('Orbit correction endpoint is outside the BPM bounds')
+            measured = self._measure(co_guess=result.orbit.particle_on_co)
+        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
+            if budget is not None:
+                budget.total += 1
+                budget.consecutive += 1
+                if budget.total >= 6:
+                    raise OrbitCorrectionLimit('Six failed orbit corrections at this destination')
+            raise
+        if budget is not None:
+            budget.consecutive = 0
+        return measured, result.report
 
     def _correct_tunes(self, measured):
         """One tune direction; the parent owns final acceptance and joint rollback."""

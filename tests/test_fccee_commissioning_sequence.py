@@ -1,6 +1,7 @@
 """Exercise the coupling/optics sequence with inner tunes and final-state readiness."""
 
 import json
+import importlib
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -10,7 +11,9 @@ import pytest
 
 
 @pytest.mark.parametrize('mode', ['converge', 'stall', 'interrupt'])
-def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
+def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    module = importlib.import_module('commissioning_workflow')
     state = dict(c_minus=.001, dy=.001, phase=.001, tune=.02, revision=0)
     calls, saved, draws = [], [], []
 
@@ -61,6 +64,9 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
                 result.measurement = measured(current) if changed else kwargs['measured']
             return result
 
+    monkeypatch.setattr(module.corr_coupling, 'CouplingCorrection', lambda *a, **kw: Stage('coupling'))
+    monkeypatch.setattr(module.corr_optics, 'OpticsCorrection', lambda *a, **kw: Stage('optics'))
+    monkeypatch.setattr(module.corr_tune, 'TuneCorrection', lambda *a, **kw: Stage('tunes'))
     current = twiss()
     namespace = dict(SimpleNamespace=SimpleNamespace, Path=Path, np=np, json=json,
         perf_counter=perf_counter, started=perf_counter(), result=SimpleNamespace(),
@@ -87,6 +93,11 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
         preparation_seconds=1., cleanup_seconds=1., SHOW_PLOTS=False,
         plt=SimpleNamespace(close=lambda *args: None),
         save_combined_correction=lambda line, optics, result, directory: saved.append(result))
+    namespace['CommissioningCorrection'] = module.CommissioningCorrection
+    namespace['coupling'].settings = namespace['COUPLING_SETTINGS']
+    namespace['optics'].measurement = namespace['phase_measurement']
+    namespace['orbit_cleanup'] = SimpleNamespace(measurement=namespace['measurement'],
+                                                settings=namespace['ORBIT_SETTINGS'])
     script = Path(__file__).resolve().parents[1] / '102_correct_coupling.py'
     source = script.read_text().split('# Alternate coupling and optics,', 1)[1].split('\n', 1)[1]
     exec(compile(source, str(script), 'exec'), namespace)

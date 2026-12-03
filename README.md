@@ -457,6 +457,74 @@ took 29.9 s, and the complete `102` run took 130.7 s including loading/saving.
 All five SVDs were prepared upfront and reused. Chromaticity readiness is still
 outstanding, so this result is not yet marked ready for the squeeze.
 
+## Experimental squeeze without chromaticity
+
+`103_squeeze.py` tests the squeeze using only the on-momentum goals. Its default
+input is `experiments/commissioning/correction/corrected.json` from `102`.
+This deliberately skips chromaticity correction and its readiness requirement;
+outputs explicitly carry `chromaticity_checked=False` and `ready_for_squeeze=False`.
+It does not run final coupling polishing.
+
+Edit constants at the top of `103`, then run it with Python or IPython. The script
+retains `line`, `scan`, `measurement`, `squeeze`, `result`, `twiss` and `report` for
+inspection. `squeeze.models` holds the latest responses and SVDs, and
+`squeeze.correction` holds the correction workflow for that destination.
+
+The saved 50-point optics scan spans scheduled beta factors 1 to 5. The squeeze
+linearly interpolates the saved absolute nominal strengths, carries all accumulated
+correction trims, and keeps errors and nonlinear master strengths at one.
+It evaluates each destination; it does not track during the magnet ramp.
+The first beta-factor reduction is 30%, with a maximum reduction of 50% and
+minimum of 1%. A destination gets up to ten correction passes with unchanged
+phase, orbit, coupling, dispersion and tune thresholds. Chromaticity is never
+measured or corrected in this experiment.
+
+`commissioning_workflow.prepare_models()` builds the clean reference and all
+five SVDs. `CommissioningCorrection.correct()` runs the same coupling/optics loop
+used by `102`, with inner orbit and tune correction. Both scripts share these
+implementations. At each new destination, `BetaSqueeze` releases the previous
+models before building replacements; all responses are reused within a
+destination. There is no cross-destination SVD cache.
+
+A successful destination reached within four passes increases the logarithmic
+step by 1.5, up to its limit. A failed destination restores the last accepted
+nominal strengths and **all** correction trims, then halves the logarithmic
+step. Three consecutive failed orbit corrections stop a direction's backtracking;
+six failures over a destination reject it. Ordinary objective rejections do not
+count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
+RNG progress is never rolled back. The run stops at exact factor 1, at the
+minimum step, or on interruption/failure, leaving the last accepted machine.
+
+Outputs in `experiments/squeeze_no_chroma/`:
+
+- `checkpoint.json`: the accepted machine, replaced after every accepted step.
+- `orbit_guess.json`: its closed-orbit seed.
+- `summary.json`: attempt history, correction reports, achieved beta factor,
+  readiness metrics and preparation/correction/checkpoint timings.
+
+To resume, set `INPUT` to `checkpoint.json`. The machine metadata retains the
+accepted beta factor, next logarithmic step, orbit weight and phase RNG state.
+Entry on-momentum readiness is checked again. To follow a run from the terminal:
+
+```sh
+mkdir -p experiments/squeeze_no_chroma
+python -u 103_squeeze.py > experiments/squeeze_no_chroma/run.log 2>&1
+```
+
+In another terminal, use `tail -f experiments/squeeze_no_chroma/run.log`.
+
+The seed-12345 experiment reached factor 1 in 312 s including loading (296 s
+inside the squeeze controller). The first 5 -> 3.5 trial failed the baseline
+orbit bounds; the accepted path was 5 -> 4.1833 -> 3.2014 -> 2.1433 -> 1.1740
+-> 1. Each accepted destination required one correction pass. Across the six
+trials, response preparation took 162 s, correction 45 s, and accepted-step
+checkpoint writes 51 s. Entry preparation/checkpointing accounts for another
+36 s. All 35 SVDs (entry plus six destinations) were built in preparation, and
+weak-reference checks confirmed that previous destination SVDs were released.
+Final phase RMS was `1.26e-4 / 1.52e-4` turns, Dx/Dy RMS 0.303/2.38 mm,
+`abs(c_minus)=8.91e-4`, and absolute tune errors below `1.6e-8`.
+The experiment log and checkpoint are in `experiments/squeeze_no_chroma/`.
+
 ## Closed-orbit correction interface
 
 `corr_orbit.OrbitMeasurement` is a shared action for both planes. Its `run()`
@@ -575,6 +643,8 @@ default. For interactive plotting, start IPython and run:
 | [`error_recipe.py`](error_recipe.py) | Error specifications, sampling, installation, and BPM alignment. |
 | [`correction_workflow.py`](correction_workflow.py) | Clean reference preparation, correction sequencing, error ramp, accepted state, and rollback. |
 | [`correction_with_orbit.py`](correction_with_orbit.py) | Shared correction loop, optional orbit alternation and combined trial rollback. |
+| [`commissioning_workflow.py`](commissioning_workflow.py) | Shared clean-model preparation and on-momentum coupling/optics sequence. |
+| [`beta_squeeze.py`](beta_squeeze.py) | Optics interpolation, adaptive squeeze trials, rollback and restart checkpoints. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |

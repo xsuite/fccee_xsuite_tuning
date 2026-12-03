@@ -208,3 +208,31 @@ def test_orbit_alternation_can_be_switched_between_calls(problem):
     assert result.report['trials'][0]['accepted']
     p.run(max_iterations=1, gains=(.25,))
     assert len(p.orbit_calls) == orbit_calls + 2
+
+
+def test_squeeze_orbit_failure_budget_stops_direction_and_destination(problem):
+    p = problem
+    module = importlib.import_module('correction_with_orbit')
+    budget = p.correction.orbit_failure_budget = SimpleNamespace(total=0, consecutive=0)
+    original = p.cleanup.correct_orbit_at_fixed_weight
+    def clean(**kwargs):
+        if p.line['quad'] != 1.:
+            raise ValueError('No trial orbit')
+        return original(**kwargs)
+    p.cleanup.correct_orbit_at_fixed_weight = clean
+    gains = tuple(2.**-i for i in range(9))
+    first = p.run(max_iterations=1, gains=gains)
+    assert first.report['status'] == 'stalled' and len(first.report['trials']) == 3
+    assert budget.total == budget.consecutive == 3
+    with pytest.raises(module.OrbitCorrectionLimit):
+        p.run(max_iterations=1, gains=gains)
+    assert budget.total == 6
+    np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11])
+
+
+def test_objective_rejections_do_not_count_as_orbit_failures(problem):
+    p = problem
+    budget = p.correction.orbit_failure_budget = SimpleNamespace(total=0, consecutive=0)
+    result = p.run(max_iterations=1, gains=(1.,))
+    assert result.report['status'] == 'stalled'
+    assert budget.total == budget.consecutive == 0
