@@ -91,6 +91,8 @@ def save_orbit_cleanup(line, reference, cleanup, diagnostic, directory):
     ready = cleanup.report['ready_for_optics']
     line.metadata.setdefault('commissioning', {})['stage'] = (
         'orbit_cleaned' if ready else 'orbit_cleanup_not_ready')
+    line.metadata['commissioning']['orbit_cleanup_weight'] = (
+        cleanup.report['selected_state']['corrector_strength_weight'])
     machine_file = 'orbit_cleaned.json' if ready else 'not_ready.json'
     line.to_json(directory / machine_file)
     report = dict(cleanup.report, full_twiss=diagnostic, machine_file=machine_file)
@@ -111,3 +113,24 @@ def save_orbit_cleanup(line, reference, cleanup, diagnostic, directory):
     axes[-1].set_xlabel('Distance from septum [m]')
     fig.suptitle(f'Orbit cleanup — {cleanup.report["status"]}')
     fig.savefig(directory / 'bpm_readings.png')
+
+
+def save_initial_coupling(line, reference, coupling, result, directory):
+    """Save the retained machine, stage report and BPM coupling/dispersion arrays."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    ready = result.report['ready_for_optics']
+    metadata = line.metadata.setdefault('commissioning', {})
+    metadata.update(stage='coupling_corrected' if ready else 'coupling_not_ready',
+                    orbit_recovery_weight=result.report['corrector_strength_weight'])
+    machine_file = 'coupling_corrected.json' if ready else 'not_ready.json'
+    line.to_json(directory / machine_file)
+    result.twiss.particle_on_co.to_json(directory / 'orbit_guess.json')
+    report = dict(result.report, machine_file=machine_file)
+    (directory / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
+    indices = coupling.coupling_indices
+    arrays = dict(name=reference.name[indices].astype(str), s=reference.s[indices])
+    for label, twiss in [('before', result.initial_twiss), ('after', result.twiss)]:
+        for key in ('f1001', 'f1010', 'dy'):
+            arrays[f'{label}_{key}'] = (twiss[key] - reference[key])[indices]
+    np.savez_compressed(directory / 'coupling.npz', **arrays)

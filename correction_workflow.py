@@ -97,7 +97,7 @@ class FCCeeCorrection:
 
         self.optimizers.coupling = corr_coupling.build_coupling_corr_optimizer(
             self.line, self.reference, observation_names=self.obs_names,
-            ip_names=self.ip_names, log=_silent_log,
+            ip_names=self.ip_names,
             settings=optimizer_settings.get('coupling'), **twiss_kwargs)
 
         self.optimizers.tunes = corr_tune.build_tune_corr_optimizer(

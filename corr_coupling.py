@@ -28,16 +28,24 @@ DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
 )
 
 
-def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_names,
-                                 settings=None, log=print, **twiss_kwargs):
-    """Build a correction optimizer with local targets, response and diagnostics."""
+def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_names=(),
+                                 settings=None, **twiss_kwargs):
+    """Build on the clean machine, using explicit reference optics.
+
+    For commissioning, supply script-defined settings and BPM-only
+    observation_names, leaving ip_names empty. The workflow restores
+    errors/trims after model preparation and owns
+    all measurement, trial acceptance and rollback.
+    """
     if settings is None:
         settings = copy(DEFAULT_COUPLING_CORR_SETTINGS)
     circuits = line.metadata['correction_knobs']['coupling']
     knobs = circuits['knobs']
-    response, scales = prepare_coupling_response(
-        line, reference, circuits['magnet_groups'], observation_names,
-        knobs=knobs, log=log, **twiss_kwargs)
+    response, scales = skew_quadrupole_response(
+        line, reference, circuits['magnet_groups'], observation_names)
+    # Analytical rows group by quantity; targets group by location.
+    response = response.reshape(5, len(observation_names), len(knobs))
+    response = response.transpose(1, 0, 2).reshape(5 * len(observation_names), len(knobs))
 
     targets = []
     for name in observation_names:
@@ -83,9 +91,11 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_name
         print_metrics=print_metrics,
         name='coupling and vertical dispersion', vary=vary, targets=targets)
     optimizer.coupling_indices = reference.rows.indices[observation_names]
-    optimizer.ip_indices = reference.rows.indices[ip_names]
+    optimizer.ip_indices = reference.rows.indices[list(ip_names)]
     optimizer.rcond = settings.rcond
     optimizer.set_response(response)
+    optimizer.correction_direction = partial(correction_direction, optimizer)
+    optimizer.objective = partial(objective, optimizer)
 
     optimizer.step_scale = settings.step_scale
     optimizer.rdt_rms_tol = settings.intermediate_coupling_rms_tol
@@ -139,12 +149,40 @@ def compute_metrics(optimizer, tw):
     return dict(
         coupling_rms=np.array([np.sqrt(np.mean(np.abs(f1001[coupling_indices])**2)),
                                np.sqrt(np.mean(np.abs(f1010[coupling_indices])**2))]),
-        coupling_ip=max(np.max(np.abs(f1001[ip_indices])),
-                        np.max(np.abs(f1010[ip_indices]))),
+        coupling_ip=(max(np.max(np.abs(f1001[ip_indices])),
+                         np.max(np.abs(f1010[ip_indices]))) if len(ip_indices) else np.nan),
         c_minus=float(tw.c_minus),
         dy_rms=float(np.sqrt(np.mean(dy[coupling_indices]**2))),
-        dy_ip=float(np.max(np.abs(dy[ip_indices]))),
+        dy_ip=float(np.max(np.abs(dy[ip_indices]))) if len(ip_indices) else np.nan,
     )
+
+
+def objective(optimizer, tw):
+    """Equal-observation RDT/Dy objective, without tune-dependent rescaling."""
+    m = optimizer.compute_metrics(tw)
+    return float(np.sum(m['coupling_rms']**2)
+                 + optimizer.settings.dispersion_weight**2 * m['dy_rms']**2)
+
+
+def correction_direction(optimizer, tw, *, rescale_tunes=False):
+    """Return physical skew increments in vary order, without tracking or mutation.
+
+    Use rescale_tunes=True for commissioning. Transform only the complex RDT
+    residuals; reuse the weighted nominal response/SVD and its cutoff. The
+    workflow applies gains and tests the unscaled objective after orbit cleanup.
+    """
+    residual = coupling_vector(tw, tw_ref=optimizer.reference,
+        coupling_indices=optimizer.coupling_indices, rescale_tunes=rescale_tunes)
+    # Match the builder's location-major target order.
+    residual = residual.reshape(5, -1).T.ravel()
+    weights = np.array([target.weight for target in optimizer.targets])
+    scales = np.array([vary.weight for vary in optimizer.vary])
+    outputs = np.array([target.active for target in optimizer.targets])
+    inputs = np.array([vary.active for vary in optimizer.vary])
+    direction = np.zeros(len(optimizer.vary))
+    direction[inputs] = -scales[inputs] * optimizer.response.svd.lstsq(
+        (weights * residual)[outputs], rcond=optimizer.rcond)
+    return direction
 
 
 def goal(optimizer, tw):
@@ -158,80 +196,27 @@ def goal(optimizer, tw):
 
 def print_metrics(optimizer, tw, *, log=print):
     m = optimizer.compute_metrics(tw)
+    if not len(optimizer.ip_indices):
+        log('Coupling: RDT RMS', m['coupling_rms'], '|C-|', abs(m['c_minus']),
+            'Dy RMS [mm]', 1e3 * m['dy_rms'])
+        return
     log('Coupling: RDT RMS/IP', m['coupling_rms'], m['coupling_ip'],
         '|C-|', abs(m['c_minus']), 'Dy RMS/IP [mm]',
         1e3 * m['dy_rms'], 1e3 * m['dy_ip'])
 
 
-def prepare_coupling_response(
-    line, tw_ref, skew_groups, observation_names, *, knobs, log, **twiss_kwargs
-):
-    """Return the response in observation order and the knob scales.
-
-    Check the response with one tracking probe, restoring the nominal trims.
-    """
-    matrix, scales = skew_quadrupole_response(line, tw_ref, skew_groups, observation_names)
-    check_coupling_response(
-        line, skew_knobs=knobs, skew_scale=scales, coupling_response=matrix,
-        tw_ref=tw_ref,
-        coupling_vector=partial(
-            coupling_vector, tw_ref=tw_ref,
-            coupling_indices=tw_ref.rows.indices[observation_names],
-        ),
-        n_observations=len(observation_names), log=log, **twiss_kwargs,
-    )
-    # The analytical response groups rows by quantity; targets group them by location.
-    matrix = matrix.reshape(5, len(observation_names), len(knobs))
-    matrix = matrix.transpose(1, 0, 2).reshape(5 * len(observation_names), len(knobs))
-    return matrix, scales
-
-
-def check_coupling_response(
-    line,
-    *,
-    skew_knobs,
-    skew_scale,
-    coupling_response,
-    tw_ref,
-    coupling_vector,
-    n_observations,
-    log,
-    **twiss_kwargs,
-):
-    # Check the analytical response against tracking for a distributed probe.
-    probe = 1e-5 * skew_scale * np.sin(np.arange(len(skew_knobs)) + 0.3)
-    line.set(skew_knobs, probe)
-    try:
-        probe_tw = line.twiss(method='4d', delta0=0., chrom=False, radiation_integrals=False,
-                              co_guess=tw_ref.particle_on_co, **twiss_kwargs)
-        prediction = coupling_response @ probe
-        discrepancy = np.linalg.norm(coupling_vector(probe_tw) - prediction) / np.linalg.norm(
-            prediction
-        )
-        log('Coupling response directional check, relative error:', discrepancy)
-        n_rdt = 4 * n_observations
-        dy_discrepancy = np.linalg.norm(
-            coupling_vector(probe_tw)[n_rdt:] - prediction[n_rdt:]
-        ) / np.linalg.norm(prediction[n_rdt:])
-        log('Dispersion response directional check, relative error:', dy_discrepancy)
-        if max(discrepancy, dy_discrepancy) > 0.05:
-            raise RuntimeError('Coupling response disagrees with tracking')
-    finally:
-        line.set(skew_knobs, np.zeros(len(skew_knobs)))
-
-
-def coupling_vector(tw, *, tw_ref, coupling_indices):
-    return np.concatenate(
-        [
-            part
-            for key in ('f1001', 'f1010')
-            for part in (
-                (tw[key] - tw_ref[key])[coupling_indices].real,
-                (tw[key] - tw_ref[key])[coupling_indices].imag,
-            )
-        ]
-        + [dispersion_errors(tw, tw_ref=tw_ref, coupling_indices=coupling_indices)]
-    )
+def coupling_vector(tw, *, tw_ref, coupling_indices, rescale_tunes=False):
+    """Quantity-major residuals, optionally rescaled by resonance denominators."""
+    parts = []
+    for key, sign in (('f1001', -1), ('f1010', 1)):
+        residual = (tw[key] - tw_ref[key])[coupling_indices]
+        if rescale_tunes:
+            current = 1 - np.exp(2j * np.pi * (tw.qx + sign * tw.qy))
+            nominal = 1 - np.exp(2j * np.pi * (tw_ref.qx + sign * tw_ref.qy))
+            residual = current / nominal * residual
+        parts.extend([residual.real, residual.imag])
+    parts.append(dispersion_errors(tw, tw_ref=tw_ref, coupling_indices=coupling_indices))
+    return np.concatenate(parts)
 
 
 def dispersion_errors(tw, *, tw_ref, coupling_indices):

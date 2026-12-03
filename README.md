@@ -228,7 +228,7 @@ when outside the bounds. Its `summary.json` records readiness, the separate
 full-Twiss diagnostic, selected state, corrector strength weights and all trials. The explicit
 change from the prototype PDF is orbit-only acceptance instead of requiring
 full periodic Twiss. This example stops after cleanup and that diagnostic;
-coupling and optics correction will follow later.
+`102_correct_coupling.py` continues with initial coupling correction.
 
 `OrbitCleanup.correct_orbit_at_fixed_weight(orbit, corrector_strength_weight)` provides fixed-penalty
 orbit recovery for subsequent commissioning stages. Supply a measurement of the
@@ -242,7 +242,59 @@ Initial cleanup uses this same method with `select_best=True` to retain candidat
 while its outer `run()` method searches weights.
 Interruption restores the last accepted orbit trims and propagates the exception.
 The calling workflow owns full-Twiss validation and acceptance/rollback of the
-combined magnet and orbit changes. Coupling workflow integration will follow later.
+combined magnet and orbit changes. `102` uses this operation for its baseline
+and every coupling trial.
+
+## Initial high-beta coupling correction
+
+Run `python 102_correct_coupling.py` after `101`, or `%run 102_correct_coupling.py`
+in IPython. Set `INPUT`, `OUTPUT_DIR` and correction settings at the top of the
+script. Execution stays in the script namespace: `line`, `reference`, `coupling`,
+`orbit_cleanup`, `correction`, `initial_twiss`, final `twiss`, `report` and `result` are available for
+interactive inspection. Preparation builds the clean-model
+coupling response with errors and correction trims temporarily disabled, then
+restores the machine. Errors and nonlinear strengths stay fixed during correction.
+
+The script requires full periodic `twiss4d(chrom=False)` and constructs one
+`OrbitCleanup` object, reusing its two SVDs for the whole stage. It freezes the
+orbit weight from saved `commissioning.orbit_recovery_weight`, otherwise the
+initial cleanup's `orbit_cleanup_weight`, otherwise `1e-3`. For older `101`
+checkpoints it reads the selected cleanup weight from the adjacent `summary.json`.
+
+`CouplingOrbitCorrection` in `commissioning_workflow.py` holds the prepared
+coupling and orbit objects and owns combined trial acceptance:
+
+```python
+correction = CouplingOrbitCorrection(
+    line=line, coupling=coupling, orbit_cleanup=orbit_cleanup,
+    corrector_strength_weight=weight)
+result = correction.correct_coupling(
+    twiss=initial_twiss, max_iterations=MAX_ITERATIONS, gains=GAINS,
+    c_minus_tol=COUPLING_SETTINGS.c_minus_tol, rescale_tunes=RESCALE_TUNES)
+```
+
+Inspect `correction.twiss`, `correction.accepted_knob_values` (in `knob_names` order),
+`correction.direction`, `correction.last_trial` and `correction.report` in IPython.
+Each call resets its stage state while reusing the prepared response SVDs.
+Construction performs no measurement or correction. The method cleans the
+baseline, computes one tune-rescaled skew direction per iteration, and tries
+gains from 1/2 through 1/512. Each trial requires full Twiss, fixed-weight orbit
+cleanup, then another full Twiss. Acceptance requires finite readings, BPM RMS
+<=100 um per plane, peak <=2 mm, and a strictly lower unscaled RDT/Dy objective.
+Rejected trials restore both skew and orbit trims. C- need not decrease on each
+accepted step; it is a stopping criterion. There is no tune-displacement veto.
+
+After at least one attempted direction, stop at `abs(c_minus) < 0.003`, a stall,
+or ten iterations. A usable stall or iteration limit retains the endpoint for
+subsequent optics correction. Baseline cleanup failure retains the input and
+reports not ready. Interruption restores and saves the last accepted state.
+
+Outputs default to `experiments/commissioning/coupling/`: the retained machine
+(`coupling_corrected.json` or `not_ready.json`), orbit guess, scalar trial report,
+and before/after RDT and dispersion residuals in `coupling.npz`. The machine
+metadata carries the fixed orbit weight for restart. A fatal preparation failure
+saves `partial.json` with a failed report. Readiness here means usable for optics
+correction, not readiness for the beta squeeze. Normal optics correction is next.
 
 ## Closed-orbit correction interface
 
@@ -277,6 +329,54 @@ Green function, without installed BPM errors. The solver reuses its SVD while
 the response, weights and active selections remain fixed. The stopping goal
 is still BPM RMS. This fixed-weight interface remains available; initial cleanup
 uses the separate spectral weight search described above.
+
+## Coupling correction interface
+
+The commissioning script defines its settings and passes them explicitly:
+
+```python
+settings = copy(corr_coupling.DEFAULT_COUPLING_CORR_SETTINGS)
+settings.dispersion_weight = 10.  # m^-1
+settings.c_minus_tol = 0.003
+settings.dispersion_rms_tol = 0.003
+optimizer = corr_coupling.build_coupling_corr_optimizer(
+    line=line, reference=reference, observation_names=bpm_names,
+    settings=settings)
+```
+
+Supply only BPMs in `observation_names` and leave `ip_names` empty for equal
+BPM weights. The default SVD cutoff is `rcond=1e-6`.
+Build using clean reference optics at the current beta setting. The response
+comes directly from analytic formulas, with no tracking probe or discrepancy
+gate. Model preparation and restoration of errors and trims belong to the caller.
+
+After restoring the erroneous machine and measuring it with
+`twiss4d(chrom=False, co_guess=...)`:
+
+```python
+direction = optimizer.correction_direction(twiss, rescale_tunes=True)
+objective = optimizer.objective(twiss)
+metrics = optimizer.compute_metrics(twiss)
+startup_goal_met = abs(metrics['c_minus']) < settings.c_minus_tol
+combined_goal_met = startup_goal_met and metrics['dy_rms'] < settings.dispersion_rms_tol
+```
+
+The direction is an array of integrated skew-strength increments in
+`optimizer.vary` order. It rescales the complex RDT residuals by the ratio of
+current/reference resonance denominators and leaves dispersion unchanged.
+It reuses the nominal response SVD without tracking, changing knobs, or modifying
+the measured Twiss table. The objective is the unscaled mean of
+`abs(delta_f1001)**2 + abs(delta_f1010)**2 + (10 * delta_dy)**2` with the
+settings above. The workflow checks `abs(c_minus) < 0.003` at startup; the later combined
+goal also requires BPM vertical-dispersion residual RMS below 3 mm. There are no
+separate RDT or IP completion gates. The workflow must attempt at least one
+startup iteration before checking its goal and owns trial gains, orbit cleanup,
+acceptance, rollback and iteration limits, implemented by
+`CouplingOrbitCorrection.correct_coupling()`.
+
+The builder has no workflow-selection flag. The caller supplies settings and
+chooses the goal check. The error-ramp workflow retains its `optimizer.goal()`
+with IP/RDT limits and its existing `run_lstsq` calls.
 
 ## Experiments
 
@@ -313,6 +413,7 @@ default. For interactive plotting, start IPython and run:
 | --- | --- |
 | [`error_recipe.py`](error_recipe.py) | Error specifications, sampling, installation, and BPM alignment. |
 | [`correction_workflow.py`](correction_workflow.py) | Clean reference preparation, correction sequencing, error ramp, accepted state, and rollback. |
+| [`commissioning_workflow.py`](commissioning_workflow.py) | Combined coupling/orbit trials and rollback at fixed errors for the `100_` commissioning series. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |
