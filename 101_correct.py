@@ -95,6 +95,6 @@ workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
 # Clean the orbit, correct the starting optics, then squeeze to nominal.
 result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)
 twiss, report = result.twiss, result.report
-models, correction = workflow.models, workflow.correction
+correction_models, combined_correction = workflow.correction_models, workflow.combined_correction
 print(f'Commissioning {report["status"]}: beta* scale {result.beta_star_scale:g}', flush=True)
 print(f'101 total: {perf_counter()-started:.1f} s', flush=True)

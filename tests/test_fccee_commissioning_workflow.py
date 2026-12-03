@@ -52,21 +52,21 @@ def problem(monkeypatch, tmp_path):
         settings=settings, log=lambda *a, **kw: None)
     p.squeeze = squeeze
 
-    def prepare(factor, guess):
+    def prepare(*, co_guess):
+        factor = line.values['nominal']
         p.prepared.append(factor)
-        squeeze.preparation_seconds = 0.
-        line.set(scan.strengths(factor))
+        squeeze.model_preparation_seconds = 0.
         rng.normal()
         def correct(**kwargs):
             rng.normal()
-            p.corrections.append(dict(factor=factor, models=squeeze.models, **kwargs))
+            p.corrections.append(dict(factor=factor, models=squeeze.correction_models, **kwargs))
             if len(p.prepared) == 1 and p.start_ready:
                 tw = line.twiss4d()
                 return SimpleNamespace(twiss=tw, measurement=tw,
                     report=dict(status='converged', on_momentum_ready=True, iterations_attempted=0))
             mode = p.initial_mode if len(p.prepared) == 1 else p.mode
             # Every stage can change a different trim; all must roll back on rejection.
-            line.set({name: line.values[name]+factor for name in squeeze.trim_names})
+            line.set({name: line.values[name]+factor for name in squeeze.correction_knob_names})
             if mode == 'interrupt':
                 raise KeyboardInterrupt
             if mode == 'unexpected':
@@ -77,23 +77,23 @@ def problem(monkeypatch, tmp_path):
                 report=dict(status='converged' if ready else 'stalled',
                             on_momentum_ready=ready, iterations_attempted=2))
         def clean_initial():
-            p.cleanups.append(squeeze.models)
+            p.cleanups.append(squeeze.correction_models)
             return SimpleNamespace(orbit=line.twiss4d(), report=dict(ready_for_optics=True,
                 selected_state=dict(corrector_strength_weight=p.weight)))
         def find_stable(**kwargs):
             p.scans.append(kwargs)
             return SimpleNamespace(twiss=None if p.initial_mode == 'no_twiss' else line.twiss4d(),
                 report=dict(status='no_stable_point' if p.initial_mode == 'no_twiss' else 'already_stable'))
-        squeeze.correction = SimpleNamespace(correct=correct,
+        squeeze.combined_correction = SimpleNamespace(correct=correct,
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=lambda measured: dict(on_momentum_ready=True),
             coupling_correction=SimpleNamespace(), optics_correction=SimpleNamespace())
-        squeeze.models = SimpleNamespace(reference=None, optics=object(),
+        squeeze.correction_models = SimpleNamespace(reference=None, optics=object(),
             phase_measurement=SimpleNamespace(from_twiss=lambda tw: tw),
             orbit_cleanup=SimpleNamespace(run=clean_initial, initial_state=SimpleNamespace(orbit=None),
                 correct_orbit_at_fixed_weight=lambda **kw: SimpleNamespace(
                     report=dict(ready=p.mode != 'bad_baseline'), orbit=line.twiss4d())))
-    monkeypatch.setattr(squeeze, '_prepare', prepare)
+    monkeypatch.setattr(squeeze, '_prepare_correction_models', prepare)
     return p
 
 
@@ -146,6 +146,24 @@ def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, status):
     assert p.squeeze.report['status'] == status
     assert p.line.values == p.input_values
     assert p.squeeze.beta_star_scale == 5.
+
+
+@pytest.mark.parametrize('failure,status', [(RuntimeError, 'minimum_step'),
+                                           (KeyboardInterrupt, 'interrupted')])
+def test_model_failure_after_changing_optics_restores_accepted_machine(problem, monkeypatch, failure, status):
+    p = problem
+    prepare = p.squeeze._prepare_correction_models
+    def fail_at_destination(*, co_guess):
+        if p.line.values['nominal'] != 5.:
+            raise failure('Model preparation failed after applying proposed optics')
+        prepare(co_guess=co_guess)
+    monkeypatch.setattr(p.squeeze, '_prepare_correction_models', fail_at_destination)
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert result.report['status'] == status
+    assert p.line.values == p.input_values
+    assert result.beta_star_scale == result.twiss.factor == 5.
+    assert len(p.corrections) == 1
+    assert all(not trial['accepted'] for trial in result.report['attempts'])
 
 
 def test_failed_destination_baseline_counts_as_one_orbit_failure(problem):
@@ -204,7 +222,7 @@ def test_failed_initial_point_never_starts_squeeze(problem, mode, status):
     result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert result.report['status'] == status
     assert p.prepared == [5.] and not result.report['attempts']
-    assert p.squeeze.accepted_values is None
+    assert p.squeeze.accepted_knob_values is None
     if mode == 'no_twiss':
         assert not p.corrections
         assert p.line.values == p.input_values
