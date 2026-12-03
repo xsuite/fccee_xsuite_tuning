@@ -81,7 +81,7 @@ def save_orbit_cleanup(line, reference, cleanup, diagnostic, directory):
         Clean optics providing BPM positions.
     cleanup : types.SimpleNamespace
         Result of ``OrbitCleanup.run``.
-    diagnostic : dict
+    diagnostic : dict or None
         Separate full-Twiss success/failure and tunes if available.
     directory : path-like
         Destination for ``orbit_cleaned.json`` or ``not_ready.json`` and diagnostics.

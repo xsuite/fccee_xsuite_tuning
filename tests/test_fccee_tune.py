@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import importlib
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -114,3 +115,88 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
         np.testing.assert_allclose(optimizer.correction_direction(current), [-.03, .02], atol=1e-10)
         assert optimizer.response.svd is cached
     np.testing.assert_array_equal(line.get(knobs), [.03, -.02])
+
+
+@pytest.fixture
+def tune_scan(tune_module, monkeypatch):
+    from xdeps.optimize.matrixutils import SVD
+
+    line = xt.Line(elements=[])
+    line.vars.update(tune_x=.1, tune_y=-.2, orbit=3.)
+    original = np.array([.1, -.2])
+    jacobian = np.array([[100., 30.], [-20., 80.]])
+    weights, scales = np.array([2., 3.]), np.array([.1, .2])
+    optimizer = SimpleNamespace(
+        vary=[SimpleNamespace(name=name, weight=weight)
+              for name, weight in zip(('tune_x', 'tune_y'), scales)],
+        targets=[SimpleNamespace(weight=weight) for weight in weights], rcond=0.,
+        response=SimpleNamespace(svd=SVD(weights[:, None]*jacobian*scales)),
+        compute_metrics=lambda tw: dict(tune_error=np.array([tw.qx-.31, tw.qy-.32])))
+    correction = tune_module.TuneCorrection(line, tune_optimizer=optimizer, log=lambda *args: None)
+    guess, calls = object(), []
+
+    def measure(*, chrom, co_guess):
+        assert chrom is False and co_guess is guess
+        offset = jacobian @ (np.array(line.get(['tune_x', 'tune_y']))-original)
+        calls.append(offset)
+        if np.allclose(offset, 0.):
+            raise ValueError('unstable')
+        return SimpleNamespace(qx=.31+offset[0]-.012, qy=.32+offset[1]+.007)
+
+    monkeypatch.setattr(line, 'twiss4d', measure)
+    return SimpleNamespace(line=line, correction=correction, guess=guess, calls=calls,
+                           jacobian=jacobian, original=original)
+
+
+def test_tune_scan_selects_closest_of_all_nine_points(tune_scan):
+    p = tune_scan
+    result = p.correction.scan(co_guess=p.guess, tune_step=.01)
+    assert len(p.calls) == 9
+    assert len({tuple(np.round(offset, 8)) for offset in p.calls}) == 9
+    report = result.report
+    assert report['status'] == 'selected'
+    assert report['trials'][report['selected']]['tune_offset'] == [.01, -.01]
+    assert sum(trial['success'] for trial in report['trials']) == 8
+    np.testing.assert_allclose(p.line.get(['tune_x','tune_y']),
+                              p.original + np.linalg.solve(p.jacobian, [.01,-.01]))
+    assert p.line['orbit'] == 3.
+    assert p.correction.twiss is result.twiss
+
+
+def test_tune_scan_restores_input_when_no_point_is_stable(tune_scan, monkeypatch):
+    p = tune_scan
+    def fail(**kwargs):
+        raise ValueError('unstable')
+    monkeypatch.setattr(p.line, 'twiss4d', fail)
+    result = p.correction.scan(co_guess=p.guess)
+    assert result.twiss is None and result.report['status'] == 'no_stable_point'
+    assert len(result.report['trials']) == 9
+    np.testing.assert_array_equal(p.line.get(['tune_x','tune_y']), p.original)
+
+
+@pytest.mark.parametrize('failure', [KeyError, KeyboardInterrupt])
+def test_tune_scan_restores_input_on_unexpected_failure(tune_scan, monkeypatch, failure):
+    p = tune_scan
+    measure = p.line.twiss4d
+    def fail_after_success(**kwargs):
+        if len(p.calls) == 2:
+            raise failure('stop')
+        return measure(**kwargs)
+    monkeypatch.setattr(p.line, 'twiss4d', fail_after_success)
+    with pytest.raises(failure):
+        p.correction.scan(co_guess=p.guess)
+    np.testing.assert_array_equal(p.line.get(['tune_x','tune_y']), p.original)
+
+
+def test_initial_twiss_scans_only_when_needed(tune_scan, monkeypatch):
+    p = tune_scan
+    result = p.correction.find_stable_twiss(co_guess=p.guess)
+    assert result.twiss is not None and result.report['status'] == 'selected'
+    assert result.report['initial_error'] == 'unstable' and len(p.calls) == 10
+    retained = p.line.get(['tune_x', 'tune_y'])
+    def unexpected(**kwargs):
+        pytest.fail('A stable machine must not be scanned')
+    monkeypatch.setattr(p.correction, 'scan', unexpected)
+    result = p.correction.find_stable_twiss(co_guess=p.guess)
+    assert result.report['status'] == 'already_stable' and len(p.calls) == 11
+    np.testing.assert_array_equal(p.line.get(['tune_x', 'tune_y']), retained)

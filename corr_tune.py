@@ -2,6 +2,7 @@
 
 from copy import copy
 from functools import partial
+from itertools import product
 from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
@@ -134,6 +135,66 @@ class TuneCorrection(CorrectionWithOrbit):
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight)
         result.report['tune_target_met'] = result.report['target_met']
         return result
+
+    def find_stable_twiss(self, *, co_guess, tune_step=.05):
+        """Use the current machine if stable; otherwise try the nine-point scan."""
+        try:
+            twiss = self.line.twiss4d(chrom=False, co_guess=co_guess)
+        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+            self.log(f'Initial full Twiss failed: {error}. Scanning tune trims.')
+            result = self.scan(co_guess=co_guess, tune_step=tune_step)
+            result.report['initial_error'] = str(error)
+            return result
+        return SimpleNamespace(twiss=twiss, report=dict(status='already_stable',
+            qx=float(twiss.qx), qy=float(twiss.qy)))
+
+    def scan(self, *, co_guess, tune_step=.05):
+        """Try nine tune offsets; retain the successful Twiss closest to nominal.
+
+        Offsets in each plane are zero and +/- tune_step, converted to family
+        trims with the prepared response. Every point starts from the original
+        trims and orbit guess. No orbit correction is performed during the scan.
+        If all points fail, return twiss=None and restore the original trims.
+        Interruption or an unexpected exception also restores the original state.
+        """
+        optimizer = self.optimizer
+        original = np.array(self.line.get(self.correction_knobs))
+        retained = original.copy()
+        weights = np.array([target.weight for target in optimizer.targets])
+        scales = np.array([vary.weight for vary in optimizer.vary])
+        best_twiss, best_distance = None, np.inf
+        report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
+        self.report, self.measured = report, None
+        try:
+            for offset in product((0., -tune_step, tune_step), repeat=2):
+                delta = scales * optimizer.response.svd.lstsq(
+                    weights * np.array(offset), rcond=optimizer.rcond)
+                self.line.set(self.correction_knobs, original + delta)
+                trial = dict(tune_offset=list(offset), trim_change=delta.tolist(), success=False)
+                try:
+                    candidate_measurement = self.line.twiss4d(chrom=False, co_guess=co_guess)
+                    error = optimizer.compute_metrics(candidate_measurement)['tune_error']
+                    distance = float(np.sum(np.asarray(error)**2))
+                    trial.update(success=True, tunes=[float(candidate_measurement.qx),
+                        float(candidate_measurement.qy)], tune_distance_squared=distance)
+                    if distance < best_distance:
+                        best_twiss, best_distance = candidate_measurement, distance
+                        best_values = original + delta
+                        report['selected'] = len(report['trials'])
+                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+                    trial['error'] = str(error)
+                report['trials'].append(trial)
+                self.log(f'Tune scan {offset}: {trial.get("tunes", trial.get("error"))}')
+            if best_twiss is not None:
+                retained = best_values
+                self.measured = best_twiss
+                report['status'] = 'selected'
+            else:
+                report['status'] = 'no_stable_point'
+        finally:
+            self.line.set(self.correction_knobs, retained)
+            self.accepted_knob_values = np.array(self.line.get(self.knob_names))
+        return SimpleNamespace(twiss=best_twiss, report=report)
 
     def _metrics(self, measured):
         metrics = super()._metrics(measured)

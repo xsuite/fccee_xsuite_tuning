@@ -71,7 +71,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     namespace = dict(SimpleNamespace=SimpleNamespace, Path=Path, np=np, json=json,
         perf_counter=perf_counter, started=perf_counter(), result=SimpleNamespace(),
         report=dict(status='converged', ready_for_optics=True, correction_seconds=1.),
-        twiss=current, correction=Stage('coupling'), weight=100.,
+        initial_twiss=current, initial_twiss_seconds=0., correction=Stage('coupling'), weight=100.,
         corr_coupling=SimpleNamespace(CouplingCorrection=lambda **kw: Stage('coupling')),
         corr_optics=SimpleNamespace(OpticsCorrection=lambda **kw: Stage('optics')),
         corr_tune=SimpleNamespace(TuneCorrection=lambda **kw: Stage('tunes')),
@@ -85,7 +85,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         COUPLING_SETTINGS=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
         ORBIT_SETTINGS=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002),
         OPTICS_SETTINGS=SimpleNamespace(), TUNE_SETTINGS=SimpleNamespace(),
-        MAX_OUTER_ITERATIONS=4, GAINS=(.5,), OPTICS_GAINS=(1.,), TUNE_GAINS=(1.,),
+        MAX_OUTER_ITERATIONS=4, COUPLING_GAINS=(.5,), OPTICS_GAINS=(1.,), TUNE_GAINS=(1.,),
         ALTERNATE_TUNES=True,
         RESCALE_TUNES=True, NOISE_MARGIN_SIGMA=3., PHASE_NOISE_STD=1e-4, PHASE_NOISE_SEED=12346,
         INPUT=tmp_path/'input.json', OUTPUT_DIR=tmp_path, correction_dir=tmp_path/'correction',
@@ -98,6 +98,9 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     namespace['optics'].measurement = namespace['phase_measurement']
     namespace['orbit_cleanup'] = SimpleNamespace(measurement=namespace['measurement'],
                                                 settings=namespace['ORBIT_SETTINGS'])
+    namespace['commissioning'] = module.CommissioningCorrection(namespace['line'],
+        orbit_cleanup=namespace['orbit_cleanup'], coupling_optimizer=namespace['coupling'],
+        optics_optimizer=namespace['optics'], tune_optimizer=namespace['tunes'])
     script = Path(__file__).resolve().parents[1] / '102_correct_coupling.py'
     source = script.read_text().split('# Alternate coupling and optics,', 1)[1].split('\n', 1)[1]
     exec(compile(source, str(script), 'exec'), namespace)

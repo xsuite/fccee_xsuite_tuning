@@ -176,7 +176,8 @@ stop the run after restoring a failed trial's baseline.
 The script saves `threading/threaded.json` before its closed-orbit check,
 then calls `twiss4d(only_orbit=True, chrom=False)` and saves `orbit_guess.json`.
 An orbit-search failure is fatal; the threading checkpoint remains available.
-`102` computes full Twiss after orbit cleanup; a failed calculation stops the script.
+`102` computes full Twiss after orbit cleanup; if it fails, it tries the tune grid
+described below before starting the combined correction.
 `turn_boundary.npz` records both visits, target masks and before/after readings;
 `turn_boundary.png` shows the two windows. The present sequence does not yet
 include the prototype's full-pass refinement between local threading and closure.
@@ -231,12 +232,12 @@ and subsequent coupling trials, so its matrices and SVDs are reused.
 - Usable stalls and missed preferred targets are nonfatal. If none is usable,
   the cleanup object retains the input and reports not ready; `102` stops with an error.
 
-After checking the orbit bounds and full Twiss, `102` saves the selected machine
-as `orbit_cleanup/orbit_cleaned.json`. Its `summary.json` records readiness, the
-full-Twiss diagnostic, selected state, corrector strength weights and all trials. The explicit
-change from the prototype PDF is orbit-only acceptance instead of requiring
-full periodic Twiss. The script requires both usable orbit bounds and full Twiss
-before saving the cleanup checkpoint and continuing with coupling correction.
+After checking the orbit bounds, `102` saves the selected machine as
+`orbit_cleanup/orbit_cleaned.json`, before any tune rescue changes. Its
+`summary.json` records the selected state, corrector strength weights and all
+trials; `full_twiss` is `null` because this checkpoint uses orbit-only acceptance.
+The subsequent full-Twiss check and optional rescue are recorded separately in
+`initial_twiss.json`. A failed rescue leaves the orbit-cleaned checkpoint available.
 
 `OrbitCleanup.correct_orbit_at_fixed_weight(orbit, corrector_strength_weight)` provides fixed-penalty
 orbit recovery for subsequent commissioning stages. Supply a measurement of the
@@ -253,73 +254,51 @@ The calling workflow owns full-Twiss validation and acceptance/rollback of the
 combined magnet and orbit changes. `102` uses this operation for its baseline
 and every coupling trial.
 
-## Initial high-beta coupling correction
+## High-beta combined correction
 
-The second correction stage in `102_correct_coupling.py` uses the orbit-cleaned
-machine already in memory. Set correction settings at the top of the script.
-`line`, `reference`, `coupling`, `orbit_cleanup`, `orbit_svds`, `coupling_svd`,
-`cleanup`, `correction`, `initial_twiss`, final `twiss`, `report` and `result` remain
-available for interactive inspection. Preparation builds the clean-model
-coupling response with errors and correction trims temporarily disabled, then
-restores the machine. Errors and nonlinear strengths stay fixed during correction.
+After orbit cleanup, `102_correct_coupling.py` enters `CommissioningCorrection`
+directly. There is no separate initial coupling pass or `coupling/` checkpoint.
+The loop alternates coupling and phase-optics correction, with inner orbit and
+tune correction enabled from the first coupling iteration. Both the C- and
+vertical-dispersion goals apply from the start. Errors and nonlinear strengths
+remain fixed.
 
-Coupling correction requires full periodic `twiss4d(chrom=False)` after cleanup.
-It freezes the orbit weight from the initial cleanup's selected state, falling
-back to `DEFAULT_ORBIT_WEIGHT = 1e-3` if that state is the input with no selected
-weight. It reuses the existing orbit and coupling SVDs throughout the stage.
+The orbit weight comes from the initial cleanup's selected state, falling back
+to `DEFAULT_ORBIT_WEIGHT = 1e-3` if that state has no selected weight. All five
+response SVDs are prepared before cleanup and reused throughout correction.
+If the first periodic `twiss4d(chrom=False)` fails, `find_stable_twiss` tries the
+nine-point tune scan with spacing `TUNE_SCAN_STEP = .05`. The combined loop then
+starts from the selected stable point, including orbit cleanup of that state.
+If no point has valid full Twiss, the script saves the scan report and stops.
 
-`corr_coupling.CouplingCorrection` holds the prepared coupling optimizer and
-optional orbit correction. It inherits trial handling from `CorrectionWithOrbit`:
+Set configuration constants at the top of the script. `line`, `reference`,
+`coupling`, `optics`, `tunes`, `orbit_cleanup`, `cleanup`, `initial_optics`,
+`initial_twiss`, `commissioning` and the response SVDs remain available in IPython.
+`initial_optics.report` records the initial Twiss or rescue scan; the final
+`result`, `report` and `twiss` describe the combined correction. The top-level
+`summary.json` records preparation, orbit cleanup, initial Twiss/scan and
+combined-correction times separately.
 
-```python
-correction = corr_coupling.CouplingCorrection(
-    line=line, coupling_optimizer=coupling, orbit_correction=orbit_cleanup)
-result = correction.correct(
-    twiss=initial_twiss, max_iterations=MAX_ITERATIONS, gains=GAINS,
-    alternate_orbit=True, orbit_corrector_strength_weight=weight,
-    c_minus_tol=COUPLING_SETTINGS.c_minus_tol, rescale_tunes=RESCALE_TUNES)
-```
-
-Inspect `correction.twiss`, `correction.accepted_knob_values` (in `knob_names` order),
-`correction.direction`, `correction.last_trial` and `correction.report` in IPython.
-Each call resets its stage state while reusing the prepared response SVDs.
-Construction performs no measurement or correction. The method cleans the
-baseline, computes one tune-rescaled skew direction per iteration, and tries
-gains from 1/2 through 1/512. Each trial requires full Twiss, fixed-weight orbit
-cleanup, then another full Twiss. Acceptance requires finite readings, BPM RMS
-<=100 um per plane, peak <=2 mm, and a strictly lower unscaled RDT/Dy objective.
-Rejected trials restore both skew and orbit trims. C- need not decrease on each
-accepted step; it is a stopping criterion. There is no tune-displacement veto.
-
-After at least one attempted direction, stop at `abs(c_minus) < 0.003`, a stall,
-or ten iterations. A usable stall or iteration limit retains the endpoint for
-subsequent optics correction. Baseline cleanup failure retains the input and
-reports not ready. Interruption restores and saves the last accepted state.
-
-With `OUTPUT_DIR = experiments/commissioning`, coupling outputs go to `coupling/`:
-the retained machine
-(`coupling_corrected.json` or `not_ready.json`), orbit guess, scalar trial report,
-and before/after RDT and dispersion residuals in `coupling.npz`. The machine
-metadata carries the fixed orbit weight for restart. Script-level failures
-propagate directly. Machine switches are restored after successful model
-preparation. The top-level
-`summary.json` records preparation, orbit-cleanup, startup coupling and repeated-stage times separately.
-Readiness here means usable for optics
-correction, not readiness for the beta squeeze. `102` then repeats coupling and
-optics correction with inner orbit and tune adjustments.
+`corr_coupling.CouplingCorrection` remains independently usable with optional
+orbit and tune correction. It inherits trial handling from `CorrectionWithOrbit`.
+It computes one tune-rescaled skew direction per iteration and tries gains from
+1/2 through 1/512. Acceptance requires full Twiss, finite BPM readings, RMS
+<=100 um per plane, peak <=2 mm, and a strictly lower unscaled RDT/Dy objective
+after the enabled inner corrections. Rejection restores all participating trims.
+C- is a stopping criterion and need not decrease on every accepted step.
 
 ## Phase-optics measurement and response
 
 `102` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
-the orbit and coupling models. After saving the startup coupling checkpoint, it
-repeats coupling and optics correction. Both stages use optional inner orbit
+the orbit and coupling models. It then repeats coupling and optics correction
+directly after orbit cleanup and the full-Twiss check. Both stages use optional inner orbit
 and tune correction, handled by `CorrectionWithOrbit`. There is no dedicated
-tune step in the outer loop. Initial coupling keeps inner tunes disabled.
+tune step in the outer loop.
 Inspect `optics_correction`, its retained `measured` snapshot and `twiss`,
 `accepted_knob_values`, `direction`, `last_trial` and `report` in IPython. The
 script's `result`, `report`, `twiss` and `measured_optics` describe the final
 combined state. `coupling_result` and `optics_result` retain the latest stage
-results; `coupling_report` retains the startup report. Inspect `history` for
+results. Inspect `history` for
 each outer iteration's stage reports and final measurements. Inner tune
 reports are under `trial['tunes']`; `tune_correction.report` holds the latest call.
 
@@ -347,7 +326,7 @@ Coupling and optics also accept an optional `tune_correction` and expose
 `alternate_tunes=False` on `.correct()`. Enabling it requires a prepared
 `TuneCorrection` object. `tune_gains` defaults to the main trial gains; `102`
 supplies 1 through 1/256 explicitly. `ALTERNATE_TUNES = True` enables it in the
-repeated loop, while the startup call explicitly leaves it off.
+combined loop, including its first coupling iteration.
 
 `CorrectionWithOrbit` in `correction_with_orbit.py` owns the baseline, fixed
 directions, gain backtracking, optional orbit/tune adjustments, joint rollback
@@ -418,13 +397,37 @@ backtracking and requires a strictly smaller squared tune error. It has no
 phase or BPM gate and performs no further orbit cleanup: the parent checks the
 complete trial afterward. Its model remains a clean two-family forward-
 difference response with `h=1e-7 m^-2` and no SVD truncation. The class can still
-be used independently, but `102` uses it only as the shared inner helper.
+be used independently; `102` shares it between the initial stability check and
+the inner correction steps.
+
+`TuneCorrection.scan(co_guess=..., tune_step=.05)` provides a startup
+rescue when full Twiss is unavailable. It tries all nine combinations
+of predicted tune offsets `{-0.05, 0, +0.05}` in the two planes, using the prepared
+tune response/SVD to convert them to family trims. Each trial starts from the
+same original trims and closed-orbit guess and calls `twiss4d(chrom=False)`.
+Among successful trials it retains the one minimizing the squared tune distance
+from the nominal reference. This scan performs no orbit cleanup or separate BPM
+gate. If every point fails, it restores the original trims and returns
+`twiss=None`, with status `no_stable_point`. Interruption or an unexpected error
+also restores the input. The returned report records every trial and the selected
+index. `TuneCorrection.find_stable_twiss(co_guess=..., tune_step=.05)` first
+tries the current machine and calls this scan only after a full-Twiss failure.
+`102` uses that entry point automatically; the squeeze does not invoke the scan.
+
+In the earlier rescue experiment for seed 12346, every point at spacing 0.01
+failed full Twiss. Spacing 0.05
+gave three successful points and selected the predicted offset `(0, +0.05)`,
+with measured tunes `170.172878 / 138.079293`. Continuing from that state,
+initial coupling stalled but the combined loop with inner tune correction
+converged in six passes. The subsequent squeeze reached nominal optics and
+all on-momentum goals. This separate rescue test leaves the unchanged-workflow
+seed batch's startup failure recorded as a failure.
 
 The script repeats coupling -> optics up to `MAX_OUTER_ITERATIONS = 40`.
 In this loop, coupling requires both `abs(c_minus) < 0.003` and Dy RMS below
 3 mm. `CouplingCorrection.correct()` receives `dispersion_rms_tol` and
-`min_iterations=0` for that rule; startup retains its C--only, at-least-one-attempt
-rule. After every pass, the script checks coupling, phase/Dx, tunes and BPM bounds
+`min_iterations=0` so stages that already meet both goals can be skipped.
+After every pass, the script checks coupling, phase/Dx, tunes and BPM bounds
 on the **same final state**, including disturbances caused by inner tuning.
 A stalled stage does not prevent the next stage from running. The loop stops
 on simultaneous convergence, unchanged knobs over a full pass, its iteration
@@ -450,12 +453,21 @@ The earlier independent coupling -> optics -> tunes sequence stalled after five
 passes for seed 12345: useful optics steps were rejected because temporary tune
 errors dominated the objective. Inner tune correction addresses that acceptance
 ordering while retaining the same response models, weights and tolerances.
-With inner tunes enabled, this seed reaches all on-momentum goals in four
+In the earlier run with a separate initial coupling pass and inner tunes enabled,
+this seed reached all on-momentum goals in four
 outer passes: phase RMS `1.21e-4 / 1.73e-4` turns, Dx RMS 0.289 mm, Dy RMS
 1.66 mm, `abs(c_minus)=2.54e-4` and tune errors below `4e-6`. The repeated loop
 took 29.9 s, and the complete `102` run took 130.7 s including loading/saving.
 All five SVDs were prepared upfront and reused. Chromaticity readiness is still
 outstanding, so this result is not yet marked ready for the squeeze.
+
+The direct-entry workflow (without a separate initial coupling pass) converged
+for seeds 12345, 12346 and 12352 in six, seven and six outer passes respectively.
+Seed 12346 used the automatic 0.05 tune scan. Complete `102` script times were
+134.3, 223.7 and 199.5 s with two concurrent workers; these are not isolated
+speed benchmarks. The follow-up squeeze for 12346 and correction for 12357 were
+stopped by the user; the planned fresh seed 12360 was not started. Logs and
+reports are under `experiments/direct_commissioning/`.
 
 ## Experimental squeeze without chromaticity
 
@@ -586,8 +598,8 @@ After restoring the erroneous machine and measuring it with
 direction = optimizer.correction_direction(twiss, rescale_tunes=True)
 objective = optimizer.objective(twiss)
 metrics = optimizer.compute_metrics(twiss)
-startup_goal_met = abs(metrics['c_minus']) < settings.c_minus_tol
-combined_goal_met = startup_goal_met and metrics['dy_rms'] < settings.dispersion_rms_tol
+coupling_goal_met = abs(metrics['c_minus']) < settings.c_minus_tol
+combined_goal_met = coupling_goal_met and metrics['dy_rms'] < settings.dispersion_rms_tol
 ```
 
 The direction is an array of integrated skew-strength increments in
@@ -596,12 +608,12 @@ current/reference resonance denominators and leaves dispersion unchanged.
 It reuses the nominal response SVD without tracking, changing knobs, or modifying
 the measured Twiss table. The objective is the unscaled mean of
 `abs(delta_f1001)**2 + abs(delta_f1010)**2 + (10 * delta_dy)**2` with the
-settings above. The workflow checks `abs(c_minus) < 0.003` at startup; the later combined
-goal also requires BPM vertical-dispersion residual RMS below 3 mm. There are no
-separate RDT or IP completion gates. The workflow must attempt at least one
-startup iteration before checking its goal and owns trial gains, orbit cleanup,
-acceptance, rollback and iteration limits, implemented by
-`corr_coupling.CouplingCorrection.correct()` and its `CorrectionWithOrbit` parent.
+settings above. The combined workflow requires both `abs(c_minus) < 0.003` and
+BPM vertical-dispersion residual RMS below 3 mm from the first iteration. There
+are no separate RDT or IP completion gates. `CouplingCorrection.correct()` and
+its `CorrectionWithOrbit` parent own trial gains, orbit cleanup, acceptance and
+rollback. `CommissioningCorrection` owns the alternating stage sequence and
+passes `min_iterations=0` so an already-satisfied stage can be skipped.
 
 The builder has no workflow-selection flag. The caller supplies settings and
 chooses the goal check. The error-ramp workflow retains its `optimizer.goal()`

@@ -1,7 +1,6 @@
-"""Combined skew/orbit acceptance through CouplingCorrection and 102."""
+"""Combined skew/orbit acceptance through CouplingCorrection."""
 
 import importlib
-import runpy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +10,7 @@ import xtrack as xt
 
 
 @pytest.fixture
-def problem(monkeypatch, temp_context_default_func, tmp_path):
+def problem(monkeypatch, temp_context_default_func):
     root = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(root))
     line = xt.Line(elements=[xt.Drift(length=1.)])
@@ -21,19 +20,7 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         correction_knobs=dict(switches=dict(errors='on_errors', nonlinear='on_nonlinear', tunes='on_tune_corr'),
                               tunes=dict(knobs=['tune_x', 'tune_y']),
                               orbit={plane: dict(monitors=['bpm']) for plane in 'xy'}))
-    calls, directions, prepared = [], [], []
-
-    class Response:
-        def __init__(self, name):
-            self.name = name
-            self.cached = None
-
-        @property
-        def svd(self):
-            if self.cached is None:
-                prepared.append(self.name)
-                self.cached = object()
-            return self.cached
+    calls, directions = [], []
 
     def measure(**kwargs):
         assert kwargs.get('chrom', False) is False
@@ -54,72 +41,28 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         return np.array([-2 * twiss.skew])
 
     monkeypatch.setattr(line, 'twiss4d', measure)
-    coupling = SimpleNamespace(vary=[SimpleNamespace(name='skew')], response=Response('coupling'),
+    coupling = SimpleNamespace(vary=[SimpleNamespace(name='skew')], response=SimpleNamespace(svd=object()),
         correction_direction=direction, objective=lambda tw: tw.objective,
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                        coupling_rms=np.array([abs(tw.skew), 0.])))
     cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
-        optimizers=[SimpleNamespace(response=Response(plane)) for plane in 'xy'],
         measurement=SimpleNamespace(from_twiss=lambda tw: tw, run=measure),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    def run_cleanup():
-        assert prepared == ['x', 'y', 'coupling', 'optics', 'tunes']
-        assert line['on_errors'] == line['on_nonlinear'] == 1.
-        return SimpleNamespace(orbit=measure(), report=dict(ready_for_optics=True,
-            selected_state=dict(corrector_strength_weight=100.)))
-    cleanup.run = run_cleanup
     kwargs = dict(line=line, coupling=coupling, orbit_cleanup=cleanup, twiss=measure(),
         orbit_corrector_strength_weight=100., c_minus_tol=.003, max_iterations=10,
         gains=tuple(2.**-i for i in range(1, 10)), rescale_tunes=True, log=lambda *args: None)
-    monkeypatch.setattr(xt, 'load', lambda path: line)
-    monkeypatch.setattr(line, 'build_tracker', lambda: None)
-    monkeypatch.setattr(importlib.import_module('corr_coupling'),
-                        'build_coupling_corr_optimizer', lambda **kw: coupling)
-    monkeypatch.setattr(importlib.import_module('corr_orbit'),
-                        'OrbitMeasurement', lambda line: cleanup.measurement)
-    monkeypatch.setattr(importlib.import_module('orbit_cleanup'),
-                        'OrbitCleanup', lambda **kw: cleanup)
-    optics = SimpleNamespace(response=Response('optics'), compute_metrics=lambda measured: {},
-                             print_metrics=lambda measured: None)
-    monkeypatch.setattr(importlib.import_module('corr_optics'), 'PhaseOpticsMeasurement',
-                        lambda **kw: SimpleNamespace(from_twiss=lambda tw: tw))
-    monkeypatch.setattr(importlib.import_module('corr_optics'),
-                        'build_phase_optics_corr_optimizer', lambda **kw: optics)
-    monkeypatch.setattr(importlib.import_module('corr_tune'), 'build_tune_corr_optimizer',
-                        lambda **kw: SimpleNamespace(response=Response('tunes')))
-    saved = []
-    monkeypatch.setattr(importlib.import_module('commissioning_io'),
-        'save_orbit_cleanup', lambda *args: None)
-    monkeypatch.setattr(importlib.import_module('commissioning_io'),
-        'save_initial_coupling', lambda line, reference, coupling, result, directory: saved.append(result))
-
     namespace = {}
     def execute():
-        # Configure a temporary script copy through its ordinary constants.
-        source = (root / '102_correct_coupling.py').read_text()
-        # Exercise the script through the coupling checkpoint; optics has its own tests.
-        source = source.split('# Alternate coupling and optics,')[0]
-        source = source.replace('COUPLING_SETTINGS.c_minus_tol = 0.003',
-                                f'COUPLING_SETTINGS.c_minus_tol = {kwargs["c_minus_tol"]}')
-        source = source.replace('MAX_ITERATIONS = 10', f'MAX_ITERATIONS = {kwargs["max_iterations"]}')
-        source = source.replace('SHOW_PLOTS = True', 'SHOW_PLOTS = False')
-        script = tmp_path / '102_correct_coupling.py'
-        script.write_text(source)
-        namespace.update(runpy.run_path(str(script)))
-        kwargs['twiss'] = namespace['initial_twiss']
-        assert namespace['line'] is line and namespace['coupling'] is coupling
-        assert namespace['twiss'] is namespace['result'].twiss
-        correction = namespace['correction']
-        assert correction.coupling_optimizer is coupling and correction.orbit_correction is cleanup
-        assert namespace['orbit_svds'] == [opt.response.svd for opt in cleanup.optimizers]
-        assert namespace['coupling_svd'] is coupling.response.svd
-        assert namespace['optics_svd'] is optics.response.svd
-        assert correction.twiss is namespace['twiss']
-        assert correction.report is namespace['report'] is namespace['result'].report
-        assert not correction.report['alternate_tunes']
+        correction = importlib.import_module('corr_coupling').CouplingCorrection(
+            line=line, coupling_optimizer=coupling, orbit_correction=cleanup,
+            log=kwargs['log'])
+        options = {key: kwargs[key] for key in ('twiss', 'max_iterations', 'gains',
+            'c_minus_tol', 'rescale_tunes', 'orbit_corrector_strength_weight')}
+        result = correction.correct(alternate_orbit=True, **options)
+        namespace['correction'] = correction
+        assert correction.twiss is result.twiss and correction.report is result.report
         np.testing.assert_array_equal(correction.accepted_knob_values, line.get(correction.knob_names))
-        assert saved[-1] is namespace['result']
-        return namespace['result']
+        return result
 
     return SimpleNamespace(execute=execute, line=line, coupling=coupling, cleanup=cleanup,
                            calls=calls, directions=directions, kwargs=kwargs, measure=measure,

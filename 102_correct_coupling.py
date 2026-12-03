@@ -15,10 +15,8 @@ import numpy as np
 import xtrack as xt
 
 import corr_coupling
-import corr_optics
-import corr_tune
 from corr_orbit import OrbitMeasurement
-from commissioning_io import save_orbit_cleanup, save_initial_coupling, save_combined_correction
+from commissioning_io import save_orbit_cleanup, save_combined_correction
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
 from commissioning_workflow import prepare_models, CommissioningCorrection
 
@@ -33,8 +31,7 @@ COUPLING_SETTINGS.c_minus_tol = 0.003
 COUPLING_SETTINGS.dispersion_rms_tol = 0.003
 ORBIT_SETTINGS = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS)
 DEFAULT_ORBIT_WEIGHT = 1e-3
-MAX_ITERATIONS = 10
-GAINS = tuple(2.**-i for i in range(1, 10))
+COUPLING_GAINS = tuple(2.**-i for i in range(1, 10))
 RESCALE_TUNES = True
 IP_NAMES = ('ipa', 'ipd', 'ipg', 'ipj')
 PHASE_NOISE_STD = 1e-4  # turns per BPM pair and plane
@@ -49,12 +46,12 @@ TUNE_GAINS = OPTICS_GAINS
 ALTERNATE_TUNES = True
 NOISE_MARGIN_SIGMA = 3.
 TUNE_SETTINGS = SimpleNamespace(tune_tol=1e-5)
+TUNE_SCAN_STEP = .05
 
 
 # Load the threaded machine.
 started = perf_counter()
 cleanup_dir = OUTPUT_DIR / 'orbit_cleanup'
-coupling_dir = OUTPUT_DIR / 'coupling'
 correction_dir = OUTPUT_DIR / 'correction'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 line = xt.load(INPUT)
@@ -68,6 +65,7 @@ measurement = OrbitMeasurement(line)
 initial_orbit = measurement.run(co_guess=guess)
 
 # Prepare the orbit, coupling and phase-optics models.
+print('Preparing orbit, coupling, optics and tune responses/SVDs.', flush=True)
 preparation_started = perf_counter()
 models = prepare_models(line, measurement=measurement, orbit=initial_orbit,
     orbit_settings=ORBIT_SETTINGS, coupling_settings=COUPLING_SETTINGS,
@@ -80,7 +78,10 @@ orbit_svds, coupling_svd = models.orbit_svds, models.coupling_svd
 optics_svd, tune_svd = models.optics_svd, models.tune_svd
 preparation_seconds = perf_counter() - preparation_started
 
+print(f'Model preparation: {preparation_seconds:.1f} s', flush=True)
+
 # Clean the orbit and select the corrector-strength weight.
+print('Cleaning the orbit.', flush=True)
 cleanup_started = perf_counter()
 cleanup = orbit_cleanup.run()
 cleanup_seconds = perf_counter() - cleanup_started
@@ -88,39 +89,30 @@ cleanup_seconds = perf_counter() - cleanup_started
 if not cleanup.report['ready_for_optics']:
     raise RuntimeError('Orbit cleanup did not reach the BPM bounds')
 
-# Compute full optics and save the orbit-cleaned checkpoint.
-initial_twiss = line.twiss4d(chrom=False, co_guess=cleanup.orbit.particle_on_co)
-diagnostic = dict(valid=True, qx=float(initial_twiss.qx), qy=float(initial_twiss.qy))
-save_orbit_cleanup(line, reference, cleanup, diagnostic, cleanup_dir)
-
-# Correct coupling, reusing the orbit model and selected cleanup weight.
+# Save the orbit-cleaned machine before any tune-scan trims.
+save_orbit_cleanup(line, reference, cleanup, None, cleanup_dir)
+print(f'Orbit cleanup: {cleanup_seconds:.1f} s', flush=True)
 weight = cleanup.report['selected_state']['corrector_strength_weight']
 if weight is None:
     weight = DEFAULT_ORBIT_WEIGHT
-correction = corr_coupling.CouplingCorrection(
-    line=line, coupling_optimizer=coupling, orbit_correction=orbit_cleanup)
-correction_started = perf_counter()
-result = correction.correct(
-    twiss=initial_twiss, max_iterations=MAX_ITERATIONS, gains=GAINS,
-    alternate_orbit=True, orbit_corrector_strength_weight=weight, alternate_tunes=False,
-    c_minus_tol=COUPLING_SETTINGS.c_minus_tol, rescale_tunes=RESCALE_TUNES)
-twiss = correction.twiss
-report = correction.report
-report.update(source=str(INPUT), coupling_settings=vars(COUPLING_SETTINGS),
-    orbit_settings=vars(ORBIT_SETTINGS), max_iterations=MAX_ITERATIONS, gains=list(GAINS),
-    rescale_tunes=RESCALE_TUNES, correction_seconds=perf_counter()-correction_started)
-save_initial_coupling(line, reference, coupling, result, coupling_dir)
-
-# Alternate coupling and optics, each with inner orbit and tune correction.
-coupling_result, coupling_report = result, report
-if coupling_report['status'] == 'interrupted':
-    raise KeyboardInterrupt
-if not coupling_report['ready_for_optics'] or coupling_report['status'] == 'failed':
-    raise RuntimeError('Initial coupling correction did not leave a usable state')
 commissioning = CommissioningCorrection(line, orbit_cleanup=orbit_cleanup,
     coupling_optimizer=coupling, optics_optimizer=optics, tune_optimizer=tunes)
-result = commissioning.correct(twiss=twiss, max_iterations=MAX_OUTER_ITERATIONS,
-    orbit_corrector_strength_weight=weight, coupling_gains=GAINS, optics_gains=OPTICS_GAINS,
+tune_correction = commissioning.tune_correction
+
+# Obtain full optics, scanning tune trims only if the initial Twiss fails.
+initial_twiss_started = perf_counter()
+initial_optics = tune_correction.find_stable_twiss(
+    co_guess=cleanup.orbit.particle_on_co, tune_step=TUNE_SCAN_STEP)
+initial_twiss = initial_optics.twiss
+initial_twiss_seconds = perf_counter() - initial_twiss_started
+(OUTPUT_DIR / 'initial_twiss.json').write_text(json.dumps(initial_optics.report, indent=2) + '\n')
+if initial_twiss is None:
+    raise RuntimeError('No stable full Twiss found in the tune scan')
+print(f'Initial full Twiss: {initial_optics.report["status"]} ({initial_twiss_seconds:.1f} s)', flush=True)
+
+# Alternate coupling and optics, each with inner orbit and tune correction.
+result = commissioning.correct(twiss=initial_twiss, max_iterations=MAX_OUTER_ITERATIONS,
+    orbit_corrector_strength_weight=weight, coupling_gains=COUPLING_GAINS, optics_gains=OPTICS_GAINS,
     tune_gains=TUNE_GAINS, noise_margin_sigma=NOISE_MARGIN_SIGMA,
     alternate_tunes=ALTERNATE_TUNES, rescale_tunes=RESCALE_TUNES)
 coupling_correction, optics_correction = commissioning.coupling_correction, commissioning.optics_correction
@@ -132,7 +124,7 @@ status, on_momentum_ready = report['status'], report['on_momentum_ready']
 coupling_metrics, optics_metrics = report['coupling'], report['phase_optics']
 report.update(source=str(INPUT), coupling_settings=vars(COUPLING_SETTINGS),
     optics_settings=vars(OPTICS_SETTINGS), tune_settings=vars(TUNE_SETTINGS),
-    max_outer_iterations=MAX_OUTER_ITERATIONS, coupling_gains=list(GAINS),
+    max_outer_iterations=MAX_OUTER_ITERATIONS, coupling_gains=list(COUPLING_GAINS),
     optics_gains=list(OPTICS_GAINS), tune_gains=list(TUNE_GAINS), alternate_tunes=ALTERNATE_TUNES,
     noise_margin_sigma=NOISE_MARGIN_SIGMA, phase_noise_std=PHASE_NOISE_STD, phase_noise_seed=PHASE_NOISE_SEED)
 
@@ -140,10 +132,10 @@ report.update(source=str(INPUT), coupling_settings=vars(COUPLING_SETTINGS),
 save_combined_correction(line, optics, result, correction_dir)
 summary = dict(status=status, on_momentum_ready=on_momentum_ready, ready_for_squeeze=False,
     source=str(INPUT), preparation_seconds=preparation_seconds,
-    orbit_cleanup_seconds=cleanup_seconds, initial_coupling_seconds=coupling_report['correction_seconds'],
+    orbit_cleanup_seconds=cleanup_seconds, initial_twiss_seconds=initial_twiss_seconds,
     combined_seconds=report['correction_seconds'], stage_seconds=stage_seconds,
     cleanup_summary=str(cleanup_dir / 'summary.json'),
-    coupling_summary=str(coupling_dir / 'summary.json'),
+    initial_twiss_summary=str(OUTPUT_DIR / 'initial_twiss.json'),
     correction_summary=str(correction_dir / 'summary.json'),
     outer_iterations=len(history), coupling=coupling_metrics, phase_optics=report['phase_optics'],
     total_seconds=perf_counter()-started)

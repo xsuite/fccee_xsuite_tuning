@@ -371,14 +371,15 @@ def test_script_handoff_and_full_twiss_failure(orbit_problem, monkeypatch, tmp_p
                         'build_phase_optics_corr_optimizer', lambda **kwargs: coupling)
     monkeypatch.setattr(importlib.import_module('corr_tune'),
                         'build_tune_corr_optimizer', lambda **kwargs: coupling)
-    original = xt.Line.twiss4d
-    def fail_full_diagnostic(self, **kwargs):
-        if not kwargs.get('only_orbit') and 'co_guess' in kwargs:
-            raise ValueError('Unstable full optics')
-        return original(self, **kwargs)
-    monkeypatch.setattr(xt.Line, 'twiss4d', fail_full_diagnostic)
-    with pytest.raises(ValueError, match='Unstable full optics'):
+    def no_stable_twiss(**kwargs):
+        assert kwargs['tune_step'] == .05
+        return SimpleNamespace(twiss=None, report=dict(status='no_stable_point'))
+    monkeypatch.setattr(importlib.import_module('commissioning_workflow'),
+        'CommissioningCorrection', lambda *args, **kwargs: SimpleNamespace(
+            tune_correction=SimpleNamespace(find_stable_twiss=no_stable_twiss)))
+    with pytest.raises(RuntimeError, match='No stable full Twiss'):
         execute('102_correct_coupling.py', checkpoint)
     assert checkpoint.exists()
-    assert not (tmp_path / 'run/orbit_cleanup/orbit_cleaned.json').exists()
-    assert not (tmp_path / 'run/coupling/coupling_corrected.json').exists()
+    assert (tmp_path / 'run/orbit_cleanup/orbit_cleaned.json').exists()
+    assert json.loads((tmp_path / 'run/initial_twiss.json').read_text())['status'] == 'no_stable_point'
+    assert not (tmp_path / 'run/correction/corrected.json').exists()
