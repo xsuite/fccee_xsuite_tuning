@@ -88,7 +88,7 @@ Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
 `101_correct.py` threads in successive 2 km sections, corrects the turn boundary,
-checks the closed orbit and runs initial orbit cleanup. It computes clean
+checks the closed orbit and saves the checkpoint for `102`. It computes clean
 reference optics with errors and orbit trims temporarily off and `chrom=False`,
 restores both switches, and then tracks
 one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
@@ -97,8 +97,8 @@ readings. It saves a BPM plot, the full-turn trajectory and retained corrector
 values, and scalar section/trial histories in `experiments/commissioning/threading/`.
 The plot's "before" readings are acquired before each local section correction,
 with upstream corrections already applied. They are not an uncorrected full-ring
-trajectory. A fatal failure writes a failed summary and `partial_correctors.npz`
-in the experiment output folder with the retained trims.
+trajectory. Script-level exceptions propagate directly; completed checkpoints
+remain available.
 Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
 
 For repeated acquisitions, build a measurement once with
@@ -176,24 +176,32 @@ stop the run after restoring a failed trial's baseline.
 The script saves `threading/threaded.json` before its closed-orbit check,
 then calls `twiss4d(only_orbit=True, chrom=False)` and saves `orbit_guess.json`.
 An orbit-search failure is fatal; the threading checkpoint remains available.
-Full Twiss is a separate diagnostic after cleanup, and its failure does not
-invalidate a usable closed orbit.
+`102` computes full Twiss after orbit cleanup; a failed calculation stops the script.
 `turn_boundary.npz` records both visits, target masks and before/after readings;
 `turn_boundary.png` shows the two windows. The present sequence does not yet
 include the prototype's full-pass refinement between local threading and closure.
 
-Run the full example or resume only cleanup:
+Run threading, then orbit cleanup and coupling correction:
 
 ```sh
-python 101_correct.py --no-show
-python 101_correct.py --resume-threaded --no-show
+python 101_correct.py
+python 102_correct_coupling.py
 ```
 
-Use `--output-dir experiments/<run>` for another experiment folder and
-`--input <prepared.json>` for another prepared machine. Resume loads
-`<output-dir>/threading/threaded.json` and skips both trajectory stages.
+Set `INPUT`, `OUTPUT_DIR` and `SHOW_PLOTS` at the top of each script. Both scripts
+execute in the script namespace for `%run` in IPython; there is no argument
+parser or main/run function. `101` retains `line`, `reference`, `local`, `closure`
+and `orbit_twiss` for inspection. Rerun `102` to restart from the threading
+checkpoint without repeating either trajectory stage.
 
 ## Initial closed-orbit cleanup
+
+`102_correct_coupling.py` starts at the threading checkpoint. It acquires the
+closed orbit without requiring full Twiss on the erroneous machine, computes
+the clean reference, builds the orbit and coupling response matrices, and
+computes all three SVDs before correction starts. Threading responses remain
+local to `101`. The same `OrbitCleanup` object is used for initial orbit cleanup
+and subsequent coupling trials, so its matrices and SVDs are reused.
 
 `orbit_cleanup.OrbitCleanup` follows the prototype specification:
 
@@ -221,14 +229,14 @@ Use `--output-dir experiments/<run>` for another experiment folder and
   RMS within the outer bounds, breaking ties by trim norm. Start every weight
   from the best retained state, restoring it on completion or interruption.
 - Usable stalls and missed preferred targets are nonfatal. If none is usable,
-  retain the input and save a not-ready checkpoint.
+  the cleanup object retains the input and reports not ready; `102` stops with an error.
 
-The selected machine is `orbit_cleanup/orbit_cleaned.json`, or `not_ready.json`
-when outside the bounds. Its `summary.json` records readiness, the separate
+After checking the orbit bounds and full Twiss, `102` saves the selected machine
+as `orbit_cleanup/orbit_cleaned.json`. Its `summary.json` records readiness, the
 full-Twiss diagnostic, selected state, corrector strength weights and all trials. The explicit
 change from the prototype PDF is orbit-only acceptance instead of requiring
-full periodic Twiss. This example stops after cleanup and that diagnostic;
-`102_correct_coupling.py` continues with initial coupling correction.
+full periodic Twiss. The script requires both usable orbit bounds and full Twiss
+before saving the cleanup checkpoint and continuing with coupling correction.
 
 `OrbitCleanup.correct_orbit_at_fixed_weight(orbit, corrector_strength_weight)` provides fixed-penalty
 orbit recovery for subsequent commissioning stages. Supply a measurement of the
@@ -247,19 +255,18 @@ and every coupling trial.
 
 ## Initial high-beta coupling correction
 
-Run `python 102_correct_coupling.py` after `101`, or `%run 102_correct_coupling.py`
-in IPython. Set `INPUT`, `OUTPUT_DIR` and correction settings at the top of the
-script. Execution stays in the script namespace: `line`, `reference`, `coupling`,
-`orbit_cleanup`, `correction`, `initial_twiss`, final `twiss`, `report` and `result` are available for
-interactive inspection. Preparation builds the clean-model
+The second correction stage in `102_correct_coupling.py` uses the orbit-cleaned
+machine already in memory. Set correction settings at the top of the script.
+`line`, `reference`, `coupling`, `orbit_cleanup`, `orbit_svds`, `coupling_svd`,
+`cleanup`, `correction`, `initial_twiss`, final `twiss`, `report` and `result` remain
+available for interactive inspection. Preparation builds the clean-model
 coupling response with errors and correction trims temporarily disabled, then
 restores the machine. Errors and nonlinear strengths stay fixed during correction.
 
-The script requires full periodic `twiss4d(chrom=False)` and constructs one
-`OrbitCleanup` object, reusing its two SVDs for the whole stage. It freezes the
-orbit weight from saved `commissioning.orbit_recovery_weight`, otherwise the
-initial cleanup's `orbit_cleanup_weight`, otherwise `1e-3`. For older `101`
-checkpoints it reads the selected cleanup weight from the adjacent `summary.json`.
+Coupling correction requires full periodic `twiss4d(chrom=False)` after cleanup.
+It freezes the orbit weight from the initial cleanup's selected state, falling
+back to `DEFAULT_ORBIT_WEIGHT = 1e-3` if that state is the input with no selected
+weight. It reuses the existing orbit and coupling SVDs throughout the stage.
 
 `CouplingOrbitCorrection` in `commissioning_workflow.py` holds the prepared
 coupling and orbit objects and owns combined trial acceptance:
@@ -289,11 +296,15 @@ or ten iterations. A usable stall or iteration limit retains the endpoint for
 subsequent optics correction. Baseline cleanup failure retains the input and
 reports not ready. Interruption restores and saves the last accepted state.
 
-Outputs default to `experiments/commissioning/coupling/`: the retained machine
+With `OUTPUT_DIR = experiments/commissioning`, coupling outputs go to `coupling/`:
+the retained machine
 (`coupling_corrected.json` or `not_ready.json`), orbit guess, scalar trial report,
 and before/after RDT and dispersion residuals in `coupling.npz`. The machine
-metadata carries the fixed orbit weight for restart. A fatal preparation failure
-saves `partial.json` with a failed report. Readiness here means usable for optics
+metadata carries the fixed orbit weight for restart. Script-level failures
+propagate directly. Machine switches are restored after successful model
+preparation. The top-level
+`summary.json` records preparation, orbit-cleanup and coupling times separately.
+Readiness here means usable for optics
 correction, not readiness for the beta squeeze. Normal optics correction is next.
 
 ## Closed-orbit correction interface

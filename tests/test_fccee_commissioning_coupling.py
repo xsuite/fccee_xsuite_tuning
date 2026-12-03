@@ -19,7 +19,19 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
     line.metadata.update(commissioning=dict(orbit_recovery_weight=100.),
         correction_knobs=dict(switches=dict(errors='on_errors', nonlinear='on_nonlinear'),
                               orbit={plane: dict(monitors=['bpm']) for plane in 'xy'}))
-    calls, directions = [], []
+    calls, directions, prepared = [], [], []
+
+    class Response:
+        def __init__(self, name):
+            self.name = name
+            self.cached = None
+
+        @property
+        def svd(self):
+            if self.cached is None:
+                prepared.append(self.name)
+                self.cached = object()
+            return self.cached
 
     def measure(**kwargs):
         assert kwargs.get('chrom', False) is False
@@ -40,13 +52,20 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         return np.array([-2 * twiss.skew])
 
     monkeypatch.setattr(line, 'twiss4d', measure)
-    coupling = SimpleNamespace(vary=[SimpleNamespace(name='skew')],
+    coupling = SimpleNamespace(vary=[SimpleNamespace(name='skew')], response=Response('coupling'),
         correction_direction=direction, objective=lambda tw: tw.objective,
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                        coupling_rms=np.array([abs(tw.skew), 0.])))
     cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
-        measurement=SimpleNamespace(from_twiss=lambda tw: tw),
+        optimizers=[SimpleNamespace(response=Response(plane)) for plane in 'xy'],
+        measurement=SimpleNamespace(from_twiss=lambda tw: tw, run=measure),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
+    def run_cleanup():
+        assert prepared == ['x', 'y', 'coupling']
+        assert line['on_errors'] == line['on_nonlinear'] == 1.
+        return SimpleNamespace(orbit=measure(), report=dict(ready_for_optics=True,
+            selected_state=dict(corrector_strength_weight=100.)))
+    cleanup.run = run_cleanup
     kwargs = dict(line=line, coupling=coupling, orbit_cleanup=cleanup, twiss=measure(),
         corrector_strength_weight=100., c_minus_tol=.003, max_iterations=10,
         gains=tuple(2.**-i for i in range(1, 10)), rescale_tunes=True, log=lambda *args: None)
@@ -60,6 +79,8 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
                         'OrbitCleanup', lambda **kw: cleanup)
     saved = []
     monkeypatch.setattr(importlib.import_module('commissioning_io'),
+        'save_orbit_cleanup', lambda *args: None)
+    monkeypatch.setattr(importlib.import_module('commissioning_io'),
         'save_initial_coupling', lambda line, reference, coupling, result, directory: saved.append(result))
 
     namespace = {}
@@ -69,6 +90,7 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         source = source.replace('COUPLING_SETTINGS.c_minus_tol = 0.003',
                                 f'COUPLING_SETTINGS.c_minus_tol = {kwargs["c_minus_tol"]}')
         source = source.replace('MAX_ITERATIONS = 10', f'MAX_ITERATIONS = {kwargs["max_iterations"]}')
+        source = source.replace('SHOW_PLOTS = True', 'SHOW_PLOTS = False')
         script = tmp_path / '102_correct_coupling.py'
         script.write_text(source)
         namespace.update(runpy.run_path(str(script)))
@@ -77,6 +99,8 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         assert namespace['twiss'] is namespace['result'].twiss
         correction = namespace['correction']
         assert correction.coupling is coupling and correction.orbit_cleanup is cleanup
+        assert namespace['orbit_svds'] == [opt.response.svd for opt in cleanup.optimizers]
+        assert namespace['coupling_svd'] is coupling.response.svd
         assert correction.twiss is namespace['twiss']
         assert correction.report is namespace['report'] is namespace['result'].report
         np.testing.assert_array_equal(correction.accepted_knob_values, line.get(correction.knob_names))

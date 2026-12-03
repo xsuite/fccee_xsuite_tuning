@@ -1,7 +1,7 @@
 """Specification-level checks for spectral cleanup, bounds, search and restart."""
 from copy import copy
 import importlib
-import importlib.util
+import runpy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -321,42 +321,56 @@ def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem,mon
     np.testing.assert_array_equal(line.get(measurement.knob_names),before)
 
 
-def test_script_checkpoint_resume_and_full_twiss_failure(orbit_problem,monkeypatch,tmp_path):
-    _,line,_,_=orbit_problem
-    line['on_orbit_corr']=1.
-    # Install a removable orbit switch for the script's model-only calculation.
-    for plane,field in [('x','knl'),('y','ksl')]:
+def test_script_handoff_and_full_twiss_failure(orbit_problem, monkeypatch, tmp_path):
+    _, line, _, _ = orbit_problem
+    line['on_orbit_corr'] = 1.
+    line.metadata['correction_knobs']['switches'] = dict(
+        errors='on_errors', orbit='on_orbit_corr', nonlinear='on_nonlinear')
+    for plane, field in [('x', 'knl'), ('y', 'ksl')]:
         for name in line.metadata['correction_knobs']['orbit'][plane]['correctors']:
-            getattr(line.ref[name],field)[0] *= line.ref['on_orbit_corr']
-    prepared=tmp_path/'prepared.json'
+            getattr(line.ref[name], field)[0] *= line.ref['on_orbit_corr']
+    prepared = tmp_path / 'prepared.json'
     line.to_json(prepared)
-    path=Path(__file__).resolve().parents[1]/'101_correct.py'
-    spec=importlib.util.spec_from_file_location('commissioning_example',path)
-    script=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(script)
-    monkeypatch.setattr(script,'SECTION_LENGTH',7.)
-    monkeypatch.setattr(script,'BOUNDARY_WINDOW',7.)
-    settings=copy(script.CLEANUP_SETTINGS)
-    settings.max_weight_trials=2
-    monkeypatch.setattr(script,'CLEANUP_SETTINGS',settings)
-    original=xt.Line.twiss4d
-    def fail_full_diagnostic(self,**kwargs):
+    root = Path(__file__).resolve().parents[1]
+
+    def execute(name, input_file):
+        source = (root / name).read_text()
+        source = source.replace("HERE = Path(__file__).resolve().parent", f"HERE = Path({str(tmp_path)!r})")
+        source = source.replace(next(row for row in source.splitlines() if row.startswith('INPUT = ')),
+                                f"INPUT = Path({str(input_file)!r})")
+        source = source.replace("OUTPUT_DIR = HERE / 'experiments' / 'commissioning'",
+                                "OUTPUT_DIR = HERE / 'run'")
+        source = source.replace('SHOW_PLOTS = True', 'SHOW_PLOTS = False')
+        source = source.replace('SECTION_LENGTH = 2000.', 'SECTION_LENGTH = 7.')
+        source = source.replace('BOUNDARY_WINDOW = 2000.', 'BOUNDARY_WINDOW = 7.')
+        source = source.replace('ORBIT_SETTINGS = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS)',
+            'ORBIT_SETTINGS = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS)\nORBIT_SETTINGS.max_weight_trials = 2')
+        script = tmp_path / name
+        script.write_text(source)
+        return runpy.run_path(str(script))
+
+    first = execute('101_correct.py', prepared)
+    checkpoint = tmp_path / 'run/threading/threaded.json'
+    assert checkpoint.exists() and (checkpoint.parent / 'orbit_guess.json').exists()
+    assert first['report']['closed_orbit_valid']
+    assert 'orbit_cleanup' not in first
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('102 must start at the threading checkpoint without threading again')
+    threading = importlib.import_module('corr_threading')
+    monkeypatch.setattr(threading, 'thread_trajectory', unexpected)
+    monkeypatch.setattr(threading, 'close_trajectory', unexpected)
+    coupling = SimpleNamespace(response=SimpleNamespace(svd=object()))
+    monkeypatch.setattr(importlib.import_module('corr_coupling'),
+                        'build_coupling_corr_optimizer', lambda **kwargs: coupling)
+    original = xt.Line.twiss4d
+    def fail_full_diagnostic(self, **kwargs):
         if not kwargs.get('only_orbit') and 'co_guess' in kwargs:
             raise ValueError('Unstable full optics')
-        return original(self,**kwargs)
-    monkeypatch.setattr(xt.Line,'twiss4d',fail_full_diagnostic)
-    first=script.run(prepared,tmp_path/'run',show_plots=False)
-    assert first.cleanup.report['ready_for_optics']
-    assert first.diagnostic==dict(valid=False,error='Unstable full optics')
-    checkpoint=tmp_path/'run/threading/threaded.json'
+        return original(self, **kwargs)
+    monkeypatch.setattr(xt.Line, 'twiss4d', fail_full_diagnostic)
+    with pytest.raises(ValueError, match='Unstable full optics'):
+        execute('102_correct_coupling.py', checkpoint)
     assert checkpoint.exists()
-    def unexpected(*a,**k):
-        pytest.fail('Resume must skip threading and boundary correction')
-    monkeypatch.setattr(script,'thread_trajectory',unexpected)
-    monkeypatch.setattr(script,'close_trajectory',unexpected)
-    resumed=script.run(output_dir=tmp_path/'run',resume_threaded=True,show_plots=False)
-    assert resumed.cleanup.report['ready_for_optics']
-    summary=json.loads((tmp_path/'run/summary.json').read_text())
-    assert summary['resumed_threading'] and not summary['full_twiss']['valid']
-    assert (tmp_path/'run/orbit_cleanup/orbit_cleaned.json').exists()
-    assert resumed.line['on_errors']==resumed.line['on_nonlinear']==resumed.line['on_orbit_corr']==1.
+    assert not (tmp_path / 'run/orbit_cleanup/orbit_cleaned.json').exists()
+    assert not (tmp_path / 'run/coupling/coupling_corrected.json').exists()
