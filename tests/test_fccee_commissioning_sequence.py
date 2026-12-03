@@ -1,4 +1,4 @@
-"""Exercise the script's independent stage sequence and final-state readiness."""
+"""Exercise the coupling/optics sequence with inner tunes and final-state readiness."""
 
 import json
 from pathlib import Path
@@ -37,6 +37,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
         def correct(self, **kwargs):
             calls.append(self.name)
             assert kwargs['max_iterations'] == 1 and kwargs['alternate_orbit']
+            assert kwargs['alternate_tunes'] and kwargs['tune_gains'] == (1.,)
             assert kwargs['orbit_corrector_strength_weight'] == 100.
             if self.name == 'coupling':
                 assert kwargs['min_iterations'] == 0 and kwargs['dispersion_rms_tol'] == .003
@@ -44,11 +45,8 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
             changed = False
             if mode == 'converge':
                 if self.name == 'optics' and state['phase'] > .0003:
-                    state.update(phase=.0001, tune=.002)
-                    changed = True
-                elif self.name == 'tunes' and state['tune']:
-                    # A successful tune step disturbs previously acceptable coupling.
-                    state.update(tune=0., c_minus=.004, dy=.004)
+                    # The combined optics/orbit/tune step disturbs acceptable coupling.
+                    state.update(phase=.0001, tune=0., c_minus=.004, dy=.004)
                     changed = True
                 elif self.name == 'coupling' and state['c_minus'] > .003:
                     state.update(c_minus=.001, dy=.001)
@@ -68,6 +66,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
         perf_counter=perf_counter, started=perf_counter(), result=SimpleNamespace(),
         report=dict(status='converged', ready_for_optics=True, correction_seconds=1.),
         twiss=current, correction=Stage('coupling'), weight=100.,
+        corr_coupling=SimpleNamespace(CouplingCorrection=lambda **kw: Stage('coupling')),
         corr_optics=SimpleNamespace(OpticsCorrection=lambda **kw: Stage('optics')),
         corr_tune=SimpleNamespace(TuneCorrection=lambda **kw: Stage('tunes')),
         coupling=SimpleNamespace(compute_metrics=coupling_metrics),
@@ -81,6 +80,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
         ORBIT_SETTINGS=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002),
         OPTICS_SETTINGS=SimpleNamespace(), TUNE_SETTINGS=SimpleNamespace(),
         MAX_OUTER_ITERATIONS=4, GAINS=(.5,), OPTICS_GAINS=(1.,), TUNE_GAINS=(1.,),
+        ALTERNATE_TUNES=True,
         RESCALE_TUNES=True, NOISE_MARGIN_SIGMA=3., PHASE_NOISE_STD=1e-4, PHASE_NOISE_SEED=12346,
         INPUT=tmp_path/'input.json', OUTPUT_DIR=tmp_path, correction_dir=tmp_path/'correction',
         cleanup_dir=tmp_path/'cleanup', coupling_dir=tmp_path/'coupling',
@@ -88,19 +88,19 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode):
         plt=SimpleNamespace(close=lambda *args: None),
         save_combined_correction=lambda line, optics, result, directory: saved.append(result))
     script = Path(__file__).resolve().parents[1] / '102_correct_coupling.py'
-    source = script.read_text().split('# Alternate coupling, optics and tunes,', 1)[1].split('\n', 1)[1]
+    source = script.read_text().split('# Alternate coupling and optics,', 1)[1].split('\n', 1)[1]
     exec(compile(source, str(script), 'exec'), namespace)
     report = namespace['report']
     assert saved[0] is namespace['result']
     assert saved[0].twiss is namespace['measured_optics'].twiss
     assert namespace['summary']['ready_for_squeeze'] is False
     if mode == 'converge':
-        assert calls == ['coupling', 'optics', 'tunes'] * 2
+        assert calls == ['coupling', 'optics'] * 2
         assert report['status'] == 'converged' and report['on_momentum_ready']
         assert not report['history'][0]['coupling_target_met']
         assert report['history'][0]['optics_target_met']
-        assert len(draws) == 4  # Initial, optics, tunes, coupling; skipped stages reuse snapshots.
+        assert len(draws) == 3  # Initial, combined optics step, coupling; skips reuse snapshots.
     else:
         assert report['status'] == ('stalled' if mode == 'stall' else 'interrupted')
-        assert calls == (['coupling', 'optics', 'tunes'] if mode == 'stall' else ['coupling'])
+        assert calls == (['coupling', 'optics'] if mode == 'stall' else ['coupling'])
         assert not report['on_momentum_ready'] and len(draws) == 1

@@ -1,4 +1,4 @@
-"""Correction trials with optional fixed-weight orbit cleanup and joint rollback."""
+"""Correction trials with optional orbit/tune correction and joint rollback."""
 
 from types import SimpleNamespace
 
@@ -14,14 +14,16 @@ class CorrectionWithOrbit:
     reused on rejection; measurement RNGs are never rewound.
     """
 
-    def __init__(self, line, *, optimizer, orbit_correction=None, log=print):
+    def __init__(self, line, *, optimizer, orbit_correction=None, tune_correction=None, log=print):
         self.line = line
         self.optimizer = optimizer
         self.orbit_correction = orbit_correction
+        self.tune_correction = tune_correction
         self.log = log
         self.correction_knobs = [vary.name for vary in optimizer.vary]
         orbit_knobs = orbit_correction.knob_names if orbit_correction is not None else []
-        self.knob_names = self.correction_knobs + orbit_knobs
+        tune_knobs = tune_correction.knob_names if tune_correction is not None else []
+        self.knob_names = list(dict.fromkeys(self.correction_knobs + orbit_knobs + tune_knobs))
         self.measured = self.accepted_knob_values = None
         self.direction = self.last_trial = self.report = None
 
@@ -30,23 +32,29 @@ class CorrectionWithOrbit:
         return self._twiss(self.measured)
 
     def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
-                orbit_corrector_strength_weight=None, min_iterations=0):
+                orbit_corrector_strength_weight=None, alternate_tunes=False,
+                tune_gains=None, min_iterations=0):
         """Backtrack fixed directions, accepting all trial changes together.
 
         With orbit alternation, clean the baseline and every trial at the supplied
-        weight. On failure or interruption retain the accepted endpoint; unexpected
-        errors propagate after restoring it. Subclasses may require an initial
+        weight. Optionally adjust tunes after each trial's orbit cleanup, then
+        judge the complete change. On failure or interruption retain the accepted
+        endpoint; unexpected errors propagate after restoring it. Subclasses may require an initial
         attempt before testing their goal through min_iterations.
         """
         if alternate_orbit and (self.orbit_correction is None or orbit_corrector_strength_weight is None):
             raise ValueError('Orbit alternation requires an orbit correction and a fixed weight')
+        if alternate_tunes and self.tune_correction is None:
+            raise ValueError('Tune alternation requires a tune correction')
         self.alternate_orbit = alternate_orbit
         self.orbit_corrector_strength_weight = orbit_corrector_strength_weight
+        self.tune_gains = gains if tune_gains is None else tune_gains
         self.measured = initial_measurement = measured
         self.accepted_knob_values = np.array(self.line.get(self.knob_names))
         self.direction = self.last_trial = None
         self.report = report = dict(status='iteration_limit', ready=False, iterations_attempted=0,
             alternate_orbit=alternate_orbit,
+            alternate_tunes=alternate_tunes,
             orbit_corrector_strength_weight=float(orbit_corrector_strength_weight) if alternate_orbit else None,
             before=self._metrics(measured), trials=[])
         try:
@@ -79,6 +87,8 @@ class CorrectionWithOrbit:
                         candidate_measurement = self._measure(co_guess=self.twiss.particle_on_co)
                         if alternate_orbit:
                             candidate_measurement, trial['orbit'] = self._clean_orbit(candidate_measurement)
+                        if alternate_tunes:
+                            candidate_measurement, trial['tunes'] = self._correct_tunes(candidate_measurement)
                         after = self._metrics(candidate_measurement)
                         trial.update(after=after, **self._accept(before, after))
                         self._validate(candidate_measurement)
@@ -125,6 +135,9 @@ class CorrectionWithOrbit:
     def _measure(self, *, co_guess):
         return self.line.twiss4d(chrom=False, co_guess=co_guess)
 
+    def _from_twiss(self, twiss):
+        return twiss
+
     def _metrics(self, measured):
         return {key: np.asarray(value).tolist()
                 for key, value in self.optimizer.compute_metrics(measured).items()}
@@ -155,6 +168,19 @@ class CorrectionWithOrbit:
         if not result.report['ready']:
             raise ValueError('Orbit correction endpoint is outside the BPM bounds')
         return self._measure(co_guess=result.orbit.particle_on_co), result.report
+
+    def _correct_tunes(self, measured):
+        """One tune direction; the parent owns final acceptance and joint rollback."""
+        twiss = self._twiss(measured)
+        result = self.tune_correction.correct(twiss=twiss, max_iterations=1,
+            gains=self.tune_gains, alternate_orbit=False)
+        if result.report['status'] == 'interrupted':
+            raise KeyboardInterrupt
+        if result.report['status'] == 'failed':
+            raise ValueError(result.report['error'])
+        if result.twiss is not twiss:
+            measured = self._from_twiss(result.twiss)
+        return measured, result.report
 
     def _orbit_ready(self, measured):
         cleanup = self.orbit_correction

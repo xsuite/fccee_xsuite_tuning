@@ -390,16 +390,19 @@ def build_normal_quad_optics_response_matrix(optimizer, reference):
 class OpticsCorrection(CorrectionWithOrbit):
     """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, optics_optimizer, orbit_correction=None, log=print):
-        super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction, log=log)
+    def __init__(self, line, *, optics_optimizer, orbit_correction=None, tune_correction=None, log=print):
+        super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction,
+                         tune_correction=tune_correction, log=log)
         self.optics_optimizer = optics_optimizer
 
     def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,
-                alternate_orbit=False, orbit_corrector_strength_weight=None):
+                alternate_orbit=False, orbit_corrector_strength_weight=None,
+                alternate_tunes=False, tune_gains=None):
         """Accept noise-significant improvements after optional orbit cleanup."""
         self.noise_margin_sigma = noise_margin_sigma
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight)
+            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            alternate_tunes=alternate_tunes, tune_gains=tune_gains)
         result.report['optics_target_met'] = result.report['target_met']
         return result
 
@@ -408,6 +411,9 @@ class OpticsCorrection(CorrectionWithOrbit):
 
     def _measure(self, *, co_guess):
         return self.optics_optimizer.measurement.run(co_guess=co_guess)
+
+    def _from_twiss(self, twiss):
+        return self.optics_optimizer.measurement.from_twiss(twiss)
 
     def _validate_input(self, measured):
         self._validate(measured)

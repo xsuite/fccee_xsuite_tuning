@@ -59,6 +59,7 @@ def problem(monkeypatch, temp_context_default_func):
     p.run = lambda **kwargs: p.correction.correct(measured=snapshot(),
         max_iterations=kwargs.get('max_iterations', 3), gains=kwargs.get('gains', (1., .5)),
         noise_margin_sigma=3.,
+        alternate_tunes=kwargs.get('alternate_tunes', False), tune_gains=(1., .5, .25),
         alternate_orbit=kwargs.get('alternate_orbit', True), orbit_corrector_strength_weight=100.)
     return p
 

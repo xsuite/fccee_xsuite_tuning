@@ -228,19 +228,21 @@ def dispersion_errors(tw, *, tw_ref, coupling_indices):
 class CouplingCorrection(CorrectionWithOrbit):
     """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, coupling_optimizer, orbit_correction=None, log=print):
-        super().__init__(line, optimizer=coupling_optimizer, orbit_correction=orbit_correction, log=log)
+    def __init__(self, line, *, coupling_optimizer, orbit_correction=None, tune_correction=None, log=print):
+        super().__init__(line, optimizer=coupling_optimizer, orbit_correction=orbit_correction,
+                         tune_correction=tune_correction, log=log)
         self.coupling_optimizer = coupling_optimizer
 
     def correct(self, *, twiss, max_iterations, gains, c_minus_tol, rescale_tunes,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,
-                dispersion_rms_tol=None, min_iterations=1):
+                alternate_tunes=False, tune_gains=None, dispersion_rms_tol=None, min_iterations=1):
         """Stop on C- and optional Dy tolerance; startup requires one attempt by default."""
         self.c_minus_tol = c_minus_tol
         self.dispersion_rms_tol = dispersion_rms_tol
         self.rescale_tunes = rescale_tunes
         result = super().correct(measured=twiss, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            alternate_tunes=alternate_tunes, tune_gains=tune_gains,
             min_iterations=min_iterations)
         result.initial_twiss = result.initial_measurement
         report = result.report

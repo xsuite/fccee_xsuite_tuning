@@ -98,7 +98,7 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         # Configure a temporary script copy through its ordinary constants.
         source = (root / '102_correct_coupling.py').read_text()
         # Exercise the script through the coupling checkpoint; optics has its own tests.
-        source = source.split('# Alternate coupling, optics and tunes,')[0]
+        source = source.split('# Alternate coupling and optics,')[0]
         source = source.replace('COUPLING_SETTINGS.c_minus_tol = 0.003',
                                 f'COUPLING_SETTINGS.c_minus_tol = {kwargs["c_minus_tol"]}')
         source = source.replace('MAX_ITERATIONS = 10', f'MAX_ITERATIONS = {kwargs["max_iterations"]}')
@@ -116,6 +116,7 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         assert namespace['optics_svd'] is optics.response.svd
         assert correction.twiss is namespace['twiss']
         assert correction.report is namespace['report'] is namespace['result'].report
+        assert not correction.report['alternate_tunes']
         np.testing.assert_array_equal(correction.accepted_knob_values, line.get(correction.knob_names))
         assert saved[-1] is namespace['result']
         return namespace['result']

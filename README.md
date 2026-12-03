@@ -305,28 +305,34 @@ propagate directly. Machine switches are restored after successful model
 preparation. The top-level
 `summary.json` records preparation, orbit-cleanup, startup coupling and repeated-stage times separately.
 Readiness here means usable for optics
-correction, not readiness for the beta squeeze. `102` then repeats coupling, optics and tune correction.
+correction, not readiness for the beta squeeze. `102` then repeats coupling and
+optics correction with inner orbit and tune adjustments.
 
 ## Phase-optics measurement and response
 
 `102` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
 the orbit and coupling models. After saving the startup coupling checkpoint, it
-repeats coupling, optics and tune correction. All three classes inherit
-`CorrectionWithOrbit`; the script owns their sequence.
+repeats coupling and optics correction. Both stages use optional inner orbit
+and tune correction, handled by `CorrectionWithOrbit`. There is no dedicated
+tune step in the outer loop. Initial coupling keeps inner tunes disabled.
 Inspect `optics_correction`, its retained `measured` snapshot and `twiss`,
 `accepted_knob_values`, `direction`, `last_trial` and `report` in IPython. The
 script's `result`, `report`, `twiss` and `measured_optics` describe the final
-combined state. `coupling_result`, `optics_result` and `tune_result` retain the
-latest stage results; `coupling_report` retains the startup report. Inspect
-`history` for each outer iteration's stage reports and final measurements.
+combined state. `coupling_result` and `optics_result` retain the latest stage
+results; `coupling_report` retains the startup report. Inspect `history` for
+each outer iteration's stage reports and final measurements. Inner tune
+reports are under `trial['tunes']`; `tune_correction.report` holds the latest call.
 
 ```python
+tune_correction = corr_tune.TuneCorrection(line=line, tune_optimizer=tunes)
 optics_correction = corr_optics.OpticsCorrection(
-    line=line, optics_optimizer=optics, orbit_correction=orbit_cleanup)
+    line=line, optics_optimizer=optics, orbit_correction=orbit_cleanup,
+    tune_correction=tune_correction)
 result = optics_correction.correct(
     measured=measured_optics, max_iterations=1,
     gains=OPTICS_GAINS, noise_margin_sigma=NOISE_MARGIN_SIGMA,
-    alternate_orbit=True, orbit_corrector_strength_weight=weight)
+    alternate_orbit=True, orbit_corrector_strength_weight=weight,
+    alternate_tunes=True, tune_gains=TUNE_GAINS)
 ```
 
 All three correction classes accept `orbit_correction=None` and default to
@@ -334,18 +340,26 @@ All three correction classes accept `orbit_correction=None` and default to
 measured and evaluated without orbit cleanup or BPM-bound gates. A supplied
 orbit object remains unused; the flag can change between calls. Enabling it
 requires that object and an explicit `orbit_corrector_strength_weight`. `102` enables
-alternation for all three stages. Reports record the flag; `orbit_ready` and the
+orbit alternation for coupling and optics. Reports record the flag; `orbit_ready` and the
 orbit weight are `None` when alternation is disabled.
 
+Coupling and optics also accept an optional `tune_correction` and expose
+`alternate_tunes=False` on `.correct()`. Enabling it requires a prepared
+`TuneCorrection` object. `tune_gains` defaults to the main trial gains; `102`
+supplies 1 through 1/256 explicitly. `ALTERNATE_TUNES = True` enables it in the
+repeated loop, while the startup call explicitly leaves it off.
+
 `CorrectionWithOrbit` in `correction_with_orbit.py` owns the baseline, fixed
-directions, gain backtracking, optional orbit cleanup, combined rollback and
-trial history. The subclasses supply measurement, acceptance and stopping
-rules. Optics correction changes only normal-quadrupole and orbit trims;
-tune correction changes only the two family trims and orbit trims. There is no
-nested tune adjustment inside optics correction. Rejected trials restore the
-current stage's affected trims
-and retain the accepted measurement without rewinding its RNG. Preparation,
-stage sequencing and saving stay in the script. The numerical
+directions, gain backtracking, optional orbit/tune adjustments, joint rollback
+and trial history. After a main correction and orbit cleanup, it calls
+`TuneCorrection.correct(max_iterations=1, alternate_orbit=False)`. This reuses
+the existing tune response, SVD and backtracking implementation. The parent
+checks its own objective and final BPM bounds only after that adjustment.
+A tune stall retains the post-orbit state for the combined acceptance test.
+Rejected trials restore main, orbit and tune trims together and retain the
+accepted measurement without rewinding its RNG. Interruption inside the tune
+helper propagates to the parent, which restores the accepted complete state.
+Preparation, stage sequencing and saving stay in the script. The numerical
 `CorrectionOptimizer` and the `002` error-ramp path remain separate.
 
 `corr_optics.PhaseOpticsMeasurement` measures adjacent-BPM phase advances in
@@ -384,54 +398,45 @@ the entire direction to keep every increment within `0.5 m^-2`.
 objective and its estimated variance from the snapshot's phase noise and actual
 weights. At zero configured noise that variance is zero. Combined acceptance
 requires objective improvement greater than three times the square root of
-the summed baseline/trial variances, after orbit cleanup. The goal requires phase RMS below `3e-4` turns, phase
+the summed baseline/trial variances, after orbit cleanup and any inner tune
+adjustment. The goal requires phase RMS below `3e-4` turns, phase
 maximum below `1e-2` turns, horizontal-dispersion RMS below 1 mm and both tune
 errors below `1e-5`.
 
 Each stage skips an already satisfied goal. Otherwise it cleans its baseline
 at the retained orbit weight and attempts one direction with backtracking.
-Coupling uses gains 1/2 through 1/512; optics and tunes use 1 through 1/256.
-Each trial computes explicit `twiss4d(chrom=False)`, corrects orbit to the
-fixed-weight endpoint and remeasures. Orbit bounds apply to all three stages.
-Coupling uses strict decrease of its unscaled RDT/Dy objective. Optics uses
-the noisy phase/Dx/tune objective and its three-sigma margin. Tunes use strict
-decrease of squared tune error, measured after orbit cleanup.
+Coupling uses gains 1/2 through 1/512; optics and inner tunes use 1 through 1/256.
+A trial computes explicit `twiss4d(chrom=False)`, corrects orbit to the
+fixed-weight endpoint, remeasures, and optionally adjusts tunes. The complete
+endpoint must pass the BPM bounds. Coupling requires strict decrease of its
+unscaled RDT/Dy objective; optics uses the noisy phase/Dx/tune objective and
+its three-sigma margin. Tunes remain in the optics objective and goal.
 
-`corr_tune.TuneCorrection` wraps the existing two-family optimizer:
+`corr_tune.TuneCorrection` wraps the existing two-family optimizer. The inner
+call skips already acceptable tunes; otherwise it tries one direction with
+backtracking and requires a strictly smaller squared tune error. It has no
+phase or BPM gate and performs no further orbit cleanup: the parent checks the
+complete trial afterward. Its model remains a clean two-family forward-
+difference response with `h=1e-7 m^-2` and no SVD truncation. The class can still
+be used independently, but `102` uses it only as the shared inner helper.
 
-```python
-tune_correction = corr_tune.TuneCorrection(
-    line=line, tune_optimizer=tunes, orbit_correction=orbit_cleanup)
-result = tune_correction.correct(
-    twiss=twiss, max_iterations=1, gains=TUNE_GAINS,
-    alternate_orbit=True, orbit_corrector_strength_weight=weight)
-```
-
-Its model remains a clean two-family forward-difference response with
-`h=1e-7 m^-2` and no SVD truncation. The legacy error-ramp interface is unchanged.
-The independent tune stage runs whenever tunes miss tolerance; it does not wait
-for phase or dispersion convergence. Tunes also remain in the optics objective
-and goal. This is a deliberate change from the PDF's provisional tune adjustment
-inside each optics trial and its phase/Dx gate on standalone tune correction.
-A useful optics step can now be rejected because of a temporary tune error that
-would have been removed by the previous provisional adjustment.
-
-The script repeats coupling -> optics -> tunes up to `MAX_OUTER_ITERATIONS = 40`.
+The script repeats coupling -> optics up to `MAX_OUTER_ITERATIONS = 40`.
 In this loop, coupling requires both `abs(c_minus) < 0.003` and Dy RMS below
 3 mm. `CouplingCorrection.correct()` receives `dispersion_rms_tol` and
 `min_iterations=0` for that rule; startup retains its C--only, at-least-one-attempt
 rule. After every pass, the script checks coupling, phase/Dx, tunes and BPM bounds
-on the **same final state**, including disturbances caused by the tune stage.
-A stalled stage does not prevent the remaining stages from running. The loop
-stops on simultaneous convergence, unchanged knobs over a full pass, its
-iteration budget, a stage failure or interruption. Each stage retains its last
-accepted endpoint; unexpected exceptions propagate after restoring that endpoint.
+on the **same final state**, including disturbances caused by inner tuning.
+A stalled stage does not prevent the next stage from running. The loop stops
+on simultaneous convergence, unchanged knobs over a full pass, its iteration
+budget, a stage failure or interruption. Each stage retains its last accepted
+endpoint; unexpected exceptions propagate after restoring that endpoint.
 
 Optics snapshots retain their noise draw through evaluation and rollback.
-At handoff from a changed coupling or tune state, the workflow acquires a new
-phase snapshot from the returned Twiss. Skipped stages reuse the existing
-snapshot. Coupling/tune trial calculations themselves use noise-free Twiss
-observables. The phase RNG is never rewound.
+Tune backtracking uses noise-free Twiss tune observables. If its retained
+Twiss changes, the parent optics stage acquires a new phase snapshot from that
+Twiss, without another tracking calculation. If the tune helper skips or stalls,
+it keeps the post-orbit snapshot. Coupling-to-optics handoff likewise acquires a
+new snapshot only when the returned Twiss changes. The phase RNG is never rewound.
 
 Outputs go to `OUTPUT_DIR/correction/`: `corrected.json` if all on-momentum
 goals pass, otherwise `partial.json`, plus `summary.json` with every stage
@@ -441,13 +446,16 @@ residuals. The machine carries the phase RNG state and fixed orbit weight.
 The machine remains marked `ready_for_squeeze=False`: chromaticity correction
 and the remaining squeeze-readiness checks are subsequent work.
 
-The seed-12345 comparison with unchanged optics weights stalls after five outer
-passes: orbit, coupling and tunes pass, but phase RMS is approximately
-`9.01e-4 / 3.76e-3` turns and Dx RMS is 6.71 mm. Improving optics trials are
-rejected because their temporary tune errors dominate the objective. The
-previous provisional-tune implementation reached the optics tolerances on this
-seed. The independent sequence therefore still needs an acceptance/weighting
-decision before it can replace that behavior successfully.
+The earlier independent coupling -> optics -> tunes sequence stalled after five
+passes for seed 12345: useful optics steps were rejected because temporary tune
+errors dominated the objective. Inner tune correction addresses that acceptance
+ordering while retaining the same response models, weights and tolerances.
+With inner tunes enabled, this seed reaches all on-momentum goals in four
+outer passes: phase RMS `1.21e-4 / 1.73e-4` turns, Dx RMS 0.289 mm, Dy RMS
+1.66 mm, `abs(c_minus)=2.54e-4` and tune errors below `4e-6`. The repeated loop
+took 29.9 s, and the complete `102` run took 130.7 s including loading/saving.
+All five SVDs were prepared upfront and reused. Chromaticity readiness is still
+outstanding, so this result is not yet marked ready for the squeeze.
 
 ## Closed-orbit correction interface
 
