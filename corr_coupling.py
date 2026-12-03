@@ -7,6 +7,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
+from correction_with_orbit import CorrectionWithOrbit
 from response_builders import skew_quadrupole_response
 
 
@@ -222,3 +223,43 @@ def coupling_vector(tw, *, tw_ref, coupling_indices, rescale_tunes=False):
 def dispersion_errors(tw, *, tw_ref, coupling_indices):
     # Ideal model observable, like the coupling RDTs; not a noisy RF scan.
     return (tw.dy - tw_ref.dy)[coupling_indices]
+
+
+class CouplingCorrection(CorrectionWithOrbit):
+    """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
+
+    def __init__(self, line, *, coupling_optimizer, orbit_correction=None, log=print):
+        super().__init__(line, optimizer=coupling_optimizer, orbit_correction=orbit_correction, log=log)
+        self.coupling_optimizer = coupling_optimizer
+
+    def correct(self, *, twiss, max_iterations, gains, c_minus_tol, rescale_tunes,
+                alternate_orbit=False, orbit_corrector_strength_weight=None):
+        """Attempt at least one direction, then stop on C-, a stall or the budget."""
+        self.c_minus_tol = c_minus_tol
+        self.rescale_tunes = rescale_tunes
+        result = super().correct(measured=twiss, max_iterations=max_iterations, gains=gains,
+            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            min_iterations=1)
+        result.initial_twiss = result.initial_measurement
+        report = result.report
+        report.update(ready_for_optics=report['ready'], coupling_target_met=report['target_met'])
+        if report['status'] == 'failed' and not report['ready']:
+            report['status'] = 'not_ready'
+        return result
+
+    def _direction(self, measured):
+        return self.coupling_optimizer.correction_direction(measured, rescale_tunes=self.rescale_tunes)
+
+    def _goal(self, measured):
+        return bool(abs(measured.c_minus) < self.c_minus_tol)
+
+    def _metrics(self, measured):
+        metrics = self.coupling_optimizer.compute_metrics(measured)
+        return dict(c_minus=metrics['c_minus'], dy_rms=metrics['dy_rms'],
+            coupling_rms=metrics['coupling_rms'].tolist(),
+            qx=float(measured.qx), qy=float(measured.qy), objective=self.coupling_optimizer.objective(measured))
+
+    def _validate(self, measured):
+        super()._validate(measured)
+        if not np.all(np.isfinite([measured.qx, measured.qy, measured.c_minus])):
+            raise ValueError('Non-finite tunes or coupling')

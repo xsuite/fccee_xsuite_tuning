@@ -93,12 +93,14 @@ def trajectory_response(reference, monitors, correctors, plane, *, turns=None):
 
 
 def normal_quadrupole_response(
-    line, reference, quadrupoles, beta_at, alpha_at, dispersion_at
+    line, reference, quadrupoles, beta_at, alpha_at, dispersion_at, *, phase_at=()
 ):
-    """Return beta/alpha/Dx/tune derivatives and knob scales.
+    """Return beta/alpha/phase-advance/Dx/tune derivatives and knob scales.
 
     Columns are distributed dk1 [m^-2], one per named thick quadrupole.
-    Rows: betx, bety, alfx, alfy, Dx, Qx, Qy, without target weights.
+    Rows: betx, bety, alfx, alfy, dmux, dmuy, Dx, Qx, Qy, without weights.
+    phase_at lists BPMs in ring order; each phase row starts at that BPM and
+    ends at the next, including the last-to-first pair. Phases are in turns.
     Uses the four-point Gauss integration of the original FCC tuning example.
     """
     quad_indices = reference.rows.indices[quadrupoles]
@@ -106,6 +108,7 @@ def normal_quadrupole_response(
     obs_indices = reference.rows.indices[beta_at]
     alpha_indices = reference.rows.indices[alpha_at]
     dispersion_indices = reference.rows.indices[dispersion_at]
+    phase_indices = reference.rows.indices[list(phase_at)]
 
     def quad_samples(tw, plane):
         # A distributed dk1 acts all along the quadrupole. Its response is the
@@ -198,6 +201,32 @@ def normal_quadrupole_response(
             rows.append(response)
         return np.vstack(rows)
 
+    def phase_response(tw):
+        """Integrate the thin-lens phase-advance derivative through each quad."""
+        if not len(phase_indices):
+            return np.empty((0, len(quadrupoles)))
+        start_s = tw.s[phase_indices]
+        end_s = np.roll(start_s, -1).copy()
+        end_s[-1] += tw.line_length
+        nodes, _ = np.polynomial.legendre.leggauss(4)
+        source_s = tw.s[quad_indices, None] + lengths[:, None] * (nodes + 1) / 2
+        rows = []
+        for plane, sign in [('x', 1), ('y', -1)]:
+            beta, mu, weights, _ = quad_samples(tw, plane)
+            tune = tw['q' + plane]
+            response = np.zeros((len(phase_indices), len(quadrupoles)))
+            for j in range(beta.shape[1]):
+                # Source-to-BPM phase, wrapped by one full tune across ring start.
+                advance = (tw['mu' + plane][phase_indices, None] - mu[None, :, j]
+                           + (start_s[:, None] < source_s[None, :, j]) * tune)
+                sine = np.sin(4 * np.pi * advance - 2 * np.pi * tune)
+                between = ((source_s[None, :, j] - start_s[:, None]) % tw.line_length
+                           < (end_s - start_s)[:, None])
+                response += sign * beta[None, :, j] * weights[None, :, j] / (4 * np.pi) * (
+                    between + (np.roll(sine, -1, axis=0) - sine) / (2 * np.sin(2 * np.pi * tune)))
+            rows.append(response)
+        return np.vstack(rows)
+
     def horizontal_dispersion_response(tw):
         """Integrate -Gx(s, source)*Dx(source) through each normal quadrupole.
 
@@ -219,7 +248,8 @@ def normal_quadrupole_response(
 
     beta_tune = beta_tune_response(reference)
     dx = horizontal_dispersion_response(reference)
-    matrix = np.vstack([beta_tune[:-2], alpha_response(reference), dx, beta_tune[-2:]])
+    matrix = np.vstack([beta_tune[:-2], alpha_response(reference),
+                        phase_response(reference), dx, beta_tune[-2:]])
     bx, _, weights, _ = quad_samples(reference, 'x')
     by, _, _, _ = quad_samples(reference, 'y')
     scales = 1 / np.maximum(np.sum(bx * weights, axis=1), np.sum(by * weights, axis=1))

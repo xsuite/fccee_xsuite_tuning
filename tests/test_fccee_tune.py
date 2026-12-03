@@ -103,3 +103,14 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
     np.testing.assert_array_equal(line.get(knobs), [0., 0.])
     assert len(calls) == 4  # Reference, response probes, and default-action setup.
     assert optimizer.goal(reference)
+    line.set(knobs, [.03, -.02])
+    current = evaluate()
+    cached = optimizer.response.svd
+    def unexpected(*args, **kwargs):
+        pytest.fail('A tune direction must not track or refactorize')
+    monkeypatch.setattr(line, 'twiss', unexpected)
+    monkeypatch.setattr(np.linalg, 'svd', unexpected)
+    for _ in range(2):
+        np.testing.assert_allclose(optimizer.correction_direction(current), [-.03, .02], atol=1e-10)
+        assert optimizer.response.svd is cached
+    np.testing.assert_array_equal(line.get(knobs), [.03, -.02])

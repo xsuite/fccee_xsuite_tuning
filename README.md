@@ -198,8 +198,8 @@ checkpoint without repeating either trajectory stage.
 
 `102_correct_coupling.py` starts at the threading checkpoint. It acquires the
 closed orbit without requiring full Twiss on the erroneous machine, computes
-the clean reference, builds the orbit and coupling response matrices, and
-computes all three SVDs before correction starts. Threading responses remain
+the clean reference, builds the orbit, coupling, phase-optics and tune responses,
+and computes all five SVDs before correction starts. Threading responses remain
 local to `101`. The same `OrbitCleanup` object is used for initial orbit cleanup
 and subsequent coupling trials, so its matrices and SVDs are reused.
 
@@ -268,15 +268,15 @@ It freezes the orbit weight from the initial cleanup's selected state, falling
 back to `DEFAULT_ORBIT_WEIGHT = 1e-3` if that state is the input with no selected
 weight. It reuses the existing orbit and coupling SVDs throughout the stage.
 
-`CouplingOrbitCorrection` in `commissioning_workflow.py` holds the prepared
-coupling and orbit objects and owns combined trial acceptance:
+`corr_coupling.CouplingCorrection` holds the prepared coupling optimizer and
+optional orbit correction. It inherits trial handling from `CorrectionWithOrbit`:
 
 ```python
-correction = CouplingOrbitCorrection(
-    line=line, coupling=coupling, orbit_cleanup=orbit_cleanup,
-    corrector_strength_weight=weight)
-result = correction.correct_coupling(
+correction = corr_coupling.CouplingCorrection(
+    line=line, coupling_optimizer=coupling, orbit_correction=orbit_cleanup)
+result = correction.correct(
     twiss=initial_twiss, max_iterations=MAX_ITERATIONS, gains=GAINS,
+    alternate_orbit=True, orbit_corrector_strength_weight=weight,
     c_minus_tol=COUPLING_SETTINGS.c_minus_tol, rescale_tunes=RESCALE_TUNES)
 ```
 
@@ -303,9 +303,116 @@ and before/after RDT and dispersion residuals in `coupling.npz`. The machine
 metadata carries the fixed orbit weight for restart. Script-level failures
 propagate directly. Machine switches are restored after successful model
 preparation. The top-level
-`summary.json` records preparation, orbit-cleanup and coupling times separately.
+`summary.json` records preparation, orbit-cleanup, coupling and optics times separately.
 Readiness here means usable for optics
-correction, not readiness for the beta squeeze. Normal optics correction is next.
+correction, not readiness for the beta squeeze. `102` then runs phase-optics correction.
+
+## Phase-optics measurement and response
+
+`102` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
+the orbit and coupling models. After saving the coupling checkpoint, it runs
+`corr_optics.OpticsCorrection.correct()`, using the same `CorrectionWithOrbit` parent.
+Inspect `optics_correction`, its retained `measured` snapshot and `twiss`,
+`accepted_knob_values`, `direction`, `last_trial` and `report` in IPython. The
+script's `result`, `report`, `twiss` and `measured_optics` refer to the final
+optics stage; `coupling_result` and `coupling_report` retain the preceding stage.
+
+```python
+optics_correction = corr_optics.OpticsCorrection(
+    line=line, optics_optimizer=optics, tune_optimizer=tunes, orbit_correction=orbit_cleanup)
+result = optics_correction.correct(
+    measured=measured_optics, max_iterations=OPTICS_MAX_ITERATIONS,
+    gains=OPTICS_GAINS, tune_gains=TUNE_GAINS, noise_margin_sigma=NOISE_MARGIN_SIGMA,
+    alternate_orbit=True, orbit_corrector_strength_weight=weight)
+```
+
+Both correction classes accept `orbit_correction=None` and default to
+`alternate_orbit=False` on `.correct()`. With alternation disabled, trials are
+measured and evaluated without orbit cleanup or BPM-bound gates. A supplied
+orbit object remains unused; the flag can change between calls. Enabling it
+requires that object and an explicit `orbit_corrector_strength_weight`. `102` enables
+alternation for both stages. Reports record the flag; `orbit_ready` and the
+orbit weight are `None` when alternation is disabled.
+
+`CorrectionWithOrbit` in `correction_with_orbit.py` owns the baseline, fixed
+directions, gain backtracking, optional orbit cleanup, combined rollback and
+trial history. The subclasses supply measurement, acceptance and stopping
+rules. The optics subclass optionally adjusts the two tune families before
+combined acceptance; omit `tune_optimizer` to skip that adjustment. Its tune gains
+default to the main trial gains. Rejected trials restore all affected trims
+and retain the accepted measurement without rewinding its RNG. Preparation,
+stage sequencing and saving stay in the script. The numerical
+`CorrectionOptimizer` and the `002` error-ramp path remain separate.
+
+`corr_optics.PhaseOpticsMeasurement` measures adjacent-BPM phase advances in
+both planes, including the last-to-first pair, together with BPM horizontal
+dispersion and tunes. It sorts the supplied BPM names into ring order. Phases
+are in turns; the closing pair includes the full tune. Supply a caller-owned
+NumPy RNG and `noise_std`; `102` uses `PHASE_NOISE_STD = 1e-4` and a separate
+`PHASE_NOISE_SEED = 12346`.
+
+Each acquisition adds independent Gaussian noise directly to every phase
+advance and plane. Tune, dispersion and clean-reference values remain
+noise-free. Advance errors are not constrained to sum to zero. Call
+`from_twiss(twiss)` once for an acquisition and reuse the returned snapshot for
+the direction, metrics and stopping checks. `run(co_guess=...)` acquires a new
+explicit `twiss4d(chrom=False)` and snapshot. Evaluations never redraw noise;
+rollback must retain the baseline snapshot and leave the RNG stream advancing.
+
+`build_phase_optics_corr_optimizer` in `corr_optics.py` takes the prepared
+measurement, explicit interaction-point names and script-defined settings.
+It uses the installed individual normal-quadrupole trims. Its analytical
+response integrates phase, dispersion and tune derivatives through thick
+quadrupoles; model preparation does not track, probe knobs or draw noise.
+The legacy beta/alpha builder and its error-ramp goals remain unchanged.
+
+The objective uses phase residuals scaled by `1e-4` turns, dispersion residuals
+weighted by `3e3` per metre, and tune residuals scaled by `1e-5`. Phase and
+dispersion terms are averaged over BPMs. Phase-pair amplitude weights are five
+when the pair spans an IP or its starting BPM is within 500 m of an IP,
+otherwise one. `102` supplies the four main IPs explicitly. There are no beta,
+alpha or dedicated IP targets in this optimizer.
+
+`optics.correction_direction(measured_optics)` returns physical `dk1` increments
+without changing the machine, using the cached SVD with cutoff `1e-5`. It scales
+the entire direction to keep every increment within `0.5 m^-2`.
+`compute_metrics` returns phase RMS/max, dispersion RMS, tune errors, the
+objective and its estimated variance from the snapshot's phase noise and actual
+weights. At zero configured noise that variance is zero. Combined acceptance
+requires objective improvement greater than three times the square root of
+the summed baseline/trial variances, after orbit cleanup and provisional
+retuning. The goal requires phase RMS below `3e-4` turns, phase
+maximum below `1e-2` turns, horizontal-dispersion RMS below 1 mm and both tune
+errors below `1e-5`.
+
+The workflow skips an already satisfied goal. Otherwise it cleans the baseline
+at the retained orbit weight and attempts up to 40 optics directions. Each
+direction is tried at gains 1 through 1/256. Every trial computes full Twiss,
+corrects orbit to the fixed-weight endpoint, and remeasures. If tunes miss their
+goal, it attempts one tune direction with the same gain range. Tune acceptance
+requires a smaller squared tune error; it has no phase or BPM gate of its own.
+A tune stall retains the post-orbit state for the combined test.
+
+The tune model is a two-family forward-difference response with `h=1e-7 m^-2`,
+computed only on the clean model with enabled, zero-valued family trims. Its
+SVD uses no singular-value truncation. Error-ramp tune correction keeps its
+existing interface; the commissioning loop uses `tunes.correction_direction()`.
+
+The final combined trial must satisfy BPM RMS <=100 um per plane and peak
+<=2 mm, finite measurements and objective, and the noise margin above.
+Rejected trials restore normal-quadrupole, orbit and tune trims together;
+baseline noise stays fixed throughout backtracking. New full-Twiss acquisitions
+draw new phase noise, including provisional tune trials. On a stall, iteration
+limit or interruption the accepted endpoint is retained. Unexpected exceptions
+propagate after restoring that endpoint.
+
+Outputs go to `OUTPUT_DIR/optics/`: `optics_corrected.json` if the optics goal
+and orbit bounds pass, otherwise `partial.json`, plus `summary.json`, an orbit
+guess and `phase_optics.npz` with the actual noisy before/after residuals. The
+machine carries the current phase RNG state and fixed orbit weight. It remains
+marked `ready_for_squeeze=False`: the repeated coupling/optics/tune/chromaticity
+readiness loop is a subsequent piece. Optics correction may change coupling;
+this stage has no coupling veto.
 
 ## Closed-orbit correction interface
 
@@ -383,7 +490,7 @@ goal also requires BPM vertical-dispersion residual RMS below 3 mm. There are no
 separate RDT or IP completion gates. The workflow must attempt at least one
 startup iteration before checking its goal and owns trial gains, orbit cleanup,
 acceptance, rollback and iteration limits, implemented by
-`CouplingOrbitCorrection.correct_coupling()`.
+`corr_coupling.CouplingCorrection.correct()` and its `CorrectionWithOrbit` parent.
 
 The builder has no workflow-selection flag. The caller supplies settings and
 chooses the goal check. The error-ramp workflow retains its `optimizer.goal()`
@@ -424,7 +531,7 @@ default. For interactive plotting, start IPython and run:
 | --- | --- |
 | [`error_recipe.py`](error_recipe.py) | Error specifications, sampling, installation, and BPM alignment. |
 | [`correction_workflow.py`](correction_workflow.py) | Clean reference preparation, correction sequencing, error ramp, accepted state, and rollback. |
-| [`commissioning_workflow.py`](commissioning_workflow.py) | Combined coupling/orbit trials and rollback at fixed errors for the `100_` commissioning series. |
+| [`correction_with_orbit.py`](correction_with_orbit.py) | Shared correction loop, optional orbit alternation and combined trial rollback. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |

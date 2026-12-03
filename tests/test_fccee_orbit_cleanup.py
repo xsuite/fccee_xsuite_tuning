@@ -325,7 +325,9 @@ def test_script_handoff_and_full_twiss_failure(orbit_problem, monkeypatch, tmp_p
     _, line, _, _ = orbit_problem
     line['on_orbit_corr'] = 1.
     line.metadata['correction_knobs']['switches'] = dict(
-        errors='on_errors', orbit='on_orbit_corr', nonlinear='on_nonlinear')
+        errors='on_errors', orbit='on_orbit_corr', nonlinear='on_nonlinear', tunes='on_tune_corr')
+    line.vars.update(on_tune_corr=1., tune_x=0., tune_y=0.)
+    line.metadata['correction_knobs']['tunes'] = dict(knobs=['tune_x', 'tune_y'])
     for plane, field in [('x', 'knl'), ('y', 'ksl')]:
         for name in line.metadata['correction_knobs']['orbit'][plane]['correctors']:
             getattr(line.ref[name], field)[0] *= line.ref['on_orbit_corr']
@@ -363,6 +365,12 @@ def test_script_handoff_and_full_twiss_failure(orbit_problem, monkeypatch, tmp_p
     coupling = SimpleNamespace(response=SimpleNamespace(svd=object()))
     monkeypatch.setattr(importlib.import_module('corr_coupling'),
                         'build_coupling_corr_optimizer', lambda **kwargs: coupling)
+    monkeypatch.setattr(importlib.import_module('corr_optics'),
+                        'PhaseOpticsMeasurement', lambda **kwargs: object())
+    monkeypatch.setattr(importlib.import_module('corr_optics'),
+                        'build_phase_optics_corr_optimizer', lambda **kwargs: coupling)
+    monkeypatch.setattr(importlib.import_module('corr_tune'),
+                        'build_tune_corr_optimizer', lambda **kwargs: coupling)
     original = xt.Line.twiss4d
     def fail_full_diagnostic(self, **kwargs):
         if not kwargs.get('only_orbit') and 'co_guess' in kwargs:

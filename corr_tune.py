@@ -1,6 +1,7 @@
 """Tune correction: targets, response, metrics, goals and reporting."""
 
 from copy import copy
+from functools import partial
 from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
@@ -45,8 +46,22 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, **twiss_kwargs)
     optimizer.rcond = 0.
     optimizer.set_response(response)
     optimizer.tune_tol = settings.tune_tol
+    optimizer.correction_direction = partial(correction_direction, optimizer)
 
     return optimizer
+
+
+def correction_direction(optimizer, tw):
+    """Return family-trim increments using the stored response, without tracking."""
+    residual = optimizer.compute_metrics(tw)['tune_error']
+    weights = np.array([target.weight for target in optimizer.targets])
+    scales = np.array([vary.weight for vary in optimizer.vary])
+    outputs = np.array([target.active for target in optimizer.targets])
+    inputs = np.array([vary.active for vary in optimizer.vary])
+    direction = np.zeros(len(optimizer.vary))
+    direction[inputs] = -scales[inputs] * optimizer.response.svd.lstsq(
+        (weights * residual)[outputs], rcond=optimizer.rcond)
+    return direction
 
 
 def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
@@ -95,8 +110,8 @@ def build_tune_response(tw, *, line, tune_knobs, **twiss_kwargs):
     try:
         for j in range(2):
             line[tune_knobs[j]] = baseline[j] + 1e-7
-            probe = line.twiss(method='4d', delta0=0., chrom=False, radiation_integrals=False,
-                               co_guess=tw.particle_on_co, **twiss_kwargs)
+            probe = line.twiss4d(delta0=0., chrom=False, radiation_integrals=False,
+                                 co_guess=tw.particle_on_co, **twiss_kwargs)
             jac[:, j] = (np.array([probe.qx, probe.qy]) - np.array([tw.qx, tw.qy])) / 1e-7
             line.set(tune_knobs, baseline)
     finally:

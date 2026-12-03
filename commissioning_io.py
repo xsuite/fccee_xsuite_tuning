@@ -122,7 +122,7 @@ def save_initial_coupling(line, reference, coupling, result, directory):
     ready = result.report['ready_for_optics']
     metadata = line.metadata.setdefault('commissioning', {})
     metadata.update(stage='coupling_corrected' if ready else 'coupling_not_ready',
-                    orbit_recovery_weight=result.report['corrector_strength_weight'])
+                    orbit_recovery_weight=result.report['orbit_corrector_strength_weight'])
     machine_file = 'coupling_corrected.json' if ready else 'not_ready.json'
     line.to_json(directory / machine_file)
     result.twiss.particle_on_co.to_json(directory / 'orbit_guess.json')
@@ -134,3 +134,27 @@ def save_initial_coupling(line, reference, coupling, result, directory):
         for key in ('f1001', 'f1010', 'dy'):
             arrays[f'{label}_{key}'] = (twiss[key] - reference[key])[indices]
     np.savez_compressed(directory / 'coupling.npz', **arrays)
+
+
+def save_optics_correction(line, optics, result, directory):
+    """Save the retained optics state and the actual noisy before/after snapshots."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    met = result.report['optics_target_met']
+    ready = met and result.report['orbit_ready']
+    machine_file = 'optics_corrected.json' if ready else 'partial.json'
+    metadata = line.metadata.setdefault('commissioning', {})
+    metadata.update(stage='optics_corrected' if ready else 'optics_partial',
+        ready_for_squeeze=False, optics_target_met=met,
+        orbit_recovery_weight=result.report['orbit_corrector_strength_weight'],
+        phase_rng_state=optics.measurement.rng.bit_generator.state)
+    line.to_json(directory / machine_file)
+    result.twiss.particle_on_co.to_json(directory / 'orbit_guess.json')
+    report = dict(result.report, machine_file=machine_file, ready_for_squeeze=False)
+    (directory / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
+    arrays = dict(name=np.array(optics.measurement.bpm_names),
+                  s=optics.reference.s[optics.measurement.indices])
+    for label, measured in [('before', result.initial_measurement), ('after', result.measurement)]:
+        for key in ('dmux', 'dmuy', 'dx', 'qx', 'qy'):
+            arrays[f'{label}_{key}'] = measured[key] - optics.reference_measurement[key]
+    np.savez_compressed(directory / 'phase_optics.npz', **arrays)

@@ -1,11 +1,13 @@
 """Normal optics: optimizer, response, metrics, goals and reporting."""
 
 from copy import copy
+from functools import partial
 from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
+from correction_with_orbit import CorrectionWithOrbit
 from response_builders import normal_quadrupole_response
 import corr_tune
 
@@ -25,6 +27,138 @@ DEFAULT_OPTICS_CORR_SETTINGS = SimpleNamespace(
     intermediate_horizontal_dispersion_ip_tol=0.0005,
     rcond=1e-5,
 )
+
+
+class PhaseOpticsMeasurement(xt.Action):
+    """Acquire adjacent-BPM phases, Dx and tunes at a fixed lattice layout.
+
+    Supply the noise standard deviation in turns and a caller-owned RNG. Each
+    from_twiss call creates one snapshot; reuse it for every evaluation of that
+    acquisition. Noise is independent per pair/plane, including the closing
+    pair. Tunes and dispersion stay noise-free. Rollback never resets the RNG.
+    """
+
+    def __init__(self, line, reference, *, observation_names, noise_std, rng):
+        self.line = line
+        self.indices = np.sort(reference.rows.indices[list(observation_names)])
+        self.bpm_names = list(reference.name[self.indices])
+        self.noise_std = noise_std
+        self.rng = rng
+
+    def run(self, allow_failure=False, *, co_guess=None):
+        return self.from_twiss(self.line.twiss4d(chrom=False, co_guess=co_guess))
+
+    def from_twiss(self, twiss, *, add_noise=True):
+        """Convert once per acquisition; add_noise=False is for clean targets."""
+        advances = []
+        for plane in 'xy':
+            mu = twiss['mu' + plane][self.indices]
+            advances.append(np.diff(np.r_[mu, mu[0] + twiss['q' + plane]]))
+        advances = np.array(advances)
+        sigma = self.noise_std if add_noise else 0.
+        if sigma:
+            advances += self.rng.normal(scale=sigma, size=advances.shape)
+        return xt.Table(dict(name=np.array(self.bpm_names),
+            dmux=advances[0], dmuy=advances[1], dx=twiss.dx[self.indices].copy(),
+            qx=float(twiss.qx), qy=float(twiss.qy), noise_std=sigma, twiss=twiss),
+            col_names=['name', 'dmux', 'dmuy', 'dx'])
+
+
+def build_phase_optics_corr_optimizer(line, reference, *, measurement,
+                                      interaction_points, settings):
+    """Build phase/Dx/tune correction for the installed individual k1 trims.
+
+    Settings and noise configuration belong to the workflow. Model preparation
+    uses analytic thick-quadrupole responses, without tracking, knob probes or
+    noise draws. All evaluations take a retained measurement snapshot.
+    """
+    names = measurement.bpm_names
+    target_values = measurement.from_twiss(reference, add_noise=False)
+    start_s = reference.s[measurement.indices]
+    end_s = np.roll(start_s, -1).copy()
+    end_s[-1] += reference.line_length
+    ip_s = reference['s', list(interaction_points)]
+    distance = np.abs(start_s[:, None] - ip_s[None, :])
+    near_ip = np.any(np.minimum(distance, reference.line_length - distance)
+                     < settings.ir_half_length, axis=1)
+    spans_ip = np.any((ip_s[None, :] - start_s[:, None]) % reference.line_length
+                      < (end_s - start_s)[:, None], axis=1)
+    pair_weights = np.where(near_ip | spans_ip, settings.ir_phase_weight, 1.)
+    targets = []
+    for quantity in ('dmux', 'dmuy', 'dx'):
+        weights = (pair_weights / settings.phase_scale if quantity != 'dx'
+                   else np.full(len(names), settings.dispersion_weight)) / np.sqrt(len(names))
+        targets.extend(measurement.target(quantity, at=name, value=target_values[quantity, name],
+            weight=weight, tol=1e-15, tag=f'{quantity}@{name}')
+            for name, weight in zip(names, weights))
+    targets.extend(measurement.target(key, value=target_values[key],
+        weight=1 / settings.tune_tol, tol=1e-15, tag=key) for key in ('qx', 'qy'))
+    circuits = line.metadata['correction_knobs']['optics']
+    optimizer = CorrectionOptimizer(
+        line=line, reference_twiss=reference, settings=settings,
+        action_results={measurement: target_values},
+        compute_metrics=phase_metrics, goal=phase_goal, print_metrics=print_phase_metrics,
+        name='phase advances, horizontal dispersion and tunes',
+        vary=[xt.Vary(knob, step=1e-7, weight=1.) for knob in circuits['knobs']], targets=targets)
+    optimizer.measurement = measurement
+    optimizer.reference_measurement = target_values
+    response, _ = normal_quadrupole_response(
+        line, reference, circuits['quadrupoles'], [], [], names, phase_at=names)
+    optimizer.rcond = settings.rcond
+    optimizer.set_response(response)
+    optimizer.correction_direction = partial(phase_correction_direction, optimizer)
+    return optimizer
+
+
+def phase_metrics(optimizer, measured):
+    """Evaluate the fixed snapshot, including J and its estimated noise variance."""
+    target = optimizer.reference_measurement
+    phase_error = np.array([measured[key] - target[key] for key in ('dmux', 'dmuy')])
+    dx_error = measured.dx - target.dx
+    tune_error = np.array([measured[key] - target[key] for key in ('qx', 'qy')])
+    residual = np.r_[phase_error.ravel(), dx_error, tune_error]
+    weights = np.array([target.weight for target in optimizer.targets])
+    phase_weights = weights[:phase_error.size].reshape(phase_error.shape)
+    sigma = measured.noise_std
+    variance = (4 * sigma**2 * max(np.sum(phase_weights**4 * (phase_error**2 - sigma**2)), 0.)
+                + 2 * sigma**4 * np.sum(phase_weights**4))
+    return dict(phase_rms=np.sqrt(np.mean(phase_error**2, axis=1)),
+        phase_max=np.max(np.abs(phase_error), axis=1),
+        dx_rms=float(np.sqrt(np.mean(dx_error**2))), tune_error=tune_error,
+        objective=float(np.sum((weights * residual)**2)), objective_variance=float(variance))
+
+
+def phase_goal(optimizer, measured):
+    metrics = optimizer.compute_metrics(measured)
+    settings = optimizer.settings
+    return bool(np.all(metrics['phase_rms'] < settings.phase_rms_tol)
+                and np.all(metrics['phase_max'] < settings.phase_max_tol)
+                and metrics['dx_rms'] < settings.horizontal_dispersion_rms_tol
+                and np.all(np.abs(metrics['tune_error']) < settings.tune_tol))
+
+
+def print_phase_metrics(optimizer, measured, *, log=print):
+    metrics = optimizer.compute_metrics(measured)
+    log('Optics: phase RMS/max [turns]', metrics['phase_rms'], metrics['phase_max'],
+        'Dx RMS [mm]', 1e3 * metrics['dx_rms'], 'tune errors', metrics['tune_error'])
+
+
+def phase_correction_direction(optimizer, measured):
+    """Return physical dk1 increments, scaling the whole direction to its bound."""
+    reference = optimizer.reference_measurement
+    residual = np.concatenate([np.atleast_1d(measured[key] - reference[key])
+                               for key in ('dmux', 'dmuy', 'dx', 'qx', 'qy')])
+    weights = np.array([target.weight for target in optimizer.targets])
+    scales = np.array([vary.weight for vary in optimizer.vary])
+    outputs = np.array([target.active for target in optimizer.targets])
+    inputs = np.array([vary.active for vary in optimizer.vary])
+    direction = np.zeros(len(optimizer.vary))
+    direction[inputs] = -scales[inputs] * optimizer.response.svd.lstsq(
+        (weights * residual)[outputs], rcond=optimizer.rcond)
+    largest = np.max(np.abs(direction))
+    if largest > optimizer.settings.max_trim_change:
+        direction *= optimizer.settings.max_trim_change / largest
+    return direction
 
 
 def build_opt_corr_optimizer(line, reference, *, knobs, observation_names,
@@ -251,3 +385,80 @@ def build_normal_quad_optics_response_matrix(optimizer, reference):
         for name, slope in zip(names, slopes):
             matrix[:, column] += response[:, quad_indices[name]] * slope
     return matrix
+
+
+class OpticsCorrection(CorrectionWithOrbit):
+    """Correct phase/Dx/tunes with optional orbit cleanup and family retuning."""
+
+    def __init__(self, line, *, optics_optimizer, tune_optimizer=None, orbit_correction=None, log=print):
+        self.tune_optimizer = tune_optimizer
+        self.tune_knobs = [vary.name for vary in tune_optimizer.vary] if tune_optimizer is not None else []
+        super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction,
+                         extra_knobs=self.tune_knobs, log=log)
+        self.optics_optimizer = optics_optimizer
+
+    def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,
+                tune_gains=None, alternate_orbit=False, orbit_corrector_strength_weight=None):
+        """Accept noise-significant improvements; retuning defaults to the same gains."""
+        self.tune_gains = gains if tune_gains is None else tune_gains
+        self.noise_margin_sigma = noise_margin_sigma
+        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
+            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight)
+        result.report['optics_target_met'] = result.report['target_met']
+        return result
+
+    def _twiss(self, measured):
+        return measured.twiss
+
+    def _measure(self, *, co_guess):
+        return self.optics_optimizer.measurement.run(co_guess=co_guess)
+
+    def _validate_input(self, measured):
+        self._validate(measured)
+
+    def _accept(self, before, after):
+        margin = self.noise_margin_sigma * np.sqrt(
+            before['objective_variance'] + after['objective_variance'])
+        return dict(noise_margin=float(margin), accepted=bool(np.isfinite(margin)
+            and before['objective'] - after['objective'] > margin))
+
+    def _finish_trial(self, measured):
+        if self.tune_optimizer is None:
+            return measured, {}
+        measured, report = self._retune(measured, gains=self.tune_gains)
+        return measured, dict(tunes=report)
+
+    def _retune(self, measured, *, gains):
+        """One tune direction with backtracking, without phase or orbit gates."""
+        report = dict(status='not_needed', trials=[])
+        if self.tune_optimizer.goal(measured.twiss):
+            return measured, report
+        values = np.array(self.line.get(self.tune_knobs))
+        direction = self.tune_optimizer.correction_direction(measured.twiss)
+        if not np.all(np.isfinite(direction)):
+            raise ValueError('Non-finite tune direction')
+        objective = np.sum(self.tune_optimizer.compute_metrics(measured.twiss)['tune_error']**2)
+        try:
+            for gain in gains:
+                trial = dict(gain=float(gain), objective_before=float(objective), accepted=False)
+                try:
+                    self.line.set(self.tune_knobs, values + gain * direction)
+                    candidate_measurement = self.optics_optimizer.measurement.run(co_guess=measured.twiss.particle_on_co)
+                    after = np.sum(self.tune_optimizer.compute_metrics(candidate_measurement.twiss)['tune_error']**2)
+                    trial.update(objective_after=float(after),
+                                 accepted=bool(np.isfinite(after) and after < objective))
+                    if trial['accepted']:
+                        values = np.array(self.line.get(self.tune_knobs))
+                        measured = candidate_measurement
+                        report['status'] = 'accepted'
+                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+                    trial['error'] = str(error)
+                finally:
+                    self.line.set(self.tune_knobs, values)
+                report['trials'].append(trial)
+                if trial['accepted']:
+                    return measured, report
+        finally:
+            self.line.set(self.tune_knobs, values)
+        report['status'] = 'stalled'
+        return measured, report
