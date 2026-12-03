@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from measurement_helpers import SyntheticMeasurement
+
 from test_fccee_commissioning_optics import problem
 
 
@@ -16,7 +18,7 @@ def inner(problem, monkeypatch):
     optics_module = importlib.import_module('corr_optics')
     def errors(tw):
         return np.array([tw.qx-.31, tw.qy-.32])
-    p.tunes = SimpleNamespace(vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
+    p.tunes = SimpleNamespace(measurement=tune_module.TuneMeasurement(p.line), vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
         goal=lambda tw: np.all(abs(errors(tw)) < 1e-5),
         compute_metrics=lambda tw: dict(tune_error=errors(tw)),
         correction_direction=lambda tw: -errors(tw))
@@ -25,10 +27,6 @@ def inner(problem, monkeypatch):
     p.correction = optics_module.OpticsCorrection(p.line, optics_optimizer=p.optics,
         orbit_correction=p.cleanup, tune_correction=p.tune_correction, log=lambda *args: None)
     monkeypatch.setattr(p.line, 'twiss4d', lambda **kw: p.snapshot().twiss)
-    def from_twiss(tw):
-        p.draws += 1
-        return SimpleNamespace(twiss=tw, draw=p.draws, variance=p.variance)
-    p.measurement.from_twiss = from_twiss
     return p
 
 
@@ -88,6 +86,8 @@ def test_bpm_bounds_are_checked_after_inner_tunes(inner, monkeypatch):
 def test_inner_tune_interruption_or_error_restores_all_trims(inner, monkeypatch, failure):
     p = inner
     def fail(**kwargs):
+        if p.line['quad'] == 1.:
+            return p.snapshot().twiss  # Allow the initial orbit cleanup measurement.
         raise failure('Injected tune failure')
     monkeypatch.setattr(p.line, 'twiss4d', fail)
     if failure is KeyError:
@@ -139,14 +139,14 @@ def test_inner_tunes_can_run_without_orbit_alternation(inner):
 def test_coupling_can_use_the_same_inner_tune_correction(inner):
     p = inner
     module = importlib.import_module('corr_coupling')
-    optimizer = SimpleNamespace(vary=p.optics.vary,
+    optimizer = SimpleNamespace(measurement=SyntheticMeasurement(p.line), vary=p.optics.vary,
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                         coupling_rms=np.array([abs(tw.quad), 0.])),
         objective=lambda tw: tw.quad**2+tw.kick**2,
         correction_direction=lambda tw, **kw: np.array([-2*tw.quad]))
     correction = module.CouplingCorrection(p.line, coupling_optimizer=optimizer,
         orbit_correction=p.cleanup, tune_correction=p.tune_correction, log=lambda *args: None)
-    result = correction.correct(twiss=p.snapshot().twiss, max_iterations=1, gains=(.25,),
+    result = correction.correct(measured=optimizer.measurement.from_twiss(p.snapshot().twiss), max_iterations=1, gains=(.25,),
         c_minus_tol=.003, rescale_tunes=True, alternate_orbit=True,
         orbit_corrector_strength_weight=100., alternate_tunes=True, tune_gains=(1., .5))
     trial, = result.report['trials']

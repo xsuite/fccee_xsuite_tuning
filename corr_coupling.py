@@ -8,6 +8,7 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
+from beam_measurements import CouplingMeasurement
 from response_builders import skew_quadrupole_response
 
 
@@ -30,7 +31,7 @@ DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
 
 
 def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_names=(),
-                                 settings=None, **twiss_kwargs):
+                                 settings=None, measurement=None, **twiss_kwargs):
     """Build on the clean machine, using explicit reference optics.
 
     For commissioning, supply script-defined settings and BPM-only
@@ -91,6 +92,7 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_name
         compute_metrics=compute_metrics, goal=goal,
         print_metrics=print_metrics,
         name='coupling and vertical dispersion', vary=vary, targets=targets)
+    optimizer.measurement = measurement or CouplingMeasurement(line)
     optimizer.coupling_indices = reference.rows.indices[observation_names]
     optimizer.ip_indices = reference.rows.indices[list(ip_names)]
     optimizer.rcond = settings.rcond
@@ -221,7 +223,7 @@ def coupling_vector(tw, *, tw_ref, coupling_indices, rescale_tunes=False):
 
 
 def dispersion_errors(tw, *, tw_ref, coupling_indices):
-    # Ideal model observable, like the coupling RDTs; not a noisy RF scan.
+    # The supplied readout owns measurement effects; the reference stays ideal.
     return (tw.dy - tw_ref.dy)[coupling_indices]
 
 
@@ -233,18 +235,18 @@ class CouplingCorrection(CorrectionWithOrbit):
                          tune_correction=tune_correction, log=log)
         self.coupling_optimizer = coupling_optimizer
 
-    def correct(self, *, twiss, max_iterations, gains, c_minus_tol, rescale_tunes,
+    def correct(self, *, measured, max_iterations, gains, c_minus_tol, rescale_tunes,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,
                 alternate_tunes=False, tune_gains=None, dispersion_rms_tol=None, min_iterations=1):
         """Stop on C- and optional Dy tolerance; startup requires one attempt by default."""
         self.c_minus_tol = c_minus_tol
         self.dispersion_rms_tol = dispersion_rms_tol
         self.rescale_tunes = rescale_tunes
-        result = super().correct(measured=twiss, max_iterations=max_iterations, gains=gains,
+        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             alternate_tunes=alternate_tunes, tune_gains=tune_gains,
             min_iterations=min_iterations)
-        result.initial_twiss = result.initial_measurement
+        result.initial_twiss = result.initial_measurement.twiss
         report = result.report
         report.update(ready_for_optics=report['ready'], coupling_target_met=report['target_met'])
         if report['status'] == 'failed' and not report['ready']:

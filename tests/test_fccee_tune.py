@@ -127,6 +127,7 @@ def tune_scan(tune_module, monkeypatch):
     jacobian = np.array([[100., 30.], [-20., 80.]])
     weights, scales = np.array([2., 3.]), np.array([.1, .2])
     optimizer = SimpleNamespace(
+        measurement=tune_module.TuneMeasurement(line),
         vary=[SimpleNamespace(name=name, weight=weight)
               for name, weight in zip(('tune_x', 'tune_y'), scales)],
         targets=[SimpleNamespace(weight=weight) for weight in weights], rcond=0.,

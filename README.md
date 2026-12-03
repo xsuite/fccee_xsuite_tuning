@@ -319,6 +319,51 @@ It computes one tune-rescaled skew direction per iteration and tries gains from
 after the enabled inner corrections. Rejection restores all participating trims.
 C- is a stopping criterion and need not decrease on every accepted step.
 
+## Shared observable measurements
+
+Commissioning uses the common `Measurement` interface in `measurement.py` for
+orbit, phase advances, dispersion, coupling RDTs and tunes. A measurement
+extracts simulated observables, applies `_apply_systematics(data, twiss)` and
+`_apply_noise(data)`, then retains the readings. These hooks are the extension
+points for future instrument errors. They change readout data, not the lattice
+or the source Twiss table.
+
+Only the existing perturbations are active: orbit BPM offsets/rolls and Gaussian
+phase-advance noise. Tune, dispersion and coupling readouts remain exact;
+`c_minus` also remains the simulated quantity. No new noise model or random
+stream is enabled. The phase-noise sequence and checkpoint state are unchanged.
+
+`OrbitMeasurement` lives in `corr_orbit.py`; the other readouts live in
+`beam_measurements.py`. `PhaseOpticsMeasurement` composes phases, Dx and tunes;
+`CouplingMeasurement` composes RDTs, Dy, tunes and C-. They share dispersion and
+tune measurement objects, so each acquisition samples these observables once.
+
+```python
+measured_optics = models.phase_measurement.from_twiss(twiss)
+acquisition = measured_optics.acquisition
+measured_coupling = acquisition.get(models.coupling_measurement)
+measured_tunes = acquisition.get(models.tune_measurement)
+measured_orbit = acquisition.get(orbit_measurement)
+```
+
+`run(co_guess=...)` computes an explicit `twiss4d()` and starts a new acquisition;
+`from_twiss(twiss)` starts one using existing optics. `acquisition.get(...)`
+reuses that acquisition's retained readings. Acquisition is lazy: reading orbit
+or tunes does not draw phase noise. Request readings that depend on live BPM
+alignment or trim settings before changing the machine. Treat returned arrays
+as read-only. Keep the source Twiss available through `.twiss` for physical
+calculations and diagnostics.
+
+Correction stages take `.correct(measured=..., ...)`, and use those readings
+for directions, acceptance and goals. Rejected trials restore the accepted
+readings without rewinding noise. `from_twiss(reference, ideal=True)` bypasses
+both perturbation hooks for clean targets. Each reading carries an
+`uncertainty` mapping of standard deviations, separate from correction weights;
+the existing optics acceptance still uses its phase-only variance model.
+
+The `002_correct.py` error-ramp workflow retains its existing Twiss-based
+optics/coupling/tune optimizer actions and shared orbit measurement.
+
 ## Phase-optics measurement and response
 
 `101` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
@@ -644,9 +689,10 @@ After restoring the erroneous machine and measuring it with
 `twiss4d(chrom=False, co_guess=...)`:
 
 ```python
-direction = optimizer.correction_direction(twiss, rescale_tunes=True)
-objective = optimizer.objective(twiss)
-metrics = optimizer.compute_metrics(twiss)
+measured = optimizer.measurement.from_twiss(twiss)
+direction = optimizer.correction_direction(measured, rescale_tunes=True)
+objective = optimizer.objective(measured)
+metrics = optimizer.compute_metrics(measured)
 coupling_goal_met = abs(metrics['c_minus']) < settings.c_minus_tol
 combined_goal_met = coupling_goal_met and metrics['dy_rms'] < settings.dispersion_rms_tol
 ```
@@ -709,6 +755,7 @@ default. For interactive plotting, start IPython and run:
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`commissioning_io.py`](commissioning_io.py) | Reports, plots, diagnostic arrays and restart checkpoints. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
+| [`measurement.py`](measurement.py), [`beam_measurements.py`](beam_measurements.py) | Shared acquisitions, observable readouts and instrument-error hooks. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |
 | [`response_builders.py`](response_builders.py) | Analytical orbit, normal-quadrupole, and skew-quadrupole responses. |

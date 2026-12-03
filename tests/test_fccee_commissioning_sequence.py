@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from measurement_helpers import SyntheticMeasurement
+
 
 @pytest.mark.parametrize('mode', ['converge', 'stall', 'interrupt'])
 def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
@@ -20,7 +22,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
 
     def measured(tw):
         draws.append(tw)
-        return SimpleNamespace(twiss=tw)
+        return {}
 
     def coupling_metrics(tw):
         return dict(c_minus=tw.c_minus, dy_rms=tw.dy, coupling_rms=np.zeros(2))
@@ -42,7 +44,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             assert kwargs['orbit_corrector_strength_weight'] == 100.
             if self.name == 'coupling':
                 assert kwargs['min_iterations'] == 0 and kwargs['dispersion_rms_tol'] == .003
-            current = kwargs['measured'].twiss if self.name == 'optics' else kwargs['twiss']
+            current = kwargs['measured'].twiss
             changed = False
             if mode == 'converge':
                 if self.name == 'optics' and state['phase'] > .0003:
@@ -58,25 +60,26 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             report = dict(status='interrupted' if mode == 'interrupt' else 'converged',
                           iterations_attempted=int(changed), trials=[])
             result = SimpleNamespace(twiss=current, report=report)
-            if self.name == 'optics':
-                result.measurement = measured(current) if changed else kwargs['measured']
+            measurement = optics.measurement if self.name == 'optics' else coupling.measurement
+            result.measurement = measurement.from_twiss(current) if changed else kwargs['measured']
             return result
 
     monkeypatch.setattr(module.corr_coupling, 'CouplingCorrection', lambda *a, **kw: Stage('coupling'))
     monkeypatch.setattr(module.corr_optics, 'OpticsCorrection', lambda *a, **kw: Stage('optics'))
     monkeypatch.setattr(module.corr_tune, 'TuneCorrection', lambda *a, **kw: Stage('tunes'))
     current = twiss()
-    coupling = SimpleNamespace(compute_metrics=coupling_metrics,
+    line = SimpleNamespace(get=lambda names: [state[name] for name in names])
+    coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), compute_metrics=coupling_metrics,
         settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003))
     optics = SimpleNamespace(compute_metrics=optics_metrics,
         goal=lambda m: m.twiss.phase < .0003 and abs(m.twiss.tune) < 1e-5,
-        measurement=SimpleNamespace(from_twiss=measured))
-    orbit_cleanup = SimpleNamespace(measurement=SimpleNamespace(from_twiss=lambda tw: tw),
+        measurement=SyntheticMeasurement(line, readout=measured))
+    orbit_cleanup = SimpleNamespace(measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002))
     correction = module.CommissioningCorrection(
-        SimpleNamespace(get=lambda names: [state[name] for name in names]),
+        line,
         orbit_cleanup=orbit_cleanup, coupling_optimizer=coupling, optics_optimizer=optics,
-        tune_optimizer=SimpleNamespace(goal=lambda tw: abs(tw.tune) < 1e-5))
+        tune_optimizer=SimpleNamespace(measurement=SyntheticMeasurement(line), goal=lambda tw: abs(tw.tune) < 1e-5))
     result = correction.correct(twiss=current, max_iterations=4,
         orbit_corrector_strength_weight=100., coupling_gains=(.5,), optics_gains=(1.,),
         tune_gains=(1.,), alternate_tunes=True, rescale_tunes=True, noise_margin_sigma=3.)

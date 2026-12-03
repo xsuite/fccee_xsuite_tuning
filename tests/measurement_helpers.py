@@ -1,0 +1,29 @@
+"""Small synthetic observables for correction-loop tests."""
+
+import numpy as np
+
+from measurement import Acquisition, Measurement
+
+
+class SyntheticMeasurement(Measurement):
+    def __init__(self, line, readout=None):
+        super().__init__(line)
+        self.readout = readout
+
+    def _data(self, twiss):
+        data = {key: value.copy() if isinstance(value, np.ndarray) else value
+                for key, value in vars(twiss).items()}
+        data['name'] = np.array([], dtype=str)
+        return data
+
+    def _extract(self, acquisition):
+        data = self._data(acquisition.twiss)
+        if self.readout is not None:
+            data.update(self.readout(acquisition.twiss))
+        return data, ['name']
+
+    def snapshot(self, twiss, **readings):
+        """Supply the already-acquired initial readings without a fresh draw."""
+        acquisition = Acquisition(twiss)
+        acquisition._readings[self] = dict(self._data(twiss), **readings), ['name']
+        return acquisition.get(self)

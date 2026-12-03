@@ -9,6 +9,7 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
+from beam_measurements import TuneMeasurement
 from correction_knobs import install_correction_knob
 
 
@@ -17,7 +18,7 @@ DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
 )
 
 
-def build_tune_corr_optimizer(line, reference, *, settings=None, **twiss_kwargs):
+def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None, **twiss_kwargs):
     """Build a correction optimizer with local targets, response and diagnostics."""
     if settings is None:
         settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
@@ -45,6 +46,7 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, **twiss_kwargs)
         name='tunes',
         nominal_knob_values=circuits['nominal_values'],
         vary=vary, targets=targets)
+    optimizer.measurement = measurement or TuneMeasurement(line)
     optimizer.rcond = 0.
     optimizer.set_response(response)
     optimizer.tune_tol = settings.tune_tol
@@ -128,10 +130,10 @@ class TuneCorrection(CorrectionWithOrbit):
         super().__init__(line, optimizer=tune_optimizer, orbit_correction=orbit_correction, log=log)
         self.tune_optimizer = tune_optimizer
 
-    def correct(self, *, twiss, max_iterations, gains, alternate_orbit=False,
+    def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
                 orbit_corrector_strength_weight=None):
         """Accept a strictly smaller squared tune error after optional orbit cleanup."""
-        result = super().correct(measured=twiss, max_iterations=max_iterations, gains=gains,
+        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight)
         result.report['tune_target_met'] = result.report['target_met']
         return result
@@ -172,13 +174,14 @@ class TuneCorrection(CorrectionWithOrbit):
                 self.line.set(self.correction_knobs, original + delta)
                 trial = dict(tune_offset=list(offset), trim_change=delta.tolist(), success=False)
                 try:
-                    candidate_measurement = self.line.twiss4d(chrom=False, co_guess=co_guess)
+                    candidate_measurement = self.measurement.run(co_guess=co_guess)
                     error = optimizer.compute_metrics(candidate_measurement)['tune_error']
                     distance = float(np.sum(np.asarray(error)**2))
                     trial.update(success=True, tunes=[float(candidate_measurement.qx),
                         float(candidate_measurement.qy)], tune_distance_squared=distance)
                     if distance < best_distance:
-                        best_twiss, best_distance = candidate_measurement, distance
+                        best_twiss, best_distance = candidate_measurement.twiss, distance
+                        best_measurement = candidate_measurement
                         best_values = original + delta
                         report['selected'] = len(report['trials'])
                 except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
@@ -187,7 +190,7 @@ class TuneCorrection(CorrectionWithOrbit):
                 self.log(f'Tune scan {offset}: {trial.get("tunes", trial.get("error"))}')
             if best_twiss is not None:
                 retained = best_values
-                self.measured = best_twiss
+                self.measured = best_measurement
                 report['status'] = 'selected'
             else:
                 report['status'] = 'no_stable_point'

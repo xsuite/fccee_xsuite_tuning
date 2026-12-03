@@ -9,6 +9,7 @@ import corr_coupling
 import corr_optics
 import corr_tune
 import orbit_cleanup as orbit_module
+from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
 
 
 def prepare_models(line, *, orbit_measurement, orbit, orbit_settings, coupling_settings,
@@ -26,15 +27,21 @@ def prepare_models(line, *, orbit_measurement, orbit, orbit_settings, coupling_s
                                       + circuits['orbit']['y']['monitors']))
         orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=reference,
             measurement=orbit_measurement, orbit=orbit, settings=orbit_settings, log=lambda *args: None)
+        dispersion_measurement = DispersionMeasurement(line)
+        tune_measurement = TuneMeasurement(line)
+        coupling_measurement = CouplingMeasurement(line,
+            dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
         coupling = corr_coupling.build_coupling_corr_optimizer(line=line, reference=reference,
-            observation_names=bpm_names, settings=coupling_settings)
+            observation_names=bpm_names, settings=coupling_settings, measurement=coupling_measurement)
         phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=reference,
-            observation_names=bpm_names, noise_std=noise_std, rng=phase_rng)
+            observation_names=bpm_names, noise_std=noise_std, rng=phase_rng,
+            dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
         optics = corr_optics.build_phase_optics_corr_optimizer(line=line, reference=reference,
             measurement=phase_measurement, interaction_points=interaction_points, settings=optics_settings)
         line.set(tune_knobs, np.zeros(len(tune_knobs)))
         line[circuits['switches']['tunes']] = 1.
-        tunes = corr_tune.build_tune_corr_optimizer(line=line, reference=reference, settings=tune_settings)
+        tunes = corr_tune.build_tune_corr_optimizer(line=line, reference=reference,
+            settings=tune_settings, measurement=tune_measurement)
         orbit_svds = [opt.response.svd for opt in orbit_cleanup.optimizers]
         coupling_svd, optics_svd, tune_svd = coupling.response.svd, optics.response.svd, tunes.response.svd
     finally:
@@ -42,7 +49,9 @@ def prepare_models(line, *, orbit_measurement, orbit, orbit_settings, coupling_s
         line.set(switches)
     return SimpleNamespace(reference=reference, orbit_cleanup=orbit_cleanup, coupling=coupling,
         optics=optics, tunes=tunes, phase_measurement=phase_measurement, orbit_svds=orbit_svds,
-        coupling_svd=coupling_svd, optics_svd=optics_svd, tune_svd=tune_svd)
+        coupling_svd=coupling_svd, optics_svd=optics_svd, tune_svd=tune_svd,
+        coupling_measurement=coupling_measurement, dispersion_measurement=dispersion_measurement,
+        tune_measurement=tune_measurement)
 
 
 class CommissioningCorrection:
@@ -69,24 +78,26 @@ class CommissioningCorrection:
 
     def evaluate(self, measured_optics):
         """Check all on-momentum goals on one retained measurement."""
-        twiss = measured_optics.twiss
+        acquisition = measured_optics.acquisition
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
         coupling_settings = coupling.settings
         orbit_settings = self.orbit_cleanup.settings
         orbit_measurement = self.orbit_cleanup.measurement
-        coupling_metrics = coupling.compute_metrics(twiss)
+        measured_coupling = acquisition.get(coupling.measurement)
+        measured_tunes = acquisition.get(tunes.measurement)
+        coupling_metrics = coupling.compute_metrics(measured_coupling)
         coupling_metrics = dict(c_minus=coupling_metrics['c_minus'], dy_rms=coupling_metrics['dy_rms'],
                                 coupling_rms=coupling_metrics['coupling_rms'].tolist())
         optics_metrics = optics.compute_metrics(measured_optics)
-        orbit = orbit_measurement.from_twiss(twiss)
+        orbit = acquisition.get(orbit_measurement)
         readings = np.array([orbit.bx, orbit.by])
         orbit_ready = bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
             and np.max(np.abs(readings)) <= orbit_settings.max_bpm_abs)
-        coupling_target_met = bool(abs(twiss.c_minus) < coupling_settings.c_minus_tol
+        coupling_target_met = bool(abs(coupling_metrics['c_minus']) < coupling_settings.c_minus_tol
             and coupling_metrics['dy_rms'] < coupling_settings.dispersion_rms_tol)
         optics_target_met = optics.goal(measured_optics)
-        tune_target_met = tunes.goal(twiss)
+        tune_target_met = tunes.goal(measured_tunes)
         on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
         return dict(coupling=coupling_metrics,
             phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
@@ -121,7 +132,8 @@ class CommissioningCorrection:
                 if stage == 'coupling':
                     # The repeated coupling goal includes vertical dispersion.
                     coupling_result = coupling_correction.correct(
-                        twiss=twiss, gains=coupling_gains, rescale_tunes=rescale_tunes,
+                        measured=measured_optics.acquisition.get(self.coupling_optimizer.measurement),
+                        gains=coupling_gains, rescale_tunes=rescale_tunes,
                         c_minus_tol=coupling_settings.c_minus_tol,
                         dispersion_rms_tol=coupling_settings.dispersion_rms_tol,
                         alternate_tunes=alternate_tunes, tune_gains=tune_gains,
@@ -139,7 +151,7 @@ class CommissioningCorrection:
                 iteration_report['stages'][stage] = stage_result.report
                 twiss = stage_result.twiss
                 if measured_optics.twiss is not twiss:
-                    measured_optics = phase_measurement.from_twiss(twiss)
+                    measured_optics = stage_result.measurement.acquisition.get(phase_measurement)
                 if stage_result.report['status'] in ('failed', 'not_ready', 'interrupted'):
                     status = stage_result.report['status']
                     break

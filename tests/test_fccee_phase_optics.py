@@ -35,7 +35,7 @@ def test_phase_noise_is_per_pair_and_snapshot(phase_problem, monkeypatch):
     optimizer = build(phase_problem)
     assert measurement.rng.bit_generator.state == state
     assert measurement.bpm_names == ['qf0', 'driftf1', 'qf3', 'qd5']
-    clean = measurement.from_twiss(reference, add_noise=False)
+    clean = measurement.from_twiss(reference, ideal=True)
     assert clean.noise_std == 0.
     np.testing.assert_allclose([sum(clean.dmux), sum(clean.dmuy)], [reference.qx, reference.qy])
     original_mux = reference.mux.copy()
@@ -62,7 +62,7 @@ def test_phase_noise_is_per_pair_and_snapshot(phase_problem, monkeypatch):
     np.testing.assert_array_equal(reference.mux, original_mux)
     np.testing.assert_array_equal(first.dx, clean.dx)
     assert first.qx == clean.qx and first.qy == clean.qy
-    assert calls == [dict(chrom=False, co_guess=reference.particle_on_co), dict(chrom=False, co_guess=None)]
+    assert calls == [dict(chrom=False, co_guess=reference.particle_on_co), dict(chrom=False)]
 
 
 def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypatch):
@@ -87,9 +87,9 @@ def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypa
         step = 1e-6
         try:
             line[knob] = step
-            plus = measurement.from_twiss(original_twiss(chrom=False), add_noise=False)
+            plus = measurement.from_twiss(original_twiss(chrom=False), ideal=True)
             line[knob] = -step
-            minus = measurement.from_twiss(original_twiss(chrom=False), add_noise=False)
+            minus = measurement.from_twiss(original_twiss(chrom=False), ideal=True)
         finally:
             line[knob] = 0.
         numerical = np.concatenate([np.atleast_1d((plus[key]-minus[key])/(2*step))
@@ -100,7 +100,7 @@ def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypa
 def test_phase_objective_weights_variance_and_goal(phase_problem):
     _, _, reference, measurement, settings = phase_problem
     optimizer = build(phase_problem)
-    measured = measurement.from_twiss(reference, add_noise=False)
+    measured = measurement.from_twiss(reference, ideal=True)
     weights = np.array([target.weight for target in optimizer.targets])
     a = np.array([5., 1., 1., 5.])
     np.testing.assert_allclose(weights[:8], np.tile(a/1e-4/2, 2))
@@ -130,7 +130,7 @@ def test_phase_objective_weights_variance_and_goal(phase_problem):
 def test_phase_direction_reuses_svd_and_scales_whole_step(phase_problem, monkeypatch):
     _, line, reference, measurement, settings = phase_problem
     optimizer = build(phase_problem)
-    measured = measurement.from_twiss(reference, add_noise=False)
+    measured = measurement.from_twiss(reference, ideal=True)
     measured.dmux[:] += np.array([.1, -.2, .15, -.05])
     measured.dx[:] += .01
     cached = optimizer.response.svd

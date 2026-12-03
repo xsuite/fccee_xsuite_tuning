@@ -21,6 +21,7 @@ class CorrectionWithOrbit:
     def __init__(self, line, *, optimizer, orbit_correction=None, tune_correction=None, log=print):
         self.line = line
         self.optimizer = optimizer
+        self.measurement = optimizer.measurement
         self.orbit_correction = orbit_correction
         self.tune_correction = tune_correction
         self.log = log
@@ -140,13 +141,10 @@ class CorrectionWithOrbit:
             measurement=self.measured, twiss=self.twiss, report=report)
 
     def _twiss(self, measured):
-        return measured
+        return measured.twiss
 
     def _measure(self, *, co_guess):
-        return self.line.twiss4d(chrom=False, co_guess=co_guess)
-
-    def _from_twiss(self, twiss):
-        return twiss
+        return self.measurement.run(co_guess=co_guess)
 
     def _metrics(self, measured):
         return {key: np.asarray(value).tolist()
@@ -175,7 +173,7 @@ class CorrectionWithOrbit:
         budget = self.orbit_failure_budget
         try:
             result = cleanup.correct_orbit_at_fixed_weight(
-                orbit=cleanup.measurement.from_twiss(self._twiss(measured)),
+                orbit=measured.acquisition.get(cleanup.measurement),
                 corrector_strength_weight=self.orbit_corrector_strength_weight)
             if not result.report['ready']:
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
@@ -194,19 +192,20 @@ class CorrectionWithOrbit:
     def _correct_tunes(self, measured):
         """One tune direction; the parent owns final acceptance and joint rollback."""
         twiss = self._twiss(measured)
-        result = self.tune_correction.correct(twiss=twiss, max_iterations=1,
+        tune_readings = measured.acquisition.get(self.tune_correction.measurement)
+        result = self.tune_correction.correct(measured=tune_readings, max_iterations=1,
             gains=self.tune_gains, alternate_orbit=False)
         if result.report['status'] == 'interrupted':
             raise KeyboardInterrupt
         if result.report['status'] == 'failed':
             raise ValueError(result.report['error'])
         if result.twiss is not twiss:
-            measured = self._from_twiss(result.twiss)
+            measured = result.measurement.acquisition.get(self.measurement)
         return measured, result.report
 
     def _orbit_ready(self, measured):
         cleanup = self.orbit_correction
-        orbit = cleanup.measurement.from_twiss(self._twiss(measured))
+        orbit = measured.acquisition.get(cleanup.measurement)
         readings = np.array([orbit.bx, orbit.by])
         return bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= cleanup.settings.max_bpm_rms)

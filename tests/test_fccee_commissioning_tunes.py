@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+from measurement_helpers import SyntheticMeasurement
 import xtrack as xt
 
 
@@ -36,16 +38,16 @@ def problem(monkeypatch, temp_context_default_func):
         return SimpleNamespace(orbit=measure(), report=dict(ready=True))
 
     monkeypatch.setattr(line, 'twiss4d', measure)
-    p.optimizer = SimpleNamespace(vary=[SimpleNamespace(name=key) for key in ('tune_x', 'tune_y')],
+    p.optimizer = SimpleNamespace(measurement=module.TuneMeasurement(line), vary=[SimpleNamespace(name=key) for key in ('tune_x', 'tune_y')],
         goal=lambda tw: np.all(abs(errors(tw)) < 1e-5),
         compute_metrics=lambda tw: dict(tune_error=errors(tw)), correction_direction=direction)
     p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
-        measurement=SimpleNamespace(from_twiss=lambda tw: tw),
+        measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
     p.correction = module.TuneCorrection(line, tune_optimizer=p.optimizer,
                                          orbit_correction=p.cleanup, log=lambda *args: None)
     p.measure = measure
-    p.run = lambda **kw: p.correction.correct(twiss=measure(), max_iterations=1,
+    p.run = lambda **kw: p.correction.correct(measured=p.optimizer.measurement.from_twiss(measure()), max_iterations=1,
         gains=(1., .5, .25), alternate_orbit=kw.get('alternate_orbit', True),
         orbit_corrector_strength_weight=100.)
     return p
@@ -117,7 +119,7 @@ def test_tune_correction_without_orbit(problem):
     p = problem
     module = importlib.import_module('corr_tune')
     correction = module.TuneCorrection(p.line, tune_optimizer=p.optimizer, log=lambda *args: None)
-    result = correction.correct(twiss=p.measure(), max_iterations=1, gains=(1.,))
+    result = correction.correct(measured=p.optimizer.measurement.from_twiss(p.measure()), max_iterations=1, gains=(1.,))
     assert result.report['tune_target_met'] and result.report['orbit_ready'] is None
     assert not p.orbit_calls
     np.testing.assert_allclose(p.line.get(['tune_x', 'tune_y', 'orbit']), [0., 0., 0.], atol=1e-15)

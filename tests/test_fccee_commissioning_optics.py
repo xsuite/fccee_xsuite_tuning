@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+from measurement_helpers import SyntheticMeasurement
 import xtrack as xt
 
 
@@ -21,11 +23,7 @@ def problem(monkeypatch, temp_context_default_func):
         twiss = SimpleNamespace(quad=quad, kick=kick, tx=tx, ty=ty,
             qx=.31+.02*quad+tx, qy=.32+ty, c_minus=.001, particle_on_co=object(),
             bx=np.zeros(2), by=np.zeros(2))
-        return SimpleNamespace(twiss=twiss, draw=p.draws, variance=p.variance)
-
-    def measure(*, co_guess):
-        p.draws += 1
-        return snapshot()
+        return p.measurement.snapshot(twiss, draw=p.draws, variance=p.variance)
 
     def errors(twiss):
         return np.array([twiss.qx-.31, twiss.qy-.32])
@@ -46,12 +44,16 @@ def problem(monkeypatch, temp_context_default_func):
         line['orbit'] = .1+.01*float(line['quad'])
         return SimpleNamespace(orbit=snapshot().twiss, report=dict(ready=True))
 
-    p.measurement = SimpleNamespace(run=measure)
+    def readout(tw):
+        p.draws += 1
+        return dict(draw=p.draws, variance=p.variance)
+    p.measurement = SyntheticMeasurement(line, readout=readout)
+    monkeypatch.setattr(line, 'twiss4d', lambda **kw: snapshot().twiss)
     p.optics = SimpleNamespace(vary=[SimpleNamespace(name='quad')], measurement=p.measurement,
         correction_direction=direction, compute_metrics=metrics,
         goal=lambda measured: abs(measured.twiss.quad) < .1 and np.all(abs(errors(measured.twiss)) < 1e-5))
     p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
-        measurement=SimpleNamespace(from_twiss=lambda tw: tw),
+        measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
     p.correction = module.OpticsCorrection(line, optics_optimizer=p.optics,
         orbit_correction=p.cleanup, log=lambda *args: None)

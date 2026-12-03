@@ -70,6 +70,12 @@ def test_readout_is_shared_live_and_snapshot_based(orbit_problem, monkeypatch):
     assert converted['trim_h0'] == 3e-5
     np.testing.assert_array_equal(orbit.bx, saved)
     assert orbit['trim_h0'] == 1e-5 and len(calls) == 1
+    retained = orbit.acquisition.get(measurement)
+    np.testing.assert_array_equal(retained.bx, saved)
+    assert retained['trim_h0'] == 1e-5
+    ideal = measurement.from_twiss(tw, ideal=True)
+    np.testing.assert_array_equal(ideal.bx, tw.x[idx])
+    np.testing.assert_array_equal(ideal.by, tw.y[idx])
 
 
 @pytest.mark.parametrize('weight', [0., 3.])

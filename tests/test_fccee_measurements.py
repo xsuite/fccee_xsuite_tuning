@@ -1,0 +1,120 @@
+"""Shared readouts, perturbation hooks and acquisition lifetime."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+import weakref
+
+import numpy as np
+import xtrack as xt
+
+from beam_measurements import (
+    CouplingMeasurement, DispersionMeasurement, PhaseOpticsMeasurement, TuneMeasurement)
+from commissioning_correction import CommissioningCorrection
+from measurement import Acquisition
+
+
+def test_shared_readouts_are_lazy_and_sampled_once():
+    twiss = xt.Table(dict(name=np.array(['a', 'b']), mux=np.array([0., .1]),
+        muy=np.array([0., .2]), dx=np.zeros(2), dy=np.zeros(2),
+        f1001=np.zeros(2, dtype=complex), f1010=np.zeros(2, dtype=complex),
+        qx=.31, qy=.32, c_minus=.001),
+        col_names=['name', 'mux', 'muy', 'dx', 'dy', 'f1001', 'f1010'])
+    calls = []
+
+    class OffsetTunes(TuneMeasurement):
+        def _apply_systematics(self, data, twiss):
+            data['qx'] += .01
+
+        def _apply_noise(self, data):
+            calls.append('tunes')
+            data['qy'] += self.rng.normal(scale=.001)
+            data['uncertainty']['qy'] = .001
+
+    class OffsetDispersion(DispersionMeasurement):
+        def _apply_systematics(self, data, twiss):
+            calls.append('dispersion')
+            data['dx'] += .002
+            data['dy'] += .003
+
+    class OffsetCoupling(CouplingMeasurement):
+        def _apply_systematics(self, data, twiss):
+            data['f1001'] += .01j
+            data['c_minus'] += .002
+
+    phase_rng = np.random.default_rng(12346)
+    tunes = OffsetTunes(None, rng=np.random.default_rng(1))
+    dispersion = OffsetDispersion(None)
+    shared = dict(dispersion_measurement=dispersion, tune_measurement=tunes)
+    coupling = OffsetCoupling(None, **shared)
+    optics = PhaseOpticsMeasurement(None, twiss, observation_names=['a', 'b'],
+        noise_std=1e-4, rng=phase_rng, **shared)
+    phase_state = deepcopy(phase_rng.bit_generator.state)
+    acquisition = Acquisition(twiss)
+    measured_coupling = acquisition.get(coupling)
+    assert phase_rng.bit_generator.state == phase_state
+    assert calls == ['dispersion', 'tunes']
+    measured_optics = acquisition.get(optics)
+    assert measured_coupling.qx == measured_optics.qx == .32
+    assert measured_coupling.qy == measured_optics.qy
+    assert measured_optics.uncertainty['qy'] == .001
+    np.testing.assert_array_equal(measured_optics.dx, [.002, .002])
+    np.testing.assert_array_equal(measured_coupling.dy, [.003, .003])
+    np.testing.assert_array_equal(measured_coupling.f1001, [.01j, .01j])
+    assert measured_coupling.c_minus == .003
+
+    phase_state = deepcopy(phase_rng.bit_generator.state)
+    tune_state = deepcopy(tunes.rng.bit_generator.state)
+    for _ in range(3):
+        np.testing.assert_array_equal(acquisition.get(optics).dmux, measured_optics.dmux)
+        assert acquisition.get(coupling).qy == measured_coupling.qy
+    assert phase_rng.bit_generator.state == phase_state
+    assert tunes.rng.bit_generator.state == tune_state
+    assert calls == ['dispersion', 'tunes']
+
+    ideal = Acquisition(twiss, ideal=True)
+    ideal_optics, ideal_coupling = ideal.get(optics), ideal.get(coupling)
+    assert ideal_optics.qx == twiss.qx and ideal_optics.qy == twiss.qy
+    assert ideal_optics.noise_std == 0.
+    assert ideal_coupling.c_minus == twiss.c_minus
+    np.testing.assert_array_equal(ideal_coupling.f1001, twiss.f1001)
+    np.testing.assert_array_equal(twiss.dx, [0., 0.])
+    np.testing.assert_array_equal(twiss.dy, [0., 0.])
+    assert phase_rng.bit_generator.state == phase_state
+    assert tunes.rng.bit_generator.state == tune_state
+    assert calls == ['dispersion', 'tunes']
+
+    # A subsequent machine state cannot overwrite already retained arrays.
+    twiss.dy[:] = 99.
+    np.testing.assert_array_equal(acquisition.get(coupling).dy, [.003, .003])
+    # Cached data must not keep a cycle containing the large source Twiss.
+    acquisition_ref = weakref.ref(acquisition)
+    del acquisition, measured_optics, measured_coupling
+    assert acquisition_ref() is None
+
+
+def test_goal_checks_use_retained_readings_instead_of_truth():
+    from measurement_helpers import SyntheticMeasurement
+
+    truth = SimpleNamespace(c_minus=0., tune_error=0., bx=np.zeros(2), by=np.zeros(2))
+    calls = []
+    def readout(twiss):
+        calls.append('readout')
+        return dict(c_minus=.004, tune_error=.01, bx=np.full(2, .001))
+    measurement = SyntheticMeasurement(None, readout=readout)
+    measured = measurement.from_twiss(truth)
+    correction = CommissioningCorrection.__new__(CommissioningCorrection)
+    correction.coupling_optimizer = SimpleNamespace(measurement=measurement,
+        settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
+        compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)))
+    correction.optics_optimizer = SimpleNamespace(compute_metrics=lambda m: {}, goal=lambda m: True)
+    correction.tune_optimizer = SimpleNamespace(measurement=measurement,
+        goal=lambda m: abs(m.tune_error) < 1e-5)
+    correction.orbit_cleanup = SimpleNamespace(measurement=measurement,
+        settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002))
+    for _ in range(3):
+        report = correction.evaluate(measured)
+        assert not report['coupling_target_met']
+        assert not report['tune_target_met']
+        assert not report['orbit_ready']
+        assert not report['on_momentum_ready']
+    assert calls == ['readout']

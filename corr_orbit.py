@@ -6,6 +6,7 @@ import numpy as np
 import xtrack as xt
 
 from bpm_readout import alignment_refs, aligned_positions
+from measurement import Measurement
 from correction_optimizer import CorrectionOptimizer
 from response_builders import orbit_response
 from error_recipe import get_bpm_alignment
@@ -18,7 +19,7 @@ DEFAULT_ORBIT_CORR_SETTINGS = SimpleNamespace(
 )
 
 
-class OrbitMeasurement(xt.Action):
+class OrbitMeasurement(Measurement):
     """Acquire noise-free closed-orbit BPM readings and correction trims.
 
     Parameters
@@ -38,7 +39,7 @@ class OrbitMeasurement(xt.Action):
     """
 
     def __init__(self, line, **twiss_kwargs):
-        self.line = line
+        super().__init__(line, **dict(twiss_kwargs, only_orbit=True))
         circuits = line.metadata['correction_knobs']['orbit']
         self.bpm_names = list(dict.fromkeys(
             circuits['x']['monitors'] + circuits['y']['monitors']))
@@ -46,62 +47,25 @@ class OrbitMeasurement(xt.Action):
             circuits['x']['knobs'] + circuits['y']['knobs']))
         self.alignment_refs = alignment_refs(line, self.bpm_names)
         self.knob_refs = [line.vars[name].xdeps for name in self.knob_names]
-        self.twiss_kwargs = dict(twiss_kwargs, only_orbit=True, chrom=False)
 
-    def run(self, allow_failure=False, *, co_guess=None):
-        """Find the closed orbit and return BPM readings and trim readbacks.
-
-        Parameters
-        ----------
-        allow_failure : bool, optional
-            Accepted for action-interface compatibility. Failures propagate.
-        co_guess : xtrack.Particles, optional
-            Initial guess from the last accepted orbit. The search is rerun;
-            supplying a guess does not freeze the closed orbit.
-
-        Returns
-        -------
-        orbit : xtrack.Table
-            Fresh ``name``, ``bx`` and ``by`` columns (metres), with each
-            correction knob stored as a scalar entry (radians).
-        """
-        kwargs = self.twiss_kwargs.copy()
-        if co_guess is not None:
-            kwargs['co_guess'] = co_guess
-        return self.from_twiss(self.line.twiss4d(**kwargs))
-
-    def from_twiss(self, twiss):
-        """Convert an existing orbit into BPM readings without tracking.
-
-        Parameters
-        ----------
-        twiss : xtrack.TwissTable
-            Current machine's orbit or full optics. BPM alignment values and
-            trim readbacks must still correspond to this acquisition.
-
-        Returns
-        -------
-        orbit : xtrack.Table
-            Independent readings and trim readbacks, in the same format as
-            ``run()``. Subsequent machine changes do not alter this snapshot.
-
-        Raises
-        ------
-        ValueError
-            If any BPM reading or correction trim is non-finite.
-        """
+    def _extract(self, acquisition):
+        twiss = acquisition.twiss
         indices = twiss.rows.indices[self.bpm_names]
-        positions = SimpleNamespace(x=twiss.x[indices], y=twiss.y[indices])
-        bx, by = aligned_positions(positions, self.alignment_refs)
-        values = [ref.value for ref in self.knob_refs]
-        if not (np.all(np.isfinite(bx)) and np.all(np.isfinite(by))
-                and np.all(np.isfinite(values))):
-            raise ValueError('Non-finite closed-orbit BPM reading or correction trim')
-        data = dict(name=np.array(self.bpm_names), bx=bx, by=by)
-        data.update(zip(self.knob_names, values))
+        data = dict(name=np.array(self.bpm_names), bx=twiss.x[indices].copy(),
+                    by=twiss.y[indices].copy())
+        data.update(zip(self.knob_names, [ref.value for ref in self.knob_refs]))
         if 'particle_on_co' in twiss:
             data['particle_on_co'] = twiss.particle_on_co
-        return xt.Table(data, col_names=['name', 'bx', 'by'])
+        return data, ['name', 'bx', 'by']
+
+    def _apply_systematics(self, data, twiss):
+        positions = SimpleNamespace(x=data['bx'], y=data['by'])
+        data['bx'], data['by'] = aligned_positions(positions, self.alignment_refs)
+
+    def _validate(self, data):
+        if not (np.all(np.isfinite([data['bx'], data['by']]))
+                and np.all(np.isfinite([data[name] for name in self.knob_names]))):
+            raise ValueError('Non-finite closed-orbit BPM reading or correction trim')
 
 
 def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,

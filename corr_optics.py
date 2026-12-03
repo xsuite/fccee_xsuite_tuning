@@ -8,6 +8,7 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
+from beam_measurements import PhaseOpticsMeasurement
 from response_builders import normal_quadrupole_response
 import corr_tune
 
@@ -29,41 +30,6 @@ DEFAULT_OPTICS_CORR_SETTINGS = SimpleNamespace(
 )
 
 
-class PhaseOpticsMeasurement(xt.Action):
-    """Acquire adjacent-BPM phases, Dx and tunes at a fixed lattice layout.
-
-    Supply the noise standard deviation in turns and a caller-owned RNG. Each
-    from_twiss call creates one snapshot; reuse it for every evaluation of that
-    acquisition. Noise is independent per pair/plane, including the closing
-    pair. Tunes and dispersion stay noise-free. Rollback never resets the RNG.
-    """
-
-    def __init__(self, line, reference, *, observation_names, noise_std, rng):
-        self.line = line
-        self.indices = np.sort(reference.rows.indices[list(observation_names)])
-        self.bpm_names = list(reference.name[self.indices])
-        self.noise_std = noise_std
-        self.rng = rng
-
-    def run(self, allow_failure=False, *, co_guess=None):
-        return self.from_twiss(self.line.twiss4d(chrom=False, co_guess=co_guess))
-
-    def from_twiss(self, twiss, *, add_noise=True):
-        """Convert once per acquisition; add_noise=False is for clean targets."""
-        advances = []
-        for plane in 'xy':
-            mu = twiss['mu' + plane][self.indices]
-            advances.append(np.diff(np.r_[mu, mu[0] + twiss['q' + plane]]))
-        advances = np.array(advances)
-        sigma = self.noise_std if add_noise else 0.
-        if sigma:
-            advances += self.rng.normal(scale=sigma, size=advances.shape)
-        return xt.Table(dict(name=np.array(self.bpm_names),
-            dmux=advances[0], dmuy=advances[1], dx=twiss.dx[self.indices].copy(),
-            qx=float(twiss.qx), qy=float(twiss.qy), noise_std=sigma, twiss=twiss),
-            col_names=['name', 'dmux', 'dmuy', 'dx'])
-
-
 def build_phase_optics_corr_optimizer(line, reference, *, measurement,
                                       interaction_points, settings):
     """Build phase/Dx/tune correction for the installed individual k1 trims.
@@ -73,7 +39,7 @@ def build_phase_optics_corr_optimizer(line, reference, *, measurement,
     noise draws. All evaluations take a retained measurement snapshot.
     """
     names = measurement.bpm_names
-    target_values = measurement.from_twiss(reference, add_noise=False)
+    target_values = measurement.from_twiss(reference, ideal=True)
     start_s = reference.s[measurement.indices]
     end_s = np.roll(start_s, -1).copy()
     end_s[-1] += reference.line_length
@@ -405,15 +371,6 @@ class OpticsCorrection(CorrectionWithOrbit):
             alternate_tunes=alternate_tunes, tune_gains=tune_gains)
         result.report['optics_target_met'] = result.report['target_met']
         return result
-
-    def _twiss(self, measured):
-        return measured.twiss
-
-    def _measure(self, *, co_guess):
-        return self.optics_optimizer.measurement.run(co_guess=co_guess)
-
-    def _from_twiss(self, twiss):
-        return self.optics_optimizer.measurement.from_twiss(twiss)
 
     def _validate_input(self, measured):
         self._validate(measured)

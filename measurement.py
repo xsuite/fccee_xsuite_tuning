@@ -1,0 +1,69 @@
+"""One acquisition, retained observable readings, and common readout hooks."""
+
+import xtrack as xt
+
+
+class Acquisition:
+    """Sample each measurement once from a fixed simulated machine state.
+
+    Readings are lazy: requesting tunes or orbit does not draw phase noise.
+    Cached data exclude the acquisition reference to avoid retaining cycles of
+    large Twiss tables. Returned tables share the retained values; treat them
+    as read-only snapshots. Request readings that use live instrument settings
+    while the line still corresponds to this Twiss state.
+    """
+
+    def __init__(self, twiss, *, ideal=False):
+        self.twiss = twiss
+        self.ideal = ideal
+        self._readings = {}
+
+    def get(self, measurement):
+        if measurement not in self._readings:
+            self._readings[measurement] = measurement._read(self)
+        data, columns = self._readings[measurement]
+        return xt.Table(dict(data, twiss=self.twiss, acquisition=self), col_names=columns)
+
+
+class Measurement(xt.Action):
+    """Extract observables, apply readout effects, then retain the result.
+
+    Subclasses implement _extract(acquisition), returning data and column names.
+    _apply_systematics and _apply_noise modify only that acquisition's data.
+    The uncertainty entry gives standard deviations in each observable's units,
+    independently of correction weights. Ideal reference readings bypass both
+    perturbation hooks.
+    """
+
+    def __init__(self, line, *, rng=None, **twiss_kwargs):
+        self.line = line
+        self.rng = rng
+        self.twiss_kwargs = dict(twiss_kwargs, chrom=False)
+
+    def run(self, allow_failure=False, *, co_guess=None):
+        kwargs = self.twiss_kwargs.copy()
+        if co_guess is not None:
+            kwargs['co_guess'] = co_guess
+        return self.from_twiss(self.line.twiss4d(**kwargs))
+
+    def from_twiss(self, twiss, *, ideal=False):
+        """Start a new acquisition; use its get() method to share other readings."""
+        return Acquisition(twiss, ideal=ideal).get(self)
+
+    def _read(self, acquisition):
+        data, columns = self._extract(acquisition)
+        data.setdefault('uncertainty', {name: 0. for name in columns if name != 'name'})
+        if not acquisition.ideal:
+            self._apply_systematics(data, acquisition.twiss)
+            self._apply_noise(data)
+        self._validate(data)
+        return data, columns
+
+    def _apply_systematics(self, data, twiss):
+        """Override to apply instrument offsets, rolls, calibration, etc."""
+
+    def _apply_noise(self, data):
+        """Override to add random measurement errors using the owned RNG."""
+
+    def _validate(self, data):
+        """Override for observable-specific acquisition validity checks."""
