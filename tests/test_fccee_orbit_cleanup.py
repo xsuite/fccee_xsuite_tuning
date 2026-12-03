@@ -1,10 +1,12 @@
 """Specification-level checks for spectral cleanup, bounds, search and restart."""
 from copy import copy
+import gc
 import importlib
 import runpy
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import weakref
 
 import numpy as np
 import pytest
@@ -77,6 +79,21 @@ def test_cleanup_search_reuses_svd_and_removes_null_kicks(cleanup_problem, monke
     assert line['on_errors'] == line['on_nonlinear'] == 1.
     np.testing.assert_allclose(line.get(['trim_h0','trim_h_duplicate']), 0., atol=1e-13)
     assert result.orbit.particle_on_co is not None
+
+
+def test_retained_cleanup_result_does_not_keep_response_models_alive(cleanup_problem):
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
+                                  settings=settings, log=lambda *a: None)
+    result = cleanup.run()
+    optimizer_refs = [weakref.ref(opt) for opt in cleanup.optimizers]
+    svd_refs = [weakref.ref(opt.response.svd) for opt in cleanup.optimizers]
+    del cleanup
+    gc.collect()
+    assert all(ref() is None for ref in optimizer_refs + svd_refs)
+    assert result.report['ready_for_optics']
+    assert result.orbit.particle_on_co is not None
+    assert len(result.initial_orbit.bx) == len(result.orbit.bx)
 
 
 def test_recovery_uses_current_orbit_and_keeps_endpoint_below_target(cleanup_problem, monkeypatch):

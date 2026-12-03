@@ -204,7 +204,8 @@ class OrbitCleanup:
         Returns
         -------
         result : types.SimpleNamespace
-            Initial/selected orbits, optimizers, and the search report.
+            Initial/selected orbits and the search report. Optimizers stay on
+            this controller so retaining results does not retain their SVDs.
         """
         settings = self.settings
         history = []
@@ -263,7 +264,7 @@ class OrbitCleanup:
         self.log(f'Orbit cleanup: {report["status"]}; preferred target: {best.target_met}; '
                  f'stop: {stop_reason}; selected: {best.source}')
         return SimpleNamespace(initial_orbit=self.initial_state.orbit, orbit=best.orbit,
-                               optimizers=self.optimizers, report=report)
+                               report=report)
 
     def correct_orbit_at_fixed_weight(self, orbit, corrector_strength_weight, *,
                                      max_iterations=None, stage_index='orbit_correction',

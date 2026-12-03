@@ -302,8 +302,9 @@ Set constants in the script and run it with Python or IPython. `line`, `workflow
 `workflow.models` for the current reference, optimizers and SVDs;
 `workflow.correction` for its fixed-optics correction;
 `workflow.cleanup`, `workflow.initial_optics` and `workflow.initial_result` for
-startup diagnostics. Initial models are released when preparing the next beta
-point. After a rejected destination, `workflow.twiss` and the line describe the
+startup diagnostics. Cleanup results retain readings and reports, but not the
+optimizers, so initial response matrices and SVDs can be released when preparing
+the next beta point. After a rejected destination, `workflow.twiss` and the line describe the
 last accepted point; `workflow.models` and `workflow.correction` describe the
 last attempted destination.
 
