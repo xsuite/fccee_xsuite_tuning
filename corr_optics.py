@@ -388,19 +388,15 @@ def build_normal_quad_optics_response_matrix(optimizer, reference):
 
 
 class OpticsCorrection(CorrectionWithOrbit):
-    """Correct phase/Dx/tunes with optional orbit cleanup and family retuning."""
+    """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, optics_optimizer, tune_optimizer=None, orbit_correction=None, log=print):
-        self.tune_optimizer = tune_optimizer
-        self.tune_knobs = [vary.name for vary in tune_optimizer.vary] if tune_optimizer is not None else []
-        super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction,
-                         extra_knobs=self.tune_knobs, log=log)
+    def __init__(self, line, *, optics_optimizer, orbit_correction=None, log=print):
+        super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction, log=log)
         self.optics_optimizer = optics_optimizer
 
     def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,
-                tune_gains=None, alternate_orbit=False, orbit_corrector_strength_weight=None):
-        """Accept noise-significant improvements; retuning defaults to the same gains."""
-        self.tune_gains = gains if tune_gains is None else tune_gains
+                alternate_orbit=False, orbit_corrector_strength_weight=None):
+        """Accept noise-significant improvements after optional orbit cleanup."""
         self.noise_margin_sigma = noise_margin_sigma
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight)
@@ -421,44 +417,3 @@ class OpticsCorrection(CorrectionWithOrbit):
             before['objective_variance'] + after['objective_variance'])
         return dict(noise_margin=float(margin), accepted=bool(np.isfinite(margin)
             and before['objective'] - after['objective'] > margin))
-
-    def _finish_trial(self, measured):
-        if self.tune_optimizer is None:
-            return measured, {}
-        measured, report = self._retune(measured, gains=self.tune_gains)
-        return measured, dict(tunes=report)
-
-    def _retune(self, measured, *, gains):
-        """One tune direction with backtracking, without phase or orbit gates."""
-        report = dict(status='not_needed', trials=[])
-        if self.tune_optimizer.goal(measured.twiss):
-            return measured, report
-        values = np.array(self.line.get(self.tune_knobs))
-        direction = self.tune_optimizer.correction_direction(measured.twiss)
-        if not np.all(np.isfinite(direction)):
-            raise ValueError('Non-finite tune direction')
-        objective = np.sum(self.tune_optimizer.compute_metrics(measured.twiss)['tune_error']**2)
-        try:
-            for gain in gains:
-                trial = dict(gain=float(gain), objective_before=float(objective), accepted=False)
-                try:
-                    self.line.set(self.tune_knobs, values + gain * direction)
-                    candidate_measurement = self.optics_optimizer.measurement.run(co_guess=measured.twiss.particle_on_co)
-                    after = np.sum(self.tune_optimizer.compute_metrics(candidate_measurement.twiss)['tune_error']**2)
-                    trial.update(objective_after=float(after),
-                                 accepted=bool(np.isfinite(after) and after < objective))
-                    if trial['accepted']:
-                        values = np.array(self.line.get(self.tune_knobs))
-                        measured = candidate_measurement
-                        report['status'] = 'accepted'
-                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-                    trial['error'] = str(error)
-                finally:
-                    self.line.set(self.tune_knobs, values)
-                report['trials'].append(trial)
-                if trial['accepted']:
-                    return measured, report
-        finally:
-            self.line.set(self.tune_knobs, values)
-        report['status'] = 'stalled'
-        return measured, report

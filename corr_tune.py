@@ -7,6 +7,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
+from correction_with_orbit import CorrectionWithOrbit
 from correction_knobs import install_correction_knob
 
 
@@ -117,3 +118,24 @@ def build_tune_response(tw, *, line, tune_knobs, **twiss_kwargs):
     finally:
         line.set(tune_knobs, baseline)
     return jac
+
+
+class TuneCorrection(CorrectionWithOrbit):
+    """Correct the two tune families, optionally alternating with orbit cleanup."""
+
+    def __init__(self, line, *, tune_optimizer, orbit_correction=None, log=print):
+        super().__init__(line, optimizer=tune_optimizer, orbit_correction=orbit_correction, log=log)
+        self.tune_optimizer = tune_optimizer
+
+    def correct(self, *, twiss, max_iterations, gains, alternate_orbit=False,
+                orbit_corrector_strength_weight=None):
+        """Accept a strictly smaller squared tune error after optional orbit cleanup."""
+        result = super().correct(measured=twiss, max_iterations=max_iterations, gains=gains,
+            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight)
+        result.report['tune_target_met'] = result.report['target_met']
+        return result
+
+    def _metrics(self, measured):
+        metrics = super()._metrics(measured)
+        metrics['objective'] = float(np.sum(np.array(metrics['tune_error'])**2))
+        return metrics

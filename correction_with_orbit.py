@@ -14,14 +14,14 @@ class CorrectionWithOrbit:
     reused on rejection; measurement RNGs are never rewound.
     """
 
-    def __init__(self, line, *, optimizer, orbit_correction=None, extra_knobs=(), log=print):
+    def __init__(self, line, *, optimizer, orbit_correction=None, log=print):
         self.line = line
         self.optimizer = optimizer
         self.orbit_correction = orbit_correction
         self.log = log
         self.correction_knobs = [vary.name for vary in optimizer.vary]
         orbit_knobs = orbit_correction.knob_names if orbit_correction is not None else []
-        self.knob_names = self.correction_knobs + orbit_knobs + list(extra_knobs)
+        self.knob_names = self.correction_knobs + orbit_knobs
         self.measured = self.accepted_knob_values = None
         self.direction = self.last_trial = self.report = None
 
@@ -79,8 +79,6 @@ class CorrectionWithOrbit:
                         candidate_measurement = self._measure(co_guess=self.twiss.particle_on_co)
                         if alternate_orbit:
                             candidate_measurement, trial['orbit'] = self._clean_orbit(candidate_measurement)
-                        candidate_measurement, details = self._finish_trial(candidate_measurement)
-                        trial.update(details)
                         after = self._metrics(candidate_measurement)
                         trial.update(after=after, **self._accept(before, after))
                         self._validate(candidate_measurement)
@@ -139,9 +137,6 @@ class CorrectionWithOrbit:
 
     def _accept(self, before, after):
         return dict(accepted=bool(after['objective'] < before['objective']))
-
-    def _finish_trial(self, measured):
-        return measured, {}
 
     def _validate_input(self, measured):
         pass

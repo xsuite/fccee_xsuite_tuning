@@ -136,16 +136,16 @@ def save_initial_coupling(line, reference, coupling, result, directory):
     np.savez_compressed(directory / 'coupling.npz', **arrays)
 
 
-def save_optics_correction(line, optics, result, directory):
-    """Save the retained optics state and the actual noisy before/after snapshots."""
+def save_combined_correction(line, optics, result, directory):
+    """Save the combined state and the actual noisy before/after phase snapshots."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     met = result.report['optics_target_met']
-    ready = met and result.report['orbit_ready']
-    machine_file = 'optics_corrected.json' if ready else 'partial.json'
+    ready = result.report['on_momentum_ready']
+    machine_file = 'corrected.json' if ready else 'partial.json'
     metadata = line.metadata.setdefault('commissioning', {})
-    metadata.update(stage='optics_corrected' if ready else 'optics_partial',
-        ready_for_squeeze=False, optics_target_met=met,
+    metadata.update(stage='on_momentum_corrected' if ready else 'correction_partial',
+        ready_for_squeeze=False, on_momentum_ready=ready, optics_target_met=met,
         orbit_recovery_weight=result.report['orbit_corrector_strength_weight'],
         phase_rng_state=optics.measurement.rng.bit_generator.state)
     line.to_json(directory / machine_file)

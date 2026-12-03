@@ -1,4 +1,4 @@
-"""Clean the orbit, correct initial coupling, then correct high-beta phase optics.
+"""Clean the orbit, then alternate high-beta coupling, optics and tune correction.
 
 Edit the constants and run with Python or IPython's %run. Prepare the global
 orbit/coupling/phase-optics/tune responses and SVDs once, before correction.
@@ -18,7 +18,7 @@ import corr_coupling
 import corr_optics
 import corr_tune
 from corr_orbit import OrbitMeasurement
-from commissioning_io import save_orbit_cleanup, save_initial_coupling, save_optics_correction
+from commissioning_io import save_orbit_cleanup, save_initial_coupling, save_combined_correction
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS, OrbitCleanup
 
 
@@ -42,7 +42,7 @@ OPTICS_SETTINGS = SimpleNamespace(
     phase_scale=1e-4, dispersion_weight=3e3, tune_tol=1e-5,
     ir_phase_weight=5., ir_half_length=500., rcond=1e-5, max_trim_change=0.5,
     phase_rms_tol=3e-4, phase_max_tol=1e-2, horizontal_dispersion_rms_tol=1e-3)
-OPTICS_MAX_ITERATIONS = 40
+MAX_OUTER_ITERATIONS = 40
 OPTICS_GAINS = tuple(2.**-i for i in range(9))
 TUNE_GAINS = OPTICS_GAINS
 NOISE_MARGIN_SIGMA = 3.
@@ -53,7 +53,7 @@ TUNE_SETTINGS = SimpleNamespace(tune_tol=1e-5)
 started = perf_counter()
 cleanup_dir = OUTPUT_DIR / 'orbit_cleanup'
 coupling_dir = OUTPUT_DIR / 'coupling'
-optics_dir = OUTPUT_DIR / 'optics'
+correction_dir = OUTPUT_DIR / 'correction'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 line = xt.load(INPUT)
 line.build_tracker()
@@ -132,43 +132,118 @@ report.update(source=str(INPUT), coupling_settings=vars(COUPLING_SETTINGS),
     rescale_tunes=RESCALE_TUNES, correction_seconds=perf_counter()-correction_started)
 save_initial_coupling(line, reference, coupling, result, coupling_dir)
 
-# Correct phase optics, accepting quadrupole/orbit/tune changes together.
+# Alternate coupling, optics and tunes, each with orbit cleanup.
 coupling_result, coupling_report = result, report
 if coupling_report['status'] == 'interrupted':
     raise KeyboardInterrupt
 if not coupling_report['ready_for_optics'] or coupling_report['status'] == 'failed':
     raise RuntimeError('Initial coupling correction did not leave a usable state')
-measured_optics = phase_measurement.from_twiss(twiss)
+coupling_correction = correction
 optics_correction = corr_optics.OpticsCorrection(
-    line=line, optics_optimizer=optics, tune_optimizer=tunes, orbit_correction=orbit_cleanup)
-optics_started = perf_counter()
-result = optics_correction.correct(
-    measured=measured_optics, max_iterations=OPTICS_MAX_ITERATIONS,
-    alternate_orbit=True, orbit_corrector_strength_weight=weight,
-    gains=OPTICS_GAINS, tune_gains=TUNE_GAINS, noise_margin_sigma=NOISE_MARGIN_SIGMA)
-twiss = result.twiss
-measured_optics = result.measurement
-report = result.report
-report.update(source=str(INPUT), correction_seconds=perf_counter()-optics_started,
-    settings=vars(OPTICS_SETTINGS), tune_settings=vars(TUNE_SETTINGS),
-    max_iterations=OPTICS_MAX_ITERATIONS, gains=list(OPTICS_GAINS), tune_gains=list(TUNE_GAINS),
-    noise_margin_sigma=NOISE_MARGIN_SIGMA, phase_noise_std=PHASE_NOISE_STD,
-    phase_noise_seed=PHASE_NOISE_SEED)
-optics_metrics = report['after']
+    line=line, optics_optimizer=optics, orbit_correction=orbit_cleanup)
+tune_correction = corr_tune.TuneCorrection(
+    line=line, tune_optimizer=tunes, orbit_correction=orbit_cleanup)
+measured_optics = phase_measurement.from_twiss(twiss)
+initial_measurement = measured_optics
+orbit_options = dict(max_iterations=1, alternate_orbit=True, orbit_corrector_strength_weight=weight)
+all_knobs = list(dict.fromkeys(coupling_correction.knob_names
+                              + optics_correction.knob_names + tune_correction.knob_names))
+history = []
+stage_seconds = dict(coupling=0., optics=0., tunes=0.)
+status = 'iteration_limit'
+combined_started = perf_counter()
+for iteration in range(1, MAX_OUTER_ITERATIONS + 1):
+    previous_values = np.array(line.get(all_knobs))
+    iteration_report = dict(iteration=iteration, stages={})
+    history.append(iteration_report)
+    for stage in ('coupling', 'optics', 'tunes'):
+        stage_started = perf_counter()
+        if stage == 'coupling':
+            # The repeated coupling goal includes vertical dispersion.
+            coupling_result = coupling_correction.correct(
+                twiss=twiss, gains=GAINS, rescale_tunes=RESCALE_TUNES,
+                c_minus_tol=COUPLING_SETTINGS.c_minus_tol,
+                dispersion_rms_tol=COUPLING_SETTINGS.dispersion_rms_tol,
+                min_iterations=0, **orbit_options)
+            stage_result = coupling_result
+        elif stage == 'optics':
+            # Judge the quadrupole/orbit step without a provisional tune adjustment.
+            optics_result = optics_correction.correct(
+                measured=measured_optics, gains=OPTICS_GAINS,
+                noise_margin_sigma=NOISE_MARGIN_SIGMA, **orbit_options)
+            stage_result = optics_result
+            measured_optics = optics_result.measurement
+        else:
+            # Correct tunes independently, even if the optics goal has not passed.
+            tune_result = tune_correction.correct(twiss=twiss, gains=TUNE_GAINS, **orbit_options)
+            stage_result = tune_result
+        stage_seconds[stage] += perf_counter() - stage_started
+        iteration_report['stages'][stage] = stage_result.report
+        twiss = stage_result.twiss
+        if measured_optics.twiss is not twiss:
+            measured_optics = phase_measurement.from_twiss(twiss)
+        if stage_result.report['status'] in ('failed', 'not_ready', 'interrupted'):
+            status = stage_result.report['status']
+            break
 
-# Save the corrected machine and timing summary.
-save_optics_correction(line, optics, result, optics_dir)
-summary = dict(status=report['status'], optics_target_met=report['optics_target_met'],
-    ready_for_squeeze=False,
+    # Recheck every goal on the same final state, including changes made by tunes.
+    coupling_metrics = coupling.compute_metrics(twiss)
+    coupling_metrics = dict(c_minus=coupling_metrics['c_minus'], dy_rms=coupling_metrics['dy_rms'],
+                            coupling_rms=coupling_metrics['coupling_rms'].tolist())
+    optics_metrics = optics.compute_metrics(measured_optics)
+    orbit = measurement.from_twiss(twiss)
+    readings = np.array([orbit.bx, orbit.by])
+    orbit_ready = bool(np.all(np.isfinite(readings))
+        and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= ORBIT_SETTINGS.max_bpm_rms)
+        and np.max(np.abs(readings)) <= ORBIT_SETTINGS.max_bpm_abs)
+    coupling_target_met = bool(abs(twiss.c_minus) < COUPLING_SETTINGS.c_minus_tol
+        and coupling_metrics['dy_rms'] < COUPLING_SETTINGS.dispersion_rms_tol)
+    optics_target_met = optics.goal(measured_optics)
+    tune_target_met = tunes.goal(twiss)
+    on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
+    iteration_report.update(coupling=coupling_metrics,
+        phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
+        orbit_ready=orbit_ready, coupling_target_met=coupling_target_met,
+        optics_target_met=optics_target_met, tune_target_met=tune_target_met,
+        on_momentum_ready=on_momentum_ready)
+    print(f'Outer iteration {iteration}: C-={twiss.c_minus:.3g}, '
+          f'Dy RMS={coupling_metrics["dy_rms"]:.3g} m, '
+          f'phase RMS={optics_metrics["phase_rms"]}, '
+          f'Dx RMS={optics_metrics["dx_rms"]:.3g} m, '
+          f'tune errors={optics_metrics["tune_error"]}', flush=True)
+    if status in ('failed', 'not_ready', 'interrupted'):
+        break
+    if on_momentum_ready:
+        status = 'converged'
+        break
+    if np.array_equal(line.get(all_knobs), previous_values):
+        status = 'stalled'
+        break
+
+# Save the final combined state, stage histories and timing summary.
+report = dict(status=status, source=str(INPUT), history=history,
+    iterations_attempted=len(history), orbit_ready=orbit_ready,
+    coupling_target_met=coupling_target_met, optics_target_met=optics_target_met,
+    tune_target_met=tune_target_met, on_momentum_ready=on_momentum_ready,
+    orbit_corrector_strength_weight=weight, coupling=coupling_metrics,
+    phase_optics=iteration_report['phase_optics'],
+    coupling_settings=vars(COUPLING_SETTINGS), optics_settings=vars(OPTICS_SETTINGS),
+    tune_settings=vars(TUNE_SETTINGS), max_outer_iterations=MAX_OUTER_ITERATIONS,
+    coupling_gains=list(GAINS), optics_gains=list(OPTICS_GAINS), tune_gains=list(TUNE_GAINS),
+    noise_margin_sigma=NOISE_MARGIN_SIGMA, phase_noise_std=PHASE_NOISE_STD,
+    phase_noise_seed=PHASE_NOISE_SEED, correction_seconds=perf_counter()-combined_started,
+    stage_seconds=stage_seconds)
+result = SimpleNamespace(initial_measurement=initial_measurement,
+                         measurement=measured_optics, twiss=twiss, report=report)
+save_combined_correction(line, optics, result, correction_dir)
+summary = dict(status=status, on_momentum_ready=on_momentum_ready, ready_for_squeeze=False,
     source=str(INPUT), preparation_seconds=preparation_seconds,
-    orbit_cleanup_seconds=cleanup_seconds, coupling_seconds=coupling_report['correction_seconds'],
-    optics_seconds=report['correction_seconds'],
+    orbit_cleanup_seconds=cleanup_seconds, initial_coupling_seconds=coupling_report['correction_seconds'],
+    combined_seconds=report['correction_seconds'], stage_seconds=stage_seconds,
     cleanup_summary=str(cleanup_dir / 'summary.json'),
-    coupling_summary=str(coupling_dir / 'summary.json'), full_twiss=diagnostic,
-    optics_summary=str(optics_dir / 'summary.json'),
-    phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
-    optics_settings=vars(OPTICS_SETTINGS), phase_noise_std=PHASE_NOISE_STD,
-    phase_noise_seed=PHASE_NOISE_SEED,
+    coupling_summary=str(coupling_dir / 'summary.json'),
+    correction_summary=str(correction_dir / 'summary.json'),
+    outer_iterations=len(history), coupling=coupling_metrics, phase_optics=report['phase_optics'],
     total_seconds=perf_counter()-started)
 (OUTPUT_DIR / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
 print(f'102 total including loading/saving: {perf_counter()-started:.1f} s', flush=True)

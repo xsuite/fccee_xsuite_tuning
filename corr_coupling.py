@@ -233,13 +233,15 @@ class CouplingCorrection(CorrectionWithOrbit):
         self.coupling_optimizer = coupling_optimizer
 
     def correct(self, *, twiss, max_iterations, gains, c_minus_tol, rescale_tunes,
-                alternate_orbit=False, orbit_corrector_strength_weight=None):
-        """Attempt at least one direction, then stop on C-, a stall or the budget."""
+                alternate_orbit=False, orbit_corrector_strength_weight=None,
+                dispersion_rms_tol=None, min_iterations=1):
+        """Stop on C- and optional Dy tolerance; startup requires one attempt by default."""
         self.c_minus_tol = c_minus_tol
+        self.dispersion_rms_tol = dispersion_rms_tol
         self.rescale_tunes = rescale_tunes
         result = super().correct(measured=twiss, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-            min_iterations=1)
+            min_iterations=min_iterations)
         result.initial_twiss = result.initial_measurement
         report = result.report
         report.update(ready_for_optics=report['ready'], coupling_target_met=report['target_met'])
@@ -251,7 +253,9 @@ class CouplingCorrection(CorrectionWithOrbit):
         return self.coupling_optimizer.correction_direction(measured, rescale_tunes=self.rescale_tunes)
 
     def _goal(self, measured):
-        return bool(abs(measured.c_minus) < self.c_minus_tol)
+        return bool(abs(measured.c_minus) < self.c_minus_tol
+            and (self.dispersion_rms_tol is None
+                 or self.coupling_optimizer.compute_metrics(measured)['dy_rms'] < self.dispersion_rms_tol))
 
     def _metrics(self, measured):
         metrics = self.coupling_optimizer.compute_metrics(measured)

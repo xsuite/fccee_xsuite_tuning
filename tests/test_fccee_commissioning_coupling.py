@@ -98,7 +98,7 @@ def problem(monkeypatch, temp_context_default_func, tmp_path):
         # Configure a temporary script copy through its ordinary constants.
         source = (root / '102_correct_coupling.py').read_text()
         # Exercise the script through the coupling checkpoint; optics has its own tests.
-        source = source.split('# Correct phase optics,')[0]
+        source = source.split('# Alternate coupling, optics and tunes,')[0]
         source = source.replace('COUPLING_SETTINGS.c_minus_tol = 0.003',
                                 f'COUPLING_SETTINGS.c_minus_tol = {kwargs["c_minus_tol"]}')
         source = source.replace('MAX_ITERATIONS = 10', f'MAX_ITERATIONS = {kwargs["max_iterations"]}')
@@ -285,3 +285,20 @@ def test_alternation_requires_orbit_correction_and_weight(problem):
                 c_minus_tol=.003, rescale_tunes=True, alternate_orbit=True,
                 orbit_corrector_strength_weight=weight)
     np.testing.assert_array_equal(p.line.get(['skew', 'orbit']), [1., 0.])
+
+
+def test_repeated_coupling_goal_includes_vertical_dispersion(problem):
+    p = problem
+    module = importlib.import_module('corr_coupling')
+    correction = module.CouplingCorrection(p.line, coupling_optimizer=p.coupling,
+                                           log=lambda *args: None)
+    # Entry C- passes, but the repeated loop must still reduce Dy.
+    p.coupling.compute_metrics = lambda tw: dict(c_minus=tw.c_minus,
+        dy_rms=.01*abs(tw.skew), coupling_rms=np.array([abs(tw.skew), 0.]))
+    first = correction.correct(twiss=p.measure(), max_iterations=1, gains=(.5,),
+        c_minus_tol=.003, dispersion_rms_tol=.003, rescale_tunes=True, min_iterations=0)
+    assert first.report['iterations_attempted'] == 1 and first.report['coupling_target_met']
+    second = correction.correct(twiss=first.twiss, max_iterations=1, gains=(.5,),
+        c_minus_tol=.003, dispersion_rms_tol=.003, rescale_tunes=True, min_iterations=0)
+    assert second.report['iterations_attempted'] == 0 and not second.report['trials']
+    assert second.twiss is first.twiss
