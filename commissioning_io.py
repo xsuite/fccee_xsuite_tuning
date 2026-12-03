@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -158,3 +159,37 @@ def save_combined_correction(line, optics, result, directory):
         for key in ('dmux', 'dmuy', 'dx', 'qx', 'qy'):
             arrays[f'{label}_{key}'] = measured[key] - optics.reference_measurement[key]
     np.savez_compressed(directory / 'phase_optics.npz', **arrays)
+
+
+def save_initial_twiss(result, directory):
+    """Record the startup full-Twiss check or tune rescue, including failed scans."""
+    (Path(directory) / 'initial_twiss.json').write_text(json.dumps(result.report, indent=2) + '\n')
+
+
+def save_commissioning_checkpoint(workflow):
+    """Save only an accepted optics point, including the state needed to resume."""
+    line = workflow.line
+    metadata = line.metadata.setdefault('commissioning', {})
+    metadata.update(stage='squeeze_without_chromaticity', ready_for_squeeze=False,
+        on_momentum_ready=workflow.metrics['on_momentum_ready'], chromaticity_checked=False,
+        phase_rng_state=workflow.rng.bit_generator.state)
+    line.metadata['squeeze'] = dict(beta_factor=workflow.factor, next_log_step=workflow.next_step,
+        orbit_corrector_strength_weight=workflow.correction_settings['orbit_corrector_strength_weight'])
+    temporary = workflow.output_dir / 'checkpoint.tmp.json'
+    line.to_json(temporary)
+    temporary.replace(workflow.output_dir / 'checkpoint.json')
+    workflow.twiss.particle_on_co.to_json(workflow.output_dir / 'orbit_guess.json')
+
+
+def save_commissioning_report(workflow, *, elapsed):
+    """Assemble the scalar run report separately from correction decisions."""
+    workflow.report.update(status=workflow.status, beta_factor=workflow.factor,
+        next_log_step=workflow.next_step, metrics=workflow.metrics, total_seconds=elapsed,
+        nominal_reached=workflow.factor == 1. and workflow.accepted_values is not None,
+        chromaticity_checked=False, ready_for_squeeze=False,
+        accepted_steps=sum(trial['accepted'] for trial in workflow.history),
+        initial_max_iterations=workflow.initial_max_iterations, max_iterations=workflow.max_iterations,
+        tune_scan_step=workflow.tune_scan_step, correction_settings=workflow.correction_settings,
+        model_settings={key: vars(value) if isinstance(value, SimpleNamespace) else value
+                        for key, value in workflow.model_settings.items()})
+    (workflow.output_dir / 'summary.json').write_text(json.dumps(workflow.report, indent=2) + '\n')

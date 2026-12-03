@@ -1,4 +1,4 @@
-"""Experimental beta squeeze with orbit/coupling/optics/tunes, without chromaticity.
+"""Resume commissioning from a corrected machine or accepted beta checkpoint.
 
 Edit constants and run with Python or IPython's %run. The accepted checkpoint
 can be used as INPUT to resume. No chromaticity or final polishing is performed.
@@ -15,11 +15,12 @@ import xtrack as xt
 import corr_coupling
 from corr_orbit import OrbitMeasurement
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
-from beta_squeeze import OpticsScan, BetaSqueeze
+from commissioning_workflow import CommissioningWorkflow
+from optics_scan import OpticsScan
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'experiments' / 'commissioning' / 'correction' / 'corrected.json'
+INPUT = HERE / 'experiments' / 'commissioning' / 'checkpoint.json'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 OUTPUT_DIR = HERE / 'experiments' / 'squeeze_no_chroma'
 IP_NAMES = ('ipa', 'ipd', 'ipg', 'ipj')
@@ -68,18 +69,19 @@ measurement = OrbitMeasurement(line)
 model_settings = dict(orbit_settings=ORBIT_SETTINGS, coupling_settings=COUPLING_SETTINGS,
     optics_settings=OPTICS_SETTINGS, tune_settings=TUNE_SETTINGS,
     interaction_points=IP_NAMES, noise_std=PHASE_NOISE_STD)
-correction_settings = dict(max_iterations=MAX_CORRECTION_ITERATIONS,
-    orbit_corrector_strength_weight=weight, coupling_gains=COUPLING_GAINS,
+correction_settings = dict(orbit_corrector_strength_weight=weight, coupling_gains=COUPLING_GAINS,
     optics_gains=OPTICS_GAINS, tune_gains=TUNE_GAINS, noise_margin_sigma=NOISE_MARGIN_SIGMA,
     alternate_tunes=True, rescale_tunes=True)
-squeeze = BetaSqueeze(line, scan=scan, measurement=measurement, rng=rng,
+workflow = CommissioningWorkflow(line, scan=scan, measurement=measurement, rng=rng,
     model_settings=model_settings, correction_settings=correction_settings, output_dir=OUTPUT_DIR,
+    initial_max_iterations=MAX_CORRECTION_ITERATIONS, max_iterations=MAX_CORRECTION_ITERATIONS,
     initial_reduction=INITIAL_REDUCTION, max_reduction=MAX_REDUCTION, min_reduction=MIN_REDUCTION)
 
 # Squeeze to nominal optics using on-momentum acceptance only.
 print(f'Starting squeeze at beta factor {beta_factor:g}; chromaticity is unchecked.', flush=True)
-result = squeeze.run(beta_factor=beta_factor, co_guess=guess,
+result = workflow.run(beta_factor=beta_factor, co_guess=guess, resume=True,
                      next_step=checkpoint.get('next_log_step'))
 twiss, report = result.twiss, result.report
+models, correction = workflow.models, workflow.correction
 print('Checkpoint:', OUTPUT_DIR / 'checkpoint.json', flush=True)
 print('Report:', OUTPUT_DIR / 'summary.json', flush=True)

@@ -1,7 +1,7 @@
 """Thread the machine, correct the turn boundary and save a closed-orbit checkpoint.
 
 Edit the constants and run with Python or IPython's %run. Continue with
-102_correct_coupling.py for orbit cleanup and combined coupling/optics correction.
+102_correct_coupling.py for orbit cleanup, combined correction and the beta squeeze.
 """
 
 import json

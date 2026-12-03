@@ -1,167 +1,197 @@
-"""Reusable on-momentum commissioning loop at one nominal optics setting."""
+"""Orbit cleanup, correction at the starting optics, and adaptive beta squeeze."""
 
-from types import SimpleNamespace
+import gc
+from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
 import numpy as np
+import xtrack as xt
 
-import corr_coupling
-import corr_optics
-import corr_tune
-import orbit_cleanup as orbit_module
-
-
-def prepare_models(line, *, measurement, orbit, orbit_settings, coupling_settings,
-                   optics_settings, tune_settings, interaction_points, noise_std, rng):
-    """Build clean responses and all five SVDs; restore the installed machine."""
-    circuits = line.metadata['correction_knobs']
-    switches = {name: float(line[name]) for key, name in circuits['switches'].items()
-                if key != 'nonlinear'}
-    tune_knobs = circuits['tunes']['knobs']
-    saved_tune_values = line.get(tune_knobs)
-    try:
-        line.set(dict.fromkeys(switches, 0.))
-        reference = line.twiss4d(chrom=False)
-        bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
-                                      + circuits['orbit']['y']['monitors']))
-        orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=reference,
-            measurement=measurement, orbit=orbit, settings=orbit_settings, log=lambda *args: None)
-        coupling = corr_coupling.build_coupling_corr_optimizer(line=line, reference=reference,
-            observation_names=bpm_names, settings=coupling_settings)
-        phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=reference,
-            observation_names=bpm_names, noise_std=noise_std, rng=rng)
-        optics = corr_optics.build_phase_optics_corr_optimizer(line=line, reference=reference,
-            measurement=phase_measurement, interaction_points=interaction_points, settings=optics_settings)
-        line.set(tune_knobs, np.zeros(len(tune_knobs)))
-        line[circuits['switches']['tunes']] = 1.
-        tunes = corr_tune.build_tune_corr_optimizer(line=line, reference=reference, settings=tune_settings)
-        orbit_svds = [opt.response.svd for opt in orbit_cleanup.optimizers]
-        coupling_svd, optics_svd, tune_svd = coupling.response.svd, optics.response.svd, tunes.response.svd
-    finally:
-        line.set(tune_knobs, saved_tune_values)
-        line.set(switches)
-    return SimpleNamespace(reference=reference, orbit_cleanup=orbit_cleanup, coupling=coupling,
-        optics=optics, tunes=tunes, phase_measurement=phase_measurement, orbit_svds=orbit_svds,
-        coupling_svd=coupling_svd, optics_svd=optics_svd, tune_svd=tune_svd)
+from commissioning_correction import prepare_models, CommissioningCorrection
+from correction_with_orbit import OrbitCorrectionLimit
+import commissioning_io as output
 
 
-class CommissioningCorrection:
-    """Coupling and optics with inner orbit/tunes, without chromaticity correction."""
+class CommissioningWorkflow:
+    """Correct each optics point before advancing; chromaticity is unchecked."""
 
-    def __init__(self, line, *, orbit_cleanup, coupling_optimizer, optics_optimizer,
-                 tune_optimizer, log=print):
-        self.line = line
-        self.orbit_cleanup = orbit_cleanup
-        self.coupling_optimizer = coupling_optimizer
-        self.optics_optimizer = optics_optimizer
-        self.tune_optimizer = tune_optimizer
+    def __init__(self, line, *, scan, measurement, rng, model_settings, correction_settings,
+                 output_dir, initial_max_iterations=40, max_iterations=10, tune_scan_step=.05,
+                 initial_reduction=.30, max_reduction=.50, min_reduction=.01, log=print):
+        self.line, self.scan, self.measurement, self.rng = line, scan, measurement, rng
+        self.model_settings = model_settings
+        self.correction_settings = dict(correction_settings)
+        self.initial_max_iterations, self.max_iterations = initial_max_iterations, max_iterations
+        self.tune_scan_step = tune_scan_step
+        self.output_dir = Path(output_dir)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.initial_step, self.max_step, self.min_step = -np.log1p(-np.array(
+            [initial_reduction, max_reduction, min_reduction]))
         self.log = log
-        self.tune_correction = corr_tune.TuneCorrection(line,
-            tune_optimizer=tune_optimizer, orbit_correction=orbit_cleanup, log=log)
-        self.coupling_correction = corr_coupling.CouplingCorrection(line,
-            coupling_optimizer=coupling_optimizer, orbit_correction=orbit_cleanup,
-            tune_correction=self.tune_correction, log=log)
-        self.optics_correction = corr_optics.OpticsCorrection(line,
-            optics_optimizer=optics_optimizer, orbit_correction=orbit_cleanup,
-            tune_correction=self.tune_correction, log=log)
-        self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
-                                            + self.optics_correction.knob_names))
+        self.models = self.correction = None
+        circuits = line.metadata['correction_knobs']
+        self.trim_names = list(dict.fromkeys(
+            circuits['orbit']['x']['knobs'] + circuits['orbit']['y']['knobs']
+            + [name for group in ('coupling', 'optics', 'tunes', 'chromaticity')
+               for name in circuits[group]['knobs']]))
+        self.control_names = scan.knob_names + self.trim_names
 
-    def evaluate(self, measured_optics):
-        """Check all on-momentum goals on one retained measurement."""
-        twiss = measured_optics.twiss
-        coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
-        coupling_settings = coupling.settings
-        orbit_settings = self.orbit_cleanup.settings
-        measurement = self.orbit_cleanup.measurement
-        coupling_metrics = coupling.compute_metrics(twiss)
-        coupling_metrics = dict(c_minus=coupling_metrics['c_minus'], dy_rms=coupling_metrics['dy_rms'],
-                                coupling_rms=coupling_metrics['coupling_rms'].tolist())
-        optics_metrics = optics.compute_metrics(measured_optics)
-        orbit = measurement.from_twiss(twiss)
-        readings = np.array([orbit.bx, orbit.by])
-        orbit_ready = bool(np.all(np.isfinite(readings))
-            and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
-            and np.max(np.abs(readings)) <= orbit_settings.max_bpm_abs)
-        coupling_target_met = bool(abs(twiss.c_minus) < coupling_settings.c_minus_tol
-            and coupling_metrics['dy_rms'] < coupling_settings.dispersion_rms_tol)
-        optics_target_met = optics.goal(measured_optics)
-        tune_target_met = tunes.goal(twiss)
-        on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
-        return dict(coupling=coupling_metrics,
-            phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
-            orbit_ready=orbit_ready, coupling_target_met=coupling_target_met,
-            optics_target_met=optics_target_met, tune_target_met=tune_target_met,
-            on_momentum_ready=on_momentum_ready)
+    def run(self, *, beta_factor, co_guess, resume=False, next_step=None):
+        """Correct the starting point, then squeeze; resume skips startup orbit cleanup."""
+        self.started = perf_counter()
+        self.factor = float(beta_factor)
+        self.next_step = self.initial_step if next_step is None else float(next_step)
+        self.history = []
+        self.status = 'running'
+        self.accepted_values = None
+        self.twiss = self.metrics = self.initial_result = None
+        self.cleanup = self.initial_optics = None
+        self.report = dict(initial_beta_factor=self.factor, resume=resume, initial={}, attempts=self.history)
+        try:
+            # Prepare once: startup cleanup and correction share these models.
+            self._prepare(self.factor, co_guess)
+            self.report['initial']['preparation_seconds'] = self.preparation_seconds
+            if resume:
+                initial_twiss = self.line.twiss4d(chrom=False, co_guess=co_guess)
+            else:
+                self._clean_initial_orbit()
+                initial_twiss = self._find_initial_twiss()
 
-    def correct(self, *, twiss, max_iterations, orbit_corrector_strength_weight,
-                coupling_gains, optics_gains, tune_gains, noise_margin_sigma,
-                alternate_tunes=True, rescale_tunes=True):
-        """Repeat needed stages, preserving their existing measurement/acceptance rules."""
+            # The same fixed-optics correction is used at entry and every destination.
+            self.initial_result = self.correction.correct(twiss=initial_twiss,
+                max_iterations=self.initial_max_iterations, **self.correction_settings)
+            self.report['initial']['correction'] = self.initial_result.report
+            output.save_combined_correction(self.line, self.models.optics, self.initial_result,
+                                            self.output_dir / 'correction')
+            if self.initial_result.report['status'] == 'interrupted':
+                raise KeyboardInterrupt
+            if (not self.initial_result.report['on_momentum_ready']
+                    or self.initial_result.report['status'] in ('failed', 'not_ready')):
+                raise ValueError('Initial correction did not meet the on-momentum goals')
+            self._accept_point(self.factor, self.initial_result)
+            output.save_commissioning_checkpoint(self)
+
+            self._squeeze()
+        except KeyboardInterrupt:
+            self.status = 'interrupted'
+        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+            self.status = 'failed'
+            self.report['error'] = str(error)
+        except Exception:
+            self.status = 'failed'
+            raise
+        finally:
+            if self.accepted_values is not None:
+                self.line.set(self.control_names, self.accepted_values)
+                if self.status != 'completed':
+                    output.save_commissioning_checkpoint(self)
+            output.save_commissioning_report(self, elapsed=perf_counter()-self.started)
+        return SimpleNamespace(twiss=self.twiss, beta_factor=self.factor, report=self.report)
+
+    def _prepare(self, factor, co_guess):
         started = perf_counter()
-        line = self.line
-        coupling_correction, optics_correction = self.coupling_correction, self.optics_correction
-        coupling_settings = self.coupling_optimizer.settings
-        phase_measurement = self.optics_optimizer.measurement
-        measured_optics = phase_measurement.from_twiss(twiss)
-        initial_measurement = measured_optics
-        orbit_options = dict(max_iterations=1, alternate_orbit=True,
-                             orbit_corrector_strength_weight=orbit_corrector_strength_weight)
-        all_knobs = self.knob_names
-        history = []
-        stage_seconds = dict(coupling=0., optics=0.)
-        status = 'iteration_limit'
-        self.coupling_result = self.optics_result = None
-        for iteration in range(1, max_iterations + 1):
-            previous_values = np.array(line.get(all_knobs))
-            iteration_report = dict(iteration=iteration, stages={})
-            history.append(iteration_report)
-            for stage in ('coupling', 'optics'):
-                stage_started = perf_counter()
-                if stage == 'coupling':
-                    # The repeated coupling goal includes vertical dispersion.
-                    coupling_result = coupling_correction.correct(
-                        twiss=twiss, gains=coupling_gains, rescale_tunes=rescale_tunes,
-                        c_minus_tol=coupling_settings.c_minus_tol,
-                        dispersion_rms_tol=coupling_settings.dispersion_rms_tol,
-                        alternate_tunes=alternate_tunes, tune_gains=tune_gains,
-                        min_iterations=0, **orbit_options)
-                    self.coupling_result = stage_result = coupling_result
-                else:
-                    # Judge optics only after the orbit and provisional tune adjustments.
-                    optics_result = optics_correction.correct(
-                        measured=measured_optics, gains=optics_gains,
-                        alternate_tunes=alternate_tunes, tune_gains=tune_gains,
-                        noise_margin_sigma=noise_margin_sigma, **orbit_options)
-                    self.optics_result = stage_result = optics_result
-                    measured_optics = optics_result.measurement
-                stage_seconds[stage] += perf_counter() - stage_started
-                iteration_report['stages'][stage] = stage_result.report
-                twiss = stage_result.twiss
-                if measured_optics.twiss is not twiss:
-                    measured_optics = phase_measurement.from_twiss(twiss)
-                if stage_result.report['status'] in ('failed', 'not_ready', 'interrupted'):
-                    status = stage_result.report['status']
-                    break
+        self.log(f'Preparing models at beta factor {factor:.8f}', flush=True)
+        # Release response cycles before allocating the next point's models.
+        self.correction = self.models = None
+        gc.collect()
+        self.line.set(self.scan.strengths(factor))
+        orbit = self.measurement.run(co_guess=co_guess)
+        self.models = prepare_models(self.line, measurement=self.measurement, orbit=orbit,
+                                     rng=self.rng, **self.model_settings)
+        self.correction = CommissioningCorrection(self.line,
+            orbit_cleanup=self.models.orbit_cleanup, coupling_optimizer=self.models.coupling,
+            optics_optimizer=self.models.optics, tune_optimizer=self.models.tunes, log=self.log)
+        self.preparation_seconds = perf_counter() - started
 
-            metrics = self.evaluate(measured_optics)
-            iteration_report.update(metrics)
-            self.log(f'Outer iteration {iteration}: C-={metrics["coupling"]["c_minus"]:.3g}, '
-                     f'Dy RMS={metrics["coupling"]["dy_rms"]:.3g} m, '
-                     f'phase RMS={metrics["phase_optics"]["phase_rms"]}, '
-                     f'Dx RMS={metrics["phase_optics"]["dx_rms"]:.3g} m, '
-                     f'tune errors={metrics["phase_optics"]["tune_error"]}', flush=True)
-            if status in ('failed', 'not_ready', 'interrupted'):
-                break
-            if metrics['on_momentum_ready']:
-                status = 'converged'
-                break
-            if np.array_equal(line.get(all_knobs), previous_values):
-                status = 'stalled'
-                break
-        report = dict(status=status, history=history, iterations_attempted=len(history),
-            orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-            correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
-        self.result = SimpleNamespace(initial_measurement=initial_measurement,
-                                      measurement=measured_optics, twiss=twiss, report=report)
-        return self.result
+    def _clean_initial_orbit(self):
+        started = perf_counter()
+        self.log('Cleaning the initial orbit and selecting its weight.', flush=True)
+        self.cleanup = self.models.orbit_cleanup.run()
+        self.report['initial']['orbit_cleanup_seconds'] = perf_counter() - started
+        output.save_orbit_cleanup(self.line, self.models.reference, self.cleanup, None,
+                                  self.output_dir / 'orbit_cleanup')
+        if not self.cleanup.report['ready_for_optics']:
+            raise ValueError('Orbit cleanup did not reach the BPM bounds')
+        weight = self.cleanup.report['selected_state']['corrector_strength_weight']
+        if weight is not None:
+            self.correction_settings['orbit_corrector_strength_weight'] = weight
+
+    def _find_initial_twiss(self):
+        started = perf_counter()
+        self.initial_optics = self.correction.tune_correction.find_stable_twiss(
+            co_guess=self.cleanup.orbit.particle_on_co, tune_step=self.tune_scan_step)
+        self.report['initial']['twiss_seconds'] = perf_counter() - started
+        self.report['initial']['twiss'] = self.initial_optics.report
+        output.save_initial_twiss(self.initial_optics, self.output_dir)
+        if self.initial_optics.twiss is None:
+            raise ValueError('No stable full Twiss found in the tune scan')
+        return self.initial_optics.twiss
+
+    def _squeeze(self):
+        while self.factor > 1.:
+            step = min(self.next_step, np.log(self.factor))
+            destination = 1. if step == np.log(self.factor) else self.factor * np.exp(-step)
+            trial = self._try_destination(destination, step)
+            if trial['accepted']:
+                if trial['correction']['iterations_attempted'] <= 4:
+                    self.next_step = min(1.5 * step, self.max_step)
+                else:
+                    self.next_step = step
+                output.save_commissioning_checkpoint(self)
+            elif step / 2 < self.min_step:
+                self.status = 'minimum_step'
+                return
+            else:
+                self.next_step = step / 2
+            output.save_commissioning_report(self, elapsed=perf_counter()-self.started)
+        self.status = 'completed'
+
+    def _try_destination(self, destination, step):
+        started = perf_counter()
+        trial = dict(index=len(self.history)+1, from_factor=self.factor,
+            to_factor=float(destination), log_step=float(step), accepted=False)
+        self.history.append(trial)
+        self.log(f'SQUEEZE {trial["index"]}: {self.factor:.8f} -> {destination:.8f}', flush=True)
+        budget = SimpleNamespace(total=0, consecutive=0)
+        try:
+            self._prepare(destination, self.twiss.particle_on_co)
+            trial['preparation_seconds'] = self.preparation_seconds
+            self.correction.coupling_correction.orbit_failure_budget = budget
+            self.correction.optics_correction.orbit_failure_budget = budget
+            twiss = self._clean_destination_orbit(budget)
+            result = self.correction.correct(twiss=twiss,
+                max_iterations=self.max_iterations, **self.correction_settings)
+            trial['correction'] = result.report
+            if result.report['status'] == 'interrupted':
+                raise KeyboardInterrupt
+            trial['accepted'] = bool(result.report['on_momentum_ready']
+                and result.report['status'] not in ('failed', 'not_ready'))
+            if trial['accepted']:
+                self._accept_point(destination, result)
+        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError, OrbitCorrectionLimit) as error:
+            trial['error'] = str(error)
+        finally:
+            self.line.set(self.control_names, self.accepted_values)
+            trial.update(orbit_failures=budget.total, seconds=perf_counter()-started)
+        self.log(f'  {"ACCEPTED" if trial["accepted"] else "REJECTED"} in {trial["seconds"]:.1f} s', flush=True)
+        return trial
+
+    def _clean_destination_orbit(self, budget):
+        try:
+            orbit_cleanup = self.models.orbit_cleanup
+            baseline = orbit_cleanup.correct_orbit_at_fixed_weight(
+                orbit=orbit_cleanup.initial_state.orbit,
+                corrector_strength_weight=self.correction_settings['orbit_corrector_strength_weight'])
+            if not baseline.report['ready']:
+                raise ValueError('Destination baseline orbit is outside the BPM bounds')
+            return self.line.twiss4d(chrom=False, co_guess=baseline.orbit.particle_on_co)
+        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
+            budget.total += 1
+            raise
+
+    def _accept_point(self, factor, result):
+        self.factor = float(factor)
+        self.twiss = result.twiss
+        self.metrics = self.correction.evaluate(result.measurement)
+        self.accepted_values = np.array(self.line.get(self.control_names))

@@ -321,7 +321,7 @@ def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem,mon
     np.testing.assert_array_equal(line.get(measurement.knob_names),before)
 
 
-def test_script_handoff_and_full_twiss_failure(orbit_problem, monkeypatch, tmp_path):
+def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tmp_path):
     _, line, _, _ = orbit_problem
     line['on_orbit_corr'] = 1.
     line.metadata['correction_knobs']['switches'] = dict(
@@ -331,6 +331,7 @@ def test_script_handoff_and_full_twiss_failure(orbit_problem, monkeypatch, tmp_p
     for plane, field in [('x', 'knl'), ('y', 'ksl')]:
         for name in line.metadata['correction_knobs']['orbit'][plane]['correctors']:
             getattr(line.ref[name], field)[0] *= line.ref['on_orbit_corr']
+    line.metadata['commissioning'] = dict(optics_file='optics_049.json')
     prepared = tmp_path / 'prepared.json'
     line.to_json(prepared)
     root = Path(__file__).resolve().parents[1]
@@ -362,24 +363,20 @@ def test_script_handoff_and_full_twiss_failure(orbit_problem, monkeypatch, tmp_p
     threading = importlib.import_module('corr_threading')
     monkeypatch.setattr(threading, 'thread_trajectory', unexpected)
     monkeypatch.setattr(threading, 'close_trajectory', unexpected)
-    coupling = SimpleNamespace(response=SimpleNamespace(svd=object()))
-    monkeypatch.setattr(importlib.import_module('corr_coupling'),
-                        'build_coupling_corr_optimizer', lambda **kwargs: coupling)
-    monkeypatch.setattr(importlib.import_module('corr_optics'),
-                        'PhaseOpticsMeasurement', lambda **kwargs: object())
-    monkeypatch.setattr(importlib.import_module('corr_optics'),
-                        'build_phase_optics_corr_optimizer', lambda **kwargs: coupling)
-    monkeypatch.setattr(importlib.import_module('corr_tune'),
-                        'build_tune_corr_optimizer', lambda **kwargs: coupling)
-    def no_stable_twiss(**kwargs):
-        assert kwargs['tune_step'] == .05
-        return SimpleNamespace(twiss=None, report=dict(status='no_stable_point'))
+    calls = []
+    class Workflow:
+        def __init__(self, current_line, **kwargs):
+            self.models = self.correction = None
+            calls.append(kwargs)
+        def run(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(twiss=None, beta_factor=1., report=dict(status='completed'))
     monkeypatch.setattr(importlib.import_module('commissioning_workflow'),
-        'CommissioningCorrection', lambda *args, **kwargs: SimpleNamespace(
-            tune_correction=SimpleNamespace(find_stable_twiss=no_stable_twiss)))
-    with pytest.raises(RuntimeError, match='No stable full Twiss'):
-        execute('102_correct_coupling.py', checkpoint)
+                        'CommissioningWorkflow', Workflow)
+    monkeypatch.setattr(importlib.import_module('optics_scan'), 'OpticsScan',
+        lambda directory: SimpleNamespace(files=['optics_049.json'], factors=np.array([5.])))
+    ns = execute('102_correct_coupling.py', checkpoint)
+    assert isinstance(ns['workflow'], Workflow)
+    assert calls[0]['initial_max_iterations'] == 40 and calls[0]['max_iterations'] == 10
+    assert calls[1]['beta_factor'] == 5. and calls[1]['co_guess'] is not None
     assert checkpoint.exists()
-    assert (tmp_path / 'run/orbit_cleanup/orbit_cleaned.json').exists()
-    assert json.loads((tmp_path / 'run/initial_twiss.json').read_text())['status'] == 'no_stable_point'
-    assert not (tmp_path / 'run/correction/corrected.json').exists()
