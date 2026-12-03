@@ -12,8 +12,7 @@ import orbit_cleanup as orbit_module
 from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
 
 
-def prepare_models(line, *, orbit_measurement, orbit, orbit_settings, coupling_settings,
-                   optics_settings, tune_settings, interaction_points, noise_std, phase_rng):
+def prepare_models(line, *, orbit_measurement, orbit, settings, phase_rng):
     """Build clean responses and all five SVDs; restore the installed machine."""
     circuits = line.metadata['correction_knobs']
     switches = {name: float(line[name]) for key, name in circuits['switches'].items()
@@ -26,22 +25,23 @@ def prepare_models(line, *, orbit_measurement, orbit, orbit_settings, coupling_s
         bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
                                       + circuits['orbit']['y']['monitors']))
         orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=reference,
-            measurement=orbit_measurement, orbit=orbit, settings=orbit_settings, log=lambda *args: None)
+            measurement=orbit_measurement, orbit=orbit, settings=settings.orbit, log=lambda *args: None)
         dispersion_measurement = DispersionMeasurement(line)
         tune_measurement = TuneMeasurement(line)
         coupling_measurement = CouplingMeasurement(line,
             dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
         coupling = corr_coupling.build_coupling_corr_optimizer(line=line, reference=reference,
-            observation_names=bpm_names, settings=coupling_settings, measurement=coupling_measurement)
+            observation_names=bpm_names, settings=settings.coupling, measurement=coupling_measurement)
         phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=reference,
-            observation_names=bpm_names, noise_std=noise_std, rng=phase_rng,
+            observation_names=bpm_names, noise_std=settings.optics.phase_noise_std, rng=phase_rng,
             dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
         optics = corr_optics.build_phase_optics_corr_optimizer(line=line, reference=reference,
-            measurement=phase_measurement, interaction_points=interaction_points, settings=optics_settings)
+            measurement=phase_measurement, interaction_points=settings.optics.interaction_points,
+            settings=settings.optics)
         line.set(tune_knobs, np.zeros(len(tune_knobs)))
         line[circuits['switches']['tunes']] = 1.
         tunes = corr_tune.build_tune_corr_optimizer(line=line, reference=reference,
-            settings=tune_settings, measurement=tune_measurement)
+            settings=settings.tunes, measurement=tune_measurement)
         orbit_svds = [opt.response.svd for opt in orbit_cleanup.optimizers]
         coupling_svd, optics_svd, tune_svd = coupling.response.svd, optics.response.svd, tunes.response.svd
     finally:
@@ -105,9 +105,7 @@ class CommissioningCorrection:
             optics_target_met=optics_target_met, tune_target_met=tune_target_met,
             on_momentum_ready=on_momentum_ready)
 
-    def correct(self, *, twiss, max_iterations, orbit_corrector_strength_weight,
-                coupling_gains, optics_gains, tune_gains, noise_margin_sigma,
-                alternate_tunes=True, rescale_tunes=True):
+    def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight):
         """Repeat needed stages, preserving their existing measurement/acceptance rules."""
         started = perf_counter()
         line = self.line
@@ -133,18 +131,18 @@ class CommissioningCorrection:
                     # The repeated coupling goal includes vertical dispersion.
                     coupling_result = coupling_correction.correct(
                         measured=measured_optics.acquisition.get(self.coupling_optimizer.measurement),
-                        gains=coupling_gains, rescale_tunes=rescale_tunes,
+                        gains=settings.coupling.gains, rescale_tunes=settings.coupling.rescale_tunes,
                         c_minus_tol=coupling_settings.c_minus_tol,
                         dispersion_rms_tol=coupling_settings.dispersion_rms_tol,
-                        alternate_tunes=alternate_tunes, tune_gains=tune_gains,
+                        alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
                         min_iterations=0, **orbit_options)
                     self.coupling_result = stage_result = coupling_result
                 else:
                     # Judge optics only after the orbit and provisional tune adjustments.
                     optics_result = optics_correction.correct(
-                        measured=measured_optics, gains=optics_gains,
-                        alternate_tunes=alternate_tunes, tune_gains=tune_gains,
-                        noise_margin_sigma=noise_margin_sigma, **orbit_options)
+                        measured=measured_optics, gains=settings.optics.gains,
+                        alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
+                        noise_margin_sigma=settings.optics.noise_margin_sigma, **orbit_options)
                     self.optics_result = stage_result = optics_result
                     measured_optics = optics_result.measurement
                 stage_seconds[stage] += perf_counter() - stage_started

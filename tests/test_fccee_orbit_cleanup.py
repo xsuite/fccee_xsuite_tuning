@@ -331,25 +331,25 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     for plane, field in [('x', 'knl'), ('y', 'ksl')]:
         for name in line.metadata['correction_knobs']['orbit'][plane]['correctors']:
             getattr(line.ref[name], field)[0] *= line.ref['on_orbit_corr']
-    line.metadata['commissioning'] = dict(optics_file='optics_049.json')
+    line.metadata['commissioning'] = dict(stage='prepared')
     prepared = tmp_path / 'prepared.json'
     line.to_json(prepared)
     root = Path(__file__).resolve().parents[1]
+    optics_dir = tmp_path / 'large_beta_optics' / 'optics'
+    optics_dir.mkdir(parents=True)
+    (optics_dir / 'high_beta.json').write_text('{"betx_ipa": 0.45}')
+    (optics_dir / 'nominal.json').write_text('{"betx_ipa": 0.09}')
+    (optics_dir / 'scan_summary.json').write_text(
+        '{"high_beta.json": {"beta_factor": 5.0}, "nominal.json": {"beta_factor": 1.0}}')
 
-    def execute(input_file, start_from='threading'):
+    def execute(input_file):
         name = '101_correct.py'
         source = (root / name).read_text()
-        source = source.replace("START_FROM = 'threading'", f'START_FROM = {start_from!r}')
         source = source.replace("HERE = Path(__file__).resolve().parent", f"HERE = Path({str(tmp_path)!r})")
         source = source.replace(next(row for row in source.splitlines() if row.startswith('INPUT = ')),
                                 f"INPUT = Path({str(input_file)!r})")
-        source = source.replace("OUTPUT_DIR = HERE / 'experiments' / 'commissioning'",
-                                "OUTPUT_DIR = HERE / 'run'")
-        source = source.replace('SHOW_PLOTS = True', 'SHOW_PLOTS = False')
         source = source.replace('SECTION_LENGTH = 2000.', 'SECTION_LENGTH = 7.')
         source = source.replace('BOUNDARY_WINDOW = 2000.', 'BOUNDARY_WINDOW = 7.')
-        source = source.replace('ORBIT_SETTINGS = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS)',
-            'ORBIT_SETTINGS = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS)\nORBIT_SETTINGS.max_weight_trials = 2')
         script = tmp_path / name
         script.write_text(source)
         return runpy.run_path(str(script))
@@ -365,41 +365,15 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
             return SimpleNamespace(twiss=None, beta_star_scale=1., report=dict(status='completed'))
     monkeypatch.setattr(importlib.import_module('commissioning_workflow'),
                         'CommissioningWorkflow', Workflow)
-    monkeypatch.setattr(importlib.import_module('optics_scan'), 'OpticsScan',
-        lambda directory: SimpleNamespace(files=['optics_049.json'], beta_star_scales=np.array([5.])))
 
     first = execute(prepared)
-    checkpoint = tmp_path / 'run/threading/threaded.json'
-    assert checkpoint.exists() and (checkpoint.parent / 'orbit_guess.json').exists()
     assert first['workflow'].line is first['line']
-    assert calls[1]['co_guess'] is first['orbit_twiss'].particle_on_co
-    assert calls[0]['initial_max_iterations'] == 40 and calls[0]['max_iterations'] == 10
-    assert calls[1]['beta_star_scale'] == 5. and not calls[1]['resume']
-
-    def unexpected(*args, **kwargs):
-        pytest.fail('Restart must not repeat threading or turn-boundary correction')
-    threading = importlib.import_module('corr_threading')
-    monkeypatch.setattr(threading, 'thread_trajectory', unexpected)
-    monkeypatch.setattr(threading, 'close_trajectory', unexpected)
-    calls.clear()
-    restarted = execute(checkpoint, 'orbit_cleanup')
-    assert 'local' not in restarted
-    assert calls[1]['beta_star_scale'] == 5. and calls[1]['co_guess'] is not None
-    assert not calls[1]['resume']
-
-    # An accepted beta point restores the step, weight and advanced noise stream.
-    rng = np.random.default_rng(6)
-    rng.normal(size=20)
-    current = first['line']
-    current.metadata['commissioning']['phase_rng_state'] = rng.bit_generator.state
-    current.metadata['squeeze'] = dict(beta_factor=2.5, next_log_step=.2,
-                                       orbit_corrector_strength_weight=17.)
-    accepted = checkpoint.parent / 'accepted.json'
-    current.to_json(accepted)
-    calls.clear()
-    resumed = execute(accepted, 'squeeze')
-    assert 'local' not in resumed and calls[1]['resume']
-    assert calls[1]['beta_star_scale'] == 2.5 and calls[1]['next_log_beta_step'] == .2
-    assert calls[0]['correction_settings']['orbit_corrector_strength_weight'] == 17.
-    assert calls[0]['initial_max_iterations'] == 10
-    assert calls[0]['phase_rng'].bit_generator.state == rng.bit_generator.state
+    assert calls[0]['optics_scan'] is first['optics_scan']
+    assert first['line']['betx_ipa'] == .45
+    assert calls[0]['settings'] is first['settings']
+    assert calls[0]['settings'].initial_max_iterations == 40
+    assert calls[0]['settings'].max_iterations == 10
+    assert calls[0]['settings'].orbit.corrector_strength_weight == 1e-3
+    assert calls[0]['settings'].coupling.gains == tuple(2.**-i for i in range(1, 10))
+    assert calls[1] == dict(beta_star_scale=5., co_guess=None)
+    assert 'threading_result' in first and 'closure_result' in first

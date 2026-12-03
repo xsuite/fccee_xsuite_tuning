@@ -80,9 +80,11 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         line,
         orbit_cleanup=orbit_cleanup, coupling_optimizer=coupling, optics_optimizer=optics,
         tune_optimizer=SimpleNamespace(measurement=SyntheticMeasurement(line), goal=lambda tw: abs(tw.tune) < 1e-5))
-    result = correction.correct(twiss=current, max_iterations=4,
-        orbit_corrector_strength_weight=100., coupling_gains=(.5,), optics_gains=(1.,),
-        tune_gains=(1.,), alternate_tunes=True, rescale_tunes=True, noise_margin_sigma=3.)
+    settings = SimpleNamespace(coupling=SimpleNamespace(gains=(.5,), rescale_tunes=True),
+        optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
+        tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True)
+    result = correction.correct(twiss=current, settings=settings, max_iterations=4,
+        orbit_corrector_strength_weight=100.)
     report = result.report
     assert result.twiss is result.measurement.twiss
     if mode == 'converge':

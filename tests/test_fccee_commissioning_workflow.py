@@ -1,4 +1,4 @@
-"""Interpolation, adaptive steps, complete rollback and restart checkpoints."""
+"""Interpolation, adaptive steps, complete rollback and in-memory results."""
 
 import importlib
 import json
@@ -36,12 +36,8 @@ def problem(monkeypatch, tmp_path):
         def get(self, names):
             return [self.values[name] for name in names]
 
-        def to_json(self, path):
-            Path(path).write_text(json.dumps(dict(values=self.values, metadata=self.metadata)))
-
         def twiss4d(self, **kwargs):
-            return SimpleNamespace(factor=self.values['nominal'], particle_on_co=SimpleNamespace(
-                to_json=lambda path: Path(path).write_text('{}')))
+            return SimpleNamespace(factor=self.values['nominal'], particle_on_co=object())
 
     line = Line()
     line.set(scan.strengths(5.))
@@ -49,17 +45,12 @@ def problem(monkeypatch, tmp_path):
     p = SimpleNamespace(line=line, scan=scan, rng=rng, prepared=[], mode='success',
                         input_values=line.values.copy(), module=module, start_ready=True,
                         corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success')
+    settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=100.),
+        tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
+        initial_reduction=.30, max_reduction=.50, min_reduction=.01)
     squeeze = module.CommissioningWorkflow(line, optics_scan=scan, orbit_measurement=None, phase_rng=rng,
-        model_settings={}, correction_settings=dict(orbit_corrector_strength_weight=100.),
-        output_dir=tmp_path/'output', log=lambda *a, **kw: None)
+        settings=settings, log=lambda *a, **kw: None)
     p.squeeze = squeeze
-
-    def save_combined(line, optics, result, directory):
-        directory.mkdir(parents=True, exist_ok=True)
-        name = 'corrected.json' if result.report['on_momentum_ready'] else 'partial.json'
-        line.to_json(directory/name)
-    monkeypatch.setattr(module.output, 'save_combined_correction', save_combined)
-    monkeypatch.setattr(module.output, 'save_orbit_cleanup', lambda *args: None)
 
     def prepare(factor, guess):
         p.prepared.append(factor)
@@ -114,19 +105,16 @@ def test_interpolation_and_exact_endpoint(problem):
         p.scan.strengths(.9)
 
 
-def test_squeeze_adapts_steps_and_checkpoints_nominal(problem):
+def test_squeeze_adapts_steps_and_reaches_nominal(problem):
     p = problem
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None, resume=True)
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert result.report['status'] == 'completed' and result.beta_star_scale == 1.
     first, second, *rest = result.report['attempts']
     assert first['to_factor'] == pytest.approx(3.5)
     assert second['log_step'] == pytest.approx(1.5*first['log_step'])
     assert max(t['log_step'] for t in result.report['attempts']) <= -np.log(.5)
     assert p.line.values['nominal'] == 1. and p.line.values['betx'] == .09
-    checkpoint = json.loads((p.squeeze.output_dir/'checkpoint.json').read_text())
-    assert checkpoint['values'] == p.line.values
-    assert checkpoint['metadata']['squeeze']['beta_factor'] == 1.
-    assert not checkpoint['metadata']['commissioning']['ready_for_squeeze']
+    assert result.report['nominal_reached']
     assert not result.report['chromaticity_checked']
 
 
@@ -134,7 +122,7 @@ def test_rejection_halves_log_step_without_rewinding_noise(problem):
     p = problem
     p.mode = 'first_reject'
     before = p.rng.bit_generator.state
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None, resume=True)
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     first, second, *rest = result.report['attempts']
     assert not first['accepted'] and second['accepted']
     assert second['from_factor'] == 5.
@@ -152,29 +140,18 @@ def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, status):
     p.mode = mode
     if mode == 'unexpected':
         with pytest.raises(KeyError):
-            p.squeeze.run(beta_star_scale=5., co_guess=None, resume=True)
+            p.squeeze.run(beta_star_scale=5., co_guess=None)
     else:
-        p.squeeze.run(beta_star_scale=5., co_guess=None, resume=True)
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert p.squeeze.report['status'] == status
     assert p.line.values == p.input_values
     assert p.squeeze.beta_star_scale == 5.
-    saved = json.loads((p.squeeze.output_dir/'checkpoint.json').read_text())
-    assert saved['values'] == p.input_values
-    assert saved['metadata']['commissioning']['phase_rng_state'] == p.rng.bit_generator.state
-
-
-def test_restart_uses_saved_factor_and_next_step(problem):
-    p = problem
-    p.line.set(p.scan.strengths(2.))
-    result = p.squeeze.run(beta_star_scale=2., co_guess=None, resume=True, next_log_beta_step=-np.log(.9))
-    assert result.report['attempts'][0]['to_factor'] == pytest.approx(1.8)
-    assert result.beta_star_scale == 1.
 
 
 def test_failed_destination_baseline_counts_as_one_orbit_failure(problem):
     p = problem
     p.mode = 'bad_baseline'
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None, resume=True)
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert result.report['status'] == 'minimum_step'
     assert all(t['orbit_failures'] == 1 for t in result.report['attempts'])
     assert p.line.values == p.input_values
@@ -194,9 +171,8 @@ def test_failed_model_preparation_restores_switches_and_tune_trims(problem, monk
     monkeypatch.setattr(line, 'twiss4d', fail)
     expected = line.values.copy()
     with pytest.raises(RuntimeError, match='Unstable clean destination'):
-        p.module.prepare_models(line, orbit_measurement=None, orbit=None, orbit_settings=None,
-            coupling_settings=None, optics_settings=None, tune_settings=None,
-            interaction_points=(), noise_std=0., phase_rng=p.rng)
+        p.module.prepare_models(line, orbit_measurement=None, orbit=None,
+            settings=p.squeeze.settings, phase_rng=p.rng)
     assert line.values == expected
 
 
@@ -213,33 +189,25 @@ def test_startup_reuses_models_and_correction_before_squeezing(problem, selected
     assert p.corrections[0]['max_iterations'] == 40
     assert all(c['max_iterations'] == 10 for c in p.corrections[1:])
     assert all(c['orbit_corrector_strength_weight'] == (selected_weight or 100.) for c in p.corrections)
+    assert all(c['settings'] is p.squeeze.settings for c in p.corrections)
+    assert p.squeeze.settings.orbit.corrector_strength_weight == 100.
     expected = 5. + sum(t['to_factor'] for t in result.report['attempts'] if t['accepted'])
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + expected)
 
 
 @pytest.mark.parametrize('mode,status', [('reject', 'failed'), ('interrupt', 'interrupted'),
                                         ('no_twiss', 'failed')])
-def test_failed_initial_point_never_starts_squeeze_or_saves_accepted_checkpoint(problem, mode, status):
+def test_failed_initial_point_never_starts_squeeze(problem, mode, status):
     p = problem
     p.start_ready = False
     p.initial_mode = mode
     result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert result.report['status'] == status
     assert p.prepared == [5.] and not result.report['attempts']
-    assert not (p.squeeze.output_dir/'checkpoint.json').exists()
-    if mode == 'reject':
-        partial = json.loads((p.squeeze.output_dir/'correction/partial.json').read_text())
-        assert partial['values'] == p.line.values
-    elif mode == 'no_twiss':
+    assert p.squeeze.accepted_values is None
+    if mode == 'no_twiss':
         assert not p.corrections
         assert p.line.values == p.input_values
-
-
-def test_resume_skips_startup_cleanup_and_scan(problem):
-    p = problem
-    p.squeeze.run(beta_star_scale=5., co_guess=None, resume=True)
-    assert not p.cleanups and not p.scans
-    assert p.corrections[0]['factor'] == 5.
 
 
 def test_rejection_restores_corrected_starting_point(problem):
@@ -251,5 +219,3 @@ def test_rejection_restores_corrected_starting_point(problem):
     assert result.beta_star_scale == 5.
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + 5.)
     assert result.twiss.factor == 5.
-    saved = json.loads((p.squeeze.output_dir/'checkpoint.json').read_text())
-    assert saved['values'] == p.line.values

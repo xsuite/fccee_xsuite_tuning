@@ -78,28 +78,27 @@ goals are rechecked after changes.
 ## High-beta commissioning
 
 The separate `100_`, `101_`, ... series starts with full errors and nonlinear
-strengths. Run `python 100_prepare_machine.py` to load the largest saved beta
-setting, install errors with seed 12345 and zero-valued correction trims, and
+strengths. Run `python 100_prepare_machine.py` to load the lattice,
+install errors with seed 12345 and zero-valued correction trims, and
 save `experiments/commissioning/prepared.json` as the input to threading. Radiation is off
-and cavity settings are unchanged. The script checks the clean optics using
-an explicit `twiss4d(...)` call, which suppresses RF kicks during the calculation. It
-does not require a closed orbit on the erroneous machine or perform correction.
+and cavity settings are unchanged. Preparation does not compute Twiss or perform
+correction; the initial optics are selected in `101_correct.py`.
 Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
-`101_correct.py` threads in successive 2 km sections, corrects the turn boundary,
+`101_correct.py` uses `OpticsScan(OPTICS_DIR)` to select the largest available
+beta scale and apply its nominal strengths before computing `reference_twiss`.
+The same scan supplies all subsequent squeeze settings; no initial optics
+filename is hard-coded.
+It threads in successive 2 km sections, corrects the turn boundary,
 checks the closed orbit, then continues through orbit cleanup, coupling/optics
 correction and the beta squeeze. Before threading, it computes clean
 reference optics with errors and orbit trims temporarily off and `chrom=False`,
 restores both switches, and then tracks
 one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
 for local threading and on for turn-boundary correction. They apply the installed BPM offsets and rolls to the
-readings. It saves a BPM plot, the full-turn trajectory and retained corrector
-values, and scalar section/trial histories in `experiments/commissioning/threading/`.
-The plot's "before" readings are acquired before each local section correction,
-with upstream corrections already applied. They are not an uncorrected full-ring
-trajectory. Script-level exceptions propagate directly; completed checkpoints
-remain available.
+readings. The `threading_result` and `closure_result` objects retain the trajectories, readings
+and correction histories in memory. Script-level exceptions propagate directly.
 Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
 
 For repeated acquisitions, build a measurement once with
@@ -174,14 +173,12 @@ for each window and plane. Limits are 30 iterations, `rcond=1e-10` and gains
 down to 1/1024. An unmet goal retains the best accepted settings; invalid readings
 stop the run after restoring a failed trial's baseline.
 
-The script saves `threading/threaded.json` before its closed-orbit check,
-then calls `twiss4d(only_orbit=True, chrom=False)` and saves `orbit_guess.json`.
-An orbit-search failure is fatal; the threading checkpoint remains available.
-`101` computes full Twiss after orbit cleanup; if it fails, it tries the tune grid
-described below before starting the combined correction.
-`turn_boundary.npz` records both visits, target masks and before/after readings;
-`turn_boundary.png` shows the two windows. The present sequence does not yet
-include the prototype's full-pass refinement between local threading and closure.
+After threading, the workflow acquires the initial orbit through
+`orbit_measurement.run()`, using `twiss4d(only_orbit=True, chrom=False)`.
+An orbit-search failure stops the workflow. `101` computes full Twiss
+after orbit cleanup; if it fails, it tries the tune grid described below before
+starting combined correction. The present sequence does not yet include the
+prototype's full-pass refinement between local threading and closure.
 
 Run preparation, then the complete commissioning sequence:
 
@@ -191,28 +188,31 @@ python 101_correct.py
 ```
 
 `101_correct.py` is the single entry script; the former `102` and `103` scripts
-have been removed. Set `INPUT`, `OUTPUT_DIR`, `START_FROM` and `SHOW_PLOTS` at
-its top. It loads the machine once and executes in the script namespace for
-`%run` in IPython, with no argument parser or main/run function. The threading
-objects (`reference`, `local`, `closure`, `orbit_twiss`) and the subsequent
+have been removed. Set `INPUT`, `OPTICS_DIR` and correction constants at its
+top. It loads the prepared machine once and executes in the script namespace
+for `%run` in IPython, with no argument parser or main/run function. The threading
+objects (`reference_twiss`, `threading_result`, `closure_result`) and the subsequent
 `optics_scan`, `orbit_measurement`, `phase_rng`, `workflow`, `models`,
 `correction`, `result` and `report` remain inspectable.
 
-| `START_FROM` | Set `INPUT` to | Sequence |
-| --- | --- | --- |
-| `'threading'` (default) | `prepared.json` | Threading, turn boundary, orbit cleanup, correction and squeeze. |
-| `'orbit_cleanup'` | `threading/threaded.json` | Start from the saved threaded machine without repeating trajectory correction. |
-| `'squeeze'` | `checkpoint.json` or `correction/corrected.json` | Restore the saved state, recheck/correct the current point, and continue the squeeze. |
+The script defines one `settings` object with `orbit`, `coupling`, `optics` and
+`tunes` groups. Each group holds its optimizer parameters and trial controls;
+for example, `settings.coupling.gains` lives alongside the coupling tolerances
+and SVD cutoff. Optics settings also hold phase-noise configuration and IP names.
+Shared controls (`alternate_tunes`, iteration limits and beta-step reductions)
+live directly on `settings`. The workflow passes this same object to model
+preparation and fixed-optics correction. The actual orbit weight selected during
+cleanup is retained as `workflow.orbit_corrector_strength_weight`; the configured
+fallback in `settings.orbit.corrector_strength_weight` stays unchanged.
 
-Phase comments separate threading, turn-boundary correction, checkpoint handoff,
-configuration and commissioning. Checkpoint serialization remains in
-`commissioning_io.py`. Total script time is printed at completion;
-`summary.json` records the orbit-cleanup/correction/squeeze workflow time.
+Phase comments separate threading, turn-boundary correction, measurement setup
+and commissioning. The script runs the whole sequence without checkpoint,
+resume, automatic plotting or file-output machinery. Timing and progress go to
+the terminal; reports and retained machine states stay in memory.
 
 ## Initial closed-orbit cleanup
 
-`101_correct.py` continues from threading in memory, or starts from its checkpoint
-with `START_FROM = 'orbit_cleanup'`. It acquires the
+`101_correct.py` continues from threading in memory. It acquires the
 closed orbit without requiring full Twiss on the erroneous machine, computes
 the clean reference, builds the orbit, coupling, phase-optics and tune responses,
 and computes all five SVDs before correction starts. Threading responses remain
@@ -248,12 +248,9 @@ Each new beta destination gets its own clean reference and prepared responses.
 - Usable stalls and missed preferred targets are nonfatal. If none is usable,
   the cleanup object retains the input and reports not ready; `101` stops with an error.
 
-After checking the orbit bounds, `101` saves the selected machine as
-`orbit_cleanup/orbit_cleaned.json`, before any tune rescue changes. Its
-`summary.json` records the selected state, corrector strength weights and all
-trials; `full_twiss` is `null` because this checkpoint uses orbit-only acceptance.
-The subsequent full-Twiss check and optional rescue are recorded separately in
-`initial_twiss.json`. A failed rescue leaves the orbit-cleaned checkpoint available.
+`workflow.cleanup` retains the selected orbit state and its report, including
+corrector strength weights and trials. `workflow.initial_optics` holds the
+subsequent full-Twiss check and optional tune-rescue result.
 
 `OrbitCleanup.correct_orbit_at_fixed_weight(orbit, corrector_strength_weight)` provides fixed-penalty
 orbit recovery for subsequent commissioning stages. Supply a measurement of the
@@ -281,11 +278,11 @@ Both C- and vertical-dispersion goals apply from the start. Errors and nonlinear
 strengths remain fixed.
 
 The orbit weight comes from the initial cleanup's selected state, falling back
-to `DEFAULT_ORBIT_WEIGHT = 1e-3` if that state has no selected weight. All five
+to `settings.orbit.corrector_strength_weight = 1e-3` if that state has no selected weight. All five
 response SVDs are prepared before cleanup and reused for the initial correction.
 If the first periodic `twiss4d(chrom=False)` fails, `find_stable_twiss` tries the
-nine-point tune scan with spacing `TUNE_SCAN_STEP = .05`. If no point has valid
-full Twiss, the workflow saves the scan report and stops before squeezing.
+nine-point tune scan with spacing `settings.tunes.scan_step = .05`. If no point has valid
+full Twiss, the workflow retains the scan report in memory and stops before squeezing.
 
 The code has three levels:
 
@@ -295,9 +292,8 @@ The code has three levels:
 | `commissioning_correction.py`: `CommissioningCorrection` | Alternate stages at fixed nominal optics and check all goals on one retained state. `prepare_models()` builds the responses and SVDs. |
 | `commissioning_workflow.py`: `CommissioningWorkflow` | Initial cleanup and correction, then propose beta destinations, accept or retry, and retain the last accepted point. |
 
-`optics_scan.py` interpolates nominal strengths. `commissioning_io.py` writes
-reports, diagnostic arrays and checkpoints; those details stay outside the
-correction decisions. The top-level `run()` method shows the startup sequence;
+`optics_scan.py` interpolates nominal strengths. The top-level `run()` method
+shows the startup sequence;
 `_squeeze()` contains the beta-step policy and `_try_destination()` evaluates
 one proposed destination. Chromaticity and final refinement are not implemented.
 
@@ -331,7 +327,7 @@ or the source Twiss table.
 Only the existing perturbations are active: orbit BPM offsets/rolls and Gaussian
 phase-advance noise. Tune, dispersion and coupling readouts remain exact;
 `c_minus` also remains the simulated quantity. No new noise model or random
-stream is enabled. The phase-noise sequence and checkpoint state are unchanged.
+stream is enabled. The phase-noise draw sequence is unchanged.
 
 `OrbitMeasurement` lives in `corr_orbit.py`; the other readouts live in
 `beam_measurements.py`. `PhaseOpticsMeasurement` composes phases, Dx and tunes;
@@ -386,9 +382,9 @@ optics_correction = corr_optics.OpticsCorrection(
     tune_correction=tune_correction)
 result = optics_correction.correct(
     measured=measured_optics, max_iterations=1,
-    gains=OPTICS_GAINS, noise_margin_sigma=NOISE_MARGIN_SIGMA,
+    gains=settings.optics.gains, noise_margin_sigma=settings.optics.noise_margin_sigma,
     alternate_orbit=True, orbit_corrector_strength_weight=weight,
-    alternate_tunes=True, tune_gains=TUNE_GAINS)
+    alternate_tunes=True, tune_gains=settings.tunes.gains)
 ```
 
 All three correction classes accept `orbit_correction=None` and default to
@@ -402,7 +398,7 @@ orbit weight are `None` when alternation is disabled.
 Coupling and optics also accept an optional `tune_correction` and expose
 `alternate_tunes=False` on `.correct()`. Enabling it requires a prepared
 `TuneCorrection` object. `tune_gains` defaults to the main trial gains; `101`
-supplies 1 through 1/256 explicitly. `ALTERNATE_TUNES = True` enables it in the
+supplies 1 through 1/256 explicitly. `settings.alternate_tunes = True` enables it in the
 combined loop, including its first coupling iteration.
 
 `CorrectionWithOrbit` in `correction_with_orbit.py` owns the baseline, fixed
@@ -422,8 +418,8 @@ Preparation, stage sequencing and saving stay in the script. The numerical
 both planes, including the last-to-first pair, together with BPM horizontal
 dispersion and tunes. It sorts the supplied BPM names into ring order. Phases
 are in turns; the closing pair includes the full tune. Supply a caller-owned
-NumPy RNG and `noise_std`; `101` uses `PHASE_NOISE_STD = 1e-4` and a separate
-`PHASE_NOISE_SEED = 12346`.
+NumPy RNG and `noise_std`; `101` uses `settings.optics.phase_noise_std = 1e-4` and a separate
+`settings.optics.phase_noise_seed = 12346`.
 
 Each acquisition adds independent Gaussian noise directly to every phase
 advance and plane. Tune, dispersion and clean-reference values remain
@@ -501,8 +497,8 @@ converged in six passes. The subsequent squeeze reached nominal optics and
 all on-momentum goals. This separate rescue test leaves the unchanged-workflow
 seed batch's startup failure recorded as a failure.
 
-The initial point allows `INITIAL_MAX_ITERATIONS = 40` coupling/optics passes;
-each squeeze destination allows `MAX_ITERATIONS = 10`.
+The initial point allows `settings.initial_max_iterations = 40` coupling/optics passes;
+each squeeze destination allows `settings.max_iterations = 10`.
 In this loop, coupling requires both `abs(c_minus) < 0.003` and Dy RMS below
 3 mm. `CouplingCorrection.correct()` receives `dispersion_rms_tol` and
 `min_iterations=0` so stages that already meet both goals can be skipped.
@@ -520,13 +516,10 @@ Twiss, without another tracking calculation. If the tune helper skips or stalls,
 it keeps the post-orbit snapshot. Coupling-to-optics handoff likewise acquires a
 new snapshot only when the returned Twiss changes. The phase RNG is never rewound.
 
-The initial fixed-optics correction outputs go to `OUTPUT_DIR/correction/`: `corrected.json` if all on-momentum
-goals pass, otherwise `partial.json`, plus `summary.json` with every stage
-report, an orbit guess and `phase_optics.npz` with actual noisy before/after
-residuals. The machine carries the phase RNG state and fixed orbit weight.
-`on_momentum_ready` refers only to orbit, coupling, dispersion, phases and tunes.
-The machine remains marked `ready_for_squeeze=False`: chromaticity correction
-and the remaining squeeze-readiness checks are subsequent work.
+`workflow.initial_result` retains the initial fixed-optics correction report,
+Twiss and actual noisy before/after measurements. The `on_momentum_ready` flag
+refers only to orbit, coupling, dispersion, phases and tunes. Chromaticity
+correction and the remaining squeeze-readiness checks are subsequent work.
 
 The earlier independent coupling -> optics -> tunes sequence stalled after five
 passes for seed 12345: useful optics steps were rejected because temporary tune
@@ -551,23 +544,17 @@ reports are under `experiments/direct_commissioning/`.
 ## Experimental squeeze without chromaticity
 
 After threading, `101` runs orbit cleanup, initial correction and the full squeeze
-in one `CommissioningWorkflow.run(...)` call. A failed initial correction saves
-its partial state in `correction/` and stops; it does not create an accepted
-squeeze checkpoint. The initial correction uses exactly the same coordinator as
-later points, with a larger iteration budget and optional startup tune rescue.
-
-Set `START_FROM = 'squeeze'` and `INPUT` to an accepted `checkpoint.json` or an
-earlier `correction/corrected.json` to resume. This restores the saved phase RNG,
-beta factor, step size and orbit weight, skips threading, startup orbit-weight
-selection and tune rescue, and corrects the entry point if its goals no longer
-pass. Chromaticity and final polishing remain unchecked.
+in one `CommissioningWorkflow.run(...)` call. A failed initial correction
+stops before squeezing. The initial correction uses exactly the same coordinator
+as later points, with a larger iteration budget and optional startup tune rescue.
+Chromaticity and final polishing remain unchecked.
 
 `beta_star_scale` is the nominal multiplier of both horizontal and vertical
 beta* at all four IPs. Scale 1 corresponds to approximately 9 cm / 0.8 mm;
 scale 5 corresponds to 45 cm / 4 mm. It selects/interpolates nominal strengths;
 actual beta functions can differ because of errors and correction trims.
-The Python API uses `beta_star_scale` and `next_log_beta_step`; saved scan and
-checkpoint keys remain `beta_factor` and `next_log_step` for existing files.
+The Python API uses `beta_star_scale` and `next_log_beta_step`; the optics scan
+and in-memory reports use `beta_factor` and `next_log_step`.
 
 The saved 50-point optics scan spans scheduled beta factors 1 to 5. The squeeze
 linearly interpolates the saved absolute nominal strengths, carries all accumulated
@@ -593,17 +580,10 @@ count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
 RNG progress is never rolled back. The run stops at exact factor 1, at the
 minimum step, or on interruption/failure, leaving the last accepted machine.
 
-Outputs in `OUTPUT_DIR` (default `experiments/commissioning/`):
-
-- `checkpoint.json`: the accepted machine, replaced after every accepted step.
-- `orbit_guess.json`: its closed-orbit seed.
-- `summary.json`: attempt history, correction reports, achieved beta factor,
-  readiness metrics, point preparation times and total elapsed time. The initial
-  point is under `initial`; later proposals are under `attempts`.
-
-To resume, set `START_FROM = 'squeeze'` and `INPUT` to `checkpoint.json`. The machine metadata retains the
-accepted beta factor, next logarithmic step, orbit weight and phase RNG state.
-Entry correction checks all on-momentum goals again before reducing beta. To follow a run from the terminal:
+`report` contains the attempt history, correction reports, achieved beta scale,
+readiness metrics and timings. The initial point is under `initial`; later
+proposals are under `attempts`. `line` retains the last accepted machine.
+No checkpoints are written or reloaded. To follow a run from the terminal:
 
 ```sh
 mkdir -p experiments/commissioning
@@ -753,7 +733,6 @@ default. For interactive plotting, start IPython and run:
 | [`commissioning_correction.py`](commissioning_correction.py) | Clean-model preparation and coupling/optics correction at one nominal optics setting. |
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
-| [`commissioning_io.py`](commissioning_io.py) | Reports, plots, diagnostic arrays and restart checkpoints. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
 | [`measurement.py`](measurement.py), [`beam_measurements.py`](beam_measurements.py) | Shared acquisitions, observable readouts and instrument-error hooks. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |

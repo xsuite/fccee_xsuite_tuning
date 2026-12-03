@@ -1,4 +1,4 @@
-"""Prepare the high-beta machine for threading, with full errors and zero trims.
+"""Prepare the machine with full errors and zero correction trims.
 
 Run from any directory with Xsuite installed. No correction or closed-orbit
 search on the erroneous machine is performed. Settings and intermediate
@@ -20,13 +20,11 @@ from correction_workflow import install_nonlinear_switch
 
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
-OPTICS = HERE / 'large_beta_optics' / 'optics' / 'optics_049.json'
 OUTPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
 SEED = 12345
 START = 'septum.p'
 
 env = xt.load(INPUT)
-env.vars.load(OPTICS)
 line = env.z_p
 line.configure_radiation(model=None)
 # Remove numerical overrides inherited from the optics-generation file.
@@ -47,16 +45,9 @@ line.metadata['correction_knobs']['switches'].update(
 
 line.cycle(START)
 
-# Check only the clean optics. Full errors are restored before saving.
-line['on_errors'] = 0.
-reference_twiss = line.twiss4d(chrom=False)
-line['on_errors'] = 1.
-
 line.metadata['commissioning'] = dict(
-    stage='prepared', lattice_file=str(INPUT), optics_file=str(OPTICS))
+    stage='prepared', lattice_file=str(INPUT))
 OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 line.to_json(OUTPUT)
-print('Clean high-beta optics:')
-reference_twiss.rows[['ipa', 'ipd', 'ipg', 'ipj']].cols['betx bety'].show()
 print('Error seed:', SEED)
 print('Saved', OUTPUT)
