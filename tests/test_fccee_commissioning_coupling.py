@@ -147,6 +147,7 @@ def test_failed_baseline_cleanup_restores_input(problem, monkeypatch, failure):
     monkeypatch.setattr(p.line, 'twiss4d', twiss)
     result = p.execute()
     assert result.report['status'] == 'not_ready'
+    assert result.report['orbit_failures'] == (0 if failure == 'bpm_bounds' else 1)
     assert not result.report['ready_for_optics'] and not p.directions
     np.testing.assert_array_equal(p.line.get(['skew', 'orbit']), [1., 0.])
     assert result.twiss is p.kwargs['twiss']

@@ -53,6 +53,7 @@ settings = SimpleNamespace(
     tunes=SimpleNamespace(tune_tol=1e-5, scan_step=.05,
         gains=tuple(2.**-i for i in range(9))),
     alternate_tunes=True, initial_max_iterations=40, max_iterations=10,
+    max_orbit_failures=6, max_consecutive_orbit_failures=3,  # Squeeze destinations only.
     initial_reduction=.30, max_reduction=.50, min_reduction=.01)
 settings.orbit.corrector_strength_weight = 1e-3  # Fallback before initial cleanup selects a weight.
 settings.coupling.dispersion_weight = 10.  # m^-1

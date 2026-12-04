@@ -47,7 +47,8 @@ def problem(monkeypatch, tmp_path):
                         corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success')
     settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=100.),
         tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
-        initial_reduction=.30, max_reduction=.50, min_reduction=.01)
+        initial_reduction=.30, max_reduction=.50, min_reduction=.01,
+        max_orbit_failures=6, max_consecutive_orbit_failures=3)
     squeeze = module.CommissioningWorkflow(line, optics_scan=scan, orbit_measurement=None, phase_rng=rng,
         settings=settings)
     p.squeeze = squeeze
@@ -174,12 +175,13 @@ def test_model_failure_after_changing_optics_restores_accepted_machine(problem, 
     assert all(not trial['accepted'] for trial in result.report['attempts'])
 
 
-def test_failed_destination_baseline_counts_as_one_orbit_failure(problem):
+def test_failed_destination_baseline_rejects_before_combined_correction(problem):
     p = problem
     p.mode = 'bad_baseline'
     result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert result.report['status'] == 'minimum_step'
-    assert all(t['orbit_failures'] == 1 for t in result.report['attempts'])
+    assert all('outside the BPM bounds' in t['error'] for t in result.report['attempts'])
+    assert len(p.corrections) == 1  # Only the initial optics point was corrected.
     assert p.line.values == p.input_values
 
 
@@ -213,6 +215,10 @@ def test_startup_reuses_models_and_correction_before_squeezing(problem, selected
     assert p.cleanups == [p.corrections[0]['models']]
     assert len(p.scans) == 1 and p.scans[0]['tune_step'] == .05
     assert p.corrections[0]['max_iterations'] == 40
+    assert 'max_orbit_failures' not in p.corrections[0]
+    assert 'max_consecutive_orbit_failures' not in p.corrections[0]
+    assert all(c['max_orbit_failures'] == 6 for c in p.corrections[1:])
+    assert all(c['max_consecutive_orbit_failures'] == 3 for c in p.corrections[1:])
     assert all(c['max_iterations'] == 10 for c in p.corrections[1:])
     assert all(c['orbit_corrector_strength_weight'] == (selected_weight or 100.) for c in p.corrections)
     assert all(c['settings'] is p.squeeze.settings for c in p.corrections)

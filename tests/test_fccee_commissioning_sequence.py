@@ -58,7 +58,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
                 state['revision'] += 1
                 current = twiss()
             report = dict(status='interrupted' if mode == 'interrupt' else 'converged',
-                          iterations_attempted=int(changed), trials=[])
+                          iterations_attempted=int(changed), orbit_failures=0, trials=[])
             result = SimpleNamespace(twiss=current, report=report)
             measurement = optics.measurement if self.name == 'optics' else coupling.measurement
             result.measurement = measurement.from_twiss(current) if changed else kwargs['measured']
@@ -97,3 +97,65 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         assert report['status'] == ('stalled' if mode == 'stall' else 'interrupted')
         assert calls == (['coupling', 'optics'] if mode == 'stall' else ['coupling'])
         assert not report['on_momentum_ready'] and len(draws) == 1
+
+
+@pytest.mark.parametrize('failures, limit, allowances, expected_status', [
+    ([3, 3], 6, [6, 3], 'failed'),
+    ([2, 1, 3], 6, [6, 4, 3], 'failed'),
+    ([3, 3], None, [None, None], 'stalled'),
+])
+def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
+        monkeypatch, failures, limit, allowances, expected_status):
+    module = importlib.import_module('commissioning_correction')
+    state = dict(revision=0)
+    line = SimpleNamespace(get=lambda names: [state[name] for name in names])
+    calls, draws = [], []
+    measurement = SyntheticMeasurement(line, readout=lambda tw: draws.append(tw) or {})
+    twiss = SimpleNamespace(particle_on_co=object())
+
+    class Stage:
+        knob_names = ['revision']
+
+        def __init__(self, name):
+            self.name = name
+
+        def correct(self, **kwargs):
+            index = len(calls)
+            assert kwargs['max_orbit_failures'] == allowances[index]
+            assert kwargs['max_consecutive_orbit_failures'] == 3
+            calls.append(self.name)
+            count = failures[index]
+            # A stage may make progress after fewer than three failed gains.
+            if count < 3:
+                state['revision'] += 1
+            status = ('failed' if limit is not None and count >= allowances[index]
+                      else 'stalled')
+            return SimpleNamespace(twiss=twiss, measurement=kwargs['measured'],
+                report=dict(status=status, orbit_failures=count))
+
+    monkeypatch.setattr(module.corr_coupling, 'CouplingCorrection', lambda *a, **kw: Stage('coupling'))
+    monkeypatch.setattr(module.corr_optics, 'OpticsCorrection', lambda *a, **kw: Stage('optics'))
+    monkeypatch.setattr(module.corr_tune, 'TuneCorrection', lambda *a, **kw: None)
+    coupling_settings = SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003,
+                                         gains=(.5,), rescale_tunes=True)
+    correction = module.CommissioningCorrection(line, orbit_cleanup=None,
+        coupling_optimizer=SimpleNamespace(measurement=measurement, settings=coupling_settings),
+        optics_optimizer=SimpleNamespace(measurement=measurement), tune_optimizer=None)
+    monkeypatch.setattr(correction, 'evaluate', lambda measured: dict(
+        coupling=dict(c_minus=.01, dy_rms=.01),
+        phase_optics=dict(phase_rms=[.01, .01], dx_rms=.01, tune_error=[.01, .01]),
+        on_momentum_ready=False))
+    settings = SimpleNamespace(coupling=coupling_settings,
+        optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
+        tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True)
+
+    for destination in range(2):
+        calls.clear()
+        result = correction.correct(twiss=twiss, settings=settings, max_iterations=4,
+            orbit_corrector_strength_weight=100., max_orbit_failures=limit,
+            max_consecutive_orbit_failures=3)
+        assert calls == ['coupling', 'optics', 'coupling'][:len(failures)]
+        assert result.report['status'] == expected_status
+        assert result.report['orbit_failures'] == sum(failures)
+        assert result.report['stop_reason'] == ('orbit_failure_limit' if limit else None)
+        assert len(draws) == destination + 1  # No fresh phase acquisition on exhaustion.

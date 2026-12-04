@@ -111,8 +111,13 @@ class CommissioningCorrection:
             optics_target_met=optics_target_met, tune_target_met=tune_target_met,
             on_momentum_ready=on_momentum_ready)
 
-    def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight):
-        """Repeat needed stages, preserving their existing measurement/acceptance rules."""
+    def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight,
+                max_orbit_failures=None, max_consecutive_orbit_failures=None):
+        """Alternate stages, sharing a total allowance through their reported counts.
+
+        Orbit-failure limits default to None for initial commissioning. Squeeze
+        callers supply a total per destination and a consecutive limit per direction.
+        """
         started = perf_counter()
         line = self.line
         coupling_correction, optics_correction = self.coupling_correction, self.optics_correction
@@ -121,11 +126,14 @@ class CommissioningCorrection:
         measured_optics = phase_measurement.from_twiss(twiss)
         initial_measurement = measured_optics
         orbit_options = dict(max_iterations=1, alternate_orbit=True,
-                             orbit_corrector_strength_weight=orbit_corrector_strength_weight)
+            orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
+        orbit_failures = 0
         all_knobs = self.knob_names
         history = []
         stage_seconds = dict(coupling=0., optics=0.)
         status = 'iteration_limit'
+        stop_reason = None
         self.coupling_result = self.optics_result = None
         for iteration in range(1, max_iterations + 1):
             previous_values = np.array(line.get(all_knobs))
@@ -133,6 +141,8 @@ class CommissioningCorrection:
             history.append(iteration_report)
             for stage in ('coupling', 'optics'):
                 stage_started = perf_counter()
+                orbit_options['max_orbit_failures'] = (
+                    None if max_orbit_failures is None else max_orbit_failures - orbit_failures)
                 if stage == 'coupling':
                     # The repeated coupling goal includes vertical dispersion.
                     coupling_result = coupling_correction.correct(
@@ -150,9 +160,15 @@ class CommissioningCorrection:
                         alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
                         noise_margin_sigma=settings.optics.noise_margin_sigma, **orbit_options)
                     self.optics_result = stage_result = optics_result
-                    measured_optics = optics_result.measurement
                 stage_seconds[stage] += perf_counter() - stage_started
                 iteration_report['stages'][stage] = stage_result.report
+                orbit_failures += stage_result.report['orbit_failures']
+                if max_orbit_failures is not None and orbit_failures >= max_orbit_failures:
+                    # Reject before acquiring more observables or starting another stage.
+                    status, stop_reason = 'failed', 'orbit_failure_limit'
+                    break
+                if stage == 'optics':
+                    measured_optics = optics_result.measurement
                 twiss = stage_result.twiss
                 if measured_optics.twiss is not twiss:
                     measured_optics = stage_result.measurement.acquisition.get(phase_measurement)
@@ -175,7 +191,8 @@ class CommissioningCorrection:
             if np.array_equal(line.get(all_knobs), previous_values):
                 status = 'stalled'
                 break
-        report = dict(status=status, history=history, iterations_attempted=len(history),
+        report = dict(status=status, stop_reason=stop_reason, orbit_failures=orbit_failures,
+            history=history, iterations_attempted=len(history),
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
         logger.info('Combined correction %s after %d iterations in %.1f s.',

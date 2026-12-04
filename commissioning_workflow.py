@@ -9,7 +9,6 @@ import numpy as np
 import xtrack as xt
 
 from commissioning_correction import prepare_models, CommissioningCorrection
-from correction_with_orbit import OrbitCorrectionLimit
 
 
 logger = logging.getLogger(__name__)
@@ -87,31 +86,26 @@ class CommissioningWorkflow:
                     to_factor=float(target_beta_star_scale), log_step=float(log_beta_step), accepted=False)
                 self.squeeze_history.append(step_report)
                 logger.info(f'SQUEEZE {step_report["index"]}: {self.beta_star_scale:.8f} -> {target_beta_star_scale:.8f}')
-                orbit_failure_budget = SimpleNamespace(total=0, consecutive=0)
                 try:
                     # Configure the proposed machine optics, then build its models.
                     self.line.set(self.optics_scan.strengths(target_beta_star_scale))
                     self._prepare_correction_models(co_guess=self.accepted_twiss.particle_on_co)
-                    self.combined_correction.coupling_correction.orbit_failure_budget = orbit_failure_budget
-                    self.combined_correction.optics_correction.orbit_failure_budget = orbit_failure_budget
 
-                    try:
-                        # Correct the orbit at the weight selected during initial cleanup.
-                        orbit_correction_result = self.correction_models.orbit_cleanup.correct_orbit_at_fixed_weight(
-                            orbit=self.correction_models.orbit_cleanup.initial_state.orbit,
-                            corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
+                    # Correct the orbit at the weight selected during initial cleanup.
+                    orbit_correction_result = self.correction_models.orbit_cleanup.correct_orbit_at_fixed_weight(
+                        orbit=self.correction_models.orbit_cleanup.initial_state.orbit,
+                        corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
 
-                        # Compute full optics to initialize coupling and optics correction.
-                        orbit_cleaned_twiss = self.line.twiss4d(
-                            chrom=False, co_guess=orbit_correction_result.orbit.particle_on_co)
-                    except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
-                        orbit_failure_budget.total += 1
-                        raise
+                    # Compute full optics to initialize coupling and optics correction.
+                    orbit_cleaned_twiss = self.line.twiss4d(
+                        chrom=False, co_guess=orbit_correction_result.orbit.particle_on_co)
 
                     # Correct coupling and optics with inner orbit and tune correction.
                     correction_result = self.combined_correction.correct(twiss=orbit_cleaned_twiss,
                         max_iterations=self.settings.max_iterations, settings=self.settings,
-                        orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+                        orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
+                        max_orbit_failures=self.settings.max_orbit_failures,
+                        max_consecutive_orbit_failures=self.settings.max_consecutive_orbit_failures)
                     step_report['correction'] = correction_result.report
                     if correction_result.report['status'] == 'interrupted':
                         raise KeyboardInterrupt
@@ -121,13 +115,12 @@ class CommissioningWorkflow:
                         and correction_result.report['status'] not in ('failed', 'not_ready'))
                     if step_report['accepted']:
                         self._accept_optics_point(target_beta_star_scale, correction_result)
-                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError, OrbitCorrectionLimit) as error:
+                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
                     step_report['error'] = str(error)
                     logger.info('Destination failed: %s', error)
                 finally:
                     self.line.set(self.machine_knob_names, self.accepted_knob_values)
-                    step_report.update(orbit_failures=orbit_failure_budget.total,
-                        seconds=perf_counter()-squeeze_step_started)
+                    step_report['seconds'] = perf_counter()-squeeze_step_started
                     # Release trial snapshots before the next model build.
                     orbit_correction_result = orbit_cleaned_twiss = correction_result = None
                 logger.info(f'  {"ACCEPTED" if step_report["accepted"] else "REJECTED"} in {step_report["seconds"]:.1f} s')

@@ -136,10 +136,13 @@ class TuneCorrection(CorrectionWithOrbit):
         self.tune_optimizer = tune_optimizer
 
     def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
-                orbit_corrector_strength_weight=None):
+                orbit_corrector_strength_weight=None, max_orbit_failures=None,
+                max_consecutive_orbit_failures=None):
         """Accept a strictly smaller squared tune error after optional orbit cleanup."""
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight)
+            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            max_orbit_failures=max_orbit_failures,
+            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         result.report['tune_target_met'] = result.report['target_met']
         return result
 

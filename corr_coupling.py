@@ -237,7 +237,8 @@ class CouplingCorrection(CorrectionWithOrbit):
 
     def correct(self, *, measured, max_iterations, gains, c_minus_tol, rescale_tunes,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,
-                alternate_tunes=False, tune_gains=None, dispersion_rms_tol=None, min_iterations=1):
+                alternate_tunes=False, tune_gains=None, dispersion_rms_tol=None, min_iterations=1,
+                max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Stop on C- and optional Dy tolerance; startup requires one attempt by default."""
         self.c_minus_tol = c_minus_tol
         self.dispersion_rms_tol = dispersion_rms_tol
@@ -245,7 +246,8 @@ class CouplingCorrection(CorrectionWithOrbit):
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             alternate_tunes=alternate_tunes, tune_gains=tune_gains,
-            min_iterations=min_iterations)
+            min_iterations=min_iterations, max_orbit_failures=max_orbit_failures,
+            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         result.initial_twiss = result.initial_measurement.twiss
         report = result.report
         report.update(ready_for_optics=report['ready'], coupling_target_met=report['target_met'])

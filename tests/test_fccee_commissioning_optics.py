@@ -63,7 +63,9 @@ def problem(monkeypatch, temp_context_default_func):
         max_iterations=kwargs.get('max_iterations', 3), gains=kwargs.get('gains', (1., .5)),
         noise_margin_sigma=3.,
         alternate_tunes=kwargs.get('alternate_tunes', False), tune_gains=(1., .5, .25),
-        alternate_orbit=kwargs.get('alternate_orbit', True), orbit_corrector_strength_weight=100.)
+        alternate_orbit=kwargs.get('alternate_orbit', True), orbit_corrector_strength_weight=100.,
+        max_orbit_failures=kwargs.get('max_orbit_failures'),
+        max_consecutive_orbit_failures=kwargs.get('max_consecutive_orbit_failures'))
     return p
 
 
@@ -213,10 +215,14 @@ def test_orbit_alternation_can_be_switched_between_calls(problem):
     assert len(p.orbit_calls) == orbit_calls + 2
 
 
-def test_squeeze_orbit_failure_budget_stops_direction_and_destination(problem):
+@pytest.mark.parametrize('total_limit, consecutive_limit, trials, status, reason', [
+    (6, 3, 3, 'stalled', 'consecutive_orbit_failure_limit'),
+    (2, 3, 2, 'failed', 'orbit_failure_limit'),
+    (None, None, 9, 'stalled', None),
+])
+def test_orbit_failure_limits_are_local_to_each_call(
+        problem, total_limit, consecutive_limit, trials, status, reason):
     p = problem
-    module = importlib.import_module('correction_with_orbit')
-    budget = p.correction.orbit_failure_budget = SimpleNamespace(total=0, consecutive=0)
     original = p.cleanup.correct_orbit_at_fixed_weight
     def clean(**kwargs):
         if p.line['quad'] != 1.:
@@ -224,18 +230,51 @@ def test_squeeze_orbit_failure_budget_stops_direction_and_destination(problem):
         return original(**kwargs)
     p.cleanup.correct_orbit_at_fixed_weight = clean
     gains = tuple(2.**-i for i in range(9))
-    first = p.run(max_iterations=1, gains=gains)
-    assert first.report['status'] == 'stalled' and len(first.report['trials']) == 3
-    assert budget.total == budget.consecutive == 3
-    with pytest.raises(module.OrbitCorrectionLimit):
-        p.run(max_iterations=1, gains=gains)
-    assert budget.total == 6
+    for _ in range(2):
+        result = p.run(max_iterations=1, gains=gains,
+            max_orbit_failures=total_limit, max_consecutive_orbit_failures=consecutive_limit)
+        assert result.report['status'] == status
+        assert result.report['stop_reason'] == reason
+        assert result.report['orbit_failures'] == len(result.report['trials']) == trials
+        np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11])
+
+
+def test_successful_cleanup_resets_consecutive_failures_even_when_trial_is_rejected(problem):
+    p = problem
+    p.variance = 1e6  # Reject objective changes even after successful cleanup.
+    original = p.cleanup.correct_orbit_at_fixed_weight
+    def clean(**kwargs):
+        if float(p.line['quad']) not in (1., .5):
+            raise ValueError('No trial orbit')
+        return original(**kwargs)
+    p.cleanup.correct_orbit_at_fixed_weight = clean
+    result = p.run(max_iterations=1, gains=tuple(2.**-i for i in range(9)),
+        max_orbit_failures=6, max_consecutive_orbit_failures=3)
+    assert result.report['status'] == 'stalled'
+    assert result.report['stop_reason'] == 'consecutive_orbit_failure_limit'
+    assert len(result.report['trials']) == 6
+    assert result.report['orbit_failures'] == 5
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11])
 
 
 def test_objective_rejections_do_not_count_as_orbit_failures(problem):
-    p = problem
-    budget = p.correction.orbit_failure_budget = SimpleNamespace(total=0, consecutive=0)
-    result = p.run(max_iterations=1, gains=(1.,))
+    result = problem.run(max_iterations=1, gains=(1.,),
+        max_orbit_failures=6, max_consecutive_orbit_failures=3)
     assert result.report['status'] == 'stalled'
-    assert budget.total == budget.consecutive == 0
+    assert result.report['orbit_failures'] == 0
+
+
+def test_measurement_failure_before_cleanup_does_not_count_as_orbit_failure(problem, monkeypatch):
+    p = problem
+    measure = p.line.twiss4d
+    def fail_trial(**kwargs):
+        if p.line['quad'] != 1.:
+            raise ValueError('Trial full Twiss failed before cleanup')
+        return measure(**kwargs)
+    monkeypatch.setattr(p.line, 'twiss4d', fail_trial)
+    result = p.run(max_iterations=1, gains=tuple(2.**-i for i in range(5)),
+        max_orbit_failures=6, max_consecutive_orbit_failures=3)
+    assert result.report['status'] == 'stalled'
+    assert result.report['orbit_failures'] == 0
+    assert len(result.report['trials']) == 5
+    assert len(p.orbit_calls) == 1  # Only baseline cleanup was invoked.

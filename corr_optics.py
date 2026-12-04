@@ -363,12 +363,15 @@ class OpticsCorrection(CorrectionWithOrbit):
 
     def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,
-                alternate_tunes=False, tune_gains=None):
+                alternate_tunes=False, tune_gains=None,
+                max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Accept noise-significant improvements after optional orbit cleanup."""
         self.noise_margin_sigma = noise_margin_sigma
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-            alternate_tunes=alternate_tunes, tune_gains=tune_gains)
+            alternate_tunes=alternate_tunes, tune_gains=tune_gains,
+            max_orbit_failures=max_orbit_failures,
+            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         result.report['optics_target_met'] = result.report['target_met']
         return result
 

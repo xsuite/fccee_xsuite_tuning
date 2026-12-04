@@ -597,6 +597,20 @@ count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
 RNG progress is never rolled back. The run stops at exact factor 1, at the
 minimum step, or on interruption/failure, leaving the last accepted machine.
 
+The squeeze limits are `settings.max_consecutive_orbit_failures = 3` and
+`settings.max_orbit_failures = 6` in `101_correct.py`. Each correction call
+counts its own failures and returns `orbit_failures` and `stop_reason` in its
+report. `CommissioningCorrection.correct()` adds the counts across coupling
+and optics and passes the remaining allowance to each stage. Exhausting the
+total returns `status='failed'`, `stop_reason='orbit_failure_limit'`; it does
+not raise a budget exception. A consecutive limit stalls only the current
+direction, allowing the next stage to run. The workflow handles the failed
+destination through its ordinary rollback and step reduction.
+Initial correction omits both limits, whose default is `None`.
+Destination baseline cleanup failures reject the destination immediately;
+failure counts for the subsequent combined correction are in
+`attempt['correction']['orbit_failures']`.
+
 `report` contains the attempt history, correction reports, achieved beta scale,
 readiness metrics and timings. The initial point is under `initial`; later
 proposals are under `attempts`. `line` retains the last accepted machine.
