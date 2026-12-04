@@ -142,8 +142,6 @@ class OrbitCleanup:
         Copy of ``DEFAULT_ORBIT_CLEANUP_SETTINGS``.
     measurement : corr_orbit.OrbitMeasurement, optional
         Shared noise-free, orbit-only acquisition for both planes.
-    orbit : xtrack.Table, optional
-        Initial acquisition, including ``particle_on_co`` for subsequent guesses.
 
     Notes
     -----
@@ -153,14 +151,12 @@ class OrbitCleanup:
     Two response SVDs are reused throughout. No tune guard or full-Twiss veto.
     """
 
-    def __init__(self, line, reference, *, settings=None, measurement=None,
-                 orbit=None):
+    def __init__(self, line, reference, *, settings=None, measurement=None):
         """Prepare orbit cleanup; call ``run()`` to perform the correction.
 
         Store the machine, BPM measurement action, two correction optimizers,
-        settings, and initial/current/best machine states. Construction takes
-        an initial measurement if none is supplied, but does not correct the
-        machine. Parameters are described in the class docstring.
+        and settings. Construction uses the ideal reference without acquiring
+        the machine orbit. Parameters are described in the class docstring.
 
         Notes
         -----
@@ -189,20 +185,17 @@ class OrbitCleanup:
         self.measurement = OrbitMeasurement(line) if measurement is None else measurement
         if self.measurement.line is not line:
             raise ValueError('Measurement must use the supplied line')
-        if orbit is None:
-            orbit = self.measurement.run()
-        self.optimizers = _build_optimizers(line, reference, self.measurement, orbit, self.settings)
+        self.optimizers = _build_optimizers(line, reference, self.measurement, self.settings)
         self.knob_names = [name for opt in self.optimizers for name in opt.knob_names]
         if len(set(self.knob_names)) != len(self.knob_names):
             raise ValueError('The two planes must have disjoint correction knobs')
-        self.initial_state = OrbitState(
-            orbit=orbit, optimizers=self.optimizers, settings=self.settings,
-            source=dict(stage='input', corrector_strength_weight=None, iteration=None))
-        self.current_state = self.best_state = self.initial_state
+        self.initial_state = self.current_state = self.best_state = None
 
-    def run(self, *, require_ready=False):
+    def run(self, *, orbit=None, co_guess=None, require_ready=False):
         """Run the search described in ``__init__`` and install the best state.
 
+        Supply a retained ``orbit`` or acquire one using ``co_guess``. Each call
+        starts a new weight search from that measurement.
         With ``require_ready=True``, raise ValueError if the selected state
         is outside the BPM bounds. The preferred RMS target need not be met.
 
@@ -216,6 +209,12 @@ class OrbitCleanup:
         started = perf_counter()
         logger.info('Cleaning the initial orbit and selecting its weight.')
         settings = self.settings
+        if orbit is None:
+            orbit = self.measurement.run(co_guess=co_guess)
+        self.initial_state = OrbitState(
+            orbit=orbit, optimizers=self.optimizers, settings=settings,
+            source=dict(stage='input', corrector_strength_weight=None, iteration=None))
+        self.current_state = self.best_state = self.initial_state
         history = []
         iterations_attempted = 0
         corrector_strength_weight = settings.corrector_strength_weight_min
@@ -278,11 +277,12 @@ class OrbitCleanup:
                                corrector_strength_weight=best.source['corrector_strength_weight'],
                                report=report)
 
-    def correct_orbit_at_fixed_weight(self, orbit, corrector_strength_weight, *,
-                                     max_iterations=None, stage_index='orbit_correction',
+    def correct_orbit_at_fixed_weight(self, orbit=None, *, corrector_strength_weight,
+                                     co_guess=None, max_iterations=None, stage_index='orbit_correction',
                                      select_best=False, require_ready=False):
         """Correct from the supplied orbit at a caller-supplied fixed penalty.
 
+        Supply a retained ``orbit`` or acquire one using ``co_guess``.
         Restore the orbit's trim readbacks; other machine settings must still
         match that measurement. Reuse the response SVDs and return the last
         accepted endpoint, even if the input already meets the 50 um target.
@@ -301,6 +301,8 @@ class OrbitCleanup:
         settings = self.settings
         if max_iterations is None:
             max_iterations = settings.max_iterations
+        if orbit is None:
+            orbit = self.measurement.run(co_guess=co_guess)
         self.current_state = OrbitState(
             orbit=orbit, optimizers=self.optimizers, settings=settings,
             source=dict(stage='input', corrector_strength_weight=None, iteration=None))
@@ -399,19 +401,20 @@ class OrbitCleanup:
         return SimpleNamespace(orbit=self.current_state.orbit, report=report)
 
 
-def _build_optimizers(line, reference, measurement, orbit, settings):
+def _build_optimizers(line, reference, measurement, settings):
     """Build the two ordinary orbit optimizers with response A = R*kick_scale/bpm_scale.
 
     Parameters
     ----------
-    line, reference, measurement, orbit, settings
-        Machine, clean optics, shared action, initial snapshot and cleanup settings.
+    line, reference, measurement, settings
+        Machine, clean optics, shared action and cleanup settings.
 
     Returns
     -------
     optimizers : list of CorrectionOptimizer
         BPM-only optimizers; each response SVD is reused across weights.
     """
+    model_orbit = measurement.from_twiss(reference, ideal=True)
     orbit_settings = copy(DEFAULT_ORBIT_CORR_SETTINGS)
     orbit_settings.orbit_tol = settings.target_bpm_rms
     orbit_settings.corrector_weight = 0.
@@ -419,7 +422,7 @@ def _build_optimizers(line, reference, measurement, orbit, settings):
     optimizers = []
     for plane in 'xy':
         opt = build_orbit_corr_optimizer(line, reference, plane=plane,
-            measurement=measurement, orbit=orbit, settings=orbit_settings)
+            measurement=measurement, orbit=model_orbit, settings=orbit_settings)
         for target in opt.targets:
             target.weight = 1 / settings.bpm_scale
         for vary in opt.vary:

@@ -173,8 +173,8 @@ for each window and plane. Limits are 30 iterations, `rcond=1e-10` and gains
 down to 1/1024. An unmet goal retains the best accepted settings; invalid readings
 stop the run after restoring a failed trial's baseline.
 
-After threading, the workflow acquires the initial orbit through
-`orbit_measurement.run()`, using `twiss4d(only_orbit=True, chrom=False)`.
+After threading and clean model preparation, `OrbitCleanup.run(co_guess=...)`
+acquires the initial orbit using `twiss4d(only_orbit=True, chrom=False)`.
 An orbit-search failure stops the workflow. `101` computes full Twiss
 after orbit cleanup; if it fails, it tries the tune grid described below before
 starting combined correction. The present sequence does not yet include the
@@ -192,7 +192,7 @@ have been removed. Set `INPUT`, `OPTICS_DIR` and correction constants at its
 top. It loads the prepared machine once and executes in the script namespace
 for `%run` in IPython, with no argument parser or main/run function. The threading
 objects (`reference_twiss`, `threading_result`, `closure_result`) and the subsequent
-`optics_scan`, `orbit_measurement`, `phase_rng`, `workflow`, `correction_models`,
+`optics_scan`, `orbit_measurement`, `phase_rng`, `workflow`,
 `combined_correction`, `result` and `report` remain inspectable.
 
 The script defines one `settings` object with `orbit`, `coupling`, `optics` and
@@ -212,14 +212,14 @@ resume, automatic plotting or file-output machinery. Timing and progress use Pyt
 `logging.DEBUG` for individual gain trials and fixed-weight orbit details.
 Each module logs its own work; the workflow logs squeeze decisions and its outcome.
 Reports and retained machine states stay in memory. Preparation timing is logged
-by `prepare_models()`; cleanup and Twiss-search timing live in their own result reports.
+by `CommissioningCorrection` during construction; cleanup and Twiss-search timing live in their own result reports.
 
 ## Initial closed-orbit cleanup
 
-`101_correct.py` continues from threading in memory. It acquires the
-closed orbit without requiring full Twiss on the erroneous machine, computes
-the clean reference, builds the orbit, coupling, phase-optics and tune responses,
-and computes all five SVDs before correction starts. Threading responses remain
+`101_correct.py` continues from threading in memory. It computes the clean
+reference, builds the orbit, coupling, phase-optics and tune responses, and
+computes all five SVDs. Initial cleanup then acquires the closed orbit without
+requiring full Twiss on the erroneous machine. Threading responses remain
 local to `101`. The same `OrbitCleanup` object is used for initial orbit cleanup
 and correction at the initial beta, so its matrices and SVDs are reused.
 Each new beta destination gets its own clean reference and prepared responses.
@@ -257,10 +257,11 @@ directly, and retains the selected orbit state and its report, including
 corrector strength weights and trials. `workflow.initial_twiss_result` holds the
 subsequent full-Twiss check and optional tune-rescue result.
 
-`OrbitCleanup.correct_orbit_at_fixed_weight(orbit, corrector_strength_weight)` provides fixed-penalty
-orbit recovery for subsequent commissioning stages. Supply a measurement of the
-current machine and an explicit lambda. Reuse the same `OrbitCleanup` object to
-reuse its two response SVDs. Recovery runs even below 50 um RMS, stopping at the
+`OrbitCleanup.correct_orbit_at_fixed_weight(orbit=..., corrector_strength_weight=...)`
+provides fixed-penalty orbit correction for subsequent commissioning stages.
+Supply a retained orbit measurement, or omit it and pass `co_guess` for a fresh
+acquisition. The corrector strength weight is explicit. Reuse the same
+`OrbitCleanup` object to reuse its two response SVDs. Correction runs even below 50 um RMS, stopping at the
 fixed-weight solver endpoint (at most 15 iterations by default). It leaves that
 endpoint installed and returns `orbit` and `report`, including `report['ready']`
 for the 100 um RMS / 2 mm peak bounds. By default it does not select a
@@ -302,26 +303,27 @@ The code has three levels:
 | Module / class | Responsibility |
 | --- | --- |
 | `correction_with_orbit.py` and the `corr_*` classes | One correction stage: gain trials, inner orbit/tunes and joint trim rollback. |
-| `commissioning_correction.py`: `CommissioningCorrection` | Alternate stages at fixed nominal optics and check all goals on one retained state. `prepare_models()` builds the responses and SVDs. |
+| `commissioning_correction.py`: `CommissioningCorrection` | Alternate stages at fixed nominal optics and check all goals on one retained state. Construction builds the responses and SVDs. |
 | `commissioning_workflow.py`: `CommissioningWorkflow` | Initial cleanup and correction, then propose beta destinations, accept or retry, and retain the last accepted point. |
 
 `optics_scan.py` interpolates nominal strengths. The `run()` method shows the
 initial orbit cleanup, tune rescue, initial correction and adaptive beta loop
 directly, separated by phase comments. Each squeeze attempt explicitly applies
 the proposed nominal strengths, prepares models, cleans the orbit, corrects,
-then accepts or restores the previous point. `_prepare_correction_models()` builds models
-for the installed optics; it does not select the beta setting. Chromaticity and
-final refinement are not implemented.
+then accepts or restores the previous point. `CommissioningCorrection` is constructed
+directly after applying each nominal optics setting. Chromaticity and final
+refinement are not implemented.
 
 Set constants in the script and run it with Python or IPython. `line`, `workflow`,
 `result`, `twiss` and `report` stay in the script namespace. Inspect
-`workflow.correction_models` for the current reference, optimizers and SVDs;
-`workflow.combined_correction` for its fixed-optics correction;
+`workflow.combined_correction` for the fixed-optics correction and its prepared
+`reference_twiss`, `orbit_cleanup`, `coupling_optimizer`, `optics_optimizer` and
+`tune_optimizer`. Each optimizer retains its cached SVD at `response.svd`. Inspect
 `workflow.orbit_cleanup_result`, `workflow.initial_twiss_result` and `workflow.initial_correction_result` for
 startup diagnostics. Cleanup results retain readings and reports, but not the
 optimizers, so initial response matrices and SVDs can be released when preparing
 the next beta point. After a rejected destination, `workflow.accepted_twiss` and the line describe the
-last accepted point; `workflow.correction_models` and `workflow.combined_correction` describe the
+last accepted point; `workflow.combined_correction` describes the
 last attempted destination.
 
 `corr_coupling.CouplingCorrection` remains independently usable with optional
@@ -352,10 +354,10 @@ stream is enabled. The phase-noise draw sequence is unchanged.
 tune measurement objects, so each acquisition samples these observables once.
 
 ```python
-measured_optics = models.phase_measurement.from_twiss(twiss)
+measured_optics = combined_correction.phase_measurement.from_twiss(twiss)
 acquisition = measured_optics.acquisition
-measured_coupling = acquisition.get(models.coupling_measurement)
-measured_tunes = acquisition.get(models.tune_measurement)
+measured_coupling = acquisition.get(combined_correction.coupling_measurement)
+measured_tunes = acquisition.get(combined_correction.tune_measurement)
 measured_orbit = acquisition.get(orbit_measurement)
 ```
 
@@ -582,8 +584,12 @@ minimum of 1%. A destination gets up to ten correction passes with unchanged
 phase, orbit, coupling, dispersion and tune thresholds. Chromaticity is never
 measured or corrected in this experiment.
 
-`commissioning_correction.prepare_models()` builds the clean reference and all
-five SVDs. `CommissioningCorrection.correct()` runs the same coupling/optics loop
+`CommissioningCorrection` builds the clean reference and all five SVDs during
+construction. It takes the line, orbit measurement, settings and phase RNG,
+without acquiring the installed-machine orbit. After model preparation restores
+the machine, the workflow passes `co_guess` to initial orbit cleanup or the
+destination fixed-weight orbit correction. Construction does not perform correction;
+`CommissioningCorrection.correct()` runs the same coupling/optics loop
 used at every beta point, with inner orbit and tune correction. At each new destination, `CommissioningWorkflow` releases the previous
 models before building replacements; all responses are reused within a
 destination. There is no cross-destination SVD cache.
@@ -594,8 +600,9 @@ nominal strengths and **all** correction trims, then halves the logarithmic
 step. Three consecutive failed orbit corrections stop a direction's backtracking;
 six failures over a destination reject it. Ordinary objective rejections do not
 count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
-RNG progress is never rolled back. The run stops at exact factor 1, at the
-minimum step, or on interruption/failure, leaving the last accepted machine.
+RNG progress is never rolled back. The run returns at exact factor 1 or at the
+minimum step. Startup failures propagate. During a squeeze attempt, unexpected
+errors and Ctrl+C propagate after restoring the last accepted machine.
 
 The squeeze limits are `settings.max_consecutive_orbit_failures = 3` and
 `settings.max_orbit_failures = 6` in `101_correct.py`. Each correction call
@@ -614,6 +621,8 @@ failure counts for the subsequent combined correction are in
 `report` contains the attempt history, correction reports, achieved beta scale,
 readiness metrics and timings. The initial point is under `initial`; later
 proposals are under `attempts`. `line` retains the last accepted machine.
+An exception leaves the accumulated diagnostics available on `workflow`, but
+does not finalize the summary report or return a result.
 No checkpoints are written or reloaded. To follow a run from the terminal:
 
 ```sh

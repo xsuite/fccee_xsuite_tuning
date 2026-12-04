@@ -53,13 +53,13 @@ def problem(monkeypatch, tmp_path):
         settings=settings)
     p.squeeze = squeeze
 
-    def prepare(*, co_guess):
+    def prepare(line, **kwargs):
         factor = line.values['nominal']
         p.prepared.append(factor)
         rng.normal()
         def correct(**kwargs):
             rng.normal()
-            p.corrections.append(dict(factor=factor, models=squeeze.correction_models, **kwargs))
+            p.corrections.append(dict(factor=factor, correction=squeeze.combined_correction, **kwargs))
             if len(p.prepared) == 1 and p.start_ready:
                 tw = line.twiss4d()
                 return SimpleNamespace(twiss=tw, measurement=tw,
@@ -76,9 +76,10 @@ def problem(monkeypatch, tmp_path):
             return SimpleNamespace(twiss=tw, measurement=tw,
                 report=dict(status='converged' if ready else 'stalled',
                             on_momentum_ready=ready, iterations_attempted=2))
-        def clean_initial(*, require_ready):
+        def clean_initial(*, co_guess, require_ready):
             assert require_ready
-            p.cleanups.append(squeeze.correction_models)
+            p.initial_co_guess = co_guess
+            p.cleanups.append(squeeze.combined_correction)
             return SimpleNamespace(orbit=line.twiss4d(), ready=True, corrector_strength_weight=p.weight,
                 report=dict(ready_for_optics=True,
                 selected_state=dict(corrector_strength_weight=p.weight)))
@@ -90,19 +91,17 @@ def problem(monkeypatch, tmp_path):
             return SimpleNamespace(twiss=None if p.initial_mode == 'no_twiss' else line.twiss4d(),
                 report=dict(status='no_stable_point' if p.initial_mode == 'no_twiss' else 'already_stable'))
         def clean_destination(**kwargs):
+            assert kwargs['co_guess'] is squeeze.accepted_twiss.particle_on_co
             assert kwargs['require_ready']
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
             return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
-        squeeze.combined_correction = SimpleNamespace(correct=correct,
+        return SimpleNamespace(correct=correct,
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=lambda measured: dict(on_momentum_ready=True),
-            coupling_correction=SimpleNamespace(), optics_correction=SimpleNamespace())
-        squeeze.correction_models = SimpleNamespace(reference=None, optics=object(),
-            phase_measurement=SimpleNamespace(from_twiss=lambda tw: tw),
-            orbit_cleanup=SimpleNamespace(run=clean_initial, initial_state=SimpleNamespace(orbit=None),
+            orbit_cleanup=SimpleNamespace(run=clean_initial,
                 correct_orbit_at_fixed_weight=clean_destination))
-    monkeypatch.setattr(squeeze, '_prepare_correction_models', prepare)
+    monkeypatch.setattr(module, 'CommissioningCorrection', prepare)
     return p
 
 
@@ -116,7 +115,9 @@ def test_interpolation_and_exact_endpoint(problem):
 
 def test_squeeze_adapts_steps_and_reaches_nominal(problem):
     p = problem
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    co_guess = object()
+    result = p.squeeze.run(beta_star_scale=5., co_guess=co_guess)
+    assert p.initial_co_guess is co_guess
     assert result.report['status'] == 'completed' and result.beta_star_scale == 1.
     first, second, *rest = result.report['attempts']
     assert first['to_factor'] == pytest.approx(3.5)
@@ -142,37 +143,40 @@ def test_rejection_halves_log_step_without_rewinding_noise(problem):
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + expected)
 
 
-@pytest.mark.parametrize('mode,status', [('reject','minimum_step'), ('interrupt','interrupted'),
-                                        ('unexpected','failed')])
-def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, status):
+@pytest.mark.parametrize('mode,error', [('reject', None), ('interrupt', KeyboardInterrupt),
+                                       ('unexpected', KeyError)])
+def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, error):
     p = problem
     p.mode = mode
-    if mode == 'unexpected':
-        with pytest.raises(KeyError):
+    if error is not None:
+        with pytest.raises(error):
             p.squeeze.run(beta_star_scale=5., co_guess=None)
     else:
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
-    assert p.squeeze.report['status'] == status
+        result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+        assert result.report['status'] == 'minimum_step'
     assert p.line.values == p.input_values
     assert p.squeeze.beta_star_scale == 5.
 
 
-@pytest.mark.parametrize('failure,status', [(RuntimeError, 'minimum_step'),
-                                           (KeyboardInterrupt, 'interrupted')])
-def test_model_failure_after_changing_optics_restores_accepted_machine(problem, monkeypatch, failure, status):
+@pytest.mark.parametrize('failure', [RuntimeError, KeyboardInterrupt, KeyError])
+def test_model_failure_after_changing_optics_restores_accepted_machine(problem, monkeypatch, failure):
     p = problem
-    prepare = p.squeeze._prepare_correction_models
-    def fail_at_destination(*, co_guess):
+    prepare = p.module.CommissioningCorrection
+    def fail_at_destination(line, **kwargs):
         if p.line.values['nominal'] != 5.:
             raise failure('Model preparation failed after applying proposed optics')
-        prepare(co_guess=co_guess)
-    monkeypatch.setattr(p.squeeze, '_prepare_correction_models', fail_at_destination)
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
-    assert result.report['status'] == status
+        return prepare(line, **kwargs)
+    monkeypatch.setattr(p.module, 'CommissioningCorrection', fail_at_destination)
+    if failure is RuntimeError:
+        result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+        assert result.report['status'] == 'minimum_step'
+    else:
+        with pytest.raises(failure):
+            p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert p.line.values == p.input_values
-    assert result.beta_star_scale == result.twiss.factor == 5.
+    assert p.squeeze.beta_star_scale == p.squeeze.accepted_twiss.factor == 5.
     assert len(p.corrections) == 1
-    assert all(not trial['accepted'] for trial in result.report['attempts'])
+    assert all(not trial['accepted'] for trial in p.squeeze.squeeze_history)
 
 
 def test_failed_destination_baseline_rejects_before_combined_correction(problem):
@@ -199,8 +203,80 @@ def test_failed_model_preparation_restores_switches_and_tune_trims(problem, monk
     monkeypatch.setattr(line, 'twiss4d', fail)
     expected = line.values.copy()
     with pytest.raises(RuntimeError, match='Unstable clean destination'):
-        p.module.prepare_models(line, orbit_measurement=None, orbit=None,
+        importlib.import_module('commissioning_correction').CommissioningCorrection(line,
+            orbit_measurement=SimpleNamespace(),
             settings=p.squeeze.settings, phase_rng=p.rng)
+    assert line.values == expected
+
+
+@pytest.mark.parametrize('fail_svd', [False, True])
+def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, fail_svd):
+    module = importlib.import_module('commissioning_correction')
+    line = problem.line
+    circuits = line.metadata['correction_knobs']
+    circuits['switches'] = dict(errors='on_errors', tunes='on_tunes', nonlinear='on_nonlinear')
+    for plane in 'xy':
+        circuits['orbit'][plane]['monitors'] = ['bpm']
+    line.set(dict(on_errors=1., on_tunes=1., on_nonlinear=1.))
+    monkeypatch.setattr(type(line), '__getitem__', lambda self, key: self.values[key], raising=False)
+    monkeypatch.setattr(type(line), '__setitem__', lambda self, key, value: self.values.update({key: value}), raising=False)
+    expected = line.values.copy()
+    prepared = []
+
+    def acquire_orbit(**kwargs):
+        pytest.fail('Construction must not acquire the machine orbit')
+
+    class Response:
+        def __init__(self, name):
+            self.name = name
+
+        @property
+        def svd(self):
+            prepared.append(self.name)
+            if fail_svd and self.name == 'tune':
+                raise RuntimeError('SVD failed after tune probes')
+            return object()
+
+    def optimizer(name, measurement):
+        return SimpleNamespace(measurement=measurement, vary=[SimpleNamespace(name=name)],
+                               response=Response(name))
+
+    def cleanup(**kwargs):
+        assert 'orbit' not in kwargs
+        assert line['on_errors'] == line['on_tunes'] == 0.
+        assert line['on_nonlinear'] == 1.
+        return SimpleNamespace(measurement=kwargs['measurement'], knob_names=['orbit_x', 'orbit_y'],
+            optimizers=[optimizer('orbit_x', kwargs['measurement']), optimizer('orbit_y', kwargs['measurement'])])
+
+    def tunes(**kwargs):
+        assert line['tune'] == 0. and line['on_tunes'] == 1.
+        line['tune'] = 123.  # Stand in for a probe that changed the installed trim.
+        return optimizer('tune', kwargs['measurement'])
+
+    monkeypatch.setattr(module.orbit_module, 'OrbitCleanup', cleanup)
+    monkeypatch.setattr(module.corr_coupling, 'build_coupling_corr_optimizer',
+                        lambda **kw: optimizer('skew', kw['measurement']))
+    monkeypatch.setattr(module.corr_optics, 'PhaseOpticsMeasurement', lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(module.corr_optics, 'build_phase_optics_corr_optimizer',
+                        lambda **kw: optimizer('quad', kw['measurement']))
+    monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
+    settings = SimpleNamespace(orbit=None, coupling=None, tunes=None,
+        optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()))
+    options = dict(orbit_measurement=SimpleNamespace(run=acquire_orbit),
+                   settings=settings, phase_rng=problem.rng)
+    if fail_svd:
+        with pytest.raises(RuntimeError, match='SVD failed'):
+            module.CommissioningCorrection(line, **options)
+    else:
+        correction = module.CommissioningCorrection(line, **options)
+        assert correction.reference_twiss.factor == 5.
+        assert correction.optics_correction.optimizer is correction.optics_optimizer
+        assert correction.coupling_correction.orbit_correction is correction.orbit_cleanup
+        assert correction.phase_measurement.tune_measurement is correction.tune_measurement
+        assert correction.coupling_measurement.tune_measurement is correction.tune_measurement
+        assert correction.phase_measurement.rng is problem.rng
+        assert correction.optics_correction.measured is None  # Construction did not correct.
+    assert prepared == ['orbit_x', 'orbit_y', 'skew', 'quad', 'tune']
     assert line.values == expected
 
 
@@ -212,7 +288,7 @@ def test_startup_reuses_models_and_correction_before_squeezing(problem, selected
     result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert result.report['status'] == 'completed'
     assert p.prepared[0] == 5. and p.prepared.count(5.) == 1
-    assert p.cleanups == [p.corrections[0]['models']]
+    assert p.cleanups == [p.corrections[0]['correction']]
     assert len(p.scans) == 1 and p.scans[0]['tune_step'] == .05
     assert p.corrections[0]['max_iterations'] == 40
     assert 'max_orbit_failures' not in p.corrections[0]
@@ -227,15 +303,15 @@ def test_startup_reuses_models_and_correction_before_squeezing(problem, selected
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + expected)
 
 
-@pytest.mark.parametrize('mode,status', [('reject', 'failed'), ('interrupt', 'interrupted'),
-                                        ('no_twiss', 'failed')])
-def test_failed_initial_point_never_starts_squeeze(problem, mode, status):
+@pytest.mark.parametrize('mode,error', [('reject', ValueError), ('interrupt', KeyboardInterrupt),
+                                       ('no_twiss', ValueError), ('unexpected', KeyError)])
+def test_failed_initial_point_never_starts_squeeze(problem, mode, error):
     p = problem
     p.start_ready = False
     p.initial_mode = mode
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
-    assert result.report['status'] == status
-    assert p.prepared == [5.] and not result.report['attempts']
+    with pytest.raises(error):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert p.prepared == [5.] and not p.squeeze.squeeze_history
     assert p.squeeze.accepted_knob_values is None
     if mode == 'no_twiss':
         assert not p.corrections
