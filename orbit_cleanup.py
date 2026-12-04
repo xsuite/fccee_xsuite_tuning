@@ -21,7 +21,7 @@ DEFAULT_ORBIT_CLEANUP_SETTINGS = SimpleNamespace(
     corrector_strength_weight_min=1e-3, corrector_strength_weight_max=100.,
     weight_log_tolerance=.1,
     max_weight_trials=12, max_total_iterations=90, max_iterations=15,
-    max_backtracks=7, relative_tolerance=1e-6,
+    max_backtracks=7, relative_tolerance=1e-6, noise_margin_sigma=3.,
 )
 
 
@@ -43,6 +43,9 @@ class OrbitState:
     scaled_bpm_sum_squared, scaled_trim_sum_squared : float
         Sums of squared readings and trims normalized by the cleanup scales.
         Their weighted sum gives the objective at any corrector strength weight.
+    objective_variance : float
+        Estimated variance from independent Gaussian BPM noise; trim readbacks
+        are exact. Debias the measured sum of squares, clipped at zero.
     source : dict
         Stage, weight and iteration that produced the state.
     """
@@ -62,12 +65,17 @@ class OrbitState:
             Stage, corrector strength weight and iteration for the report.
         """
         metrics, strengths = {}, {}
-        scaled_bpm_sum_squared = scaled_trim_sum_squared = 0.
+        scaled_bpm_sum_squared = scaled_trim_sum_squared = objective_variance = 0.
         for opt in optimizers:
             readings = orbit['b' + opt.plane][opt.monitor_indices]
             theta = np.array([orbit[name] for name in opt.knob_names])
             strengths[opt.plane] = theta
-            scaled_bpm_sum_squared += np.sum((readings / settings.bpm_scale)**2)
+            scaled_sum = np.sum((readings / settings.bpm_scale)**2)
+            sigma = orbit.uncertainty['b' + opt.plane] / settings.bpm_scale
+            # Var(sum(b^2)) = sum(4*b_true^2*sigma^2 + 2*sigma^4).
+            signal_sum = max(scaled_sum - len(readings) * sigma**2, 0.)
+            objective_variance += 4 * sigma**2 * signal_sum + 2 * len(readings) * sigma**4
+            scaled_bpm_sum_squared += scaled_sum
             scaled_trim_sum_squared += np.sum((theta / settings.kick_scale)**2)
             metrics[opt.plane] = dict(
                 bpm_rms=float(np.sqrt(np.mean(readings**2))), bpm_max=float(np.max(np.abs(readings))),
@@ -86,6 +94,7 @@ class OrbitState:
         self.worst_bpm_rms = worst_rms
         self.total_trim_squared = float(np.sum(all_strengths**2))
         self.source = source
+        self.objective_variance = float(objective_variance)
         self.scaled_bpm_sum_squared = float(scaled_bpm_sum_squared)
         self.scaled_trim_sum_squared = float(scaled_trim_sum_squared)
 
@@ -287,6 +296,11 @@ class OrbitCleanup:
         match that measurement. Reuse the response SVDs and return the last
         accepted endpoint, even if the input already meets the 50 um target.
 
+        With noisy BPMs, stop when the objective change is within the configured
+        uncertainty margin and both states satisfy the BPM bounds. Improving
+        trials are retained; worsening trials are rolled back. Zero noise keeps
+        the relative-change and backtracking stopping rules unchanged.
+
         Initial cleanup passes ``select_best=True`` to retain candidates in
         ``best_state``. Other callers leave it false. ``stage_index`` labels
         the trial history; ``max_iterations`` defaults to the cleanup setting.
@@ -344,7 +358,7 @@ class OrbitCleanup:
             objective_before = (
                 state_at_start_iter.scaled_bpm_sum_squared
                 + corrector_strength_weight * state_at_start_iter.scaled_trim_sum_squared)
-            accepted = False
+            accepted = noise_limited = False
             try:
                 # Retry smaller steps from the iteration-start state in both planes.
                 for backtrack in range(settings.max_backtracks + 1):
@@ -365,7 +379,12 @@ class OrbitCleanup:
                         accepted = bool(
                             np.isfinite(objective_after)
                             and objective_after < objective_before and candidate_state.ready)
-                        trial_log.update(
+                        noise_margin = settings.noise_margin_sigma * np.sqrt(
+                            state_at_start_iter.objective_variance + candidate_state.objective_variance)
+                        noise_limited = bool(noise_margin > 0.
+                            and state_at_start_iter.ready and candidate_state.ready
+                            and abs(objective_before - objective_after) <= noise_margin)
+                        trial_log.update(noise_margin=float(noise_margin),
                             objective_after=objective_after, within_bounds=candidate_state.ready,
                             metrics=candidate_state.metrics, accepted=accepted)
                     except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
@@ -378,11 +397,16 @@ class OrbitCleanup:
                         if select_best and candidate_state.better_than(self.best_state):
                             self.best_state = candidate_state
                         break
+                    if noise_limited:
+                        break
                     self.line.set(self.knob_names, strengths_at_start_iter)
             finally:
                 self.line.set(self.knob_names, np.concatenate(
                     [self.current_state.strengths_x, self.current_state.strengths_y]))
 
+            if noise_limited:
+                report['stop_reason'] = 'measurement_noise'
+                break
             if not accepted:
                 report['stop_reason'] = 'no_acceptable_step'
                 break
@@ -453,5 +477,7 @@ def _validate_settings(settings):
         minimum = 0 if name == 'max_backtracks' else 1
         if not isinstance(value, (int, np.integer)) or value < minimum:
             raise ValueError(f'Invalid cleanup {name}')
+    if not np.isfinite(settings.noise_margin_sigma) or settings.noise_margin_sigma < 0:
+        raise ValueError('Invalid orbit noise margin')
     if not np.isfinite(settings.relative_tolerance) or settings.relative_tolerance < 0:
         raise ValueError('Invalid relative objective tolerance')

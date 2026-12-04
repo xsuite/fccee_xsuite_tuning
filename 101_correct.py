@@ -55,8 +55,8 @@ settings = SimpleNamespace(
     polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40),
     chromatic_coupling=SimpleNamespace(
         observation_name='septum.p', delta_step=1e-4, response_step=1e-2,
-        g_minus_tol=5e-2, rcond=1e-9, max_iterations=10,
-        gains=(1., .5, .25, .125, .0625), relative_improvement=1e-6),
+        g_minus_tol=5e-2, rcond=1e-9, max_iterations=40,
+        gains=(.5, .25, .125, .0625), relative_improvement=1e-6),
     max_orbit_failures=6, max_consecutive_orbit_failures=3,  # Squeeze destinations only.
     initial_reduction=.30, max_reduction=.50, min_reduction=.01)
 settings.orbit.corrector_strength_weight = 1e-3  # Fallback before initial cleanup selects a weight.

@@ -281,7 +281,7 @@ def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem)
     module, _, _, _, _, _, settings = cleanup_problem
     opts = [SimpleNamespace(plane=p, monitor_indices=np.arange(1000), knob_names=[p+'trim']) for p in 'xy']
     orbit = xt.Table(dict(name=np.array([f'b{i}' for i in range(1000)]),
-        bx=np.r_[2.1e-3,np.zeros(999)], by=np.zeros(1000), xtrim=0., ytrim=0.),
+        bx=np.r_[2.1e-3,np.zeros(999)], by=np.zeros(1000), xtrim=0., ytrim=0., uncertainty=dict(bx=0., by=0.)),
         col_names=['name','bx','by'])
     candidate = module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={})
     assert candidate.metrics['x']['bpm_rms'] < settings.max_bpm_rms
@@ -303,7 +303,8 @@ def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypa
                                  settings=settings, source={})
     def trial(**kwargs):
         data = dict(name=orbit.name.copy(), bx=np.full(len(orbit),10e-6),
-                    by=np.full(len(orbit),30e-6), particle_on_co=orbit.particle_on_co)
+                    by=np.full(len(orbit),30e-6), particle_on_co=orbit.particle_on_co,
+                    uncertainty=dict(bx=0., by=0.))
         data.update({k:float(line[k]) for opt in opts for k in opt.knob_names})
         return xt.Table(data,col_names=['name','bx','by'])
     monkeypatch.setattr(measurement,'run',trial)
@@ -469,3 +470,59 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     assert calls[0]['settings'].coupling.gains == tuple(2.**-i for i in range(1, 10))
     assert calls[1] == dict(beta_star_scale=5., co_guess=None)
     assert 'threading_result' in first and 'closure_result' in first
+
+
+def test_objective_variance_matches_independent_bpm_noise(cleanup_problem):
+    module, _, _, _, orbit, opts, settings = cleanup_problem
+    orbit.bx[:], orbit.by[:] = 20e-6, -30e-6
+    orbit.uncertainty.update(bx=1e-6, by=1.5e-6)
+    state = module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={})
+    rng = np.random.default_rng(42)
+    objectives = np.zeros(20000)
+    for opt in opts:
+        name = 'b' + opt.plane
+        readings = orbit[name][opt.monitor_indices]
+        samples = readings + rng.normal(scale=orbit.uncertainty[name], size=(len(objectives), len(readings)))
+        objectives += np.sum((samples/settings.bpm_scale)**2, axis=1)
+    assert state.objective_variance == pytest.approx(objectives.var(), rel=.03)
+
+
+@pytest.mark.parametrize('factor,noise_std,within_bounds,expected_stop,trial_count', [
+    (.999, 1e-6, True, 'measurement_noise', 1),
+    (1.001, 1e-6, True, 'measurement_noise', 1),
+    (.5, 1e-6, True, 'iteration_limit', 1),
+    (2., 1e-6, True, 'no_acceptable_step', 8),
+    (1.001, 1e-6, False, 'no_acceptable_step', 8),
+    (1.001, 0., True, 'no_acceptable_step', 8),
+])
+def test_noise_stop_preserves_bounds_and_rollback(cleanup_problem, monkeypatch,
+        factor, noise_std, within_bounds, expected_stop, trial_count):
+    module, line, reference, measurement, _, _, settings = cleanup_problem
+    line.set(measurement.knob_names, np.zeros(len(measurement.knob_names)))
+    line['dx'] = 20e-6
+    if not within_bounds:
+        settings.target_bpm_rms = settings.max_bpm_rms = 20e-6
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, settings=settings)
+    initial = measurement.run()
+    initial.uncertainty.update(bx=noise_std, by=noise_std)
+    run = measurement.run
+    def trial(**kwargs):
+        candidate = run(**kwargs)
+        # Controlled tiny/large changes in the readout, with actual trim readbacks.
+        candidate.bx[:] = initial.bx * factor
+        candidate.by[:] = initial.by * factor
+        candidate.uncertainty.update(bx=noise_std, by=noise_std)
+        return candidate
+    monkeypatch.setattr(measurement, 'run', trial)
+    result = cleanup.correct_orbit_at_fixed_weight(orbit=initial,
+        corrector_strength_weight=.001, max_iterations=1)
+    assert result.report['stop_reason'] == expected_stop
+    assert len(result.report['trials']) == trial_count
+    if factor > 1.:
+        assert result.orbit is initial
+        assert not any(t['accepted'] for t in result.report['trials'])
+    else:
+        assert result.report['trials'][0]['accepted']
+        assert result.orbit is not initial
+    np.testing.assert_array_equal(line.get(cleanup.knob_names),
+                                  [result.orbit[k] for k in cleanup.knob_names])
