@@ -196,7 +196,7 @@ have been removed. Set `INPUT`, `OPTICS_DIR` and correction constants at its
 top. It loads the prepared machine once and executes in the script namespace
 for `%run` in IPython, with no argument parser or main/run function. The threading
 objects (`reference_twiss`, `threading_result`, `closure_result`) and the subsequent
-`optics_scan`, `phase_rng`, `workflow`,
+`optics_scan`, `measurement_rngs`, `workflow`,
 `combined_correction`, `result` and `report` remain inspectable.
 
 The script defines one `settings` object with `orbit`, `coupling`, `optics` and
@@ -230,7 +230,7 @@ Each new beta destination gets its own clean reference and prepared responses.
 
 `orbit_cleanup.OrbitCleanup` follows the prototype specification:
 
-- Use shared, noise-free BPM readings and total orbit trims. Keep errors and
+- Use shared BPM readings and total orbit trims. Keep errors and
   nonlinear strengths fixed. Initialize each orbit-only search from the last
   accepted closed orbit.
 - Minimize the sum over both planes of `sum((b/bpm_scale)**2) +
@@ -349,10 +349,15 @@ extracts simulated observables, applies `_apply_systematics(data, twiss)` and
 points for future instrument errors. They change readout data, not the lattice
 or the source Twiss table.
 
-Only the existing perturbations are active: orbit BPM offsets/rolls and Gaussian
-phase-advance noise. Tune, dispersion and coupling readouts remain exact;
-`c_minus` also remains the simulated quantity. No new noise model or random
-stream is enabled. The phase-noise draw sequence is unchanged.
+`101_correct.py` enables independent Gaussian readout noise: 1 um RMS per BPM
+and plane (threading, turn boundary and closed orbit), and 1.25e-3 RMS magnitude
+per complex on-momentum RDT (`f1001`, `f1010`). Each RDT component therefore has
+standard deviation 1.25e-3 / sqrt(2). BPM offsets/rolls and the existing 1e-4-turn
+phase-advance noise remain active. Tune, dispersion, `c_minus` and off-momentum
+chromatic-coupling readouts remain exact. The orbit, coupling and phase RNGs are
+independent, persist across optics points and are not rewound on rejection.
+Noise is disabled by default in the measurement classes, preserving the
+error-ramp workflow. Ideal references bypass readout noise without drawing it.
 
 `OrbitMeasurement` lives in `corr_orbit.py`; the other readouts live in
 `beam_measurements.py`. `PhaseOpticsMeasurement` composes phases, Dx and tunes;
@@ -591,14 +596,14 @@ minimum of 1%. A destination gets up to ten correction passes with unchanged
 phase, orbit, coupling, dispersion and tune thresholds. Chromaticity is never
 measured or corrected in this experiment.
 
-`CommissioningCorrection.build_optimizers(settings=..., phase_rng=...)` builds the
+`CommissioningCorrection.build_optimizers(settings=..., measurement_rngs=...)` builds the
 clean reference, measurement actions, optimizers and all five SVDs. Construction
 calls it automatically; calling it again rebuilds the models for the installed
-nominal optics and reconnects their correction stages. It takes the line, settings and phase RNG, and constructs all
+nominal optics and reconnects their correction stages. It takes the line, settings and measurement RNGs, and constructs all
 measurement actions internally without acquiring the installed-machine orbit.
 Its shared `orbit_measurement` is used by both orbit optimizers, cleanup and
-combined readiness checks. The workflow retains the phase RNG across optics
-points, so rebuilding measurement actions does not restart the noise stream. After model preparation restores
+combined readiness checks. The workflow retains all measurement RNGs across optics
+points, so rebuilding measurement actions does not restart the noise streams. After model preparation restores
 the machine, the workflow passes `co_guess` to initial orbit cleanup or the
 destination fixed-weight orbit correction. Construction does not perform correction;
 `CommissioningCorrection.correct()` runs the same coupling/optics loop

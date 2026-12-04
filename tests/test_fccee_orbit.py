@@ -186,3 +186,27 @@ def test_legacy_loop_reuses_full_twiss_without_extra_orbit_search(orbit_problem,
     corrected, iterations = state.correct_at_fixed_strengths(tw, max_iterations=2)
     assert iterations == 1 and len(calls) == 1
     assert state.goals_met(corrected, chrom=False)
+
+
+def test_orbit_noise_follows_alignment_and_is_cached(orbit_problem):
+    from copy import deepcopy
+    from measurement import Acquisition
+    module, line, twiss, _ = orbit_problem
+    line.vars.update(dict(dx=1e-4, dy=-2e-4, roll=.1))
+    rng = np.random.default_rng(42)
+    measurement = module.OrbitMeasurement(line, noise_std=1e-6, rng=rng)
+    initial_state = deepcopy(rng.bit_generator.state)
+    ideal = measurement.from_twiss(twiss, ideal=True)
+    assert rng.bit_generator.state == initial_state
+    assert ideal.uncertainty['bx'] == 0.
+    noiseless = module.OrbitMeasurement(line).from_twiss(twiss)
+    acquisition = Acquisition(twiss)
+    measured = acquisition.get(measurement)
+    expected_noise = np.random.default_rng(42).normal(scale=1e-6, size=(2, len(measurement.bpm_names)))
+    np.testing.assert_allclose(measured.bx - noiseless.bx, expected_noise[0], atol=1e-19)
+    np.testing.assert_allclose(measured.by - noiseless.by, expected_noise[1], atol=1e-19)
+    assert measured.uncertainty == dict(bx=1e-6, by=1e-6)
+    state = deepcopy(rng.bit_generator.state)
+    np.testing.assert_array_equal(acquisition.get(measurement).bx, measured.bx)
+    assert rng.bit_generator.state == state
+    np.testing.assert_array_equal(twiss.x[twiss.rows.indices[measurement.bpm_names]], ideal.bx)

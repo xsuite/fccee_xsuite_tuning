@@ -120,3 +120,33 @@ def test_goal_checks_use_retained_readings_instead_of_truth():
         assert not report['orbit_ready']
         assert not report['on_momentum_ready']
     assert calls == ['readout']
+
+
+def test_complex_rdt_noise_rms_cache_and_ideal_reference():
+    size = 50000
+    sigma = 1.25e-3
+    twiss = xt.Table(dict(name=np.arange(size).astype(str), dx=np.zeros(size), dy=np.zeros(size),
+        f1001=np.zeros(size, dtype=complex), f1010=np.zeros(size, dtype=complex),
+        qx=.31, qy=.32, c_minus=.001), col_names=['name', 'dx', 'dy', 'f1001', 'f1010'])
+    rng = np.random.default_rng(42)
+    measurement = CouplingMeasurement(None, rdt_noise_std=sigma, rng=rng)
+    initial_state = deepcopy(rng.bit_generator.state)
+    ideal = measurement.from_twiss(twiss, ideal=True)
+    assert rng.bit_generator.state == initial_state
+    assert ideal.uncertainty['f1001'] == 0.
+    acquisition = Acquisition(twiss)
+    measured = acquisition.get(measurement)
+    for name in ('f1001', 'f1010'):
+        error = measured[name] - twiss[name]
+        np.testing.assert_allclose(np.sqrt(np.mean(abs(error)**2)), sigma, rtol=.01)
+        np.testing.assert_allclose([error.real.std(), error.imag.std()], sigma/np.sqrt(2), rtol=.01)
+        assert measured.uncertainty[name] == sigma
+        np.testing.assert_array_equal(twiss[name], 0.)
+    assert abs(np.corrcoef(measured.f1001.real, measured.f1010.real)[0, 1]) < .02
+    assert measured.c_minus == twiss.c_minus
+    np.testing.assert_array_equal(measured.dy, twiss.dy)
+    state = deepcopy(rng.bit_generator.state)
+    np.testing.assert_array_equal(acquisition.get(measurement).f1001, measured.f1001)
+    assert rng.bit_generator.state == state
+    next_measurement = measurement.from_twiss(twiss)
+    assert not np.array_equal(next_measurement.f1001, measured.f1001)

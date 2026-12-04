@@ -17,10 +17,10 @@ logger = logging.getLogger(__name__)
 class CommissioningWorkflow:
     """Correct each optics point before advancing; chromaticity is unchecked."""
 
-    def __init__(self, line, *, optics_scan, phase_rng, settings):
+    def __init__(self, line, *, optics_scan, measurement_rngs, settings):
         self.line = line
         self.optics_scan = optics_scan
-        self.phase_rng = phase_rng
+        self.measurement_rngs = measurement_rngs
         self.settings = settings
         self.orbit_corrector_strength_weight = settings.orbit.corrector_strength_weight
         self.initial_log_beta_step, self.max_log_beta_step, self.min_log_beta_step = -np.log1p(-np.array(
@@ -60,7 +60,7 @@ class CommissioningWorkflow:
 
         # Allocate the combined correction model for the current line and settings.
         self.combined_correction = CommissioningCorrection(self.line,
-            phase_rng=self.phase_rng, settings=self.settings)
+            measurement_rngs=self.measurement_rngs, settings=self.settings)
 
         # Clean the initial orbit and choose the fixed weight for later corrections.
         self.orbit_cleanup_result = self.combined_correction.orbit_cleanup.run(
@@ -116,7 +116,7 @@ class CommissioningWorkflow:
                 self.combined_correction = None
                 gc.collect()
                 self.combined_correction = CommissioningCorrection(self.line,
-                    phase_rng=self.phase_rng, settings=self.settings)
+                    measurement_rngs=self.measurement_rngs, settings=self.settings)
 
                 # Correct the orbit at the weight selected during initial cleanup.
                 orbit_correction_result = self.combined_correction.orbit_cleanup.correct_orbit_at_fixed_weight(

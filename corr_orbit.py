@@ -20,12 +20,16 @@ DEFAULT_ORBIT_CORR_SETTINGS = SimpleNamespace(
 
 
 class OrbitMeasurement(Measurement):
-    """Acquire noise-free closed-orbit BPM readings and correction trims.
+    """Acquire closed-orbit BPM readings with optional Gaussian noise and correction trims.
 
     Parameters
     ----------
     line : xtrack.Line
         Machine with installed orbit knobs and BPM alignment metadata.
+    noise_std : float, optional
+        Independent Gaussian RMS per BPM and plane, in metres. Default is zero.
+    rng : numpy.random.Generator, optional
+        Persistent readout stream, required when noise_std is nonzero.
     **twiss_kwargs
         Additional Twiss options, such as ``co_guess`` or aperture settings.
         Measurement always uses 4D, ``only_orbit=True`` and ``chrom=False``.
@@ -38,8 +42,9 @@ class OrbitMeasurement(Measurement):
     Rebuild after changing BPM names, correction knobs or alignment metadata.
     """
 
-    def __init__(self, line, **twiss_kwargs):
-        super().__init__(line, **dict(twiss_kwargs, only_orbit=True))
+    def __init__(self, line, *, noise_std=0., rng=None, **twiss_kwargs):
+        super().__init__(line, rng=rng, **dict(twiss_kwargs, only_orbit=True))
+        self.noise_std = noise_std
         circuits = line.metadata['correction_knobs']['orbit']
         self.bpm_names = list(dict.fromkeys(
             circuits['x']['monitors'] + circuits['y']['monitors']))
@@ -61,6 +66,13 @@ class OrbitMeasurement(Measurement):
     def _apply_systematics(self, data, twiss):
         positions = SimpleNamespace(x=data['bx'], y=data['by'])
         data['bx'], data['by'] = aligned_positions(positions, self.alignment_refs)
+
+    def _apply_noise(self, data):
+        if self.noise_std:
+            noise = self.rng.normal(scale=self.noise_std, size=(2, len(self.bpm_names)))
+            data['bx'] += noise[0]
+            data['by'] += noise[1]
+        data['uncertainty'] = dict(bx=self.noise_std, by=self.noise_std)
 
     def _validate(self, data):
         if not (np.all(np.isfinite([data['bx'], data['by']]))

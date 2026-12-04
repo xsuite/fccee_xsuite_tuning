@@ -27,12 +27,12 @@ class CommissioningCorrection:
     its corrected-machine response is built only on first use.
     """
 
-    def __init__(self, line, *, settings, phase_rng):
+    def __init__(self, line, *, settings, measurement_rngs):
         self.line = line
         self.enabled = SimpleNamespace(coupling=True, optics=True, chromatic_coupling=False)
-        self.build_optimizers(settings=settings, phase_rng=phase_rng)
+        self.build_optimizers(settings=settings, measurement_rngs=measurement_rngs)
 
-    def build_optimizers(self, *, settings, phase_rng):
+    def build_optimizers(self, *, settings, measurement_rngs):
         """Build measurements, optimizers, SVDs and their correction stages.
 
         Uses the currently installed nominal optics and restores machine settings.
@@ -56,7 +56,8 @@ class CommissioningCorrection:
                                       + circuits['orbit']['y']['monitors']))
 
         # Build the orbit measurement and both orbit optimizers.
-        self.orbit_measurement = OrbitMeasurement(line)
+        self.orbit_measurement = OrbitMeasurement(line, noise_std=settings.orbit.noise_std,
+            rng=measurement_rngs.orbit)
         self.orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=self.reference_twiss,
             measurement=self.orbit_measurement, settings=settings.orbit)
 
@@ -66,6 +67,7 @@ class CommissioningCorrection:
 
         # Build coupling correction with C-minus and vertical-dispersion goals.
         self.coupling_measurement = CouplingMeasurement(line,
+            rdt_noise_std=settings.coupling.rdt_noise_std, rng=measurement_rngs.coupling,
             dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
         self.coupling_optimizer = corr_coupling.build_coupling_corr_optimizer(
             line=line, reference=self.reference_twiss, observation_names=bpm_names,
@@ -78,7 +80,7 @@ class CommissioningCorrection:
 
         # Build phase-optics correction with the supplied phase-noise stream.
         self.phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=self.reference_twiss,
-            observation_names=bpm_names, noise_std=settings.optics.phase_noise_std, rng=phase_rng,
+            observation_names=bpm_names, noise_std=settings.optics.phase_noise_std, rng=measurement_rngs.phase,
             dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
         self.optics_optimizer = corr_optics.build_phase_optics_corr_optimizer(
             line=line, reference=self.reference_twiss, measurement=self.phase_measurement,

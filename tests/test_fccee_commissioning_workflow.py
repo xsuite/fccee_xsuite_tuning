@@ -43,7 +43,8 @@ def problem(monkeypatch, tmp_path):
 
     line = Line()
     line.set(scan.strengths(5.))
-    rng = np.random.default_rng(123)
+    rng = SimpleNamespace(phase=np.random.default_rng(123),
+                          orbit=np.random.default_rng(124), coupling=np.random.default_rng(125))
     p = SimpleNamespace(line=line, scan=scan, rng=rng, prepared=[], mode='success',
                         input_values=line.values.copy(), module=module, start_ready=True,
                         corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success',
@@ -55,16 +56,16 @@ def problem(monkeypatch, tmp_path):
         max_orbit_failures=6, max_consecutive_orbit_failures=3,
         polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40),
         chromatic_coupling=SimpleNamespace(max_iterations=10))
-    squeeze = module.CommissioningWorkflow(line, optics_scan=scan, phase_rng=rng,
+    squeeze = module.CommissioningWorkflow(line, optics_scan=scan, measurement_rngs=rng,
         settings=settings)
     p.squeeze = squeeze
 
     def prepare(line, **kwargs):
-        assert kwargs['phase_rng'] is rng
+        assert kwargs['measurement_rngs'] is rng
         assert 'orbit_measurement' not in kwargs
         factor = line.values['nominal']
         p.prepared.append(factor)
-        rng.normal()
+        rng.phase.normal()
         def correct(**kwargs):
             if squeeze.combined_correction.enabled.chromatic_coupling:
                 assert kwargs['twiss'] is squeeze.polishing_result.twiss
@@ -76,7 +77,7 @@ def problem(monkeypatch, tmp_path):
                     all_targets_met=(p.chromatic_target_met and squeeze.polishing_result.metrics['on_momentum_ready']))
                 return SimpleNamespace(twiss=kwargs['twiss'], metrics=metrics,
                     report=dict(status='converged' if metrics['all_targets_met'] else 'stalled', **metrics))
-            rng.normal()
+            rng.phase.normal()
             p.corrections.append(dict(factor=factor, correction=squeeze.combined_correction,
                 active_c_minus_tol=squeeze.combined_correction.coupling_optimizer.c_minus_tol, **kwargs))
             if squeeze.combined_correction.coupling_optimizer.c_minus_tol == settings.polishing.c_minus_tol:
@@ -169,13 +170,13 @@ def test_squeeze_adapts_steps_and_reaches_nominal(problem):
 def test_rejection_halves_log_step_without_rewinding_noise(problem):
     p = problem
     p.mode = 'first_reject'
-    before = p.rng.bit_generator.state
+    before = p.rng.phase.bit_generator.state
     result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     first, second, *rest = result.report['attempts']
     assert not first['accepted'] and second['accepted']
     assert second['from_factor'] == 5.
     assert second['log_step'] == pytest.approx(first['log_step']/2)
-    assert p.rng.bit_generator.state != before
+    assert p.rng.phase.bit_generator.state != before
     # Failed trial's trim increments are absent from the accepted machine.
     expected = sum(t['to_factor'] for t in result.report['attempts'] if t['accepted'])
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + expected)
@@ -237,7 +238,7 @@ def test_failed_model_preparation_propagates(problem, monkeypatch):
     monkeypatch.setattr(line, 'twiss4d', fail)
     with pytest.raises(RuntimeError, match='Unstable clean destination'):
         importlib.import_module('commissioning_correction').CommissioningCorrection(line,
-            settings=p.squeeze.settings, phase_rng=p.rng)
+            settings=p.squeeze.settings, measurement_rngs=p.rng)
 
 
 @pytest.mark.parametrize('fail_svd', [False, True])
@@ -258,7 +259,9 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         pytest.fail('Construction must not acquire the machine orbit')
 
     orbit_measurements = []
-    def build_orbit_measurement(current_line):
+    def build_orbit_measurement(current_line, **kwargs):
+        assert kwargs['rng'] is problem.rng.orbit
+        assert kwargs['noise_std'] == 1e-6
         assert current_line is line
         measurement = SimpleNamespace(line=line, run=acquire_orbit)
         orbit_measurements.append(measurement)
@@ -299,11 +302,11 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     monkeypatch.setattr(module.corr_optics, 'build_phase_optics_corr_optimizer',
                         lambda **kw: optimizer('quad', kw['measurement']))
     monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
-    settings = SimpleNamespace(orbit=None,
-        coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003), tunes=None,
+    settings = SimpleNamespace(orbit=SimpleNamespace(noise_std=1e-6),
+        coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003, rdt_noise_std=1.25e-3), tunes=None,
         optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()),
         chromatic_coupling=SimpleNamespace(observation_name='septum.p', delta_step=1e-4))
-    options = dict(settings=settings, phase_rng=problem.rng)
+    options = dict(settings=settings, measurement_rngs=problem.rng)
     if fail_svd:
         with pytest.raises(RuntimeError, match='SVD failed'):
             module.CommissioningCorrection(line, **options)
@@ -322,7 +325,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.coupling_correction.orbit_correction is correction.orbit_cleanup
         assert correction.phase_measurement.tune_measurement is correction.tune_measurement
         assert correction.coupling_measurement.tune_measurement is correction.tune_measurement
-        assert correction.phase_measurement.rng is problem.rng
+        assert correction.phase_measurement.rng is problem.rng.phase
+        assert correction.coupling_measurement.rng is problem.rng.coupling
         assert correction.optics_correction.measured is None  # Construction did not correct.
         previous_optimizer = correction.coupling_optimizer
         correction.build_optimizers(**options)
@@ -335,7 +339,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         for stage in (correction.coupling_correction, correction.optics_correction):
             assert stage.orbit_correction is correction.orbit_cleanup
             assert stage.tune_correction is correction.tune_correction
-        assert correction.phase_measurement.rng is problem.rng
+        assert correction.phase_measurement.rng is problem.rng.phase
+        assert correction.coupling_measurement.rng is problem.rng.coupling
     builds = 1 if fail_svd else 2
     assert len(orbit_measurements) == builds
     assert prepared == ['orbit_x', 'orbit_y', 'skew', 'quad', 'tune'] * builds

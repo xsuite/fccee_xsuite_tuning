@@ -527,3 +527,23 @@ def test_threading_propagates_fatal_section_failure(threading, trajectory_proble
     with pytest.raises(RuntimeError, match='Invalid BPM in second section'):
         threading.thread_trajectory(line, reference, section_length=1.5)
     np.testing.assert_array_equal(line.get(['trim_h0', 'trim_v0']), completed[0])
+
+
+def test_trajectory_noise_preserves_truth_and_invalid_readings(threading, temp_context_default_func):
+    line = xt.Line(elements={
+        'kick': xt.Multipole(knl=[-1e-4]), 'drift': xt.Drift(length=1.),
+        'bpm1': xt.Marker(), 'aperture': xt.LimitRect(min_x=-1e-5, max_x=1e-5),
+        'bpm2': xt.Marker()})
+    line.particle_ref = xt.Particles(p0c=1e9)
+    line.build_tracker()
+    bpms = ['bpm1', 'bpm2']
+    install_zero_bpm_alignment(line, bpms)
+    noiseless = threading.TrajectoryMeasurement(line, bpms, enable_apertures=True).run()
+    measured = threading.TrajectoryMeasurement(line, bpms, enable_apertures=True,
+        noise_std=1e-6, rng=np.random.default_rng(42)).run()
+    np.testing.assert_array_equal(measured.x, noiseless.x)
+    np.testing.assert_array_equal(measured.valid, [True, False])
+    noise = np.random.default_rng(42).normal(scale=1e-6, size=(2, 2))
+    assert measured.bx[0] - noiseless.bx[0] == pytest.approx(noise[0, 0])
+    assert measured.by[0] - noiseless.by[0] == pytest.approx(noise[1, 0])
+    assert np.isnan(measured.bx[1]) and np.isnan(measured.by[1])

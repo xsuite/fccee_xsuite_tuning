@@ -34,6 +34,10 @@ class TrajectoryMeasurement(xt.Action):
         Number of turns, including the final partial turn. Default is 1.
     enable_apertures : bool, optional
         Apply local and global aperture checks. Default is False.
+    noise_std : float, optional
+        Independent Gaussian BPM RMS per visit and plane, in metres. Default is zero.
+    rng : numpy.random.Generator, optional
+        Persistent readout stream, required when noise_std is nonzero.
 
     Notes
     -----
@@ -43,11 +47,13 @@ class TrajectoryMeasurement(xt.Action):
     """
 
     def __init__(self, line, bpm_names, *, end=None, num_turns=1,
-                 enable_apertures=False):
+                 enable_apertures=False, noise_std=0., rng=None):
         if num_turns < 1 or int(num_turns) != num_turns:
             raise ValueError('num_turns must be a positive integer')
         if not len(bpm_names):
             raise ValueError('At least one BPM is required')
+        self.noise_std = noise_std
+        self.rng = rng
         self.line = line
         self.tracker = line.tracker
         self.bpm_names = tuple(bpm_names)
@@ -113,6 +119,10 @@ class TrajectoryMeasurement(xt.Action):
                         multi_element_monitor_at=self.bpm_names)
         trajectory = self._read_trajectory(particle)
         trajectory['bx'], trajectory['by'] = self.bpm_readings(trajectory)
+        if self.noise_std:
+            noise = self.rng.normal(scale=self.noise_std, size=(2, len(trajectory.name)))
+            trajectory['bx'] += noise[0]
+            trajectory['by'] += noise[1]
         trajectory['particle'] = particle
         return trajectory
 
@@ -142,7 +152,9 @@ class TrajectoryMeasurement(xt.Action):
         for coordinate in COORDINATES:
             data[coordinate][~mask_valid] = np.nan
         data['valid'] = mask_valid
-        return xt.Table(data)
+        columns = list(data)
+        data['uncertainty'] = dict(bx=self.noise_std, by=self.noise_std)
+        return xt.Table(data, col_names=columns)
 
     def bpm_readings(self, trajectory):
         """Convert positions to BPM readings using current alignment values.
@@ -368,7 +380,7 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
 
 def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
                       max_iterations=5, max_backtracks=4, rcond=1e-6,
-                      enable_apertures=False):
+                      enable_apertures=False, noise_std=0., rng=None):
     """Thread one turn in successive sections with fixed upstream corrections.
 
     Parameters
@@ -390,6 +402,10 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
         Relative SVD cutoff. Default is 1e-6.
     enable_apertures : bool, optional
         Enable aperture checks during acquisition. Default is False.
+    noise_std : float, optional
+        Independent Gaussian BPM RMS per visit and plane, in metres. Default zero.
+    rng : numpy.random.Generator, optional
+        Orbit readout stream, shared across sections. Required for nonzero noise.
 
     Returns
     -------
@@ -438,7 +454,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
         if not names:
             continue
         measurement = TrajectoryMeasurement(line, names, end=int(stop),
-                                             enable_apertures=enable_apertures)
+            enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
         logger.info(f'Threading to s={table.s[stop]:.3f} m / {circumference:.3f} m; '
             f'{count - previous_count} new BPMs, {count} total')
         if count == previous_count:
@@ -475,7 +491,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
 
 def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
                      max_iterations=30, max_backtracks=10, rcond=1e-10,
-                     enable_apertures=True):
+                     enable_apertures=True, noise_std=0., rng=None):
     """Correct the turn boundary using late-turn and early-next-turn BPMs.
 
     Parameters
@@ -498,6 +514,10 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     enable_apertures : bool, optional
         Apply aperture checks throughout each acquisition. Default True,
         following the turn-boundary procedure in the prototype specification.
+    noise_std : float, optional
+        Independent Gaussian BPM RMS per visit and plane, in metres. Default zero.
+    rng : numpy.random.Generator, optional
+        Orbit readout stream, required for nonzero noise.
 
     Returns
     -------
@@ -532,7 +552,7 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     installed = set(circuits['x']['monitors']) | set(circuits['y']['monitors'])
     names = [name for name in line.element_names if name in installed]
     measurement = TrajectoryMeasurement(line, names, end=stop, num_turns=2,
-                                         enable_apertures=enable_apertures)
+        enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
     trajectory = measurement.run()
     _section_rms(measurement, trajectory)
     initial = trajectory

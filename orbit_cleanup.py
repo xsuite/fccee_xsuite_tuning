@@ -141,7 +141,7 @@ class OrbitCleanup:
     settings : types.SimpleNamespace, optional
         Copy of ``DEFAULT_ORBIT_CLEANUP_SETTINGS``.
     measurement : corr_orbit.OrbitMeasurement, optional
-        Shared noise-free, orbit-only acquisition for both planes.
+        Shared orbit-only acquisition for both planes.
 
     Notes
     -----

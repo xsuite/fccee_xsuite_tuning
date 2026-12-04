@@ -21,12 +21,16 @@ class DispersionMeasurement(Measurement):
 class CouplingMeasurement(Measurement):
     """RDT readout; c_minus is currently the exact simulated observable.
 
+    rdt_noise_std is the RMS magnitude of each complex RDT error; independent
+    real and imaginary components each have standard deviation rdt_noise_std / sqrt(2).
     A future measured c_minus estimator belongs here, alongside the RDT errors.
     Dispersion and tunes are shared with the other correction stages.
     """
 
-    def __init__(self, line, *, dispersion_measurement=None, tune_measurement=None, rng=None):
+    def __init__(self, line, *, dispersion_measurement=None, tune_measurement=None,
+                 rdt_noise_std=0., rng=None):
         super().__init__(line, rng=rng)
+        self.rdt_noise_std = rdt_noise_std
         self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(line)
         self.tune_measurement = tune_measurement or TuneMeasurement(line)
 
@@ -39,6 +43,14 @@ class CouplingMeasurement(Measurement):
             uncertainty=dict(f1001=0., f1010=0., c_minus=0., dy=dispersion.uncertainty['dy'],
                              qx=tunes.uncertainty['qx'], qy=tunes.uncertainty['qy']))
         return data, ['name', 'f1001', 'f1010', 'dy']
+
+    def _apply_noise(self, data):
+        for name in ('f1001', 'f1010'):
+            if self.rdt_noise_std:
+                noise = self.rng.normal(scale=self.rdt_noise_std / np.sqrt(2),
+                                        size=(2, len(data[name])))
+                data[name] += noise[0] + 1j * noise[1]
+            data['uncertainty'][name] = self.rdt_noise_std
 
 
 class ChromaticCouplingMeasurement(Measurement):

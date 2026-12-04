@@ -60,12 +60,22 @@ settings = SimpleNamespace(
     max_orbit_failures=6, max_consecutive_orbit_failures=3,  # Squeeze destinations only.
     initial_reduction=.30, max_reduction=.50, min_reduction=.01)
 settings.orbit.corrector_strength_weight = 1e-3  # Fallback before initial cleanup selects a weight.
+settings.orbit.noise_std = 1e-6  # metres RMS per BPM and plane, including threading.
+settings.orbit.noise_seed = 12347
+settings.coupling.rdt_noise_std = 1.25e-3  # RMS magnitude of each complex on-momentum RDT error.
+settings.coupling.rdt_noise_seed = 12348
 settings.coupling.dispersion_weight = 10.  # m^-1
 settings.coupling.c_minus_tol = 0.003
 settings.coupling.dispersion_rms_tol = 0.003
 settings.coupling.gains = tuple(2.**-i for i in range(1, 10))
 settings.coupling.rescale_tunes = True
 
+
+# Keep independent measurement streams across threading and all optics points.
+measurement_rngs = SimpleNamespace(
+    orbit=np.random.default_rng(settings.orbit.noise_seed),
+    coupling=np.random.default_rng(settings.coupling.rdt_noise_seed),
+    phase=np.random.default_rng(settings.optics.phase_noise_seed))
 
 # Load the prepared machine and start at the largest beta in the optics scan.
 started = perf_counter()
@@ -82,20 +92,19 @@ line.set(['on_errors', 'on_orbit_corr'], 1.)
 # Thread the ring in local sections.
 threading_result = thread_trajectory(
     line, reference_twiss, section_length=SECTION_LENGTH, bpm_tol=BPM_TOL,
-    max_iterations=THREADING_MAX_ITERATIONS, max_backtracks=THREADING_MAX_BACKTRACKS)
+    max_iterations=THREADING_MAX_ITERATIONS, max_backtracks=THREADING_MAX_BACKTRACKS,
+    noise_std=settings.orbit.noise_std, rng=measurement_rngs.orbit)
 
 # Correct the turn boundary.
 closure_result = close_trajectory(
     line, reference_twiss, window_length=BOUNDARY_WINDOW, bpm_tol=BPM_TOL,
     max_iterations=BOUNDARY_MAX_ITERATIONS, max_backtracks=BOUNDARY_MAX_BACKTRACKS,
-    rcond=BOUNDARY_RCOND, enable_apertures=True)
-
-# Keep the phase-noise stream across optics points.
-phase_rng = np.random.default_rng(settings.optics.phase_noise_seed)
+    rcond=BOUNDARY_RCOND, enable_apertures=True,
+    noise_std=settings.orbit.noise_std, rng=measurement_rngs.orbit)
 
 # Configure correction at each optics point and the adaptive beta steps.
 workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
-    phase_rng=phase_rng, settings=settings)
+    measurement_rngs=measurement_rngs, settings=settings)
 
 # Clean the orbit, squeeze to nominal, polish coupling, then correct its momentum slope.
 result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)
