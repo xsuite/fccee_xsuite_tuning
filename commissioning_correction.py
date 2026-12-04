@@ -201,5 +201,5 @@ class CommissioningCorrection:
         logger.info('Combined correction %s after %d iterations in %.1f s.',
                     status, len(history), report['correction_seconds'])
         self.result = SimpleNamespace(initial_measurement=initial_measurement,
-                                      measurement=measured_optics, twiss=twiss, report=report)
+                                      measurement=measured_optics, twiss=twiss, metrics=metrics, report=report)
         return self.result

@@ -601,8 +601,9 @@ nominal strengths and **all** correction trims, then halves the logarithmic
 step. Three consecutive failed orbit corrections stop a direction's backtracking;
 six failures over a destination reject it. Ordinary objective rejections do not
 count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
-RNG progress is never rolled back. The run returns at exact factor 1 or at the
-minimum step. Startup failures propagate. During a squeeze attempt, unexpected
+RNG progress is never rolled back. If the next retry would fall below the
+minimum step, the squeeze raises `RuntimeError` with the last accepted machine
+restored; polishing does not start. Startup failures propagate. During a squeeze attempt, unexpected
 errors and Ctrl+C propagate after restoring the last accepted machine.
 
 The squeeze limits are `settings.max_consecutive_orbit_failures = 3` and
@@ -623,26 +624,26 @@ At nominal beta, final coupling polishing sets
 `combined_correction.c_minus_tol = 3e-4` and calls its usual `correct()` method
 for at most 40 iterations, configured in `settings.polishing`. Both `correct()`
 and `evaluate()` read the object's current tolerance. All other tolerances, the
-selected orbit weight and the endpoint responses/SVDs are reused. The workflow
-restores the original tolerance before checking endpoint usability and on every
-exit. As in initial correction, the squeeze-specific orbit-failure limits are
-omitted. An endpoint already meeting the tighter target skips polishing.
+selected orbit weight and the endpoint responses/SVDs are reused. The tighter
+coupling tolerance remains on the object afterward. As in initial correction,
+the squeeze-specific orbit-failure limits are omitted. The combined correction
+handles an endpoint already meeting the target through its ordinary stage goals.
 
 This first implementation keeps the existing combined RDT/dispersion objective
 and stage acceptance rules; it does not implement the specification's separate
-coupling-driven trial/recovery algorithm or retain intermediate polishing
-candidates. It retains the polishing endpoint only if all original on-momentum
-criteria pass and absolute C-minus improves. Otherwise it restores the squeeze
-endpoint, including on interruption or an exception. Phase-noise RNG progress
-is never rewound. A usable improvement that misses the tighter target is kept
-and reported as `polishing_incomplete`; nominal beta can still have been reached.
+coupling-driven trial/recovery algorithm. The workflow directly adopts the
+returned polishing state, without comparing it with the squeeze endpoint or
+adding a separate rollback policy. Internal correction trial rollback remains
+in place. Phase-noise RNG progress is never rewound. A non-converged refinement
+is reported as `polishing_incomplete`; nominal beta can still have been reached,
+and the final state may miss on-momentum readiness criteria.
 
 `report` contains the attempt history, correction reports, achieved beta scale,
 readiness metrics and timings. The initial point is under `initial`; later
-proposals are under `attempts`; final refinement is under `polishing`, with
-`target_met`, `accepted` and the attempted correction report.
-`workflow.polishing_result` retains the attempted endpoint, while `line`,
-`result.twiss` and the top-level metrics describe the retained machine.
+proposals are under `attempts`; `polishing` holds the combined correction report
+directly, including its `status` and `on_momentum_ready` flags.
+`workflow.polishing_result`, `result.twiss` and the top-level metrics describe
+the returned polishing endpoint, evaluated with the tighter coupling tolerance.
 An exception leaves the accumulated diagnostics available on `workflow`, but
 does not finalize the summary report or return a result.
 No checkpoints are written or reloaded. To follow a run from the terminal:

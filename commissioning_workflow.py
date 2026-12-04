@@ -167,53 +167,29 @@ class CommissioningWorkflow:
                     # we keep the same pace on the next step
                     self.next_log_beta_step = log_beta_step
             elif log_beta_step / 2 < self.min_log_beta_step:
-                # the next step would be below the minimum allowed, so we stop here
-                self.status = 'minimum_step'
-                break
+                self.status = 'failed'
+                raise RuntimeError(
+                    f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
+                    'the next step would be below the minimum allowed')
             else:
                 # we attempt a smaller step on the next iteration
                 self.next_log_beta_step = log_beta_step / 2
-        else:
-            self.status = 'completed'
+        self.status = 'completed'
 
         # Polish coupling at nominal beta, reusing the endpoint models and orbit weight.
-        if self.beta_star_scale == 1.:
-            polishing = self.settings.polishing
-            polishing_report = dict(c_minus_tol=polishing.c_minus_tol, accepted=False,
-                target_met=abs(self.accepted_metrics['coupling']['c_minus']) < polishing.c_minus_tol)
-            self.report['polishing'] = polishing_report
-            if not polishing_report['target_met']:
-                logger.info('Polishing coupling to |C-| < %g.', polishing.c_minus_tol)
-                original_c_minus_tol = self.combined_correction.c_minus_tol
-                try:
-                    self.combined_correction.c_minus_tol = polishing.c_minus_tol
-                    self.polishing_result = self.combined_correction.correct(
-                        twiss=self.accepted_twiss, settings=self.settings,
-                        max_iterations=polishing.max_iterations,
-                        orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
-                    polishing_report['correction'] = self.polishing_result.report
-                    if self.polishing_result.report['status'] == 'interrupted':
-                        raise KeyboardInterrupt
-                    # Keep an improved endpoint only if all original readiness criteria pass.
-                    self.combined_correction.c_minus_tol = original_c_minus_tol
-                    polished_metrics = self.combined_correction.evaluate(self.polishing_result.measurement)
-                    polishing_report['accepted'] = bool(polished_metrics['on_momentum_ready']
-                        and self.polishing_result.report['status'] not in ('failed', 'not_ready')
-                        and abs(polished_metrics['coupling']['c_minus'])
-                            < abs(self.accepted_metrics['coupling']['c_minus']))
-                    if polishing_report['accepted']:
-                        self.accepted_twiss = self.polishing_result.twiss
-                        self.accepted_metrics = polished_metrics
-                        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
-                finally:
-                    self.combined_correction.c_minus_tol = original_c_minus_tol
-                    self.line.set(self.machine_knob_names, self.accepted_knob_values)
-                polishing_report['target_met'] = (
-                    abs(self.accepted_metrics['coupling']['c_minus']) < polishing.c_minus_tol)
-            if not polishing_report['target_met']:
-                self.status = 'polishing_incomplete'
-            logger.info('Coupling polishing target met: %s; retained C-=%g.',
-                polishing_report['target_met'], self.accepted_metrics['coupling']['c_minus'])
+        self.combined_correction.c_minus_tol = self.settings.polishing.c_minus_tol
+        self.polishing_result = self.combined_correction.correct(
+            twiss=self.accepted_twiss, settings=self.settings,
+            max_iterations=self.settings.polishing.max_iterations,
+            orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+        self.report['polishing'] = self.polishing_result.report
+        self.accepted_twiss = self.polishing_result.twiss
+        self.accepted_metrics = self.polishing_result.metrics
+        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+        if self.polishing_result.report['status'] == 'interrupted':
+            raise KeyboardInterrupt
+        if self.polishing_result.report['status'] != 'converged':
+            self.status = 'polishing_incomplete'
 
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,

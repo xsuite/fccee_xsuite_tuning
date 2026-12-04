@@ -68,14 +68,18 @@ def problem(monkeypatch, tmp_path):
             if squeeze.combined_correction.c_minus_tol == settings.polishing.c_minus_tol:
                 p.before_polishing = line.values.copy()
                 p.polishing_input = kwargs['twiss']
-                line.set({name: line.values[name]+1. for name in squeeze.correction_knob_names})
-                if p.polishing_error is not None:
-                    raise p.polishing_error('Polishing failed')
-                tw = line.twiss4d()
-                tw.c_minus, tw.original_ready = p.polished_c_minus, p.polished_ready
-                return SimpleNamespace(twiss=tw, measurement=tw,
-                    report=dict(status=p.polishing_status, iterations_attempted=2,
-                        on_momentum_ready=p.polished_ready and abs(tw.c_minus) < squeeze.combined_correction.c_minus_tol))
+                tw = kwargs['twiss']
+                status = 'converged'
+                if abs(tw.c_minus) >= squeeze.combined_correction.c_minus_tol:
+                    line.set({name: line.values[name]+1. for name in squeeze.correction_knob_names})
+                    if p.polishing_error is not None:
+                        raise p.polishing_error('Polishing failed')
+                    tw = line.twiss4d()
+                    tw.c_minus, tw.original_ready = p.polished_c_minus, p.polished_ready
+                    status = p.polishing_status
+                metrics = squeeze.combined_correction.evaluate(tw)
+                return SimpleNamespace(twiss=tw, measurement=tw, metrics=metrics,
+                    report=dict(status=status, iterations_attempted=2, **metrics))
             if len(p.prepared) == 1 and p.start_ready:
                 tw = line.twiss4d()
                 return SimpleNamespace(twiss=tw, measurement=tw,
@@ -161,17 +165,13 @@ def test_rejection_halves_log_step_without_rewinding_noise(problem):
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + expected)
 
 
-@pytest.mark.parametrize('mode,error', [('reject', None), ('interrupt', KeyboardInterrupt),
+@pytest.mark.parametrize('mode,error', [('reject', RuntimeError), ('interrupt', KeyboardInterrupt),
                                        ('unexpected', KeyError)])
 def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, error):
     p = problem
     p.mode = mode
-    if error is not None:
-        with pytest.raises(error):
-            p.squeeze.run(beta_star_scale=5., co_guess=None)
-    else:
-        result = p.squeeze.run(beta_star_scale=5., co_guess=None)
-        assert result.report['status'] == 'minimum_step'
+    with pytest.raises(error):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert p.line.values == p.input_values
     assert p.squeeze.beta_star_scale == 5.
 
@@ -186,8 +186,8 @@ def test_model_failure_after_changing_optics_restores_accepted_machine(problem, 
         return prepare(line, **kwargs)
     monkeypatch.setattr(p.module, 'CommissioningCorrection', fail_at_destination)
     if failure is RuntimeError:
-        result = p.squeeze.run(beta_star_scale=5., co_guess=None)
-        assert result.report['status'] == 'minimum_step'
+        with pytest.raises(RuntimeError, match='Beta squeeze failed'):
+            p.squeeze.run(beta_star_scale=5., co_guess=None)
     else:
         with pytest.raises(failure):
             p.squeeze.run(beta_star_scale=5., co_guess=None)
@@ -200,9 +200,9 @@ def test_model_failure_after_changing_optics_restores_accepted_machine(problem, 
 def test_failed_destination_baseline_rejects_before_combined_correction(problem):
     p = problem
     p.mode = 'bad_baseline'
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
-    assert result.report['status'] == 'minimum_step'
-    assert all('outside the BPM bounds' in t['error'] for t in result.report['attempts'])
+    with pytest.raises(RuntimeError, match='Beta squeeze failed'):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert all('outside the BPM bounds' in t['error'] for t in p.squeeze.squeeze_history)
     assert len(p.corrections) == 1  # Only the initial optics point was corrected.
     assert p.line.values == p.input_values
 
@@ -311,9 +311,9 @@ def test_startup_reuses_models_and_correction_before_squeezing(problem, selected
     assert p.corrections[0]['max_iterations'] == 40
     assert 'max_orbit_failures' not in p.corrections[0]
     assert 'max_consecutive_orbit_failures' not in p.corrections[0]
-    assert all(c['max_orbit_failures'] == 6 for c in p.corrections[1:])
-    assert all(c['max_consecutive_orbit_failures'] == 3 for c in p.corrections[1:])
-    assert all(c['max_iterations'] == 10 for c in p.corrections[1:])
+    assert all(c['max_orbit_failures'] == 6 for c in p.corrections[1:-1])
+    assert all(c['max_consecutive_orbit_failures'] == 3 for c in p.corrections[1:-1])
+    assert all(c['max_iterations'] == 10 for c in p.corrections[1:-1])
     assert all(c['orbit_corrector_strength_weight'] == (selected_weight or 100.) for c in p.corrections)
     assert all(c['settings'] is p.squeeze.settings for c in p.corrections)
     assert p.squeeze.settings.orbit.corrector_strength_weight == 100.
@@ -340,24 +340,24 @@ def test_rejection_restores_corrected_starting_point(problem):
     p = problem
     p.start_ready = False
     p.mode = 'reject'
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
-    assert result.report['status'] == 'minimum_step'
-    assert result.beta_star_scale == 5.
+    with pytest.raises(RuntimeError, match='Beta squeeze failed at scale 5'):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert p.squeeze.status == 'failed'
+    assert p.squeeze.beta_star_scale == 5.
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + 5.)
-    assert result.twiss.factor == 5.
-    assert p.squeeze.polishing_result is None and 'polishing' not in result.report
+    assert p.squeeze.accepted_twiss.factor == 5.
+    assert p.squeeze.polishing_result is None and 'polishing' not in p.squeeze.report
 
 
-@pytest.mark.parametrize('c_minus,ready,status,accepted,target_met', [
-    (1e-4, True, 'converged', True, True),
-    (6e-4, True, 'stalled', True, False),
-    (.002, True, 'stalled', False, False),
-    (.001, True, 'stalled', False, False),
-    (1e-4, False, 'stalled', False, False),
-    (1e-4, True, 'failed', False, False),
+@pytest.mark.parametrize('c_minus,ready,status', [
+    (1e-4, True, 'converged'),
+    (6e-4, True, 'stalled'),
+    (.002, True, 'iteration_limit'),
+    (.001, True, 'stalled'),
+    (1e-4, False, 'not_ready'),
+    (1e-4, True, 'failed'),
 ])
-def test_polishing_reuses_endpoint_and_keeps_only_usable_improvements(
-        problem, c_minus, ready, status, accepted, target_met):
+def test_polishing_reuses_models_and_returns_correction_endpoint(problem, c_minus, ready, status):
     p = problem
     p.c_minus = .001
     p.polished_c_minus, p.polished_ready, p.polishing_status = c_minus, ready, status
@@ -368,38 +368,44 @@ def test_polishing_reuses_endpoint_and_keeps_only_usable_improvements(
     assert p.prepared.count(1.) == 1
     assert polishing['max_iterations'] == 40 and polishing['active_c_minus_tol'] == 3e-4
     assert 'c_minus_tol' not in polishing
-    assert p.squeeze.combined_correction.c_minus_tol == .003
+    assert p.squeeze.combined_correction.c_minus_tol == 3e-4
     assert polishing['orbit_corrector_strength_weight'] == endpoint['orbit_corrector_strength_weight']
     assert 'max_orbit_failures' not in polishing and 'max_consecutive_orbit_failures' not in polishing
-    assert result.report['polishing']['accepted'] is accepted
-    assert result.report['polishing']['target_met'] is target_met
-    assert result.report['status'] == ('completed' if target_met else 'polishing_incomplete')
-    assert result.report['nominal_reached'] and result.report['metrics']['on_momentum_ready']
-    assert result.report['metrics']['coupling']['c_minus'] == (c_minus if accepted else .001)
-    if accepted:
-        assert result.twiss is p.squeeze.polishing_result.twiss
-        assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
-    else:
-        assert result.twiss is p.polishing_input
-        assert p.line.values == p.before_polishing
+    assert result.report['polishing'] is p.squeeze.polishing_result.report
+    assert result.report['status'] == ('completed' if status == 'converged' else 'polishing_incomplete')
+    assert result.report['nominal_reached']
+    assert result.report['metrics']['on_momentum_ready'] == (ready and abs(c_minus) < 3e-4)
+    assert result.report['metrics']['coupling']['c_minus'] == c_minus
+    assert result.twiss is p.squeeze.polishing_result.twiss
+    assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
 
 
 @pytest.mark.parametrize('error', [KeyboardInterrupt, ValueError, KeyError])
-def test_polishing_exception_restores_squeeze_endpoint(problem, error):
+def test_polishing_exception_propagates_without_workflow_rollback(problem, error):
     p = problem
     p.c_minus = .001
     p.polishing_error = error
     with pytest.raises(error):
         p.squeeze.run(beta_star_scale=5., co_guess=None)
-    assert p.line.values == p.before_polishing
-    assert p.squeeze.accepted_twiss is p.polishing_input
-    assert p.squeeze.combined_correction.c_minus_tol == .003
+    assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
+    assert p.squeeze.combined_correction.c_minus_tol == 3e-4
     assert p.squeeze.beta_star_scale == 1.
 
 
-def test_polishing_skips_endpoint_already_at_target(problem):
+def test_polishing_interruption_report_propagates(problem):
+    p = problem
+    p.c_minus = .001
+    p.polishing_status = 'interrupted'
+    with pytest.raises(KeyboardInterrupt):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert p.squeeze.accepted_twiss is p.squeeze.polishing_result.twiss
+    assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
+
+
+def test_polishing_uses_combined_correction_even_when_already_at_target(problem):
     p = problem
     result = p.squeeze.run(beta_star_scale=5., co_guess=None)
-    assert result.report['polishing']['target_met']
-    assert p.squeeze.polishing_result is None
-    assert all(call['active_c_minus_tol'] == .003 for call in p.corrections)
+    assert result.report['polishing']['status'] == 'converged'
+    assert p.squeeze.polishing_result is not None
+    assert p.corrections[-1]['active_c_minus_tol'] == 3e-4
+    assert p.line.values == p.before_polishing

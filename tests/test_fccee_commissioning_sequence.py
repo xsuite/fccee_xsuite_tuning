@@ -103,6 +103,8 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         orbit_corrector_strength_weight=100.)
     assert coupling.settings.c_minus_tol == .003
     report = result.report
+    assert result.metrics['coupling'] == report['coupling']
+    assert result.metrics['on_momentum_ready'] == report['on_momentum_ready']
     assert result.twiss is result.measurement.twiss
     if mode == 'polish':
         assert calls == ['coupling', 'optics']
