@@ -28,7 +28,8 @@ def problem(monkeypatch, tmp_path):
             self.metadata = dict(correction_knobs=dict(
                 orbit=dict(x=dict(knobs=['orbit_x']), y=dict(knobs=['orbit_y'])),
                 coupling=dict(knobs=['skew']), optics=dict(knobs=['quad']),
-                tunes=dict(knobs=['tune']), chromaticity=dict(knobs=['chrom'])))
+                tunes=dict(knobs=['tune']), chromaticity=dict(knobs=['chrom']),
+                chromatic_coupling=dict(knobs=[])))
 
         def set(self, names, values=None):
             self.values.update(names if isinstance(names, dict) else dict(zip(names, values)))
@@ -47,12 +48,13 @@ def problem(monkeypatch, tmp_path):
                         input_values=line.values.copy(), module=module, start_ready=True,
                         corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success',
                         c_minus=2e-4, polished_c_minus=1e-4, polished_ready=True,
-                        polishing_status='converged', polishing_error=None)
+                        polishing_status='converged', polishing_error=None, chromatic_target_met=True)
     settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=100.),
         tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
         initial_reduction=.30, max_reduction=.50, min_reduction=.01,
         max_orbit_failures=6, max_consecutive_orbit_failures=3,
-        polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40))
+        polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40),
+        chromatic_coupling=SimpleNamespace(max_iterations=10))
     squeeze = module.CommissioningWorkflow(line, optics_scan=scan, phase_rng=rng,
         settings=settings)
     p.squeeze = squeeze
@@ -64,6 +66,16 @@ def problem(monkeypatch, tmp_path):
         p.prepared.append(factor)
         rng.normal()
         def correct(**kwargs):
+            if squeeze.combined_correction.chromatic_coupling.enabled:
+                assert kwargs['twiss'] is squeeze.polishing_result.twiss
+                assert kwargs['orbit_corrector_strength_weight'] == squeeze.orbit_corrector_strength_weight
+                assert squeeze.beta_star_scale == 1.
+                p.chromatic_call = kwargs
+                metrics = dict(squeeze.polishing_result.metrics,
+                    chromatic_coupling_target_met=p.chromatic_target_met,
+                    all_targets_met=(p.chromatic_target_met and squeeze.polishing_result.metrics['on_momentum_ready']))
+                return SimpleNamespace(twiss=kwargs['twiss'], metrics=metrics,
+                    report=dict(status='converged' if metrics['all_targets_met'] else 'stalled', **metrics))
             rng.normal()
             p.corrections.append(dict(factor=factor, correction=squeeze.combined_correction,
                 active_c_minus_tol=squeeze.combined_correction.coupling_optimizer.c_minus_tol, **kwargs))
@@ -118,7 +130,7 @@ def problem(monkeypatch, tmp_path):
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
             return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
-        return SimpleNamespace(correct=correct, coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
+        return SimpleNamespace(correct=correct, chromatic_coupling=SimpleNamespace(enabled=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=lambda measured: dict(on_momentum_ready=(measured.original_ready
                 and abs(measured.c_minus) < squeeze.combined_correction.coupling_optimizer.c_minus_tol),
@@ -150,6 +162,8 @@ def test_squeeze_adapts_steps_and_reaches_nominal(problem):
     assert p.line.values['nominal'] == 1. and p.line.values['betx'] == .09
     assert result.report['nominal_reached']
     assert not result.report['chromaticity_checked']
+    assert result.report['chromatic_coupling_checked']
+    assert result.report['chromatic_coupling'] is p.squeeze.chromatic_coupling_result.report
 
 
 def test_rejection_halves_log_step_without_rewinding_noise(problem):
@@ -287,7 +301,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
     settings = SimpleNamespace(orbit=None,
         coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003), tunes=None,
-        optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()))
+        optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()),
+        chromatic_coupling=SimpleNamespace(observation_name='septum.p', delta_step=1e-4))
     options = dict(settings=settings, phase_rng=problem.rng)
     if fail_svd:
         with pytest.raises(RuntimeError, match='SVD failed'):
@@ -402,7 +417,7 @@ def test_polishing_reuses_models_and_returns_correction_endpoint(problem, c_minu
     assert polishing['orbit_corrector_strength_weight'] == endpoint['orbit_corrector_strength_weight']
     assert 'max_orbit_failures' not in polishing and 'max_consecutive_orbit_failures' not in polishing
     assert result.report['polishing'] is p.squeeze.polishing_result.report
-    assert result.report['status'] == ('completed' if status == 'converged' else 'polishing_incomplete')
+    assert result.report['status'] == ('completed' if ready and abs(c_minus) < 3e-4 else 'chromatic_coupling_incomplete')
     assert result.report['nominal_reached']
     assert result.report['metrics']['on_momentum_ready'] == (ready and abs(c_minus) < 3e-4)
     assert result.report['metrics']['coupling']['c_minus'] == c_minus
@@ -439,3 +454,14 @@ def test_polishing_uses_combined_correction_even_when_already_at_target(problem)
     assert p.squeeze.polishing_result is not None
     assert p.corrections[-1]['active_c_minus_tol'] == 3e-4
     assert p.line.values == p.before_polishing
+
+
+def test_unmet_chromatic_coupling_target_is_reported_separately(problem):
+    p = problem
+    p.chromatic_target_met = False
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert result.report['status'] == 'chromatic_coupling_incomplete'
+    assert result.report['polishing']['status'] == 'converged'
+    assert result.report['metrics']['on_momentum_ready']
+    assert result.report['chromatic_coupling_checked']
+    assert not result.report['chromatic_coupling']['chromatic_coupling_target_met']

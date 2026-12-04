@@ -1,4 +1,4 @@
-"""Orbit cleanup, adaptive beta squeeze, and final coupling polishing."""
+"""Orbit cleanup, beta squeeze, coupling polishing and chromatic coupling."""
 
 import logging
 import gc
@@ -29,12 +29,12 @@ class CommissioningWorkflow:
         correction_knobs = line.metadata['correction_knobs']
         self.correction_knob_names = list(dict.fromkeys(
             correction_knobs['orbit']['x']['knobs'] + correction_knobs['orbit']['y']['knobs']
-            + [name for group in ('coupling', 'optics', 'tunes', 'chromaticity')
+            + [name for group in ('coupling', 'optics', 'tunes', 'chromaticity', 'chromatic_coupling')
                for name in correction_knobs[group]['knobs']]))
         self.machine_knob_names = optics_scan.knob_names + self.correction_knob_names
 
     def run(self, *, beta_star_scale, co_guess):
-        """Clean the orbit, squeeze to nominal, then polish coupling.
+        """Clean the orbit, squeeze, polish coupling, then correct chromatic coupling.
 
         Startup failures propagate. Squeeze attempts restore the accepted
         machine before retrying expected failures or propagating other errors.
@@ -48,6 +48,7 @@ class CommissioningWorkflow:
         self.accepted_twiss = self.accepted_metrics = self.initial_correction_result = None
         self.orbit_cleanup_result = self.initial_twiss_result = None
         self.polishing_result = None
+        self.chromatic_coupling_result = None
         self.report = dict(initial_beta_factor=self.beta_star_scale, initial={}, attempts=self.squeeze_history)
 
         # Set the initial optics and prepare the shared correction models.
@@ -191,12 +192,28 @@ class CommissioningWorkflow:
         if self.polishing_result.report['status'] != 'converged':
             self.status = 'polishing_incomplete'
 
+        # Enable direct chromatic-coupling steps in the same combined correction loop.
+        self.combined_correction.chromatic_coupling.enabled = True
+        self.chromatic_coupling_result = self.combined_correction.correct(
+            twiss=self.accepted_twiss, settings=self.settings,
+            max_iterations=self.settings.chromatic_coupling.max_iterations,
+            orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+        self.report['chromatic_coupling'] = self.chromatic_coupling_result.report
+        self.accepted_twiss = self.chromatic_coupling_result.twiss
+        self.accepted_metrics = self.chromatic_coupling_result.metrics
+        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+        if self.chromatic_coupling_result.report['status'] == 'interrupted':
+            raise KeyboardInterrupt
+        self.status = 'completed' if self.accepted_metrics['all_targets_met'] else 'chromatic_coupling_incomplete'
+        if self.chromatic_coupling_result.report['status'] in ('failed', 'not_ready'):
+            self.status = 'chromatic_coupling_incomplete'
+
         # Update the overall report with the final status and metrics.
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,
             total_seconds=perf_counter()-self.run_started,
             nominal_reached=self.beta_star_scale == 1. and self.accepted_knob_values is not None,
-            chromaticity_checked=False, ready_for_squeeze=False,
+            chromaticity_checked=False, chromatic_coupling_checked=True, ready_for_squeeze=False,
             accepted_steps=sum(step_report['accepted'] for step_report in self.squeeze_history),
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
             settings=self.settings)

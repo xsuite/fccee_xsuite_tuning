@@ -1,4 +1,4 @@
-"""Reusable on-momentum commissioning loop at one nominal optics setting."""
+"""Combined correction at one nominal optics setting, with optional chromatic coupling."""
 
 import logging
 from types import SimpleNamespace
@@ -7,6 +7,7 @@ from time import perf_counter
 import numpy as np
 
 import corr_coupling
+import corr_chromatic_coupling
 import corr_optics
 import corr_tune
 import orbit_cleanup as orbit_module
@@ -22,6 +23,8 @@ class CommissioningCorrection:
 
     Construction builds the clean responses and SVDs and restores the machine.
     Call correct() to alternate coupling/optics with inner orbit/tunes.
+    Enable chromatic_coupling for a direct skew-sextupole step after each pass;
+    its corrected-machine response is built only on first use.
     """
 
     def __init__(self, line, *, settings, phase_rng):
@@ -105,8 +108,11 @@ class CommissioningCorrection:
         self.optics_correction = corr_optics.OpticsCorrection(line,
             optics_optimizer=self.optics_optimizer, orbit_correction=self.orbit_cleanup,
             tune_correction=self.tune_correction)
+        # Chromatic coupling stays disabled; its response needs a corrected machine.
+        self.chromatic_coupling = corr_chromatic_coupling.ChromaticCouplingCorrection(
+            line, settings=settings.chromatic_coupling)
         self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
-                                            + self.optics_correction.knob_names))
+            + self.optics_correction.knob_names + self.chromatic_coupling.knob_names))
         logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
     def evaluate(self, measured_optics):
@@ -118,7 +124,10 @@ class CommissioningCorrection:
         coupling readings from the same underlying Twiss, reusing cached readings.
 
         Readiness requires the orbit bounds and all coupling, optics and tune
-        optimizer goals to pass. No new Twiss calculation is performed.
+        optimizer goals to pass. When chromatic coupling is enabled, also read
+        its off-momentum slopes and include its goal in all_targets_met. Those
+        readings require two off-momentum Twiss calculations on first access;
+        disabled stages do not measure or contribute to readiness.
         """
         # Read coupling and tunes from the same acquisition as the phase optics.
         acquisition = measured_optics.acquisition
@@ -148,11 +157,21 @@ class CommissioningCorrection:
 
         # Combine all readiness criteria and return the metrics together.
         on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
+        # Measure chromatic coupling only when the workflow has enabled it.
+        chromatic_metrics = None
+        chromatic_target_met = None
+        if self.chromatic_coupling.enabled:
+            measured_chromatic = acquisition.get(self.chromatic_coupling.measurement)
+            chromatic_metrics = corr_chromatic_coupling.compute_metrics(None, measured_chromatic)
+            chromatic_target_met = self.chromatic_coupling.goal(measured_chromatic)
+        all_targets_met = on_momentum_ready and (
+            not self.chromatic_coupling.enabled or chromatic_target_met)
         return dict(coupling=coupling_metrics,
             phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
             orbit_ready=orbit_ready, coupling_target_met=coupling_target_met,
             optics_target_met=optics_target_met, tune_target_met=tune_target_met,
-            on_momentum_ready=on_momentum_ready)
+            on_momentum_ready=on_momentum_ready, all_targets_met=bool(all_targets_met),
+            chromatic_coupling=chromatic_metrics, chromatic_coupling_target_met=chromatic_target_met)
 
     def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight,
                 max_orbit_failures=None, max_consecutive_orbit_failures=None):
@@ -174,15 +193,18 @@ class CommissioningCorrection:
         orbit_failures = 0
         all_knobs = self.knob_names
         history = []
-        stage_seconds = dict(coupling=0., optics=0.)
+        stages = ['coupling', 'optics']
+        if self.chromatic_coupling.enabled:
+            stages.append('chromatic_coupling')
+        stage_seconds = dict.fromkeys(stages, 0.)
         status = 'iteration_limit'
         stop_reason = None
-        self.coupling_result = self.optics_result = None
+        self.coupling_result = self.optics_result = self.chromatic_coupling_result = None
         for iteration in range(1, max_iterations + 1):
             previous_values = np.array(line.get(all_knobs))
             iteration_report = dict(iteration=iteration, stages={})
             history.append(iteration_report)
-            for stage in ('coupling', 'optics'):
+            for stage in stages:
                 stage_started = perf_counter()
                 orbit_options['max_orbit_failures'] = (
                     None if max_orbit_failures is None else max_orbit_failures - orbit_failures)
@@ -193,12 +215,17 @@ class CommissioningCorrection:
                         alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
                         min_iterations=0, **orbit_options)
                     self.coupling_result = stage_result = coupling_result
-                else:
+                elif stage == 'optics':
                     optics_result = optics_correction.correct(
                         measured=measured_optics, gains=settings.optics.gains,
                         alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
                         noise_margin_sigma=settings.optics.noise_margin_sigma, **orbit_options)
                     self.optics_result = stage_result = optics_result
+                else:
+                    # Accept the direct skew-sextupole effect; do not refine inside the trial.
+                    self.chromatic_coupling_result = stage_result = self.chromatic_coupling.correct(
+                        measured=measured_optics.acquisition.get(self.chromatic_coupling.measurement),
+                        max_iterations=1, gains=settings.chromatic_coupling.gains)
                 stage_seconds[stage] += perf_counter() - stage_started
                 iteration_report['stages'][stage] = stage_result.report
                 orbit_failures += stage_result.report['orbit_failures']
@@ -222,9 +249,12 @@ class CommissioningCorrection:
                      f'phase RMS={metrics["phase_optics"]["phase_rms"]}, '
                      f'Dx RMS={metrics["phase_optics"]["dx_rms"]:.3g} m, '
                      f'tune errors={metrics["phase_optics"]["tune_error"]}')
+            if self.chromatic_coupling.enabled:
+                logger.info('  Chromatic coupling |g-|=%g; all goals met: %s',
+                    metrics['chromatic_coupling']['g_minus_abs'], metrics['all_targets_met'])
             if status in ('failed', 'not_ready', 'interrupted'):
                 break
-            if metrics['on_momentum_ready']:
+            if metrics['all_targets_met']:
                 status = 'converged'
                 break
             if np.array_equal(line.get(all_knobs), previous_values):
@@ -235,6 +265,10 @@ class CommissioningCorrection:
             history=history, iterations_attempted=len(history),
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
+        if self.chromatic_coupling.enabled and self.chromatic_coupling.optimizer is not None:
+            report['chromatic_coupling_preparation'] = self.chromatic_coupling.optimizer.preparation_report
+            report['chromatic_coupling_strengths'] = dict(zip(self.chromatic_coupling.knob_names,
+                map(float, line.get(self.chromatic_coupling.knob_names))))
         logger.info('Combined correction %s after %d iterations in %.1f s.',
                     status, len(history), report['correction_seconds'])
         self.result = SimpleNamespace(initial_measurement=initial_measurement,

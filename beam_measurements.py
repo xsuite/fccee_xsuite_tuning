@@ -41,6 +41,36 @@ class CouplingMeasurement(Measurement):
         return data, ['name', 'f1001', 'f1010', 'dy']
 
 
+class ChromaticCouplingMeasurement(Measurement):
+    """Momentum slopes of the complex RDTs at one observation point.
+
+    Both periodic off-momentum Twiss calculations use the supplied on-momentum
+    closed orbit as their search seed. Read this while the line still matches
+    the acquisition. The usual readout hooks apply; no noise is added by default.
+    """
+
+    def __init__(self, line, *, observation_name, delta_step, **twiss_kwargs):
+        super().__init__(line, **twiss_kwargs)
+        self.observation_name = observation_name
+        self.delta_step = delta_step
+
+    def _extract(self, acquisition):
+        h = self.delta_step
+        co_guess = acquisition.twiss.particle_on_co
+        plus = self.line.twiss4d(delta0=h, co_guess=co_guess, **self.twiss_kwargs)
+        minus = self.line.twiss4d(delta0=-h, co_guess=co_guess, **self.twiss_kwargs)
+        g_minus = complex((plus['f1001', self.observation_name]
+                           - minus['f1001', self.observation_name]) / (2*h))
+        g_plus = complex((plus['f1010', self.observation_name]
+                          - minus['f1010', self.observation_name]) / (2*h))
+        return dict(name=np.array([], dtype=str), g_minus=g_minus, g_plus=g_plus,
+                    uncertainty=dict(g_minus=0., g_plus=0.)), ['name']
+
+    def _validate(self, data):
+        if not np.isfinite([data['g_minus'], data['g_plus']]).all():
+            raise ValueError('Non-finite chromatic coupling measurement')
+
+
 class PhaseMeasurement(Measurement):
     """Adjacent-BPM phase advances, with the existing independent pair noise."""
 

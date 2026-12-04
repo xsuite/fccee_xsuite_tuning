@@ -255,3 +255,20 @@ def test_repeated_coupling_goal_includes_vertical_dispersion(problem):
         rescale_tunes=True, min_iterations=0)
     assert second.report['iterations_attempted'] == 0 and not second.report['trials']
     assert second.twiss is first.twiss
+
+
+def test_orbit_is_cleaned_even_when_coupling_goal_already_passes(problem):
+    p = problem
+    initial_twiss = p.measure()
+    initial_twiss.bx[:] = .003
+    correction = importlib.import_module('corr_coupling').CouplingCorrection(
+        line=p.line, coupling_optimizer=p.coupling, orbit_correction=p.cleanup)
+    measured = p.coupling.measurement.from_twiss(initial_twiss)
+    assert p.coupling.goal(measured)
+    result = correction.correct(measured=measured, max_iterations=1, gains=(.5,),
+        rescale_tunes=True, min_iterations=0, alternate_orbit=True,
+        orbit_corrector_strength_weight=100.)
+    assert result.report['status'] == 'converged'
+    assert result.report['orbit_ready']
+    assert len(p.calls) == 1 and not p.directions
+    assert p.line['skew'] == 1.

@@ -448,7 +448,7 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     calls = []
     class Workflow:
         def __init__(self, current_line, **kwargs):
-            self.combined_correction = None
+            self.combined_correction = SimpleNamespace(chromatic_coupling=None)
             self.line = current_line
             calls.append(kwargs)
         def run(self, **kwargs):

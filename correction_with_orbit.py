@@ -68,7 +68,7 @@ class CorrectionWithOrbit:
             before=self._metrics(measured), trials=[])
         try:
             self._validate_input(measured)
-            if alternate_orbit and (min_iterations or not self._goal(measured)):
+            if alternate_orbit and (min_iterations or not self._goal(measured) or not self._orbit_ready(measured)):
                 try:
                     measured, orbit_report = self._clean_orbit(measured)
                 except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
