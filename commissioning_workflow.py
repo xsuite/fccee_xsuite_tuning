@@ -101,9 +101,10 @@ class CommissioningWorkflow:
 
         # Squeeze to nominal beta star, adapting the step after each destination.
         while self.beta_star_scale > 1.:
-            log_beta_step = min(self.next_log_beta_step, np.log(self.beta_star_scale))
-            target_beta_star_scale = (1. if log_beta_step == np.log(self.beta_star_scale)
-                                     else self.beta_star_scale * np.exp(-log_beta_step))
+            log_beta = np.log(self.beta_star_scale)
+            log_beta_step = min(self.next_log_beta_step, log_beta)
+            target_log_beta = log_beta - log_beta_step
+            target_beta_star_scale = np.exp(target_log_beta)
             squeeze_step_started = perf_counter()
             step_report = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
                 to_factor=float(target_beta_star_scale), log_step=float(log_beta_step), accepted=False)
