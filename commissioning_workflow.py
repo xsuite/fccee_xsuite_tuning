@@ -53,9 +53,12 @@ class CommissioningWorkflow:
 
         # Set the initial optics and prepare the shared correction models.
         self.line.set(self.optics_scan.strengths(self.beta_star_scale))
+
         # Release previous response cycles before allocating new models.
         self.combined_correction = None
         gc.collect()
+
+        # Allocate the combined correction model for the current line and settings.
         self.combined_correction = CommissioningCorrection(self.line,
             orbit_measurement=self.orbit_measurement,
             phase_rng=self.phase_rng, settings=self.settings)
@@ -63,6 +66,8 @@ class CommissioningWorkflow:
         # Clean the initial orbit and choose the fixed weight for later corrections.
         self.orbit_cleanup_result = self.combined_correction.orbit_cleanup.run(
             co_guess=co_guess, require_ready=True)
+
+        # Choose the orbit corrector strength weight based on the cleanup result.
         selected_orbit_weight = self.orbit_cleanup_result.corrector_strength_weight
         if selected_orbit_weight is not None:
             self.orbit_corrector_strength_weight = selected_orbit_weight
@@ -71,22 +76,28 @@ class CommissioningWorkflow:
         self.initial_twiss_result = self.combined_correction.tune_correction.find_stable_twiss(
             co_guess=self.orbit_cleanup_result.orbit.particle_on_co,
             tune_step=self.settings.tunes.scan_step, require_stable=True)
-        self.report['initial']['twiss'] = self.initial_twiss_result.report
 
         # Combined correction at the starting point
         self.initial_correction_result = self.combined_correction.correct(
             twiss=self.initial_twiss_result.twiss,
             max_iterations=self.settings.initial_max_iterations, settings=self.settings,
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+
+        # Store the initial correction results in the report
+        self.report['initial']['twiss'] = self.initial_twiss_result.report
         self.report['initial']['correction'] = self.initial_correction_result.report
+
+        # Check the status of the initial correction and raise appropriate exceptions if needed.
         if self.initial_correction_result.report['status'] == 'interrupted':
             raise KeyboardInterrupt
-        if (not self.initial_correction_result.report['on_momentum_ready']
+        elif (not self.initial_correction_result.report['on_momentum_ready']
                 or self.initial_correction_result.report['status'] in ('failed', 'not_ready')):
             raise ValueError('Initial correction did not meet the on-momentum goals')
-        self.accepted_twiss = self.initial_correction_result.twiss
-        self.accepted_metrics = self.combined_correction.evaluate(self.initial_correction_result.measurement)
-        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+        else:
+            # Accept the initial correction results as the starting point for the squeeze procedure.
+            self.accepted_twiss = self.initial_correction_result.twiss
+            self.accepted_metrics = self.combined_correction.evaluate(self.initial_correction_result.measurement)
+            self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
 
         # Squeeze to nominal beta star, adapting the step after each destination.
         while self.beta_star_scale > 1.:
