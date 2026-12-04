@@ -202,6 +202,27 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
     assert module.DEFAULT_COUPLING_CORR_SETTINGS.c_minus_tol == .0003
 
 
+def test_coupling_tolerance_changes_goal_without_changing_objective_or_svd(coupling_response_problem):
+    module, line, _, _, reference, evaluate = coupling_response_problem
+    optimizer = module.build_coupling_corr_optimizer(
+        line=line, reference=reference, observation_names=['sd', 'sf.0'])
+    optimizer.rdt_rms_tol = optimizer.rdt_ip_tol = optimizer.dy_ip_tol = np.inf
+    twiss = evaluate()
+    twiss['dx'] = np.zeros(len(twiss))
+    measured = optimizer.measurement.from_twiss(twiss)
+    weights = [target.weight for target in optimizer.targets]
+    objective = optimizer.objective(measured)
+    svd = optimizer.response.svd
+    correction = module.CouplingCorrection(line, coupling_optimizer=optimizer)
+    assert optimizer.goal(measured) and correction._goal(measured)
+    optimizer.c_minus_tol = 3e-4
+    assert not optimizer.goal(measured) and not correction._goal(measured)
+    assert optimizer.objective(measured) == objective
+    assert [target.weight for target in optimizer.targets] == weights
+    assert optimizer.response.svd is svd
+    assert not hasattr(correction, 'c_minus_tol')
+
+
 def test_builder_does_not_probe_or_change_trims(coupling_response_problem, monkeypatch):
     module, line, knobs, _, reference, evaluate = coupling_response_problem
     saved = [.012, -.034]

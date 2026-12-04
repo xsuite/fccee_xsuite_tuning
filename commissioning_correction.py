@@ -27,7 +27,6 @@ class CommissioningCorrection:
         self.line = line
         self._prepare_models(orbit_measurement=orbit_measurement,
                              settings=settings, phase_rng=phase_rng)
-        self.c_minus_tol = self.coupling_optimizer.settings.c_minus_tol
         self.tune_correction = corr_tune.TuneCorrection(line,
             tune_optimizer=self.tune_optimizer, orbit_correction=self.orbit_cleanup)
         self.coupling_correction = corr_coupling.CouplingCorrection(line,
@@ -63,6 +62,11 @@ class CommissioningCorrection:
             self.coupling_optimizer = corr_coupling.build_coupling_corr_optimizer(
                 line=line, reference=self.reference_twiss, observation_names=bpm_names,
                 settings=settings.coupling, measurement=self.coupling_measurement)
+            self.coupling_optimizer.c_minus_tol = settings.coupling.c_minus_tol
+            self.coupling_optimizer.dy_rms_tol = settings.coupling.dispersion_rms_tol
+            # Commissioning has no separate RDT or IP readiness gates.
+            self.coupling_optimizer.rdt_rms_tol = np.inf
+            self.coupling_optimizer.rdt_ip_tol = self.coupling_optimizer.dy_ip_tol = np.inf
             self.phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=self.reference_twiss,
                 observation_names=bpm_names, noise_std=settings.optics.phase_noise_std, rng=phase_rng,
                 dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
@@ -87,7 +91,6 @@ class CommissioningCorrection:
         """Check all on-momentum goals on one retained measurement."""
         acquisition = measured_optics.acquisition
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
-        coupling_settings = coupling.settings
         orbit_settings = self.orbit_cleanup.settings
         orbit_measurement = self.orbit_cleanup.measurement
         measured_coupling = acquisition.get(coupling.measurement)
@@ -101,8 +104,7 @@ class CommissioningCorrection:
         orbit_ready = bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
             and np.max(np.abs(readings)) <= orbit_settings.max_bpm_abs)
-        coupling_target_met = bool(abs(coupling_metrics['c_minus']) < self.c_minus_tol
-            and coupling_metrics['dy_rms'] < coupling_settings.dispersion_rms_tol)
+        coupling_target_met = coupling.goal(measured_coupling)
         optics_target_met = optics.goal(measured_optics)
         tune_target_met = tunes.goal(measured_tunes)
         on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
@@ -118,12 +120,11 @@ class CommissioningCorrection:
 
         Orbit-failure limits default to None for initial commissioning. Squeeze
         callers supply a total per destination and a consecutive limit per direction.
-        Both correction and evaluation use this object's current c_minus_tol.
+        Each optimizer owns the tolerances used by its stage and the combined goal.
         """
         started = perf_counter()
         line = self.line
         coupling_correction, optics_correction = self.coupling_correction, self.optics_correction
-        coupling_settings = self.coupling_optimizer.settings
         phase_measurement = self.optics_optimizer.measurement
         measured_optics = phase_measurement.from_twiss(twiss)
         initial_measurement = measured_optics
@@ -150,8 +151,6 @@ class CommissioningCorrection:
                     coupling_result = coupling_correction.correct(
                         measured=measured_optics.acquisition.get(self.coupling_optimizer.measurement),
                         gains=settings.coupling.gains, rescale_tunes=settings.coupling.rescale_tunes,
-                        c_minus_tol=self.c_minus_tol,
-                        dispersion_rms_tol=coupling_settings.dispersion_rms_tol,
                         alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
                         min_iterations=0, **orbit_options)
                     self.coupling_result = stage_result = coupling_result
@@ -194,7 +193,7 @@ class CommissioningCorrection:
                 status = 'stalled'
                 break
         report = dict(status=status, stop_reason=stop_reason, orbit_failures=orbit_failures,
-            c_minus_tol=self.c_minus_tol,
+            c_minus_tol=self.coupling_optimizer.c_minus_tol,
             history=history, iterations_attempted=len(history),
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)

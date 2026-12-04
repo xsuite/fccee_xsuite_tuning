@@ -27,7 +27,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         return {}
 
     def coupling_metrics(tw):
-        return dict(c_minus=tw.c_minus, dy_rms=tw.dy, coupling_rms=np.zeros(2))
+        return dict(c_minus=tw.c_minus, dy_rms=tw.dy, coupling_rms=np.zeros(2), coupling_ip=0., dy_ip=0.)
 
     def optics_metrics(meas):
         return dict(phase_rms=np.full(2, meas.twiss.phase), dx_rms=0.,
@@ -45,11 +45,12 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             assert kwargs['alternate_tunes'] and kwargs['tune_gains'] == (1.,)
             assert kwargs['orbit_corrector_strength_weight'] == 100.
             if self.name == 'coupling':
-                assert kwargs['min_iterations'] == 0 and kwargs['dispersion_rms_tol'] == .003
+                assert kwargs['min_iterations'] == 0 and coupling.dy_rms_tol == .003
+                assert 'c_minus_tol' not in kwargs and 'dispersion_rms_tol' not in kwargs
             current = kwargs['measured'].twiss
             changed = False
             if mode == 'polish' and self.name == 'coupling':
-                assert kwargs['c_minus_tol'] == 3e-4
+                assert coupling.c_minus_tol == 3e-4
                 state['c_minus'] = .0002
                 changed = True
             if mode == 'converge':
@@ -76,7 +77,9 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     current = twiss()
     line = SimpleNamespace(get=lambda names: [state[name] for name in names])
     coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), compute_metrics=coupling_metrics,
-        settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003))
+        settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
+        c_minus_tol=.003, dy_rms_tol=.003, rdt_rms_tol=np.inf, rdt_ip_tol=np.inf, dy_ip_tol=np.inf)
+    coupling.goal = lambda measured: module.corr_coupling.goal(coupling, measured)
     optics = SimpleNamespace(compute_metrics=optics_metrics,
         goal=lambda m: m.twiss.phase < .0003 and abs(m.twiss.tune) < 1e-5,
         measurement=SyntheticMeasurement(line, readout=measured))
@@ -97,7 +100,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     if mode == 'polish':
         measured = optics.measurement.from_twiss(current)
         assert correction.evaluate(measured)['coupling_target_met']
-        correction.c_minus_tol = 3e-4
+        correction.coupling_optimizer.c_minus_tol = 3e-4
         assert not correction.evaluate(measured)['coupling_target_met']
     result = correction.correct(twiss=current, settings=settings, max_iterations=4,
         orbit_corrector_strength_weight=100.)
@@ -164,7 +167,7 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
                                          gains=(.5,), rescale_tunes=True)
     def prepare(self, **kwargs):
         self.orbit_cleanup = None
-        self.coupling_optimizer = SimpleNamespace(measurement=measurement, settings=coupling_settings)
+        self.coupling_optimizer = SimpleNamespace(measurement=measurement, settings=coupling_settings, c_minus_tol=.003)
         self.optics_optimizer = SimpleNamespace(measurement=measurement)
         self.tune_optimizer = None
     monkeypatch.setattr(module.CommissioningCorrection, '_prepare_models', prepare)

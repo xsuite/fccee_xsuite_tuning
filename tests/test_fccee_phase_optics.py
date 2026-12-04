@@ -127,6 +127,30 @@ def test_phase_objective_weights_variance_and_goal(phase_problem):
     assert not optimizer.goal(measured)
 
 
+@pytest.mark.parametrize('quantity,tolerance,error,limit', [
+    ('dmux', 'phase_rms_tol', 2e-4, 1e-4),
+    ('dmux', 'phase_max_tol', 2e-4, 1e-4),
+    ('dx', 'horizontal_dispersion_rms_tol', 2e-4, 1e-4),
+    ('qx', 'tune_tol', 2e-6, 1e-6),
+])
+def test_phase_tolerance_changes_goal_without_changing_objective_or_svd(
+        phase_problem, quantity, tolerance, error, limit):
+    _, _, reference, measurement, settings = phase_problem
+    optimizer = build(phase_problem)
+    measured = measurement.from_twiss(reference, ideal=True)
+    measured[quantity] += error
+    weights = [target.weight for target in optimizer.targets]
+    objective = optimizer.compute_metrics(measured)['objective']
+    svd = optimizer.response.svd
+    assert optimizer.goal(measured)
+    setattr(optimizer, tolerance, limit)
+    assert not optimizer.goal(measured)
+    assert getattr(settings, tolerance) != limit
+    assert optimizer.compute_metrics(measured)['objective'] == objective
+    assert [target.weight for target in optimizer.targets] == weights
+    assert optimizer.response.svd is svd
+
+
 def test_phase_direction_reuses_svd_and_scales_whole_step(phase_problem, monkeypatch):
     _, line, reference, measurement, settings = phase_problem
     optimizer = build(phase_problem)

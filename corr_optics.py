@@ -71,6 +71,10 @@ def build_phase_optics_corr_optimizer(line, reference, *, measurement,
     response, _ = normal_quadrupole_response(
         line, reference, circuits['quadrupoles'], [], [], names, phase_at=names)
     optimizer.rcond = settings.rcond
+    optimizer.phase_rms_tol = settings.phase_rms_tol
+    optimizer.phase_max_tol = settings.phase_max_tol
+    optimizer.horizontal_dispersion_rms_tol = settings.horizontal_dispersion_rms_tol
+    optimizer.tune_tol = settings.tune_tol
     optimizer.set_response(response)
     optimizer.correction_direction = partial(phase_correction_direction, optimizer)
     return optimizer
@@ -96,11 +100,10 @@ def phase_metrics(optimizer, measured):
 
 def phase_goal(optimizer, measured):
     metrics = optimizer.compute_metrics(measured)
-    settings = optimizer.settings
-    return bool(np.all(metrics['phase_rms'] < settings.phase_rms_tol)
-                and np.all(metrics['phase_max'] < settings.phase_max_tol)
-                and metrics['dx_rms'] < settings.horizontal_dispersion_rms_tol
-                and np.all(np.abs(metrics['tune_error']) < settings.tune_tol))
+    return bool(np.all(metrics['phase_rms'] < optimizer.phase_rms_tol)
+                and np.all(metrics['phase_max'] < optimizer.phase_max_tol)
+                and metrics['dx_rms'] < optimizer.horizontal_dispersion_rms_tol
+                and np.all(np.abs(metrics['tune_error']) < optimizer.tune_tol))
 
 
 def print_phase_metrics(optimizer, measured, *, log=print):

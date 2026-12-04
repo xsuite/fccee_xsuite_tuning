@@ -177,7 +177,7 @@ class CommissioningWorkflow:
         self.status = 'completed'
 
         # Polish coupling at nominal beta, reusing the endpoint models and orbit weight.
-        self.combined_correction.c_minus_tol = self.settings.polishing.c_minus_tol
+        self.combined_correction.coupling_optimizer.c_minus_tol = self.settings.polishing.c_minus_tol
         self.polishing_result = self.combined_correction.correct(
             twiss=self.accepted_twiss, settings=self.settings,
             max_iterations=self.settings.polishing.max_iterations,

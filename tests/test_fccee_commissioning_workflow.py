@@ -64,13 +64,13 @@ def problem(monkeypatch, tmp_path):
         def correct(**kwargs):
             rng.normal()
             p.corrections.append(dict(factor=factor, correction=squeeze.combined_correction,
-                active_c_minus_tol=squeeze.combined_correction.c_minus_tol, **kwargs))
-            if squeeze.combined_correction.c_minus_tol == settings.polishing.c_minus_tol:
+                active_c_minus_tol=squeeze.combined_correction.coupling_optimizer.c_minus_tol, **kwargs))
+            if squeeze.combined_correction.coupling_optimizer.c_minus_tol == settings.polishing.c_minus_tol:
                 p.before_polishing = line.values.copy()
                 p.polishing_input = kwargs['twiss']
                 tw = kwargs['twiss']
                 status = 'converged'
-                if abs(tw.c_minus) >= squeeze.combined_correction.c_minus_tol:
+                if abs(tw.c_minus) >= squeeze.combined_correction.coupling_optimizer.c_minus_tol:
                     line.set({name: line.values[name]+1. for name in squeeze.correction_knob_names})
                     if p.polishing_error is not None:
                         raise p.polishing_error('Polishing failed')
@@ -116,10 +116,10 @@ def problem(monkeypatch, tmp_path):
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
             return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
-        return SimpleNamespace(correct=correct, c_minus_tol=.003,
+        return SimpleNamespace(correct=correct, coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=lambda measured: dict(on_momentum_ready=(measured.original_ready
-                and abs(measured.c_minus) < squeeze.combined_correction.c_minus_tol),
+                and abs(measured.c_minus) < squeeze.combined_correction.coupling_optimizer.c_minus_tol),
                 coupling=dict(c_minus=measured.c_minus)),
             orbit_cleanup=SimpleNamespace(run=clean_initial,
                 correct_orbit_at_fixed_weight=clean_destination))
@@ -278,7 +278,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     monkeypatch.setattr(module.corr_optics, 'build_phase_optics_corr_optimizer',
                         lambda **kw: optimizer('quad', kw['measurement']))
     monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
-    settings = SimpleNamespace(orbit=None, coupling=None, tunes=None,
+    settings = SimpleNamespace(orbit=None,
+        coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003), tunes=None,
         optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()))
     options = dict(orbit_measurement=SimpleNamespace(run=acquire_orbit),
                    settings=settings, phase_rng=problem.rng)
@@ -288,6 +289,11 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     else:
         correction = module.CommissioningCorrection(line, **options)
         assert correction.reference_twiss.factor == 5.
+        assert correction.coupling_optimizer.c_minus_tol == .003
+        assert correction.coupling_optimizer.dy_rms_tol == .003
+        assert correction.coupling_optimizer.rdt_rms_tol == np.inf
+        assert correction.coupling_optimizer.rdt_ip_tol == correction.coupling_optimizer.dy_ip_tol == np.inf
+        assert not hasattr(correction, 'c_minus_tol')
         assert correction.optics_correction.optimizer is correction.optics_optimizer
         assert correction.coupling_correction.orbit_correction is correction.orbit_cleanup
         assert correction.phase_measurement.tune_measurement is correction.tune_measurement
@@ -368,7 +374,7 @@ def test_polishing_reuses_models_and_returns_correction_endpoint(problem, c_minu
     assert p.prepared.count(1.) == 1
     assert polishing['max_iterations'] == 40 and polishing['active_c_minus_tol'] == 3e-4
     assert 'c_minus_tol' not in polishing
-    assert p.squeeze.combined_correction.c_minus_tol == 3e-4
+    assert p.squeeze.combined_correction.coupling_optimizer.c_minus_tol == 3e-4
     assert polishing['orbit_corrector_strength_weight'] == endpoint['orbit_corrector_strength_weight']
     assert 'max_orbit_failures' not in polishing and 'max_consecutive_orbit_failures' not in polishing
     assert result.report['polishing'] is p.squeeze.polishing_result.report
@@ -388,7 +394,7 @@ def test_polishing_exception_propagates_without_workflow_rollback(problem, error
     with pytest.raises(error):
         p.squeeze.run(beta_star_scale=5., co_guess=None)
     assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
-    assert p.squeeze.combined_correction.c_minus_tol == 3e-4
+    assert p.squeeze.combined_correction.coupling_optimizer.c_minus_tol == 3e-4
     assert p.squeeze.beta_star_scale == 1.
 
 

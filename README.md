@@ -520,8 +520,9 @@ seed batch's startup failure recorded as a failure.
 The initial point allows `settings.initial_max_iterations = 40` coupling/optics passes;
 each squeeze destination allows `settings.max_iterations = 10`.
 In this loop, coupling requires both `abs(c_minus) < 0.003` and Dy RMS below
-3 mm. `CouplingCorrection.correct()` receives `dispersion_rms_tol` and
-`min_iterations=0` so stages that already meet both goals can be skipped.
+3 mm. These limits live on `coupling_optimizer.c_minus_tol` and
+`coupling_optimizer.dy_rms_tol`. `CouplingCorrection.correct()` uses the
+optimizer's goal with `min_iterations=0` so satisfied stages can be skipped.
 After every pass, the script checks coupling, phase/Dx, tunes and BPM bounds
 on the **same final state**, including disturbances caused by inner tuning.
 A stalled stage does not prevent the next stage from running. The loop stops
@@ -621,9 +622,9 @@ failure counts for the subsequent combined correction are in
 `attempt['correction']['orbit_failures']`.
 
 At nominal beta, final coupling polishing sets
-`combined_correction.c_minus_tol = 3e-4` and calls its usual `correct()` method
+`combined_correction.coupling_optimizer.c_minus_tol = 3e-4` and calls its usual `correct()` method
 for at most 40 iterations, configured in `settings.polishing`. Both `correct()`
-and `evaluate()` read the object's current tolerance. All other tolerances, the
+and `evaluate()` use the coupling optimizer's current goal. All other tolerances, the
 selected orbit weight and the endpoint responses/SVDs are reused. The tighter
 coupling tolerance remains on the object afterward. As in initial correction,
 the squeeze-specific orbit-failure limits are omitted. The combined correction
@@ -720,6 +721,9 @@ settings.dispersion_rms_tol = 0.003
 optimizer = corr_coupling.build_coupling_corr_optimizer(
     line=line, reference=reference, observation_names=bpm_names,
     settings=settings)
+optimizer.c_minus_tol = settings.c_minus_tol
+optimizer.dy_rms_tol = settings.dispersion_rms_tol
+optimizer.rdt_rms_tol = optimizer.rdt_ip_tol = optimizer.dy_ip_tol = np.inf
 ```
 
 Supply only BPMs in `observation_names` and leave `ip_names` empty for equal
@@ -736,8 +740,7 @@ measured = optimizer.measurement.from_twiss(twiss)
 direction = optimizer.correction_direction(measured, rescale_tunes=True)
 objective = optimizer.objective(measured)
 metrics = optimizer.compute_metrics(measured)
-coupling_goal_met = abs(metrics['c_minus']) < settings.c_minus_tol
-combined_goal_met = coupling_goal_met and metrics['dy_rms'] < settings.dispersion_rms_tol
+coupling_goal_met = optimizer.goal(measured)
 ```
 
 The direction is an array of integrated skew-strength increments in
@@ -753,9 +756,21 @@ its `CorrectionWithOrbit` parent own trial gains, orbit cleanup, acceptance and
 rollback. `CommissioningCorrection` owns the alternating stage sequence and
 passes `min_iterations=0` so an already-satisfied stage can be skipped.
 
-The builder has no workflow-selection flag. The caller supplies settings and
-chooses the goal check. The error-ramp workflow retains its `optimizer.goal()`
-with IP/RDT limits and its existing `run_lstsq` calls.
+Each optimizer owns its active stopping tolerances. Settings initialize them;
+changing a tolerance later changes the goal without changing objective weights,
+responses or cached SVDs. `CouplingCorrection` delegates its stopping check to
+`optimizer.goal()`, and `CommissioningCorrection.evaluate()` combines the
+individual optimizer goals. No tolerance is copied onto either wrapper or
+passed to its `correct()` call.
+
+The builder has no workflow-selection flag. Commissioning sets the C-minus and
+Dy RMS limits and disables RDT/IP gates with infinite tolerances during model
+preparation. The error-ramp workflow retains its intermediate/final optimizer
+tolerances, including IP/RDT limits, and its existing `run_lstsq` calls.
+Phase optics similarly owns `phase_rms_tol`, `phase_max_tol`,
+`horizontal_dispersion_rms_tol` and `tune_tol` on its optimizer. The tune
+optimizer already owns `tune_tol`. Orbit cleanup's RMS/peak machine-acceptance
+bounds remain on the cleanup settings, separately from optimizer stopping goals.
 
 ## Experiments
 

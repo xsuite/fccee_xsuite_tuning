@@ -191,10 +191,10 @@ def correction_direction(optimizer, tw, *, rescale_tunes=False):
 def goal(optimizer, tw):
     m = optimizer.compute_metrics(tw)
     return bool(np.all(m['coupling_rms'] < optimizer.rdt_rms_tol)
-                and m['coupling_ip'] < optimizer.rdt_ip_tol
+                and (optimizer.rdt_ip_tol == np.inf or m['coupling_ip'] < optimizer.rdt_ip_tol)
                 and abs(m['c_minus']) < optimizer.c_minus_tol
                 and m['dy_rms'] < optimizer.dy_rms_tol
-                and m['dy_ip'] < optimizer.dy_ip_tol)
+                and (optimizer.dy_ip_tol == np.inf or m['dy_ip'] < optimizer.dy_ip_tol))
 
 
 def print_metrics(optimizer, tw, *, log=print):
@@ -235,13 +235,11 @@ class CouplingCorrection(CorrectionWithOrbit):
                          tune_correction=tune_correction)
         self.coupling_optimizer = coupling_optimizer
 
-    def correct(self, *, measured, max_iterations, gains, c_minus_tol, rescale_tunes,
+    def correct(self, *, measured, max_iterations, gains, rescale_tunes,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,
-                alternate_tunes=False, tune_gains=None, dispersion_rms_tol=None, min_iterations=1,
+                alternate_tunes=False, tune_gains=None, min_iterations=1,
                 max_orbit_failures=None, max_consecutive_orbit_failures=None):
-        """Stop on C- and optional Dy tolerance; startup requires one attempt by default."""
-        self.c_minus_tol = c_minus_tol
-        self.dispersion_rms_tol = dispersion_rms_tol
+        """Use the optimizer's goal; startup requires one attempt by default."""
         self.rescale_tunes = rescale_tunes
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
@@ -257,11 +255,6 @@ class CouplingCorrection(CorrectionWithOrbit):
 
     def _direction(self, measured):
         return self.coupling_optimizer.correction_direction(measured, rescale_tunes=self.rescale_tunes)
-
-    def _goal(self, measured):
-        return bool(abs(measured.c_minus) < self.c_minus_tol
-            and (self.dispersion_rms_tol is None
-                 or self.coupling_optimizer.compute_metrics(measured)['dy_rms'] < self.dispersion_rms_tol))
 
     def _metrics(self, measured):
         metrics = self.coupling_optimizer.compute_metrics(measured)
