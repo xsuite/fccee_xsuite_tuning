@@ -53,19 +53,16 @@ class CommissioningWorkflow:
             self._prepare_correction_models(co_guess=co_guess)
 
             # Clean the initial orbit and choose the fixed weight for later corrections.
-            self.orbit_cleanup_result = self.correction_models.orbit_cleanup.run()
-            if not self.orbit_cleanup_result.ready:
-                raise ValueError('Orbit cleanup did not reach the BPM bounds')
+            self.orbit_cleanup_result = self.correction_models.orbit_cleanup.run(require_ready=True)
             selected_orbit_weight = self.orbit_cleanup_result.corrector_strength_weight
             if selected_orbit_weight is not None:
                 self.orbit_corrector_strength_weight = selected_orbit_weight
 
             # Find full optics, using the tune scan if necessary.
             self.initial_twiss_result = self.combined_correction.tune_correction.find_stable_twiss(
-                co_guess=self.orbit_cleanup_result.orbit.particle_on_co, tune_step=self.settings.tunes.scan_step)
+                co_guess=self.orbit_cleanup_result.orbit.particle_on_co,
+                tune_step=self.settings.tunes.scan_step, require_stable=True)
             self.report['initial']['twiss'] = self.initial_twiss_result.report
-            if self.initial_twiss_result.twiss is None:
-                raise ValueError('No stable full Twiss found in the tune scan')
 
             # The same fixed-optics correction is used at entry and every destination.
             self.initial_correction_result = self.combined_correction.correct(
@@ -98,8 +95,20 @@ class CommissioningWorkflow:
                     self.combined_correction.coupling_correction.orbit_failure_budget = orbit_failure_budget
                     self.combined_correction.optics_correction.orbit_failure_budget = orbit_failure_budget
 
-                    # Clean the orbit, then correct coupling and optics with inner tunes.
-                    orbit_cleaned_twiss = self._clean_squeeze_orbit(orbit_failure_budget)
+                    try:
+                        # Correct the orbit at the weight selected during initial cleanup.
+                        orbit_correction_result = self.correction_models.orbit_cleanup.correct_orbit_at_fixed_weight(
+                            orbit=self.correction_models.orbit_cleanup.initial_state.orbit,
+                            corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
+
+                        # Compute full optics to initialize coupling and optics correction.
+                        orbit_cleaned_twiss = self.line.twiss4d(
+                            chrom=False, co_guess=orbit_correction_result.orbit.particle_on_co)
+                    except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
+                        orbit_failure_budget.total += 1
+                        raise
+
+                    # Correct coupling and optics with inner orbit and tune correction.
                     correction_result = self.combined_correction.correct(twiss=orbit_cleaned_twiss,
                         max_iterations=self.settings.max_iterations, settings=self.settings,
                         orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
@@ -120,7 +129,7 @@ class CommissioningWorkflow:
                     step_report.update(orbit_failures=orbit_failure_budget.total,
                         seconds=perf_counter()-squeeze_step_started)
                     # Release trial snapshots before the next model build.
-                    orbit_cleaned_twiss = correction_result = None
+                    orbit_correction_result = orbit_cleaned_twiss = correction_result = None
                 logger.info(f'  {"ACCEPTED" if step_report["accepted"] else "REJECTED"} in {step_report["seconds"]:.1f} s')
 
                 # Choose the next step from this attempt's outcome.
@@ -172,19 +181,6 @@ class CommissioningWorkflow:
         self.combined_correction = CommissioningCorrection(self.line,
             orbit_cleanup=self.correction_models.orbit_cleanup, coupling_optimizer=self.correction_models.coupling,
             optics_optimizer=self.correction_models.optics, tune_optimizer=self.correction_models.tunes)
-
-    def _clean_squeeze_orbit(self, orbit_failure_budget):
-        try:
-            orbit_cleanup = self.correction_models.orbit_cleanup
-            orbit_correction_result = orbit_cleanup.correct_orbit_at_fixed_weight(
-                orbit=orbit_cleanup.initial_state.orbit,
-                corrector_strength_weight=self.orbit_corrector_strength_weight)
-            if not orbit_correction_result.report['ready']:
-                raise ValueError('Destination baseline orbit is outside the BPM bounds')
-            return self.line.twiss4d(chrom=False, co_guess=orbit_correction_result.orbit.particle_on_co)
-        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
-            orbit_failure_budget.total += 1
-            raise
 
     def _accept_optics_point(self, beta_star_scale, correction_result):
         self.beta_star_scale = float(beta_star_scale)

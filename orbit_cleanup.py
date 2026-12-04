@@ -200,8 +200,11 @@ class OrbitCleanup:
             source=dict(stage='input', corrector_strength_weight=None, iteration=None))
         self.current_state = self.best_state = self.initial_state
 
-    def run(self):
+    def run(self, *, require_ready=False):
         """Run the search described in ``__init__`` and install the best state.
+
+        With ``require_ready=True``, raise ValueError if the selected state
+        is outside the BPM bounds. The preferred RMS target need not be met.
 
         Returns
         -------
@@ -268,6 +271,8 @@ class OrbitCleanup:
             settings=vars(settings), history=history, seconds=perf_counter()-started)
         logger.info(f'Orbit cleanup: {report["status"]}; preferred target: {best.target_met}; '
                  f'stop: {stop_reason}; selected: {best.source}; {report["seconds"]:.1f} s')
+        if require_ready and not best.ready:
+            raise ValueError('Orbit cleanup did not reach the BPM bounds')
         return SimpleNamespace(initial_orbit=self.initial_state.orbit, orbit=best.orbit,
                                ready=best.ready,
                                corrector_strength_weight=best.source['corrector_strength_weight'],
@@ -275,7 +280,7 @@ class OrbitCleanup:
 
     def correct_orbit_at_fixed_weight(self, orbit, corrector_strength_weight, *,
                                      max_iterations=None, stage_index='orbit_correction',
-                                     select_best=False):
+                                     select_best=False, require_ready=False):
         """Correct from the supplied orbit at a caller-supplied fixed penalty.
 
         Restore the orbit's trim readbacks; other machine settings must still
@@ -290,6 +295,8 @@ class OrbitCleanup:
         and ``ready`` for the BPM bounds. Restore the last accepted orbit trims
         on interruption and propagate the exception. The workflow owns full
         periodic Twiss validation and rollback of combined magnet/orbit trials.
+        With ``require_ready=True``, raise ValueError if the endpoint is outside
+        the BPM bounds; reaching the preferred RMS target is not required.
         """
         settings = self.settings
         if max_iterations is None:
@@ -387,6 +394,8 @@ class OrbitCleanup:
         report['metrics'] = self.current_state.metrics
         logger.debug('Corrector strength weight %g: %s; %s',
                      corrector_strength_weight, report['stop_reason'], self.current_state.metrics)
+        if require_ready and not self.current_state.ready:
+            raise ValueError('Orbit correction endpoint is outside the BPM bounds')
         return SimpleNamespace(orbit=self.current_state.orbit, report=report)
 
 

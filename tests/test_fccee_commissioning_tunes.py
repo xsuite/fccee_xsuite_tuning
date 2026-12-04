@@ -31,7 +31,8 @@ def problem(monkeypatch, temp_context_default_func):
         p.directions.append(tw)
         return -errors(tw)
 
-    def clean(*, orbit, corrector_strength_weight):
+    def clean(*, orbit, corrector_strength_weight, require_ready):
+        assert require_ready
         assert corrector_strength_weight == 100.
         p.orbit_calls.append(orbit)
         line['orbit'] = .1+.01*abs(line['tune_x'])

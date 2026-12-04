@@ -31,7 +31,8 @@ def problem(monkeypatch, temp_context_default_func):
             c_minus=.0015-.001*skew, particle_on_co=object(),
             bx=np.zeros(2), by=np.zeros(2), objective=skew**2+kick**2)
 
-    def clean(*, orbit, corrector_strength_weight):
+    def clean(*, orbit, corrector_strength_weight, require_ready):
+        assert require_ready
         assert corrector_strength_weight == 100.
         calls.append(orbit)
         line['orbit'] = .1 + .01 * abs(line['skew'])
@@ -130,6 +131,8 @@ def test_failed_baseline_cleanup_restores_input(problem, monkeypatch, failure):
         p.line['orbit'] = 99.
         if failure == 'exception':
             raise ValueError('No orbit')
+        if failure == 'not_ready' and kwargs['require_ready']:
+            raise ValueError('Orbit correction endpoint is outside the BPM bounds')
         return SimpleNamespace(orbit=p.measure(), report=dict(ready=failure != 'not_ready'))
     monkeypatch.setattr(p.cleanup, 'correct_orbit_at_fixed_weight', clean)
     original = p.line.twiss4d

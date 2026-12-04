@@ -189,15 +189,33 @@ def test_tune_scan_restores_input_on_unexpected_failure(tune_scan, monkeypatch, 
     np.testing.assert_array_equal(p.line.get(['tune_x','tune_y']), p.original)
 
 
-def test_initial_twiss_scans_only_when_needed(tune_scan, monkeypatch):
+@pytest.mark.parametrize('require_stable', [False, True])
+def test_initial_twiss_scans_only_when_needed(tune_scan, monkeypatch, require_stable):
     p = tune_scan
-    result = p.correction.find_stable_twiss(co_guess=p.guess)
+    result = p.correction.find_stable_twiss(co_guess=p.guess, require_stable=require_stable)
     assert result.twiss is not None and result.report['status'] == 'selected'
     assert result.report['initial_error'] == 'unstable' and len(p.calls) == 10
     retained = p.line.get(['tune_x', 'tune_y'])
     def unexpected(**kwargs):
         pytest.fail('A stable machine must not be scanned')
     monkeypatch.setattr(p.correction, 'scan', unexpected)
-    result = p.correction.find_stable_twiss(co_guess=p.guess)
+    result = p.correction.find_stable_twiss(co_guess=p.guess, require_stable=require_stable)
     assert result.report['status'] == 'already_stable' and len(p.calls) == 11
     np.testing.assert_array_equal(p.line.get(['tune_x', 'tune_y']), retained)
+
+
+@pytest.mark.parametrize('require_stable', [False, True])
+def test_initial_twiss_failure_restores_trims(tune_scan, monkeypatch, require_stable):
+    p = tune_scan
+    def fail(**kwargs):
+        raise ValueError('unstable')
+    monkeypatch.setattr(p.line, 'twiss4d', fail)
+    if require_stable:
+        with pytest.raises(ValueError, match='No stable full Twiss'):
+            p.correction.find_stable_twiss(co_guess=p.guess, require_stable=True)
+    else:
+        result = p.correction.find_stable_twiss(co_guess=p.guess)
+        assert result.twiss is None
+    assert p.correction.report['status'] == 'no_stable_point'
+    assert len(p.correction.report['trials']) == 9
+    np.testing.assert_array_equal(p.line.get(['tune_x', 'tune_y']), p.original)

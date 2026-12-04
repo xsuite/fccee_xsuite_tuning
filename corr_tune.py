@@ -143,8 +143,12 @@ class TuneCorrection(CorrectionWithOrbit):
         result.report['tune_target_met'] = result.report['target_met']
         return result
 
-    def find_stable_twiss(self, *, co_guess, tune_step=.05):
-        """Use the current machine if stable; otherwise try the nine-point scan."""
+    def find_stable_twiss(self, *, co_guess, tune_step=.05, require_stable=False):
+        """Use current optics or scan; optionally raise if no stable point exists.
+
+        With ``require_stable=True``, raise ValueError after an unsuccessful
+        scan restores its input trims. Otherwise return a result with twiss=None.
+        """
         started = perf_counter()
         logger.info('Finding full optics, scanning tune trims if needed.')
         try:
@@ -158,6 +162,8 @@ class TuneCorrection(CorrectionWithOrbit):
                 qx=float(twiss.qx), qy=float(twiss.qy)))
         result.report['seconds'] = perf_counter() - started
         logger.info('Full optics search: %s in %.1f s.', result.report['status'], result.report['seconds'])
+        if require_stable and result.twiss is None:
+            raise ValueError('No stable full Twiss found in the tune scan')
         return result
 
     def scan(self, *, co_guess, tune_step=.05):

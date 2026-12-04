@@ -75,15 +75,24 @@ def problem(monkeypatch, tmp_path):
             return SimpleNamespace(twiss=tw, measurement=tw,
                 report=dict(status='converged' if ready else 'stalled',
                             on_momentum_ready=ready, iterations_attempted=2))
-        def clean_initial():
+        def clean_initial(*, require_ready):
+            assert require_ready
             p.cleanups.append(squeeze.correction_models)
             return SimpleNamespace(orbit=line.twiss4d(), ready=True, corrector_strength_weight=p.weight,
                 report=dict(ready_for_optics=True,
                 selected_state=dict(corrector_strength_weight=p.weight)))
         def find_stable(**kwargs):
             p.scans.append(kwargs)
+            assert kwargs['require_stable']
+            if p.initial_mode == 'no_twiss':
+                raise ValueError('No stable full Twiss found in the tune scan')
             return SimpleNamespace(twiss=None if p.initial_mode == 'no_twiss' else line.twiss4d(),
                 report=dict(status='no_stable_point' if p.initial_mode == 'no_twiss' else 'already_stable'))
+        def clean_destination(**kwargs):
+            assert kwargs['require_ready']
+            if p.mode == 'bad_baseline':
+                raise ValueError('Orbit correction endpoint is outside the BPM bounds')
+            return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
         squeeze.combined_correction = SimpleNamespace(correct=correct,
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=lambda measured: dict(on_momentum_ready=True),
@@ -91,8 +100,7 @@ def problem(monkeypatch, tmp_path):
         squeeze.correction_models = SimpleNamespace(reference=None, optics=object(),
             phase_measurement=SimpleNamespace(from_twiss=lambda tw: tw),
             orbit_cleanup=SimpleNamespace(run=clean_initial, initial_state=SimpleNamespace(orbit=None),
-                correct_orbit_at_fixed_weight=lambda **kw: SimpleNamespace(
-                    report=dict(ready=p.mode != 'bad_baseline'), orbit=line.twiss4d())))
+                correct_orbit_at_fixed_weight=clean_destination))
     monkeypatch.setattr(squeeze, '_prepare_correction_models', prepare)
     return p
 

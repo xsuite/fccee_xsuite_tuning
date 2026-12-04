@@ -172,7 +172,8 @@ def test_recovery_restores_last_endpoint_on_failure_or_interrupt(cleanup_problem
     assert cleanup.best_state is best
 
 
-def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, monkeypatch):
+@pytest.mark.parametrize('require_ready', [False, True])
+def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, monkeypatch, require_ready):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
                                   settings=settings)
@@ -181,9 +182,13 @@ def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, mo
     def fail(**kwargs):
         raise ValueError('No closed orbit')
     monkeypatch.setattr(measurement, 'run', fail)
-    result = cleanup.correct_orbit_at_fixed_weight(current, 100.)
-    assert not result.report['ready']
-    assert result.orbit is current
+    if require_ready:
+        with pytest.raises(ValueError, match='outside the BPM bounds'):
+            cleanup.correct_orbit_at_fixed_weight(current, 100., require_ready=True)
+    else:
+        result = cleanup.correct_orbit_at_fixed_weight(current, 100.)
+        assert not result.report['ready']
+        assert result.orbit is current
     np.testing.assert_array_equal(line.get(cleanup.knob_names),
                                   [current[k] for k in cleanup.knob_names])
 
@@ -321,7 +326,8 @@ def test_best_intermediate_state_survives_interruption(cleanup_problem,monkeypat
     np.testing.assert_array_equal(line.get(cleanup.knob_names), retained_strengths[0])
 
 
-def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem,monkeypatch):
+@pytest.mark.parametrize('require_ready', [False, True])
+def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem, monkeypatch, require_ready):
     module,line,reference,measurement,orbit,_,settings=cleanup_problem
     orbit.bx[:]=200e-6
     def fail(*args,**kwargs):
@@ -330,12 +336,35 @@ def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem,mon
                                   settings=settings)
     monkeypatch.setattr(measurement,'run',fail)
     before=line.get(measurement.knob_names)
-    result=cleanup.run()
-    assert result.report['status']=='not_ready'
-    assert not result.report['target_met']
-    assert result.report['selected_state']['stage']=='input'
-    assert len(result.report['history'])==1
+    if require_ready:
+        with pytest.raises(ValueError, match='did not reach the BPM bounds'):
+            cleanup.run(require_ready=True)
+    else:
+        result = cleanup.run()
+        assert result.report['status'] == 'not_ready'
+        assert not result.report['target_met']
+        assert result.report['selected_state']['stage'] == 'input'
+        assert len(result.report['history']) == 1
     np.testing.assert_array_equal(line.get(measurement.knob_names),before)
+
+
+@pytest.mark.parametrize('search_weights', [False, True])
+def test_require_ready_allows_missed_preferred_target(cleanup_problem, monkeypatch, search_weights):
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    orbit.bx[:] = 75e-6  # Within the 100 um bounds, above the preferred 50 um target.
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
+                                  settings=settings)
+    def fail(**kwargs):
+        raise ValueError('No closed orbit')
+    monkeypatch.setattr(measurement, 'run', fail)
+    before = line.get(cleanup.knob_names)
+    if search_weights:
+        result = cleanup.run(require_ready=True)
+        assert result.ready and not result.report['target_met']
+    else:
+        result = cleanup.correct_orbit_at_fixed_weight(orbit, 100., require_ready=True)
+        assert result.report['ready'] and not result.report['endpoint_target_met']
+    np.testing.assert_array_equal(line.get(cleanup.knob_names), before)
 
 
 def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tmp_path):

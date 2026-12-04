@@ -38,7 +38,8 @@ def problem(monkeypatch, temp_context_default_func):
         p.direction_inputs.append(measured)
         return np.array([-2*measured.twiss.quad])
 
-    def clean(*, orbit, corrector_strength_weight):
+    def clean(*, orbit, corrector_strength_weight, require_ready):
+        assert require_ready
         assert corrector_strength_weight == 100.
         p.orbit_calls.append(orbit)
         line['orbit'] = .1+.01*float(line['quad'])

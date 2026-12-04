@@ -177,9 +177,7 @@ class CorrectionWithOrbit:
         try:
             result = cleanup.correct_orbit_at_fixed_weight(
                 orbit=measured.acquisition.get(cleanup.measurement),
-                corrector_strength_weight=self.orbit_corrector_strength_weight)
-            if not result.report['ready']:
-                raise ValueError('Orbit correction endpoint is outside the BPM bounds')
+                corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
             measured = self._measure(co_guess=result.orbit.particle_on_co)
         except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
             if budget is not None:

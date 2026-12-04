@@ -267,6 +267,11 @@ for the 100 um RMS / 2 mm peak bounds. By default it does not select a
 minimum-trim candidate, and leaves initial cleanup's `best_state` unchanged.
 Initial cleanup uses this same method with `select_best=True` to retain candidates
 while its outer `run()` method searches weights.
+Both `run()` and `correct_orbit_at_fixed_weight()` accept `require_ready=True`
+to raise `ValueError` when their retained endpoint is outside the BPM bounds.
+This does not require the preferred 50 um target. The default is `False`, so
+callers such as the weight search can inspect an unusable endpoint without raising.
+Commissioning enables this flag for initial cleanup and subsequent orbit corrections.
 Interruption restores the last accepted orbit trims and propagates the exception.
 The calling workflow owns full-Twiss validation and acceptance/rollback of the
 combined magnet and orbit changes. `101` uses this operation for its baseline
@@ -286,8 +291,11 @@ The orbit weight comes from the initial cleanup's selected state, falling back
 to `settings.orbit.corrector_strength_weight = 1e-3` if that state has no selected weight. All five
 response SVDs are prepared before cleanup and reused for the initial correction.
 If the first periodic `twiss4d(chrom=False)` fails, `find_stable_twiss` tries the
-nine-point tune scan with spacing `settings.tunes.scan_step = .05`. If no point has valid
-full Twiss, the workflow retains the scan report in memory and stops before squeezing.
+nine-point tune scan with spacing `settings.tunes.scan_step = .05`.
+Commissioning passes `require_stable=True`: if no point has valid full Twiss,
+the search restores its input trims and raises `ValueError`, stopping before squeezing.
+The scan report remains at `workflow.combined_correction.tune_correction.report`.
+With the default `require_stable=False`, the method instead returns `twiss=None`.
 
 The code has three levels:
 
