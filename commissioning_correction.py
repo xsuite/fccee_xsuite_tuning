@@ -187,7 +187,6 @@ class CommissioningCorrection:
                 orbit_options['max_orbit_failures'] = (
                     None if max_orbit_failures is None else max_orbit_failures - orbit_failures)
                 if stage == 'coupling':
-                    # The repeated coupling goal includes vertical dispersion.
                     coupling_result = coupling_correction.correct(
                         measured=measured_optics.acquisition.get(self.coupling_optimizer.measurement),
                         gains=settings.coupling.gains, rescale_tunes=settings.coupling.rescale_tunes,
@@ -195,7 +194,6 @@ class CommissioningCorrection:
                         min_iterations=0, **orbit_options)
                     self.coupling_result = stage_result = coupling_result
                 else:
-                    # Judge optics only after the orbit and provisional tune adjustments.
                     optics_result = optics_correction.correct(
                         measured=measured_optics, gains=settings.optics.gains,
                         alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
