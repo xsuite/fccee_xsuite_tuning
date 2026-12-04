@@ -182,15 +182,20 @@ class CommissioningWorkflow:
             twiss=self.accepted_twiss, settings=self.settings,
             max_iterations=self.settings.polishing.max_iterations,
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+
+        # Store the polishing result in the report.
         self.report['polishing'] = self.polishing_result.report
         self.accepted_twiss = self.polishing_result.twiss
         self.accepted_metrics = self.polishing_result.metrics
         self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+
+        # If polishing was interrupted, we stop the workflow immediately.
         if self.polishing_result.report['status'] == 'interrupted':
             raise KeyboardInterrupt
         if self.polishing_result.report['status'] != 'converged':
             self.status = 'polishing_incomplete'
 
+        # Update the overall report with the final status and metrics.
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,
             total_seconds=perf_counter()-self.run_started,
