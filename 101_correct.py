@@ -60,6 +60,7 @@ settings = SimpleNamespace(
     max_orbit_failures=6, max_consecutive_orbit_failures=3,  # Squeeze destinations only.
     initial_reduction=.30, max_reduction=.50, min_reduction=.01)
 settings.orbit.corrector_strength_weight = 1e-3  # Fallback before initial cleanup selects a weight.
+settings.orbit.relative_tolerance = 1e-2  # Stop on orbit-objective changes below 1%.
 settings.orbit.noise_std = 1e-6  # metres RMS per BPM and plane, including threading.
 settings.orbit.noise_seed = 12347
 settings.coupling.rdt_noise_std = 1.25e-3  # RMS magnitude of each complex on-momentum RDT error.

@@ -243,14 +243,13 @@ Each new beta destination gets its own clean reference and prepared responses.
 - Accept only a finite, strictly decreased objective, BPM RMS <=100 um in each
   plane and every absolute BPM reading <=2 mm. No tune guard. Restore rejected
   trials, including failed orbit searches, and halve the gain down to 1/128.
-- At fixed weight, stop on exhausted backtracking, relative objective
-  improvement <=1e-6, or 15 attempted iterations. The preferred 50 um RMS
-  target does not stop a fixed-weight stage early. With noisy BPMs, also stop
-  when the absolute objective change is within `noise_margin_sigma` (default 3)
-  times its estimated standard deviation, provided both states satisfy the
-  outer BPM bounds. Keep improving trials and restore worsening ones. The
-  variance estimate uses the BPM uncertainties and independent acquisitions;
-  corrector readbacks are exact. Zero noise preserves the previous rules.
+- At fixed weight, stop on exhausted backtracking, a small absolute objective
+  change, or 15 attempted iterations. A change is small when
+  `abs(J_after - J_before) <= relative_tolerance * J_before` and both states
+  satisfy the outer BPM bounds. Keep improving trials and restore worsening
+  ones. The default relative tolerance is 1e-6; `101_correct.py` uses 1e-2
+  with noisy readouts. The preferred 50 um RMS target does not itself stop a
+  fixed-weight stage early.
 - Start lambda at 1e-3; increase by decades up to 100 while stage endpoints
   meet 50 um RMS per plane. After a miss, refine the logarithmic bracket to
   <=0.1 decades. Limits: 12 weights and 90 total attempted iterations.
@@ -364,13 +363,20 @@ independent, persist across optics points and are not rewound on rejection.
 Noise is disabled by default in the measurement classes, preserving the
 error-ramp workflow. Ideal references bypass readout noise without drawing it.
 
-With this noise configuration, orbit cleanup stops at its estimated measurement
-uncertainty (three sigma), and final chromatic-coupling correction starts at
-half gain with up to 40 passes. For machine-error seed 12398 and the script's
-noise seeds, this setup converged in 16 final-stage passes, taking 375.5 s for
-the full script experiment. The original noisy setup took 949.1 s and exhausted
-its ten final passes without meeting all goals. This is a single-seed comparison;
-physical tolerances, noise amplitudes and response models are unchanged.
+With this noise configuration, orbit cleanup stops on objective changes below
+1%, and final chromatic-coupling correction starts at half gain with up to
+40 passes. For machine-error seed 12398 and the script's noise seeds:
+
+| Orbit stopping rule | Full experiment time | Final-stage passes | Result |
+| --- | ---: | ---: | --- |
+| Relative tolerance 1e-3 (0.1%) | 548.0 s | 31 | Converged |
+| Relative tolerance 5e-3 (0.5%) | 488.7 s | 23 | Converged |
+| Relative tolerance 1e-2 (1%) | 385.9 s | 14 | Converged |
+| Earlier three-sigma rule | 375.5 s | 16 | Converged |
+
+The original noisy setup took 949.1 s without converging in its ten final
+passes. These are single-seed comparisons; physical tolerances, noise
+amplitudes and response models are unchanged.
 
 `OrbitMeasurement` lives in `corr_orbit.py`; the other readouts live in
 `beam_measurements.py`. `PhaseOpticsMeasurement` composes phases, Dx and tunes;
