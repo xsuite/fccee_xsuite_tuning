@@ -10,11 +10,13 @@ import pytest
 from measurement_helpers import SyntheticMeasurement
 
 
-@pytest.mark.parametrize('mode', ['converge', 'stall', 'interrupt'])
+@pytest.mark.parametrize('mode', ['converge', 'stall', 'interrupt', 'polish'])
 def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     module = importlib.import_module('commissioning_correction')
     state = dict(c_minus=.001, dy=.001, phase=.001, tune=.02, revision=0)
+    if mode == 'polish':
+        state.update(phase=.0001, tune=0.)
     calls, draws = [], []
 
     def twiss():
@@ -46,6 +48,10 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
                 assert kwargs['min_iterations'] == 0 and kwargs['dispersion_rms_tol'] == .003
             current = kwargs['measured'].twiss
             changed = False
+            if mode == 'polish' and self.name == 'coupling':
+                assert kwargs['c_minus_tol'] == 3e-4
+                state['c_minus'] = .0002
+                changed = True
             if mode == 'converge':
                 if self.name == 'optics' and state['phase'] > .0003:
                     # The combined optics/orbit/tune step disturbs acceptable coupling.
@@ -88,11 +94,22 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(.5,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
         tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True)
+    if mode == 'polish':
+        measured = optics.measurement.from_twiss(current)
+        assert correction.evaluate(measured)['coupling_target_met']
+        correction.c_minus_tol = 3e-4
+        assert not correction.evaluate(measured)['coupling_target_met']
     result = correction.correct(twiss=current, settings=settings, max_iterations=4,
         orbit_corrector_strength_weight=100.)
+    assert coupling.settings.c_minus_tol == .003
     report = result.report
     assert result.twiss is result.measurement.twiss
-    if mode == 'converge':
+    if mode == 'polish':
+        assert calls == ['coupling', 'optics']
+        assert report['status'] == 'converged' and report['on_momentum_ready']
+        assert report['c_minus_tol'] == 3e-4
+        assert report['coupling']['c_minus'] == .0002
+    elif mode == 'converge':
         assert calls == ['coupling', 'optics'] * 2
         assert report['status'] == 'converged' and report['on_momentum_ready']
         assert not report['history'][0]['coupling_target_met']

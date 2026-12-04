@@ -37,18 +37,22 @@ def problem(monkeypatch, tmp_path):
             return [self.values[name] for name in names]
 
         def twiss4d(self, **kwargs):
-            return SimpleNamespace(factor=self.values['nominal'], particle_on_co=object())
+            return SimpleNamespace(factor=self.values['nominal'], particle_on_co=object(),
+                                   c_minus=p.c_minus, original_ready=True)
 
     line = Line()
     line.set(scan.strengths(5.))
     rng = np.random.default_rng(123)
     p = SimpleNamespace(line=line, scan=scan, rng=rng, prepared=[], mode='success',
                         input_values=line.values.copy(), module=module, start_ready=True,
-                        corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success')
+                        corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success',
+                        c_minus=2e-4, polished_c_minus=1e-4, polished_ready=True,
+                        polishing_status='converged', polishing_error=None)
     settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=100.),
         tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
         initial_reduction=.30, max_reduction=.50, min_reduction=.01,
-        max_orbit_failures=6, max_consecutive_orbit_failures=3)
+        max_orbit_failures=6, max_consecutive_orbit_failures=3,
+        polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40))
     squeeze = module.CommissioningWorkflow(line, optics_scan=scan, orbit_measurement=None, phase_rng=rng,
         settings=settings)
     p.squeeze = squeeze
@@ -59,7 +63,19 @@ def problem(monkeypatch, tmp_path):
         rng.normal()
         def correct(**kwargs):
             rng.normal()
-            p.corrections.append(dict(factor=factor, correction=squeeze.combined_correction, **kwargs))
+            p.corrections.append(dict(factor=factor, correction=squeeze.combined_correction,
+                active_c_minus_tol=squeeze.combined_correction.c_minus_tol, **kwargs))
+            if squeeze.combined_correction.c_minus_tol == settings.polishing.c_minus_tol:
+                p.before_polishing = line.values.copy()
+                p.polishing_input = kwargs['twiss']
+                line.set({name: line.values[name]+1. for name in squeeze.correction_knob_names})
+                if p.polishing_error is not None:
+                    raise p.polishing_error('Polishing failed')
+                tw = line.twiss4d()
+                tw.c_minus, tw.original_ready = p.polished_c_minus, p.polished_ready
+                return SimpleNamespace(twiss=tw, measurement=tw,
+                    report=dict(status=p.polishing_status, iterations_attempted=2,
+                        on_momentum_ready=p.polished_ready and abs(tw.c_minus) < squeeze.combined_correction.c_minus_tol))
             if len(p.prepared) == 1 and p.start_ready:
                 tw = line.twiss4d()
                 return SimpleNamespace(twiss=tw, measurement=tw,
@@ -96,9 +112,11 @@ def problem(monkeypatch, tmp_path):
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
             return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
-        return SimpleNamespace(correct=correct,
+        return SimpleNamespace(correct=correct, c_minus_tol=.003,
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
-            evaluate=lambda measured: dict(on_momentum_ready=True),
+            evaluate=lambda measured: dict(on_momentum_ready=(measured.original_ready
+                and abs(measured.c_minus) < squeeze.combined_correction.c_minus_tol),
+                coupling=dict(c_minus=measured.c_minus)),
             orbit_cleanup=SimpleNamespace(run=clean_initial,
                 correct_orbit_at_fixed_weight=clean_destination))
     monkeypatch.setattr(module, 'CommissioningCorrection', prepare)
@@ -239,7 +257,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
 
     def optimizer(name, measurement):
         return SimpleNamespace(measurement=measurement, vary=[SimpleNamespace(name=name)],
-                               response=Response(name))
+                               response=Response(name), settings=SimpleNamespace(c_minus_tol=.003))
 
     def cleanup(**kwargs):
         assert 'orbit' not in kwargs
@@ -327,3 +345,61 @@ def test_rejection_restores_corrected_starting_point(problem):
     assert result.beta_star_scale == 5.
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + 5.)
     assert result.twiss.factor == 5.
+    assert p.squeeze.polishing_result is None and 'polishing' not in result.report
+
+
+@pytest.mark.parametrize('c_minus,ready,status,accepted,target_met', [
+    (1e-4, True, 'converged', True, True),
+    (6e-4, True, 'stalled', True, False),
+    (.002, True, 'stalled', False, False),
+    (.001, True, 'stalled', False, False),
+    (1e-4, False, 'stalled', False, False),
+    (1e-4, True, 'failed', False, False),
+])
+def test_polishing_reuses_endpoint_and_keeps_only_usable_improvements(
+        problem, c_minus, ready, status, accepted, target_met):
+    p = problem
+    p.c_minus = .001
+    p.polished_c_minus, p.polished_ready, p.polishing_status = c_minus, ready, status
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    endpoint, polishing = p.corrections[-2:]
+    assert endpoint['factor'] == polishing['factor'] == 1.
+    assert endpoint['correction'] is polishing['correction']
+    assert p.prepared.count(1.) == 1
+    assert polishing['max_iterations'] == 40 and polishing['active_c_minus_tol'] == 3e-4
+    assert 'c_minus_tol' not in polishing
+    assert p.squeeze.combined_correction.c_minus_tol == .003
+    assert polishing['orbit_corrector_strength_weight'] == endpoint['orbit_corrector_strength_weight']
+    assert 'max_orbit_failures' not in polishing and 'max_consecutive_orbit_failures' not in polishing
+    assert result.report['polishing']['accepted'] is accepted
+    assert result.report['polishing']['target_met'] is target_met
+    assert result.report['status'] == ('completed' if target_met else 'polishing_incomplete')
+    assert result.report['nominal_reached'] and result.report['metrics']['on_momentum_ready']
+    assert result.report['metrics']['coupling']['c_minus'] == (c_minus if accepted else .001)
+    if accepted:
+        assert result.twiss is p.squeeze.polishing_result.twiss
+        assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
+    else:
+        assert result.twiss is p.polishing_input
+        assert p.line.values == p.before_polishing
+
+
+@pytest.mark.parametrize('error', [KeyboardInterrupt, ValueError, KeyError])
+def test_polishing_exception_restores_squeeze_endpoint(problem, error):
+    p = problem
+    p.c_minus = .001
+    p.polishing_error = error
+    with pytest.raises(error):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert p.line.values == p.before_polishing
+    assert p.squeeze.accepted_twiss is p.polishing_input
+    assert p.squeeze.combined_correction.c_minus_tol == .003
+    assert p.squeeze.beta_star_scale == 1.
+
+
+def test_polishing_skips_endpoint_already_at_target(problem):
+    p = problem
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert result.report['polishing']['target_met']
+    assert p.squeeze.polishing_result is None
+    assert all(call['active_c_minus_tol'] == .003 for call in p.corrections)

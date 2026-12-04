@@ -27,6 +27,7 @@ class CommissioningCorrection:
         self.line = line
         self._prepare_models(orbit_measurement=orbit_measurement,
                              settings=settings, phase_rng=phase_rng)
+        self.c_minus_tol = self.coupling_optimizer.settings.c_minus_tol
         self.tune_correction = corr_tune.TuneCorrection(line,
             tune_optimizer=self.tune_optimizer, orbit_correction=self.orbit_cleanup)
         self.coupling_correction = corr_coupling.CouplingCorrection(line,
@@ -100,7 +101,7 @@ class CommissioningCorrection:
         orbit_ready = bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
             and np.max(np.abs(readings)) <= orbit_settings.max_bpm_abs)
-        coupling_target_met = bool(abs(coupling_metrics['c_minus']) < coupling_settings.c_minus_tol
+        coupling_target_met = bool(abs(coupling_metrics['c_minus']) < self.c_minus_tol
             and coupling_metrics['dy_rms'] < coupling_settings.dispersion_rms_tol)
         optics_target_met = optics.goal(measured_optics)
         tune_target_met = tunes.goal(measured_tunes)
@@ -117,6 +118,7 @@ class CommissioningCorrection:
 
         Orbit-failure limits default to None for initial commissioning. Squeeze
         callers supply a total per destination and a consecutive limit per direction.
+        Both correction and evaluation use this object's current c_minus_tol.
         """
         started = perf_counter()
         line = self.line
@@ -148,7 +150,7 @@ class CommissioningCorrection:
                     coupling_result = coupling_correction.correct(
                         measured=measured_optics.acquisition.get(self.coupling_optimizer.measurement),
                         gains=settings.coupling.gains, rescale_tunes=settings.coupling.rescale_tunes,
-                        c_minus_tol=coupling_settings.c_minus_tol,
+                        c_minus_tol=self.c_minus_tol,
                         dispersion_rms_tol=coupling_settings.dispersion_rms_tol,
                         alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
                         min_iterations=0, **orbit_options)
@@ -192,6 +194,7 @@ class CommissioningCorrection:
                 status = 'stalled'
                 break
         report = dict(status=status, stop_reason=stop_reason, orbit_failures=orbit_failures,
+            c_minus_tol=self.c_minus_tol,
             history=history, iterations_attempted=len(history),
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)

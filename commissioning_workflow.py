@@ -1,4 +1,4 @@
-"""Orbit cleanup, correction at the starting optics, and adaptive beta squeeze."""
+"""Orbit cleanup, adaptive beta squeeze, and final coupling polishing."""
 
 import logging
 import gc
@@ -36,7 +36,7 @@ class CommissioningWorkflow:
         self.machine_knob_names = optics_scan.knob_names + self.correction_knob_names
 
     def run(self, *, beta_star_scale, co_guess):
-        """Clean the orbit, correct the starting point, then squeeze to nominal.
+        """Clean the orbit, squeeze to nominal, then polish coupling.
 
         Startup failures propagate. Squeeze attempts restore the accepted
         machine before retrying expected failures or propagating other errors.
@@ -49,6 +49,7 @@ class CommissioningWorkflow:
         self.accepted_knob_values = None
         self.accepted_twiss = self.accepted_metrics = self.initial_correction_result = None
         self.orbit_cleanup_result = self.initial_twiss_result = None
+        self.polishing_result = None
         self.report = dict(initial_beta_factor=self.beta_star_scale, initial={}, attempts=self.squeeze_history)
 
         # Set the initial optics and prepare the shared correction models.
@@ -174,6 +175,45 @@ class CommissioningWorkflow:
                 self.next_log_beta_step = log_beta_step / 2
         else:
             self.status = 'completed'
+
+        # Polish coupling at nominal beta, reusing the endpoint models and orbit weight.
+        if self.beta_star_scale == 1.:
+            polishing = self.settings.polishing
+            polishing_report = dict(c_minus_tol=polishing.c_minus_tol, accepted=False,
+                target_met=abs(self.accepted_metrics['coupling']['c_minus']) < polishing.c_minus_tol)
+            self.report['polishing'] = polishing_report
+            if not polishing_report['target_met']:
+                logger.info('Polishing coupling to |C-| < %g.', polishing.c_minus_tol)
+                original_c_minus_tol = self.combined_correction.c_minus_tol
+                try:
+                    self.combined_correction.c_minus_tol = polishing.c_minus_tol
+                    self.polishing_result = self.combined_correction.correct(
+                        twiss=self.accepted_twiss, settings=self.settings,
+                        max_iterations=polishing.max_iterations,
+                        orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+                    polishing_report['correction'] = self.polishing_result.report
+                    if self.polishing_result.report['status'] == 'interrupted':
+                        raise KeyboardInterrupt
+                    # Keep an improved endpoint only if all original readiness criteria pass.
+                    self.combined_correction.c_minus_tol = original_c_minus_tol
+                    polished_metrics = self.combined_correction.evaluate(self.polishing_result.measurement)
+                    polishing_report['accepted'] = bool(polished_metrics['on_momentum_ready']
+                        and self.polishing_result.report['status'] not in ('failed', 'not_ready')
+                        and abs(polished_metrics['coupling']['c_minus'])
+                            < abs(self.accepted_metrics['coupling']['c_minus']))
+                    if polishing_report['accepted']:
+                        self.accepted_twiss = self.polishing_result.twiss
+                        self.accepted_metrics = polished_metrics
+                        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+                finally:
+                    self.combined_correction.c_minus_tol = original_c_minus_tol
+                    self.line.set(self.machine_knob_names, self.accepted_knob_values)
+                polishing_report['target_met'] = (
+                    abs(self.accepted_metrics['coupling']['c_minus']) < polishing.c_minus_tol)
+            if not polishing_report['target_met']:
+                self.status = 'polishing_incomplete'
+            logger.info('Coupling polishing target met: %s; retained C-=%g.',
+                polishing_report['target_met'], self.accepted_metrics['coupling']['c_minus'])
 
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,

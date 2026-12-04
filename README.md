@@ -311,8 +311,9 @@ initial orbit cleanup, tune rescue, initial correction and adaptive beta loop
 directly, separated by phase comments. Each squeeze attempt explicitly applies
 the proposed nominal strengths, prepares models, cleans the orbit, corrects,
 then accepts or restores the previous point. `CommissioningCorrection` is constructed
-directly after applying each nominal optics setting. Chromaticity and final
-refinement are not implemented.
+directly after applying each nominal optics setting. Final coupling polishing
+reuses the nominal endpoint object. Chromaticity and chromatic coupling remain
+unimplemented in this workflow.
 
 Set constants in the script and run it with Python or IPython. `line`, `workflow`,
 `result`, `twiss` and `report` stay in the script namespace. Inspect
@@ -562,11 +563,11 @@ reports are under `experiments/direct_commissioning/`.
 
 ## Experimental squeeze without chromaticity
 
-After threading, `101` runs orbit cleanup, initial correction and the full squeeze
+After threading, `101` runs orbit cleanup, initial correction, the full squeeze and coupling polishing
 in one `CommissioningWorkflow.run(...)` call. A failed initial correction
 stops before squeezing. The initial correction uses exactly the same coordinator
 as later points, with a larger iteration budget and optional startup tune rescue.
-Chromaticity and final polishing remain unchecked.
+Chromaticity and chromatic coupling remain unchecked.
 
 `beta_star_scale` is the nominal multiplier of both horizontal and vertical
 beta* at all four IPs. Scale 1 corresponds to approximately 9 cm / 0.8 mm;
@@ -618,9 +619,30 @@ Destination baseline cleanup failures reject the destination immediately;
 failure counts for the subsequent combined correction are in
 `attempt['correction']['orbit_failures']`.
 
+At nominal beta, final coupling polishing sets
+`combined_correction.c_minus_tol = 3e-4` and calls its usual `correct()` method
+for at most 40 iterations, configured in `settings.polishing`. Both `correct()`
+and `evaluate()` read the object's current tolerance. All other tolerances, the
+selected orbit weight and the endpoint responses/SVDs are reused. The workflow
+restores the original tolerance before checking endpoint usability and on every
+exit. As in initial correction, the squeeze-specific orbit-failure limits are
+omitted. An endpoint already meeting the tighter target skips polishing.
+
+This first implementation keeps the existing combined RDT/dispersion objective
+and stage acceptance rules; it does not implement the specification's separate
+coupling-driven trial/recovery algorithm or retain intermediate polishing
+candidates. It retains the polishing endpoint only if all original on-momentum
+criteria pass and absolute C-minus improves. Otherwise it restores the squeeze
+endpoint, including on interruption or an exception. Phase-noise RNG progress
+is never rewound. A usable improvement that misses the tighter target is kept
+and reported as `polishing_incomplete`; nominal beta can still have been reached.
+
 `report` contains the attempt history, correction reports, achieved beta scale,
 readiness metrics and timings. The initial point is under `initial`; later
-proposals are under `attempts`. `line` retains the last accepted machine.
+proposals are under `attempts`; final refinement is under `polishing`, with
+`target_met`, `accepted` and the attempted correction report.
+`workflow.polishing_result` retains the attempted endpoint, while `line`,
+`result.twiss` and the top-level metrics describe the retained machine.
 An exception leaves the accumulated diagnostics available on `workflow`, but
 does not finalize the summary report or return a result.
 No checkpoints are written or reloaded. To follow a run from the terminal:
