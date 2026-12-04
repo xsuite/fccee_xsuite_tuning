@@ -49,13 +49,12 @@ def problem(monkeypatch, tmp_path):
         tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
         initial_reduction=.30, max_reduction=.50, min_reduction=.01)
     squeeze = module.CommissioningWorkflow(line, optics_scan=scan, orbit_measurement=None, phase_rng=rng,
-        settings=settings, log=lambda *a, **kw: None)
+        settings=settings)
     p.squeeze = squeeze
 
     def prepare(*, co_guess):
         factor = line.values['nominal']
         p.prepared.append(factor)
-        squeeze.model_preparation_seconds = 0.
         rng.normal()
         def correct(**kwargs):
             rng.normal()
@@ -78,7 +77,8 @@ def problem(monkeypatch, tmp_path):
                             on_momentum_ready=ready, iterations_attempted=2))
         def clean_initial():
             p.cleanups.append(squeeze.correction_models)
-            return SimpleNamespace(orbit=line.twiss4d(), report=dict(ready_for_optics=True,
+            return SimpleNamespace(orbit=line.twiss4d(), ready=True, corrector_strength_weight=p.weight,
+                report=dict(ready_for_optics=True,
                 selected_state=dict(corrector_strength_weight=p.weight)))
         def find_stable(**kwargs):
             p.scans.append(kwargs)

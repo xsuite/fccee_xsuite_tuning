@@ -1,5 +1,7 @@
 """Reusable single-particle trajectory measurements for commissioning."""
 
+import logging
+from time import perf_counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,6 +10,9 @@ import xtrack as xt
 from bpm_readout import alignment_refs as _alignment_refs, aligned_positions as _aligned_positions
 from correction_optimizer import CorrectionOptimizer
 from response_builders import trajectory_response
+
+
+logger = logging.getLogger(__name__)
 
 
 COORDINATES = ('x', 'px', 'y', 'py', 'zeta', 'delta')
@@ -271,7 +276,7 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
 
 def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
                                max_iterations=5, max_backtracks=4, rcond=1e-6,
-                               corrector_start=0, log=print):
+                               corrector_start=0):
     """Correct one readable section and retain its best accepted settings.
 
     Parameters
@@ -293,8 +298,6 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
     corrector_start : int, optional
         Inclusive first eligible corrector element index. Default is 0.
         This boundary freezes previously corrected sections.
-    log : callable, optional
-        Progress output function. Default is print.
 
     Returns
     -------
@@ -331,13 +334,13 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
     history = []
     iterations = 0
     status = 'iteration_limit'
-    log(f'Section ending at element {measurement.stop}: '
+    logger.info(f'Section ending at element {measurement.stop}: '
         f'initial correctable BPM RMS x/y = {1e6*rms[0]:.3f}/{1e6*rms[1]:.3f} um; '
         f'all BPMs = {1e6*rms_all[0]:.3f}/{1e6*rms_all[1]:.3f} um')
     for opt in optimizers:
         excluded = list(measurement.base_table.name[~opt.mask_correctable])
         suffix = ' ...' if len(excluded) > 6 else ''
-        log(f'  Plane {opt.plane}: {len(excluded)} BPMs excluded from targets/goal '
+        logger.debug(f'  Plane {opt.plane}: {len(excluded)} BPMs excluded from targets/goal '
             f'(zero response): {excluded[:6]}{suffix}')
     for iteration in range(1, max_iterations + 1):
         if np.all(rms <= bpm_tol):
@@ -345,7 +348,7 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
         iterations = iteration
         candidate_measurement = _try_trajectory_step(
             optimizers, measurement, trajectory, rms, iteration=iteration,
-            max_backtracks=max_backtracks, history=history, log=log)
+            max_backtracks=max_backtracks, history=history)
         if candidate_measurement is None:
             status = 'stalled'
             break
@@ -355,7 +358,7 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
     converged = bool(np.all(rms <= bpm_tol))
     if converged:
         status = 'converged'
-    log(f'Section {status}: correctable BPM RMS x/y = {1e6*rms[0]:.3f}/{1e6*rms[1]:.3f} um; '
+    logger.info(f'Section {status}: correctable BPM RMS x/y = {1e6*rms[0]:.3f}/{1e6*rms[1]:.3f} um; '
         f'all BPMs = {1e6*rms_all[0]:.3f}/{1e6*rms_all[1]:.3f} um; '
         f'goal {1e6*bpm_tol:.3f} um per plane; {iterations} iterations')
     return SimpleNamespace(initial_trajectory=initial, trajectory=trajectory,
@@ -365,7 +368,7 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
 
 def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
                       max_iterations=5, max_backtracks=4, rcond=1e-6,
-                      enable_apertures=False, log=print):
+                      enable_apertures=False):
     """Thread one turn in successive sections with fixed upstream corrections.
 
     Parameters
@@ -387,8 +390,6 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
         Relative SVD cutoff. Default is 1e-6.
     enable_apertures : bool, optional
         Enable aperture checks during acquisition. Default is False.
-    log : callable, optional
-        Progress output function. Default is print.
 
     Returns
     -------
@@ -410,6 +411,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
     Unmet goals are nonfatal. Missing or invalid readings propagate as errors.
     Only the current section's optimizers and particle tables are retained.
     """
+    started = perf_counter()
     if not np.isfinite(section_length) or section_length <= 0:
         raise ValueError('section_length must be finite and positive')
     table = line.get_table()
@@ -437,7 +439,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
             continue
         measurement = TrajectoryMeasurement(line, names, end=int(stop),
                                              enable_apertures=enable_apertures)
-        log(f'Threading to s={table.s[stop]:.3f} m / {circumference:.3f} m; '
+        logger.info(f'Threading to s={table.s[stop]:.3f} m / {circumference:.3f} m; '
             f'{count - previous_count} new BPMs, {count} total')
         if count == previous_count:
             # Complete the last drift/element range even if it adds no BPM.
@@ -446,7 +448,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
             break
         result = correct_trajectory_section(
             measurement, reference, bpm_tol=bpm_tol, max_iterations=max_iterations,
-            max_backtracks=max_backtracks, rcond=rcond, corrector_start=corrector_start, log=log)
+            max_backtracks=max_backtracks, rcond=rcond, corrector_start=corrector_start)
         trajectory = result.trajectory
         before_bx[previous_count:count] = result.initial_trajectory.bx[previous_count:count]
         before_by[previous_count:count] = result.initial_trajectory.by[previous_count:count]
@@ -464,8 +466,8 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
         corrector_start = int(bpm_indices[count - 1]) + 1
         del result  # Do not retain a growing collection of section optimizers.
     converged = all(section['converged'] for section in sections)
-    log(f'Threading completed: {len(sections)} sections; '
-        f'{sum(section["converged"] for section in sections)} met the RMS goal')
+    logger.info(f'Threading completed: {len(sections)} sections; '
+        f'{sum(section["converged"] for section in sections)} met the RMS goal; {perf_counter()-started:.1f} s')
     return SimpleNamespace(trajectory=trajectory, sections=sections,
                            corrector_knobs=varied_knobs, before_bx=before_bx, before_by=before_by,
                            mask_correctable=mask_correctable, status='completed', converged=converged)
@@ -473,7 +475,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
 
 def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
                      max_iterations=30, max_backtracks=10, rcond=1e-10,
-                     enable_apertures=True, log=print):
+                     enable_apertures=True):
     """Correct the turn boundary using late-turn and early-next-turn BPMs.
 
     Parameters
@@ -496,8 +498,6 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     enable_apertures : bool, optional
         Apply aperture checks throughout each acquisition. Default True,
         following the turn-boundary procedure in the prototype specification.
-    log : callable, optional
-        Progress output function. Default print.
 
     Returns
     -------
@@ -518,6 +518,7 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     are fatal, with trial trims restored before raising. Unmet RMS goals return
     the best accepted settings. Periodic Twiss is a separate handoff check.
     """
+    started = perf_counter()
     table = line.get_table()
     circumference = table.s[-1]
     if not np.isfinite(window_length) or not 0 < window_length < circumference / 2:
@@ -541,8 +542,8 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
         measurement, reference, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond,
         corrector_start=corrector_start, target_mask=target_mask) for plane in 'xy']
     window_rms = _boundary_rms(optimizers, trajectory)
-    log(f'Turn boundary: last/first {window_length:g} m; aperture checks {enable_apertures}')
-    log(f'  Initial window RMS x/y [um]: turn one {1e6*window_rms[0]}, '
+    logger.info(f'Turn boundary: last/first {window_length:g} m; aperture checks {enable_apertures}')
+    logger.info(f'  Initial window RMS x/y [um]: turn one {1e6*window_rms[0]}, '
         f'turn two {1e6*window_rms[1]}')
     history, iterations, status = [], 0, 'iteration_limit'
     for iteration in range(1, max_iterations + 1):
@@ -552,7 +553,7 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
         rms = np.array([opt.compute_metrics(trajectory)['bpm_rms'] for opt in optimizers])
         candidate_measurement = _try_trajectory_step(
             optimizers, measurement, trajectory, rms, iteration=iteration,
-            max_backtracks=max_backtracks, history=history, log=log,
+            max_backtracks=max_backtracks, history=history,
             objective_function=_boundary_objective)
         if candidate_measurement is None:
             status = 'stalled'
@@ -560,13 +561,13 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
         trajectory = candidate_measurement
         window_rms = _boundary_rms(optimizers, trajectory)
         history[-1]['window_rms'] = window_rms.tolist()
-        log(f'  Window RMS x/y [um]: turn one {1e6*window_rms[0]}, '
+        logger.info(f'  Window RMS x/y [um]: turn one {1e6*window_rms[0]}, '
             f'turn two {1e6*window_rms[1]}')
     converged = bool(np.all(window_rms <= bpm_tol))
     if converged:
         status = 'converged'
-    log(f'Turn boundary {status} after {iterations} iterations; window RMS x/y [um]: '
-        f'turn one {1e6*window_rms[0]}, turn two {1e6*window_rms[1]}')
+    logger.info(f'Turn boundary {status} after {iterations} iterations; window RMS x/y [um]: '
+        f'turn one {1e6*window_rms[0]}, turn two {1e6*window_rms[1]}; {perf_counter()-started:.1f} s')
     return SimpleNamespace(initial_trajectory=initial, trajectory=trajectory,
                            optimizers=optimizers, target_mask=target_mask, history=history,
                            iterations=iterations, converged=converged, status=status,
@@ -618,7 +619,7 @@ def _boundary_objective(optimizers, trajectory):
 
 
 def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
-                         max_backtracks, history, log, objective_function=None):
+                         max_backtracks, history, objective_function=None):
     """Apply one combined direction with backtracking from a fixed baseline.
 
     Parameters
@@ -637,8 +638,6 @@ def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
         Maximum number of halvings after the full-strength trial.
     history : list of dict
         Destination for scalar trial records.
-    log : callable
-        Progress output function.
     objective_function : callable, optional
         Function of optimizers and trajectory returning the acceptance objective.
         Default is the sum of squared correctable-BPM RMS values.
@@ -680,7 +679,7 @@ def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
                             rms_all_x=float(candidate_rms_all[0]),
                             rms_all_y=float(candidate_rms_all[1]),
                             objective=float(candidate_objective)))
-        log(f'  Iteration {iteration}, gain {gain:g}: '
+        logger.debug(f'  Iteration {iteration}, gain {gain:g}: '
             f'correctable BPM RMS x/y = {1e6*candidate_rms[0]:.3f}/{1e6*candidate_rms[1]:.3f} um; '
             f'all BPMs = {1e6*candidate_rms_all[0]:.3f}/{1e6*candidate_rms_all[1]:.3f} um; '
             f'{"accepted" if accepted else "rejected"}')

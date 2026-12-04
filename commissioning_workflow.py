@@ -1,5 +1,6 @@
 """Orbit cleanup, correction at the starting optics, and adaptive beta squeeze."""
 
+import logging
 import gc
 from time import perf_counter
 from types import SimpleNamespace
@@ -11,11 +12,14 @@ from commissioning_correction import prepare_models, CommissioningCorrection
 from correction_with_orbit import OrbitCorrectionLimit
 
 
+logger = logging.getLogger(__name__)
+
+
 class CommissioningWorkflow:
     """Correct each optics point before advancing; chromaticity is unchecked."""
 
     def __init__(self, line, *, optics_scan, orbit_measurement, phase_rng,
-                 settings, log=print):
+                 settings):
         self.line = line
         self.optics_scan = optics_scan
         self.orbit_measurement = orbit_measurement
@@ -24,7 +28,6 @@ class CommissioningWorkflow:
         self.orbit_corrector_strength_weight = settings.orbit.corrector_strength_weight
         self.initial_log_beta_step, self.max_log_beta_step, self.min_log_beta_step = -np.log1p(-np.array(
             [settings.initial_reduction, settings.max_reduction, settings.min_reduction]))
-        self.log = log
         self.correction_models = self.combined_correction = None
         correction_knobs = line.metadata['correction_knobs']
         self.correction_knob_names = list(dict.fromkeys(
@@ -48,24 +51,18 @@ class CommissioningWorkflow:
             # Set the initial optics and prepare the shared correction models.
             self.line.set(self.optics_scan.strengths(self.beta_star_scale))
             self._prepare_correction_models(co_guess=co_guess)
-            self.report['initial']['preparation_seconds'] = self.model_preparation_seconds
 
             # Clean the initial orbit and choose the fixed weight for later corrections.
-            orbit_cleanup_started = perf_counter()
-            self.log('Cleaning the initial orbit and selecting its weight.', flush=True)
             self.orbit_cleanup_result = self.correction_models.orbit_cleanup.run()
-            self.report['initial']['orbit_cleanup_seconds'] = perf_counter() - orbit_cleanup_started
-            if not self.orbit_cleanup_result.report['ready_for_optics']:
+            if not self.orbit_cleanup_result.ready:
                 raise ValueError('Orbit cleanup did not reach the BPM bounds')
-            selected_orbit_weight = self.orbit_cleanup_result.report['selected_state']['corrector_strength_weight']
+            selected_orbit_weight = self.orbit_cleanup_result.corrector_strength_weight
             if selected_orbit_weight is not None:
                 self.orbit_corrector_strength_weight = selected_orbit_weight
 
             # Find full optics, using the tune scan if necessary.
-            twiss_search_started = perf_counter()
             self.initial_twiss_result = self.combined_correction.tune_correction.find_stable_twiss(
                 co_guess=self.orbit_cleanup_result.orbit.particle_on_co, tune_step=self.settings.tunes.scan_step)
-            self.report['initial']['twiss_seconds'] = perf_counter() - twiss_search_started
             self.report['initial']['twiss'] = self.initial_twiss_result.report
             if self.initial_twiss_result.twiss is None:
                 raise ValueError('No stable full Twiss found in the tune scan')
@@ -92,13 +89,12 @@ class CommissioningWorkflow:
                 step_report = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
                     to_factor=float(target_beta_star_scale), log_step=float(log_beta_step), accepted=False)
                 self.squeeze_history.append(step_report)
-                self.log(f'SQUEEZE {step_report["index"]}: {self.beta_star_scale:.8f} -> {target_beta_star_scale:.8f}', flush=True)
+                logger.info(f'SQUEEZE {step_report["index"]}: {self.beta_star_scale:.8f} -> {target_beta_star_scale:.8f}')
                 orbit_failure_budget = SimpleNamespace(total=0, consecutive=0)
                 try:
                     # Configure the proposed machine optics, then build its models.
                     self.line.set(self.optics_scan.strengths(target_beta_star_scale))
                     self._prepare_correction_models(co_guess=self.accepted_twiss.particle_on_co)
-                    step_report['preparation_seconds'] = self.model_preparation_seconds
                     self.combined_correction.coupling_correction.orbit_failure_budget = orbit_failure_budget
                     self.combined_correction.optics_correction.orbit_failure_budget = orbit_failure_budget
 
@@ -118,13 +114,14 @@ class CommissioningWorkflow:
                         self._accept_optics_point(target_beta_star_scale, correction_result)
                 except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError, OrbitCorrectionLimit) as error:
                     step_report['error'] = str(error)
+                    logger.info('Destination failed: %s', error)
                 finally:
                     self.line.set(self.machine_knob_names, self.accepted_knob_values)
                     step_report.update(orbit_failures=orbit_failure_budget.total,
                         seconds=perf_counter()-squeeze_step_started)
                     # Release trial snapshots before the next model build.
                     orbit_cleaned_twiss = correction_result = None
-                self.log(f'  {"ACCEPTED" if step_report["accepted"] else "REJECTED"} in {step_report["seconds"]:.1f} s', flush=True)
+                logger.info(f'  {"ACCEPTED" if step_report["accepted"] else "REJECTED"} in {step_report["seconds"]:.1f} s')
 
                 # Choose the next step from this attempt's outcome.
                 if step_report['accepted']:
@@ -144,6 +141,7 @@ class CommissioningWorkflow:
         except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
             self.status = 'failed'
             self.report['error'] = str(error)
+            logger.error('Commissioning failed: %s', error)
         except Exception:
             self.status = 'failed'
             raise
@@ -158,12 +156,12 @@ class CommissioningWorkflow:
                 accepted_steps=sum(step_report['accepted'] for step_report in self.squeeze_history),
                 orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
                 settings=self.settings)
+        logger.info('Commissioning %s: beta* scale %g, %.1f s.',
+                    self.status, self.beta_star_scale, self.report['total_seconds'])
         return SimpleNamespace(twiss=self.accepted_twiss, beta_star_scale=self.beta_star_scale, report=self.report)
 
     def _prepare_correction_models(self, *, co_guess):
         """Prepare correction models for the currently installed nominal optics."""
-        model_preparation_started = perf_counter()
-        self.log('Preparing correction models.', flush=True)
         # Release response cycles before allocating the next point's models.
         self.combined_correction = self.correction_models = None
         gc.collect()
@@ -173,8 +171,7 @@ class CommissioningWorkflow:
             phase_rng=self.phase_rng, settings=self.settings)
         self.combined_correction = CommissioningCorrection(self.line,
             orbit_cleanup=self.correction_models.orbit_cleanup, coupling_optimizer=self.correction_models.coupling,
-            optics_optimizer=self.correction_models.optics, tune_optimizer=self.correction_models.tunes, log=self.log)
-        self.model_preparation_seconds = perf_counter() - model_preparation_started
+            optics_optimizer=self.correction_models.optics, tune_optimizer=self.correction_models.tunes)
 
     def _clean_squeeze_orbit(self, orbit_failure_budget):
         try:

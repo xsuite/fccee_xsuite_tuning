@@ -23,9 +23,9 @@ def inner(problem, monkeypatch):
         compute_metrics=lambda tw: dict(tune_error=errors(tw)),
         correction_direction=lambda tw: -errors(tw))
     p.tune_correction = tune_module.TuneCorrection(p.line, tune_optimizer=p.tunes,
-        orbit_correction=p.cleanup, log=lambda *args: None)
+        orbit_correction=p.cleanup)
     p.correction = optics_module.OpticsCorrection(p.line, optics_optimizer=p.optics,
-        orbit_correction=p.cleanup, tune_correction=p.tune_correction, log=lambda *args: None)
+        orbit_correction=p.cleanup, tune_correction=p.tune_correction)
     monkeypatch.setattr(p.line, 'twiss4d', lambda **kw: p.snapshot().twiss)
     return p
 
@@ -145,7 +145,7 @@ def test_coupling_can_use_the_same_inner_tune_correction(inner):
         objective=lambda tw: tw.quad**2+tw.kick**2,
         correction_direction=lambda tw, **kw: np.array([-2*tw.quad]))
     correction = module.CouplingCorrection(p.line, coupling_optimizer=optimizer,
-        orbit_correction=p.cleanup, tune_correction=p.tune_correction, log=lambda *args: None)
+        orbit_correction=p.cleanup, tune_correction=p.tune_correction)
     result = correction.correct(measured=optimizer.measurement.from_twiss(p.snapshot().twiss), max_iterations=1, gains=(.25,),
         c_minus_tol=.003, rescale_tunes=True, alternate_orbit=True,
         orbit_corrector_strength_weight=100., alternate_tunes=True, tune_gains=(1., .5))

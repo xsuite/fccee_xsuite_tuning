@@ -56,7 +56,7 @@ def problem(monkeypatch, temp_context_default_func):
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
     p.correction = module.OpticsCorrection(line, optics_optimizer=p.optics,
-        orbit_correction=p.cleanup, log=lambda *args: None)
+        orbit_correction=p.cleanup)
     p.snapshot = snapshot
     p.run = lambda **kwargs: p.correction.correct(measured=snapshot(),
         max_iterations=kwargs.get('max_iterations', 3), gains=kwargs.get('gains', (1., .5)),
@@ -173,7 +173,7 @@ def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem, s
     p = problem
     module = importlib.import_module('corr_optics')
     p.correction = module.OpticsCorrection(line=p.line, optics_optimizer=p.optics,
-        orbit_correction=p.cleanup if supply_orbit else None, log=lambda *args: None)
+        orbit_correction=p.cleanup if supply_orbit else None)
     p.variance = 0.
     result = p.run(max_iterations=1, gains=(.25,), alternate_orbit=False)
     trial, = result.report['trials']
@@ -187,7 +187,7 @@ def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem, s
 def test_optics_can_run_without_orbit_or_tune_correction(problem):
     p = problem
     module = importlib.import_module('corr_optics')
-    correction = module.OpticsCorrection(line=p.line, optics_optimizer=p.optics, log=lambda *args: None)
+    correction = module.OpticsCorrection(line=p.line, optics_optimizer=p.optics)
     result = correction.correct(measured=p.snapshot(), max_iterations=3, gains=(.5,),
                                 noise_margin_sigma=3.)
     trial, = result.report['trials']

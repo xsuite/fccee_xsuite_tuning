@@ -74,8 +74,7 @@ def test_turn_boundary_corrects_only_final_window_and_uses_distinct_visits(bound
                       'trim_h_end': -2e-5, 'trim_v_end': 1e-5})
     upstream = ['trim_h' + str(i) for i in range(6)] + ['trim_v' + str(i) for i in range(6)]
     before = line.get(upstream)
-    result = threading.close_trajectory(line, reference, window_length=7., bpm_tol=1e-6,
-                                       log=lambda msg: None)
+    result = threading.close_trajectory(line, reference, window_length=7., bpm_tol=1e-6)
     assert result.converged and result.iterations <= 2
     assert np.all(result.window_rms <= 1e-6)
     np.testing.assert_array_equal(line.get(upstream), before)
@@ -98,7 +97,7 @@ def test_turn_boundary_corrects_only_final_window_and_uses_distinct_visits(bound
 
 def test_boundary_objective_weights_readings_equally(boundary_problem):
     threading, line, reference, _ = boundary_problem
-    result = threading.close_trajectory(line, reference, window_length=7., log=lambda msg: None)
+    result = threading.close_trajectory(line, reference, window_length=7.)
     trajectory = result.trajectory
     trajectory.bx[:] = 2e-4
     trajectory.by[:] = 3e-4
@@ -125,8 +124,7 @@ def test_turn_boundary_invalid_reading_outside_target_windows_is_fatal(
 
     monkeypatch.setattr(threading.TrajectoryMeasurement, 'run', acquire)
     with pytest.raises(RuntimeError, match='bpm0'):
-        threading.close_trajectory(line, reference, window_length=7., bpm_tol=1e-6,
-                                   log=lambda msg: None)
+        threading.close_trajectory(line, reference, window_length=7., bpm_tol=1e-6)
     assert len(calls) == 2
     np.testing.assert_array_equal(
         line.get(['trim_h6', 'trim_h7', 'trim_h_end', 'trim_v6', 'trim_v7', 'trim_v_end']), baseline)

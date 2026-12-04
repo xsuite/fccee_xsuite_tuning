@@ -356,9 +356,9 @@ def build_normal_quad_optics_response_matrix(optimizer, reference):
 class OpticsCorrection(CorrectionWithOrbit):
     """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, optics_optimizer, orbit_correction=None, tune_correction=None, log=print):
+    def __init__(self, line, *, optics_optimizer, orbit_correction=None, tune_correction=None):
         super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction,
-                         tune_correction=tune_correction, log=log)
+                         tune_correction=tune_correction)
         self.optics_optimizer = optics_optimizer
 
     def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,

@@ -1,5 +1,6 @@
 """Reusable on-momentum commissioning loop at one nominal optics setting."""
 
+import logging
 from types import SimpleNamespace
 from time import perf_counter
 
@@ -12,8 +13,13 @@ import orbit_cleanup as orbit_module
 from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
 
 
+logger = logging.getLogger(__name__)
+
+
 def prepare_models(line, *, orbit_measurement, orbit, settings, phase_rng):
     """Build clean responses and all five SVDs; restore the installed machine."""
+    started = perf_counter()
+    logger.info('Preparing correction responses and SVDs.')
     circuits = line.metadata['correction_knobs']
     switches = {name: float(line[name]) for key, name in circuits['switches'].items()
                 if key != 'nonlinear'}
@@ -25,7 +31,7 @@ def prepare_models(line, *, orbit_measurement, orbit, settings, phase_rng):
         bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
                                       + circuits['orbit']['y']['monitors']))
         orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=reference,
-            measurement=orbit_measurement, orbit=orbit, settings=settings.orbit, log=lambda *args: None)
+            measurement=orbit_measurement, orbit=orbit, settings=settings.orbit)
         dispersion_measurement = DispersionMeasurement(line)
         tune_measurement = TuneMeasurement(line)
         coupling_measurement = CouplingMeasurement(line,
@@ -47,6 +53,7 @@ def prepare_models(line, *, orbit_measurement, orbit, settings, phase_rng):
     finally:
         line.set(tune_knobs, saved_tune_values)
         line.set(switches)
+    logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
     return SimpleNamespace(reference=reference, orbit_cleanup=orbit_cleanup, coupling=coupling,
         optics=optics, tunes=tunes, phase_measurement=phase_measurement, orbit_svds=orbit_svds,
         coupling_svd=coupling_svd, optics_svd=optics_svd, tune_svd=tune_svd,
@@ -58,21 +65,20 @@ class CommissioningCorrection:
     """Coupling and optics with inner orbit/tunes, without chromaticity correction."""
 
     def __init__(self, line, *, orbit_cleanup, coupling_optimizer, optics_optimizer,
-                 tune_optimizer, log=print):
+                 tune_optimizer):
         self.line = line
         self.orbit_cleanup = orbit_cleanup
         self.coupling_optimizer = coupling_optimizer
         self.optics_optimizer = optics_optimizer
         self.tune_optimizer = tune_optimizer
-        self.log = log
         self.tune_correction = corr_tune.TuneCorrection(line,
-            tune_optimizer=tune_optimizer, orbit_correction=orbit_cleanup, log=log)
+            tune_optimizer=tune_optimizer, orbit_correction=orbit_cleanup)
         self.coupling_correction = corr_coupling.CouplingCorrection(line,
             coupling_optimizer=coupling_optimizer, orbit_correction=orbit_cleanup,
-            tune_correction=self.tune_correction, log=log)
+            tune_correction=self.tune_correction)
         self.optics_correction = corr_optics.OpticsCorrection(line,
             optics_optimizer=optics_optimizer, orbit_correction=orbit_cleanup,
-            tune_correction=self.tune_correction, log=log)
+            tune_correction=self.tune_correction)
         self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
                                             + self.optics_correction.knob_names))
 
@@ -156,11 +162,11 @@ class CommissioningCorrection:
 
             metrics = self.evaluate(measured_optics)
             iteration_report.update(metrics)
-            self.log(f'Outer iteration {iteration}: C-={metrics["coupling"]["c_minus"]:.3g}, '
+            logger.info(f'Outer iteration {iteration}: C-={metrics["coupling"]["c_minus"]:.3g}, '
                      f'Dy RMS={metrics["coupling"]["dy_rms"]:.3g} m, '
                      f'phase RMS={metrics["phase_optics"]["phase_rms"]}, '
                      f'Dx RMS={metrics["phase_optics"]["dx_rms"]:.3g} m, '
-                     f'tune errors={metrics["phase_optics"]["tune_error"]}', flush=True)
+                     f'tune errors={metrics["phase_optics"]["tune_error"]}')
             if status in ('failed', 'not_ready', 'interrupted'):
                 break
             if metrics['on_momentum_ready']:
@@ -172,6 +178,8 @@ class CommissioningCorrection:
         report = dict(status=status, history=history, iterations_attempted=len(history),
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
+        logger.info('Combined correction %s after %d iterations in %.1f s.',
+                    status, len(history), report['correction_seconds'])
         self.result = SimpleNamespace(initial_measurement=initial_measurement,
                                       measurement=measured_optics, twiss=twiss, report=report)
         return self.result

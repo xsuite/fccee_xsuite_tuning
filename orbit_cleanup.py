@@ -1,5 +1,7 @@
 """Initial orbit cleanup and fixed-penalty recovery using shared response SVDs."""
 
+import logging
+from time import perf_counter
 from copy import copy
 from types import SimpleNamespace
 
@@ -8,6 +10,9 @@ import xtrack as xt
 
 from corr_orbit import (DEFAULT_ORBIT_CORR_SETTINGS, OrbitMeasurement,
                         build_orbit_corr_optimizer)
+
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_ORBIT_CLEANUP_SETTINGS = SimpleNamespace(
@@ -139,8 +144,6 @@ class OrbitCleanup:
         Shared noise-free, orbit-only acquisition for both planes.
     orbit : xtrack.Table, optional
         Initial acquisition, including ``particle_on_co`` for subsequent guesses.
-    log : callable, optional
-        Receives trial, stage and selection messages.
 
     Notes
     -----
@@ -151,7 +154,7 @@ class OrbitCleanup:
     """
 
     def __init__(self, line, reference, *, settings=None, measurement=None,
-                 orbit=None, log=print):
+                 orbit=None):
         """Prepare orbit cleanup; call ``run()`` to perform the correction.
 
         Store the machine, BPM measurement action, two correction optimizers,
@@ -183,7 +186,6 @@ class OrbitCleanup:
         self.settings = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS if settings is None else settings)
         _validate_settings(self.settings)
         self.line = line
-        self.log = log
         self.measurement = OrbitMeasurement(line) if measurement is None else measurement
         if self.measurement.line is not line:
             raise ValueError('Measurement must use the supplied line')
@@ -204,9 +206,12 @@ class OrbitCleanup:
         Returns
         -------
         result : types.SimpleNamespace
-            Initial/selected orbits and the search report. Optimizers stay on
+            Initial/selected orbits, readiness, selected corrector strength weight
+            and the search report. Optimizers stay on
             this controller so retaining results does not retain their SVDs.
         """
+        started = perf_counter()
+        logger.info('Cleaning the initial orbit and selecting its weight.')
         settings = self.settings
         history = []
         iterations_attempted = 0
@@ -260,10 +265,12 @@ class OrbitCleanup:
             before=self.initial_state.metrics, after=best.metrics,
             total_trim_squared=best.total_trim_squared, iterations_attempted=iterations_attempted,
             orbit_trials=sum(len(report['trials']) for report in history),
-            settings=vars(settings), history=history)
-        self.log(f'Orbit cleanup: {report["status"]}; preferred target: {best.target_met}; '
-                 f'stop: {stop_reason}; selected: {best.source}')
+            settings=vars(settings), history=history, seconds=perf_counter()-started)
+        logger.info(f'Orbit cleanup: {report["status"]}; preferred target: {best.target_met}; '
+                 f'stop: {stop_reason}; selected: {best.source}; {report["seconds"]:.1f} s')
         return SimpleNamespace(initial_orbit=self.initial_state.orbit, orbit=best.orbit,
+                               ready=best.ready,
+                               corrector_strength_weight=best.source['corrector_strength_weight'],
                                report=report)
 
     def correct_orbit_at_fixed_weight(self, orbit, corrector_strength_weight, *,
@@ -294,8 +301,8 @@ class OrbitCleanup:
             [self.current_state.strengths_x, self.current_state.strengths_y]))
         report = dict(corrector_strength_weight=float(corrector_strength_weight),
                      iterations_attempted=0, stop_reason='iteration_limit', trials=[])
-        self.log(f'Corrector strength weight {corrector_strength_weight:g}, '
-                 f'starting from {self.current_state.source}')
+        logger.debug('Corrector strength weight %g, starting from %s',
+                     corrector_strength_weight, self.current_state.source)
 
         for iteration in range(1, max_iterations + 1):
             report['iterations_attempted'] += 1
@@ -355,8 +362,8 @@ class OrbitCleanup:
                     except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
                         trial_log['error'] = str(error)
                     report['trials'].append(trial_log)
-                    self.log(f'  Iteration {iteration}, gain {gain:g}: '
-                             f'{"accepted" if accepted else "rejected"}; {trial_log}')
+                    logger.debug('Iteration %d, gain %g: %s; %s',
+                                 iteration, gain, 'accepted' if accepted else 'rejected', trial_log)
                     if accepted:
                         self.current_state = candidate_state
                         if select_best and candidate_state.better_than(self.best_state):
@@ -378,8 +385,8 @@ class OrbitCleanup:
         report['endpoint_target_met'] = self.current_state.target_met
         report['ready'] = self.current_state.ready
         report['metrics'] = self.current_state.metrics
-        self.log(f'Corrector strength weight {corrector_strength_weight:g}: '
-                 f'{report["stop_reason"]}; {self.current_state.metrics}')
+        logger.debug('Corrector strength weight %g: %s; %s',
+                     corrector_strength_weight, report['stop_reason'], self.current_state.metrics)
         return SimpleNamespace(orbit=self.current_state.orbit, report=report)
 
 

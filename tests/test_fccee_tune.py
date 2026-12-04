@@ -133,7 +133,7 @@ def tune_scan(tune_module, monkeypatch):
         targets=[SimpleNamespace(weight=weight) for weight in weights], rcond=0.,
         response=SimpleNamespace(svd=SVD(weights[:, None]*jacobian*scales)),
         compute_metrics=lambda tw: dict(tune_error=np.array([tw.qx-.31, tw.qy-.32])))
-    correction = tune_module.TuneCorrection(line, tune_optimizer=optimizer, log=lambda *args: None)
+    correction = tune_module.TuneCorrection(line, tune_optimizer=optimizer)
     guess, calls = object(), []
 
     def measure(*, chrom, co_guess):

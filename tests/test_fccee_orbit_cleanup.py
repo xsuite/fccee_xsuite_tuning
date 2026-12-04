@@ -29,7 +29,7 @@ def cleanup_problem(orbit_problem):
 def test_spectral_solution_matches_augmented_system_across_weights(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     initial = cleanup.initial_state
     calls = []
     svd = np.linalg.svd
@@ -71,7 +71,7 @@ def test_cleanup_search_reuses_svd_and_removes_null_kicks(cleanup_problem, monke
         return svd(*args, **kwargs)
     monkeypatch.setattr(np.linalg, 'svd', counted)
     result = module.OrbitCleanup(line, reference, measurement=measurement,
-                                       orbit=orbit, log=lambda *a: None).run()
+                                       orbit=orbit).run()
     assert result.report['ready_for_optics'] and result.report['target_met']
     assert [s['corrector_strength_weight'] for s in result.report['history']] == [.001,.01,.1,1.,10.,100.]
     assert shapes.count((8,9)) == shapes.count((4,8)) == 1
@@ -84,7 +84,7 @@ def test_cleanup_search_reuses_svd_and_removes_null_kicks(cleanup_problem, monke
 def test_retained_cleanup_result_does_not_keep_response_models_alive(cleanup_problem):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     result = cleanup.run()
     optimizer_refs = [weakref.ref(opt) for opt in cleanup.optimizers]
     svd_refs = [weakref.ref(opt.response.svd) for opt in cleanup.optimizers]
@@ -99,7 +99,7 @@ def test_retained_cleanup_result_does_not_keep_response_models_alive(cleanup_pro
 def test_recovery_uses_current_orbit_and_keeps_endpoint_below_target(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     best = cleanup.best_state
     cached = [opt.response.svd for opt in cleanup.optimizers]
     def unexpected_selection(*args):
@@ -143,7 +143,7 @@ def test_recovery_uses_current_orbit_and_keeps_endpoint_below_target(cleanup_pro
 def test_recovery_restores_last_endpoint_on_failure_or_interrupt(cleanup_problem, monkeypatch, interrupt):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     best = cleanup.best_state
     accepted = []
     run = measurement.run
@@ -175,7 +175,7 @@ def test_recovery_restores_last_endpoint_on_failure_or_interrupt(cleanup_problem
 def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     line['dx'] = 200e-6
     current = measurement.run()
     def fail(**kwargs):
@@ -191,7 +191,7 @@ def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, mo
 def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     baseline = cleanup.current_state
     run = measurement.run
     calls = []
@@ -214,7 +214,7 @@ def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_prob
 def test_exhausted_backtracking_restores_every_trim(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     baseline = cleanup.current_state
     def fail(**kwargs):
         raise ValueError('No closed orbit')
@@ -249,7 +249,7 @@ def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypa
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     orbit.bx[:], orbit.by[:] = 20e-6,20e-6
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     baseline = cleanup.current_state
     def trial(**kwargs):
         data = dict(name=orbit.name.copy(), bx=np.full(len(orbit),10e-6),
@@ -268,7 +268,7 @@ def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypa
 def test_weight_bracket_uses_stage_endpoints(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     seen = []
     def stage(orbit, corrector_strength_weight, **kwargs):
         seen.append(corrector_strength_weight)
@@ -289,7 +289,7 @@ def test_search_budgets(cleanup_problem,monkeypatch,budget,reason,count):
     module,line,reference,measurement,orbit,_,settings=cleanup_problem
     settings.max_weight_trials=budget
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     def stage(orbit, corrector_strength_weight, **kwargs):
         cleanup.current_state = copy(cleanup.best_state)
         cleanup.current_state.target_met = True
@@ -305,7 +305,7 @@ def test_search_budgets(cleanup_problem,monkeypatch,budget,reason,count):
 def test_best_intermediate_state_survives_interruption(cleanup_problem,monkeypatch):
     module,line,reference,measurement,orbit,_,settings=cleanup_problem
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     retained_strengths = []
     run = measurement.run
     def interrupt_second_measurement(**kwargs):
@@ -327,7 +327,7 @@ def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem,mon
     def fail(*args,**kwargs):
         raise ValueError('No closed orbit')
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement, orbit=orbit,
-                                  settings=settings, log=lambda *a: None)
+                                  settings=settings)
     monkeypatch.setattr(measurement,'run',fail)
     before=line.get(measurement.knob_names)
     result=cleanup.run()

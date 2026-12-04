@@ -1,5 +1,7 @@
 """Tune correction: targets, response, metrics, goals and reporting."""
 
+import logging
+from time import perf_counter
 from copy import copy
 from functools import partial
 from itertools import product
@@ -11,6 +13,9 @@ from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
 from beam_measurements import TuneMeasurement
 from correction_knobs import install_correction_knob
+
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
@@ -126,8 +131,8 @@ def build_tune_response(tw, *, line, tune_knobs, **twiss_kwargs):
 class TuneCorrection(CorrectionWithOrbit):
     """Correct the two tune families, optionally alternating with orbit cleanup."""
 
-    def __init__(self, line, *, tune_optimizer, orbit_correction=None, log=print):
-        super().__init__(line, optimizer=tune_optimizer, orbit_correction=orbit_correction, log=log)
+    def __init__(self, line, *, tune_optimizer, orbit_correction=None):
+        super().__init__(line, optimizer=tune_optimizer, orbit_correction=orbit_correction)
         self.tune_optimizer = tune_optimizer
 
     def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
@@ -140,15 +145,20 @@ class TuneCorrection(CorrectionWithOrbit):
 
     def find_stable_twiss(self, *, co_guess, tune_step=.05):
         """Use the current machine if stable; otherwise try the nine-point scan."""
+        started = perf_counter()
+        logger.info('Finding full optics, scanning tune trims if needed.')
         try:
             twiss = self.line.twiss4d(chrom=False, co_guess=co_guess)
         except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-            self.log(f'Initial full Twiss failed: {error}. Scanning tune trims.')
+            logger.info(f'Initial full Twiss failed: {error}. Scanning tune trims.')
             result = self.scan(co_guess=co_guess, tune_step=tune_step)
             result.report['initial_error'] = str(error)
-            return result
-        return SimpleNamespace(twiss=twiss, report=dict(status='already_stable',
-            qx=float(twiss.qx), qy=float(twiss.qy)))
+        else:
+            result = SimpleNamespace(twiss=twiss, report=dict(status='already_stable',
+                qx=float(twiss.qx), qy=float(twiss.qy)))
+        result.report['seconds'] = perf_counter() - started
+        logger.info('Full optics search: %s in %.1f s.', result.report['status'], result.report['seconds'])
+        return result
 
     def scan(self, *, co_guess, tune_step=.05):
         """Try nine tune offsets; retain the successful Twiss closest to nominal.
@@ -187,7 +197,7 @@ class TuneCorrection(CorrectionWithOrbit):
                 except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
                     trial['error'] = str(error)
                 report['trials'].append(trial)
-                self.log(f'Tune scan {offset}: {trial.get("tunes", trial.get("error"))}')
+                logger.debug('Tune scan %s: %s', offset, trial.get('tunes', trial.get('error')))
             if best_twiss is not None:
                 retained = best_values
                 self.measured = best_measurement

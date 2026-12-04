@@ -5,6 +5,7 @@ objects remain available in the script namespace. Chromaticity is unchecked.
 """
 
 from copy import copy
+import logging
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -23,6 +24,10 @@ from optics_scan import OpticsScan
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
+LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
+logging.basicConfig(level=LOG_LEVEL, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
+logging.getLogger('xdeps').setLevel(logging.WARNING)  # Avoid logging every knob assignment.
+logger = logging.getLogger(__name__)
 
 # Threading and turn-boundary settings.
 SECTION_LENGTH = 2000.
@@ -70,7 +75,6 @@ reference_twiss = line.twiss4d(chrom=False)
 line.set(['on_errors', 'on_orbit_corr'], 1.)
 
 # Thread the ring in local sections.
-threading_started = perf_counter()
 threading_result = thread_trajectory(
     line, reference_twiss, section_length=SECTION_LENGTH, bpm_tol=BPM_TOL,
     max_iterations=THREADING_MAX_ITERATIONS, max_backtracks=THREADING_MAX_BACKTRACKS)
@@ -80,9 +84,6 @@ closure_result = close_trajectory(
     line, reference_twiss, window_length=BOUNDARY_WINDOW, bpm_tol=BPM_TOL,
     max_iterations=BOUNDARY_MAX_ITERATIONS, max_backtracks=BOUNDARY_MAX_BACKTRACKS,
     rcond=BOUNDARY_RCOND, enable_apertures=True)
-threading_seconds = perf_counter() - threading_started
-
-print(f'Threading and turn boundary: {threading_seconds:.1f} s', flush=True)
 
 # Initialize the measurement actions.
 phase_rng = np.random.default_rng(settings.optics.phase_noise_seed)
@@ -96,5 +97,4 @@ workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
 result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)
 twiss, report = result.twiss, result.report
 correction_models, combined_correction = workflow.correction_models, workflow.combined_correction
-print(f'Commissioning {report["status"]}: beta* scale {result.beta_star_scale:g}', flush=True)
-print(f'101 total: {perf_counter()-started:.1f} s', flush=True)
+logger.info('101 total: %.1f s', perf_counter()-started)

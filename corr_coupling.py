@@ -230,9 +230,9 @@ def dispersion_errors(tw, *, tw_ref, coupling_indices):
 class CouplingCorrection(CorrectionWithOrbit):
     """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, coupling_optimizer, orbit_correction=None, tune_correction=None, log=print):
+    def __init__(self, line, *, coupling_optimizer, orbit_correction=None, tune_correction=None):
         super().__init__(line, optimizer=coupling_optimizer, orbit_correction=orbit_correction,
-                         tune_correction=tune_correction, log=log)
+                         tune_correction=tune_correction)
         self.coupling_optimizer = coupling_optimizer
 
     def correct(self, *, measured, max_iterations, gains, c_minus_tol, rescale_tunes,

@@ -1,9 +1,13 @@
 """Correction trials with optional orbit/tune correction and joint rollback."""
 
+import logging
 from types import SimpleNamespace
 
 import numpy as np
 import xtrack as xt
+
+
+logger = logging.getLogger(__name__)
 
 
 class OrbitCorrectionLimit(Exception):
@@ -18,13 +22,12 @@ class CorrectionWithOrbit:
     reused on rejection; measurement RNGs are never rewound.
     """
 
-    def __init__(self, line, *, optimizer, orbit_correction=None, tune_correction=None, log=print):
+    def __init__(self, line, *, optimizer, orbit_correction=None, tune_correction=None):
         self.line = line
         self.optimizer = optimizer
         self.measurement = optimizer.measurement
         self.orbit_correction = orbit_correction
         self.tune_correction = tune_correction
-        self.log = log
         self.correction_knobs = [vary.name for vary in optimizer.vary]
         orbit_knobs = orbit_correction.knob_names if orbit_correction is not None else []
         tune_knobs = tune_correction.knob_names if tune_correction is not None else []
@@ -110,9 +113,9 @@ class CorrectionWithOrbit:
                     finally:
                         self.line.set(self.knob_names, self.accepted_knob_values)
                     report['trials'].append(trial)
-                    self.log(f'{type(self).__name__} iteration {iteration}, gain {gain:g}: '
-                        f'{"accepted" if accepted else "rejected"}; '
-                        f'{trial.get("after", trial.get("error"))}')
+                    logger.debug('%s iteration %d, gain %g: %s; %s',
+                        type(self).__name__, iteration, gain, 'accepted' if accepted else 'rejected',
+                        trial.get('after', trial.get('error')))
                     if accepted:
                         break
                     if (self.orbit_failure_budget is not None
@@ -136,7 +139,7 @@ class CorrectionWithOrbit:
         if (report['target_met'] and report['iterations_attempted'] >= min_iterations
                 and report['status'] not in ('failed', 'interrupted')):
             report['status'] = 'converged'
-        self.log(type(self).__name__, report['status'], report['after'])
+        logger.debug('%s %s: %s', type(self).__name__, report['status'], report['after'])
         return SimpleNamespace(initial_measurement=initial_measurement,
             measurement=self.measured, twiss=self.twiss, report=report)
 

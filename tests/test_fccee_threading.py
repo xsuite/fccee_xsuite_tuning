@@ -273,13 +273,13 @@ def test_trajectory_optimizer_rejects_missing_readings_and_multiple_turns(
 def test_section_corrects_and_stops_at_rms_goal(threading, trajectory_problem):
     line, reference, measurement = trajectory_problem
     line['on_errors'], line['on_nonlinear'] = 1., 1.
-    result = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    result = threading.correct_trajectory_section(measurement, reference)
     assert result.converged and result.status == 'converged'
     assert result.iterations == 1
     assert all(optimizer.goal(result.trajectory) for optimizer in result.optimizers)
     assert line['on_errors'] == line['on_nonlinear'] == 1.
     np.testing.assert_array_equal(line.get(['trim_h2', 'trim_v2']), [2e-4, -1e-4])
-    repeated = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    repeated = threading.correct_trajectory_section(measurement, reference)
     assert repeated.converged and repeated.iterations == 0
     assert repeated.history == []
 
@@ -315,7 +315,7 @@ def test_section_backtracks_from_baseline_and_continues_at_iteration_limit(
 
     monkeypatch.setattr(np.linalg, 'svd', counted_svd)
     result = threading.correct_trajectory_section(
-        measurement, reference, bpm_tol=1e-12, log=lambda msg: None)
+        measurement, reference, bpm_tol=1e-12)
     assert not result.converged and result.status == 'iteration_limit'
     assert result.iterations == 5 and len(svd_calls) == 2
     assert [trial['gain'] for trial in result.history] == [1., .5, .25] * 5
@@ -344,7 +344,7 @@ def test_section_stall_restores_baseline_without_raising(threading, trajectory_p
     monkeypatch.setattr(threading, 'build_trajectory_corr_optimizer', wrong_sign_response)
     knobs = ['trim_h0', 'trim_h1', 'trim_v0', 'trim_v1']
     baseline = line.get(knobs)
-    result = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    result = threading.correct_trajectory_section(measurement, reference)
     assert not result.converged and result.status == 'stalled'
     assert result.iterations == 1 and len(result.history) == 5
     assert not any(trial['accepted'] for trial in result.history)
@@ -374,7 +374,7 @@ def test_section_missing_readings_are_fatal_and_restore_baseline(
     knobs = ['trim_h0', 'trim_h1', 'trim_v0', 'trim_v1']
     baseline = line.get(knobs)
     with pytest.raises(RuntimeError, match=r'Threading section.*bpm1'):
-        threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+        threading.correct_trajectory_section(measurement, reference)
     assert len(calls) == failed_acquisition  # Fatal trials are not retried.
     np.testing.assert_array_equal(line.get(knobs), baseline)
 
@@ -386,7 +386,7 @@ def test_section_excludes_zero_response_bpm_but_reports_its_reading(
     alignment = line.metadata['tuning_errors']['bpm_alignment_variables']['bpm_start']
     alignment.update(shift_x='dx_start', shift_y='dy_start')
     measurement = threading.TrajectoryMeasurement(line, ['bpm1', 'bpm_start', 'bpm0'])
-    result = threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+    result = threading.correct_trajectory_section(measurement, reference)
     assert result.converged and result.iterations == 1
     for plane, opt in zip('xy', result.optimizers):
         np.testing.assert_array_equal(opt.mask_correctable, [True, False, True])
@@ -440,7 +440,7 @@ def test_excluded_bpm_readings_remain_fatal(
     knobs = ['trim_h0', 'trim_h1', 'trim_v0', 'trim_v1']
     baseline = line.get(knobs)
     with pytest.raises(RuntimeError, match=r'Threading section.*bpm_start'):
-        threading.correct_trajectory_section(measurement, reference, log=lambda msg: None)
+        threading.correct_trajectory_section(measurement, reference)
     assert len(calls) == failed_acquisition
     np.testing.assert_array_equal(line.get(knobs), baseline)
 
@@ -468,7 +468,7 @@ def test_threading_keeps_upstream_fixed_and_uses_unused_boundary_correctors(
         return track(particle, **kwargs)
 
     monkeypatch.setattr(line, 'track', track_from_injection)
-    result = threading.thread_trajectory(line, reference, section_length=1.5, log=lambda msg: None)
+    result = threading.thread_trajectory(line, reference, section_length=1.5)
     assert result.status == 'completed' and result.converged
     assert len(result.sections) == len(section_results) == 2
     assert result.sections[0]['corrector_knobs'] == ['trim_h0', 'trim_v0']
@@ -492,7 +492,7 @@ def test_threading_keeps_upstream_fixed_and_uses_unused_boundary_correctors(
 def test_threading_continues_after_unmet_section_goals(threading, trajectory_problem):
     line, reference, _ = trajectory_problem
     result = threading.thread_trajectory(
-        line, reference, section_length=1.5, max_iterations=0, log=lambda msg: None)
+        line, reference, section_length=1.5, max_iterations=0)
     assert result.status == 'completed' and not result.converged
     assert len(result.sections) == 2
     assert all(section['status'] == 'iteration_limit' for section in result.sections)
@@ -504,7 +504,7 @@ def test_threading_tracks_final_range_without_new_bpms(threading, trajectory_pro
     for plane in 'xy':
         line.metadata['correction_knobs']['orbit'][plane]['monitors'] = ['bpm_start', 'bpm0']
     result = threading.thread_trajectory(
-        line, reference, section_length=1.5, log=lambda msg: None)
+        line, reference, section_length=1.5)
     assert len(result.sections) == 1
     assert result.sections[0]['stop'] < len(line.element_names)
     assert result.trajectory.name.tolist() == ['bpm_start', 'bpm0']
@@ -525,5 +525,5 @@ def test_threading_propagates_fatal_section_failure(threading, trajectory_proble
 
     monkeypatch.setattr(threading, 'correct_trajectory_section', correct)
     with pytest.raises(RuntimeError, match='Invalid BPM in second section'):
-        threading.thread_trajectory(line, reference, section_length=1.5, log=lambda msg: None)
+        threading.thread_trajectory(line, reference, section_length=1.5)
     np.testing.assert_array_equal(line.get(['trim_h0', 'trim_v0']), completed[0])

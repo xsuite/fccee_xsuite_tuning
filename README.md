@@ -207,8 +207,12 @@ fallback in `settings.orbit.corrector_strength_weight` stays unchanged.
 
 Phase comments separate threading, turn-boundary correction, measurement setup
 and commissioning. The script runs the whole sequence without checkpoint,
-resume, automatic plotting or file-output machinery. Timing and progress go to
-the terminal; reports and retained machine states stay in memory.
+resume, automatic plotting or file-output machinery. Timing and progress use Python logging, configured once in `101_correct.py`.
+`LOG_LEVEL = logging.INFO` shows phase summaries and squeeze decisions; use
+`logging.DEBUG` for individual gain trials and fixed-weight orbit details.
+Each module logs its own work; the workflow logs squeeze decisions and its outcome.
+Reports and retained machine states stay in memory. Preparation timing is logged
+by `prepare_models()`; cleanup and Twiss-search timing live in their own result reports.
 
 ## Initial closed-orbit cleanup
 
@@ -248,7 +252,8 @@ Each new beta destination gets its own clean reference and prepared responses.
 - Usable stalls and missed preferred targets are nonfatal. If none is usable,
   the cleanup object retains the input and reports not ready; `101` stops with an error.
 
-`workflow.orbit_cleanup_result` retains the selected orbit state and its report, including
+`workflow.orbit_cleanup_result` exposes `ready` and `corrector_strength_weight`
+directly, and retains the selected orbit state and its report, including
 corrector strength weights and trials. `workflow.initial_twiss_result` holds the
 subsequent full-Twiss check and optional tune-rescue result.
 
