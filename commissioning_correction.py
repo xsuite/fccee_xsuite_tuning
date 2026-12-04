@@ -10,6 +10,7 @@ import corr_coupling
 import corr_optics
 import corr_tune
 import orbit_cleanup as orbit_module
+from corr_orbit import OrbitMeasurement
 from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
 
 
@@ -23,10 +24,79 @@ class CommissioningCorrection:
     Call correct() to alternate coupling/optics with inner orbit/tunes.
     """
 
-    def __init__(self, line, *, orbit_measurement, settings, phase_rng):
+    def __init__(self, line, *, settings, phase_rng):
         self.line = line
-        self._prepare_models(orbit_measurement=orbit_measurement,
-                             settings=settings, phase_rng=phase_rng)
+        self.build_optimizers(settings=settings, phase_rng=phase_rng)
+
+    def build_optimizers(self, *, settings, phase_rng):
+        """Build measurements, optimizers, SVDs and their correction stages.
+
+        Uses the currently installed nominal optics and restores machine settings.
+        Calling again replaces the previous models without acquiring the machine orbit.
+        """
+        started = perf_counter()
+        logger.info('Preparing correction responses and SVDs.')
+        line = self.line
+        circuits = line.metadata['correction_knobs']
+
+        # Save the machine settings before building the clean reference models.
+        switches = {name: float(line[name]) for key, name in circuits['switches'].items()
+                    if key != 'nonlinear'}
+        tune_knobs = circuits['tunes']['knobs']
+        saved_tune_values = line.get(tune_knobs)
+
+        # Compute nominal optics with errors and correction trims off.
+        line.set(dict.fromkeys(switches, 0.))
+        self.reference_twiss = line.twiss4d(chrom=False)
+        bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
+                                      + circuits['orbit']['y']['monitors']))
+
+        # Build the orbit measurement and both orbit optimizers.
+        self.orbit_measurement = OrbitMeasurement(line)
+        self.orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=self.reference_twiss,
+            measurement=self.orbit_measurement, settings=settings.orbit)
+
+        # Share dispersion and tune measurements across correction stages.
+        self.dispersion_measurement = DispersionMeasurement(line)
+        self.tune_measurement = TuneMeasurement(line)
+
+        # Build coupling correction with C-minus and vertical-dispersion goals.
+        self.coupling_measurement = CouplingMeasurement(line,
+            dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
+        self.coupling_optimizer = corr_coupling.build_coupling_corr_optimizer(
+            line=line, reference=self.reference_twiss, observation_names=bpm_names,
+            settings=settings.coupling, measurement=self.coupling_measurement)
+        self.coupling_optimizer.c_minus_tol = settings.coupling.c_minus_tol
+        self.coupling_optimizer.dy_rms_tol = settings.coupling.dispersion_rms_tol
+        # Commissioning has no separate RDT or IP readiness gates.
+        self.coupling_optimizer.rdt_rms_tol = np.inf
+        self.coupling_optimizer.rdt_ip_tol = self.coupling_optimizer.dy_ip_tol = np.inf
+
+        # Build phase-optics correction with the supplied phase-noise stream.
+        self.phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=self.reference_twiss,
+            observation_names=bpm_names, noise_std=settings.optics.phase_noise_std, rng=phase_rng,
+            dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
+        self.optics_optimizer = corr_optics.build_phase_optics_corr_optimizer(
+            line=line, reference=self.reference_twiss, measurement=self.phase_measurement,
+            interaction_points=settings.optics.interaction_points, settings=settings.optics)
+
+        # Enable tune knobs at zero trim to compute their response.
+        line.set(tune_knobs, np.zeros(len(tune_knobs)))
+        line[circuits['switches']['tunes']] = 1.
+        self.tune_optimizer = corr_tune.build_tune_corr_optimizer(
+            line=line, reference=self.reference_twiss, settings=settings.tunes,
+            measurement=self.tune_measurement)
+
+        # Materialize the cached SVDs before any correction starts.
+        for optimizer in [*self.orbit_cleanup.optimizers, self.coupling_optimizer,
+                          self.optics_optimizer, self.tune_optimizer]:
+            _ = optimizer.response.svd
+
+        # Restore the machine after preparing the models.
+        line.set(tune_knobs, saved_tune_values)
+        line.set(switches)
+
+        # Connect coupling and optics stages to their inner orbit/tune correction.
         self.tune_correction = corr_tune.TuneCorrection(line,
             tune_optimizer=self.tune_optimizer, orbit_correction=self.orbit_cleanup)
         self.coupling_correction = corr_coupling.CouplingCorrection(line,
@@ -37,76 +107,46 @@ class CommissioningCorrection:
             tune_correction=self.tune_correction)
         self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
                                             + self.optics_correction.knob_names))
-
-    def _prepare_models(self, *, orbit_measurement, settings, phase_rng):
-        """Prepare clean responses and all five SVDs without acquiring the machine orbit."""
-        started = perf_counter()
-        logger.info('Preparing correction responses and SVDs.')
-        line = self.line
-        circuits = line.metadata['correction_knobs']
-        switches = {name: float(line[name]) for key, name in circuits['switches'].items()
-                    if key != 'nonlinear'}
-        tune_knobs = circuits['tunes']['knobs']
-        saved_tune_values = line.get(tune_knobs)
-        try:
-            line.set(dict.fromkeys(switches, 0.))
-            self.reference_twiss = line.twiss4d(chrom=False)
-            bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
-                                          + circuits['orbit']['y']['monitors']))
-            self.orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=self.reference_twiss,
-                measurement=orbit_measurement, settings=settings.orbit)
-            self.dispersion_measurement = DispersionMeasurement(line)
-            self.tune_measurement = TuneMeasurement(line)
-            self.coupling_measurement = CouplingMeasurement(line,
-                dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
-            self.coupling_optimizer = corr_coupling.build_coupling_corr_optimizer(
-                line=line, reference=self.reference_twiss, observation_names=bpm_names,
-                settings=settings.coupling, measurement=self.coupling_measurement)
-            self.coupling_optimizer.c_minus_tol = settings.coupling.c_minus_tol
-            self.coupling_optimizer.dy_rms_tol = settings.coupling.dispersion_rms_tol
-            # Commissioning has no separate RDT or IP readiness gates.
-            self.coupling_optimizer.rdt_rms_tol = np.inf
-            self.coupling_optimizer.rdt_ip_tol = self.coupling_optimizer.dy_ip_tol = np.inf
-            self.phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=self.reference_twiss,
-                observation_names=bpm_names, noise_std=settings.optics.phase_noise_std, rng=phase_rng,
-                dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
-            self.optics_optimizer = corr_optics.build_phase_optics_corr_optimizer(
-                line=line, reference=self.reference_twiss, measurement=self.phase_measurement,
-                interaction_points=settings.optics.interaction_points, settings=settings.optics)
-            line.set(tune_knobs, np.zeros(len(tune_knobs)))
-            line[circuits['switches']['tunes']] = 1.
-            self.tune_optimizer = corr_tune.build_tune_corr_optimizer(
-                line=line, reference=self.reference_twiss, settings=settings.tunes,
-                measurement=self.tune_measurement)
-            # Materialize the cached SVDs before any correction starts.
-            for optimizer in [*self.orbit_cleanup.optimizers, self.coupling_optimizer,
-                              self.optics_optimizer, self.tune_optimizer]:
-                _ = optimizer.response.svd
-        finally:
-            line.set(tune_knobs, saved_tune_values)
-            line.set(switches)
         logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
     def evaluate(self, measured_optics):
-        """Check all on-momentum goals on one retained measurement."""
+        """Return correction metrics and readiness for one measured machine state.
+
+        measured_optics is a PhaseOpticsMeasurement result containing BPM phase
+        advances, horizontal dispersion, tunes and their uncertainties, including
+        configured measurement noise. Its shared acquisition supplies orbit and
+        coupling readings from the same underlying Twiss, reusing cached readings.
+
+        Readiness requires the orbit bounds and all coupling, optics and tune
+        optimizer goals to pass. No new Twiss calculation is performed.
+        """
+        # Read coupling and tunes from the same acquisition as the phase optics.
         acquisition = measured_optics.acquisition
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
         orbit_settings = self.orbit_cleanup.settings
         orbit_measurement = self.orbit_cleanup.measurement
         measured_coupling = acquisition.get(coupling.measurement)
         measured_tunes = acquisition.get(tunes.measurement)
+
+        # Collect coupling and phase-optics metrics for the report.
         coupling_metrics = coupling.compute_metrics(measured_coupling)
         coupling_metrics = dict(c_minus=coupling_metrics['c_minus'], dy_rms=coupling_metrics['dy_rms'],
                                 coupling_rms=coupling_metrics['coupling_rms'].tolist())
         optics_metrics = optics.compute_metrics(measured_optics)
+
+        # Require finite orbit readings within both RMS and peak BPM bounds.
         orbit = acquisition.get(orbit_measurement)
         readings = np.array([orbit.bx, orbit.by])
         orbit_ready = bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
             and np.max(np.abs(readings)) <= orbit_settings.max_bpm_abs)
+
+        # Check each optimizer's goals on this retained machine state.
         coupling_target_met = coupling.goal(measured_coupling)
         optics_target_met = optics.goal(measured_optics)
         tune_target_met = tunes.goal(measured_tunes)
+
+        # Combine all readiness criteria and return the metrics together.
         on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
         return dict(coupling=coupling_metrics,
             phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},

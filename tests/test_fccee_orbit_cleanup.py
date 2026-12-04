@@ -460,6 +460,7 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     first = execute(prepared)
     assert first['workflow'].line is first['line']
     assert calls[0]['optics_scan'] is first['optics_scan']
+    assert 'orbit_measurement' not in calls[0] and 'orbit_measurement' not in first
     assert first['line']['betx_ipa'] == .45
     assert calls[0]['settings'] is first['settings']
     assert calls[0]['settings'].initial_max_iterations == 40

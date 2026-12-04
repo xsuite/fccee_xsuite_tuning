@@ -14,7 +14,6 @@ import numpy as np
 import xtrack as xt
 
 import corr_coupling
-from corr_orbit import OrbitMeasurement
 from corr_threading import thread_trajectory, close_trajectory
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
 from commissioning_workflow import CommissioningWorkflow
@@ -87,13 +86,12 @@ closure_result = close_trajectory(
     max_iterations=BOUNDARY_MAX_ITERATIONS, max_backtracks=BOUNDARY_MAX_BACKTRACKS,
     rcond=BOUNDARY_RCOND, enable_apertures=True)
 
-# Initialize the measurement actions.
+# Keep the phase-noise stream across optics points.
 phase_rng = np.random.default_rng(settings.optics.phase_noise_seed)
-orbit_measurement = OrbitMeasurement(line)
 
 # Configure correction at each optics point and the adaptive beta steps.
 workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
-    orbit_measurement=orbit_measurement, phase_rng=phase_rng, settings=settings)
+    phase_rng=phase_rng, settings=settings)
 
 # Clean the orbit, correct the starting optics, then squeeze to nominal.
 result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)

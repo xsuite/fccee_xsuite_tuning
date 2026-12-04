@@ -71,9 +71,6 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             result.measurement = measurement.from_twiss(current) if changed else kwargs['measured']
             return result
 
-    monkeypatch.setattr(module.corr_coupling, 'CouplingCorrection', lambda *a, **kw: Stage('coupling'))
-    monkeypatch.setattr(module.corr_optics, 'OpticsCorrection', lambda *a, **kw: Stage('optics'))
-    monkeypatch.setattr(module.corr_tune, 'TuneCorrection', lambda *a, **kw: Stage('tunes'))
     current = twiss()
     line = SimpleNamespace(get=lambda names: [state[name] for name in names])
     coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), compute_metrics=coupling_metrics,
@@ -91,9 +88,12 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         self.optics_optimizer = optics
         self.tune_optimizer = SimpleNamespace(measurement=SyntheticMeasurement(line),
             goal=lambda tw: abs(tw.tune) < 1e-5)
-    monkeypatch.setattr(module.CommissioningCorrection, '_prepare_models', prepare)
-    correction = module.CommissioningCorrection(line, orbit_measurement=orbit_cleanup.measurement,
-        settings=None, phase_rng=None)
+        self.tune_correction = Stage('tunes')
+        self.coupling_correction = Stage('coupling')
+        self.optics_correction = Stage('optics')
+        self.knob_names = ['revision']
+    monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
+    correction = module.CommissioningCorrection(line, settings=None, phase_rng=None)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(.5,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
         tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True)
@@ -160,9 +160,6 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
             return SimpleNamespace(twiss=twiss, measurement=kwargs['measured'],
                 report=dict(status=status, orbit_failures=count))
 
-    monkeypatch.setattr(module.corr_coupling, 'CouplingCorrection', lambda *a, **kw: Stage('coupling'))
-    monkeypatch.setattr(module.corr_optics, 'OpticsCorrection', lambda *a, **kw: Stage('optics'))
-    monkeypatch.setattr(module.corr_tune, 'TuneCorrection', lambda *a, **kw: None)
     coupling_settings = SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003,
                                          gains=(.5,), rescale_tunes=True)
     def prepare(self, **kwargs):
@@ -170,9 +167,12 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
         self.coupling_optimizer = SimpleNamespace(measurement=measurement, settings=coupling_settings, c_minus_tol=.003)
         self.optics_optimizer = SimpleNamespace(measurement=measurement)
         self.tune_optimizer = None
-    monkeypatch.setattr(module.CommissioningCorrection, '_prepare_models', prepare)
-    correction = module.CommissioningCorrection(line, orbit_measurement=measurement,
-        settings=None, phase_rng=None)
+        self.tune_correction = Stage('tunes')
+        self.coupling_correction = Stage('coupling')
+        self.optics_correction = Stage('optics')
+        self.knob_names = ['revision']
+    monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
+    correction = module.CommissioningCorrection(line, settings=None, phase_rng=None)
     monkeypatch.setattr(correction, 'evaluate', lambda measured: dict(
         coupling=dict(c_minus=.01, dy_rms=.01),
         phase_optics=dict(phase_rms=[.01, .01], dx_rms=.01, tune_error=[.01, .01]),

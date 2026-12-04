@@ -192,7 +192,7 @@ have been removed. Set `INPUT`, `OPTICS_DIR` and correction constants at its
 top. It loads the prepared machine once and executes in the script namespace
 for `%run` in IPython, with no argument parser or main/run function. The threading
 objects (`reference_twiss`, `threading_result`, `closure_result`) and the subsequent
-`optics_scan`, `orbit_measurement`, `phase_rng`, `workflow`,
+`optics_scan`, `phase_rng`, `workflow`,
 `combined_correction`, `result` and `report` remain inspectable.
 
 The script defines one `settings` object with `orbit`, `coupling`, `optics` and
@@ -359,7 +359,7 @@ measured_optics = combined_correction.phase_measurement.from_twiss(twiss)
 acquisition = measured_optics.acquisition
 measured_coupling = acquisition.get(combined_correction.coupling_measurement)
 measured_tunes = acquisition.get(combined_correction.tune_measurement)
-measured_orbit = acquisition.get(orbit_measurement)
+measured_orbit = acquisition.get(combined_correction.orbit_measurement)
 ```
 
 `run(co_guess=...)` computes an explicit `twiss4d()` and starts a new acquisition;
@@ -586,9 +586,14 @@ minimum of 1%. A destination gets up to ten correction passes with unchanged
 phase, orbit, coupling, dispersion and tune thresholds. Chromaticity is never
 measured or corrected in this experiment.
 
-`CommissioningCorrection` builds the clean reference and all five SVDs during
-construction. It takes the line, orbit measurement, settings and phase RNG,
-without acquiring the installed-machine orbit. After model preparation restores
+`CommissioningCorrection.build_optimizers(settings=..., phase_rng=...)` builds the
+clean reference, measurement actions, optimizers and all five SVDs. Construction
+calls it automatically; calling it again rebuilds the models for the installed
+nominal optics and reconnects their correction stages. It takes the line, settings and phase RNG, and constructs all
+measurement actions internally without acquiring the installed-machine orbit.
+Its shared `orbit_measurement` is used by both orbit optimizers, cleanup and
+combined readiness checks. The workflow retains the phase RNG across optics
+points, so rebuilding measurement actions does not restart the noise stream. After model preparation restores
 the machine, the workflow passes `co_guess` to initial orbit cleanup or the
 destination fixed-weight orbit correction. Construction does not perform correction;
 `CommissioningCorrection.correct()` runs the same coupling/optics loop

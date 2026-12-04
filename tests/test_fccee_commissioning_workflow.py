@@ -53,11 +53,13 @@ def problem(monkeypatch, tmp_path):
         initial_reduction=.30, max_reduction=.50, min_reduction=.01,
         max_orbit_failures=6, max_consecutive_orbit_failures=3,
         polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40))
-    squeeze = module.CommissioningWorkflow(line, optics_scan=scan, orbit_measurement=None, phase_rng=rng,
+    squeeze = module.CommissioningWorkflow(line, optics_scan=scan, phase_rng=rng,
         settings=settings)
     p.squeeze = squeeze
 
     def prepare(line, **kwargs):
+        assert kwargs['phase_rng'] is rng
+        assert 'orbit_measurement' not in kwargs
         factor = line.values['nominal']
         p.prepared.append(factor)
         rng.normal()
@@ -207,7 +209,7 @@ def test_failed_destination_baseline_rejects_before_combined_correction(problem)
     assert p.line.values == p.input_values
 
 
-def test_failed_model_preparation_restores_switches_and_tune_trims(problem, monkeypatch):
+def test_failed_model_preparation_propagates(problem, monkeypatch):
     p = problem
     line = p.line
     line.metadata['correction_knobs']['switches'] = dict(
@@ -219,12 +221,9 @@ def test_failed_model_preparation_restores_switches_and_tune_trims(problem, monk
         assert line.values['on_nonlinear'] == 1.
         raise RuntimeError('Unstable clean destination')
     monkeypatch.setattr(line, 'twiss4d', fail)
-    expected = line.values.copy()
     with pytest.raises(RuntimeError, match='Unstable clean destination'):
         importlib.import_module('commissioning_correction').CommissioningCorrection(line,
-            orbit_measurement=SimpleNamespace(),
             settings=p.squeeze.settings, phase_rng=p.rng)
-    assert line.values == expected
 
 
 @pytest.mark.parametrize('fail_svd', [False, True])
@@ -243,6 +242,14 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
 
     def acquire_orbit(**kwargs):
         pytest.fail('Construction must not acquire the machine orbit')
+
+    orbit_measurements = []
+    def build_orbit_measurement(current_line):
+        assert current_line is line
+        measurement = SimpleNamespace(line=line, run=acquire_orbit)
+        orbit_measurements.append(measurement)
+        return measurement
+    monkeypatch.setattr(module, 'OrbitMeasurement', build_orbit_measurement)
 
     class Response:
         def __init__(self, name):
@@ -281,13 +288,15 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     settings = SimpleNamespace(orbit=None,
         coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003), tunes=None,
         optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()))
-    options = dict(orbit_measurement=SimpleNamespace(run=acquire_orbit),
-                   settings=settings, phase_rng=problem.rng)
+    options = dict(settings=settings, phase_rng=problem.rng)
     if fail_svd:
         with pytest.raises(RuntimeError, match='SVD failed'):
             module.CommissioningCorrection(line, **options)
     else:
         correction = module.CommissioningCorrection(line, **options)
+        assert correction.orbit_measurement is orbit_measurements[0]
+        assert correction.orbit_cleanup.measurement is correction.orbit_measurement
+        assert all(opt.measurement is correction.orbit_measurement for opt in correction.orbit_cleanup.optimizers)
         assert correction.reference_twiss.factor == 5.
         assert correction.coupling_optimizer.c_minus_tol == .003
         assert correction.coupling_optimizer.dy_rms_tol == .003
@@ -300,8 +309,23 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.coupling_measurement.tune_measurement is correction.tune_measurement
         assert correction.phase_measurement.rng is problem.rng
         assert correction.optics_correction.measured is None  # Construction did not correct.
-    assert prepared == ['orbit_x', 'orbit_y', 'skew', 'quad', 'tune']
-    assert line.values == expected
+        previous_optimizer = correction.coupling_optimizer
+        correction.build_optimizers(**options)
+        assert correction.coupling_optimizer is not previous_optimizer
+        assert correction.orbit_measurement is orbit_measurements[1]
+        assert correction.orbit_cleanup.measurement is correction.orbit_measurement
+        assert correction.coupling_correction.optimizer is correction.coupling_optimizer
+        assert correction.optics_correction.optimizer is correction.optics_optimizer
+        assert correction.tune_correction.optimizer is correction.tune_optimizer
+        for stage in (correction.coupling_correction, correction.optics_correction):
+            assert stage.orbit_correction is correction.orbit_cleanup
+            assert stage.tune_correction is correction.tune_correction
+        assert correction.phase_measurement.rng is problem.rng
+    builds = 1 if fail_svd else 2
+    assert len(orbit_measurements) == builds
+    assert prepared == ['orbit_x', 'orbit_y', 'skew', 'quad', 'tune'] * builds
+    if not fail_svd:
+        assert line.values == expected
 
 
 @pytest.mark.parametrize('selected_weight', [23., None])
