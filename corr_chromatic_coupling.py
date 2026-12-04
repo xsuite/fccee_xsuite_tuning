@@ -138,7 +138,7 @@ def correction_direction(optimizer, measured):
 class ChromaticCouplingCorrection(CorrectionWithOrbit):
     """Accept direct improvements in |g-minus|, without correcting other controls.
 
-    Disabled by default in the combined loop. The first correct() call builds
+    The coordinator selects whether to call this stage. The first call builds
     the response on its input machine; later calls reuse it. Ordinary correction
     belongs to the next outer iteration, not to these skew-sextupole trials.
     """
@@ -146,7 +146,6 @@ class ChromaticCouplingCorrection(CorrectionWithOrbit):
     def __init__(self, line, *, settings):
         self.line = line
         self.settings = settings
-        self.enabled = False
         self.optimizer = None
         self.measurement = ChromaticCouplingMeasurement(line,
             observation_name=settings.observation_name, delta_step=settings.delta_step)

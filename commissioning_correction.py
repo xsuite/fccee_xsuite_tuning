@@ -23,12 +23,13 @@ class CommissioningCorrection:
 
     Construction builds the clean responses and SVDs and restores the machine.
     Call correct() to alternate coupling/optics with inner orbit/tunes.
-    Enable chromatic_coupling for a direct skew-sextupole step after each pass;
+    Set enabled.chromatic_coupling for a direct skew-sextupole step after each pass;
     its corrected-machine response is built only on first use.
     """
 
     def __init__(self, line, *, settings, phase_rng):
         self.line = line
+        self.enabled = SimpleNamespace(coupling=True, optics=True, chromatic_coupling=False)
         self.build_optimizers(settings=settings, phase_rng=phase_rng)
 
     def build_optimizers(self, *, settings, phase_rng):
@@ -123,11 +124,13 @@ class CommissioningCorrection:
         configured measurement noise. Its shared acquisition supplies orbit and
         coupling readings from the same underlying Twiss, reusing cached readings.
 
-        Readiness requires the orbit bounds and all coupling, optics and tune
+        on_momentum_ready requires orbit bounds and all coupling, optics and tune
         optimizer goals to pass. When chromatic coupling is enabled, also read
         its off-momentum slopes and include its goal in all_targets_met. Those
-        readings require two off-momentum Twiss calculations on first access;
-        disabled stages do not measure or contribute to readiness.
+        readings require two off-momentum Twiss calculations on first access.
+        all_targets_met checks enabled stage goals plus orbit and tunes;
+        on_momentum_ready always reports all ordinary goals. Disabled chromatic
+        coupling is not measured.
         """
         # Read coupling and tunes from the same acquisition as the phase optics.
         acquisition = measured_optics.acquisition
@@ -160,12 +163,14 @@ class CommissioningCorrection:
         # Measure chromatic coupling only when the workflow has enabled it.
         chromatic_metrics = None
         chromatic_target_met = None
-        if self.chromatic_coupling.enabled:
+        if self.enabled.chromatic_coupling:
             measured_chromatic = acquisition.get(self.chromatic_coupling.measurement)
             chromatic_metrics = corr_chromatic_coupling.compute_metrics(None, measured_chromatic)
             chromatic_target_met = self.chromatic_coupling.goal(measured_chromatic)
-        all_targets_met = on_momentum_ready and (
-            not self.chromatic_coupling.enabled or chromatic_target_met)
+        all_targets_met = (orbit_ready and tune_target_met
+            and (not self.enabled.coupling or coupling_target_met)
+            and (not self.enabled.optics or optics_target_met)
+            and (not self.enabled.chromatic_coupling or chromatic_target_met))
         return dict(coupling=coupling_metrics,
             phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
             orbit_ready=orbit_ready, coupling_target_met=coupling_target_met,
@@ -193,9 +198,8 @@ class CommissioningCorrection:
         orbit_failures = 0
         all_knobs = self.knob_names
         history = []
-        stages = ['coupling', 'optics']
-        if self.chromatic_coupling.enabled:
-            stages.append('chromatic_coupling')
+        stages = [stage for stage in ('coupling', 'optics', 'chromatic_coupling')
+                  if getattr(self.enabled, stage)]
         stage_seconds = dict.fromkeys(stages, 0.)
         status = 'iteration_limit'
         stop_reason = None
@@ -249,7 +253,7 @@ class CommissioningCorrection:
                      f'phase RMS={metrics["phase_optics"]["phase_rms"]}, '
                      f'Dx RMS={metrics["phase_optics"]["dx_rms"]:.3g} m, '
                      f'tune errors={metrics["phase_optics"]["tune_error"]}')
-            if self.chromatic_coupling.enabled:
+            if self.enabled.chromatic_coupling:
                 logger.info('  Chromatic coupling |g-|=%g; all goals met: %s',
                     metrics['chromatic_coupling']['g_minus_abs'], metrics['all_targets_met'])
             if status in ('failed', 'not_ready', 'interrupted'):
@@ -265,7 +269,7 @@ class CommissioningCorrection:
             history=history, iterations_attempted=len(history),
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
-        if self.chromatic_coupling.enabled and self.chromatic_coupling.optimizer is not None:
+        if self.enabled.chromatic_coupling and self.chromatic_coupling.optimizer is not None:
             report['chromatic_coupling_preparation'] = self.chromatic_coupling.optimizer.preparation_report
             report['chromatic_coupling_strengths'] = dict(zip(self.chromatic_coupling.knob_names,
                 map(float, line.get(self.chromatic_coupling.knob_names))))

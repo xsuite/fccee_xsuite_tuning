@@ -92,7 +92,6 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         self.coupling_correction = Stage('coupling')
         self.optics_correction = Stage('optics')
         self.knob_names = ['revision']
-        self.chromatic_coupling = SimpleNamespace(enabled=False)
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
     correction = module.CommissioningCorrection(line, settings=None, phase_rng=None)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(.5,), rescale_tunes=True),
@@ -172,7 +171,6 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
         self.coupling_correction = Stage('coupling')
         self.optics_correction = Stage('optics')
         self.knob_names = ['revision']
-        self.chromatic_coupling = SimpleNamespace(enabled=False)
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
     correction = module.CommissioningCorrection(line, settings=None, phase_rng=None)
     monkeypatch.setattr(correction, 'evaluate', lambda measured: dict(
@@ -196,9 +194,10 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_chromatic_stage_is_optional_and_all_goals_are_rechecked(monkeypatch, enabled):
+@pytest.mark.parametrize('disabled_stage', [None, 'coupling', 'optics'])
+def test_chromatic_stage_is_optional_and_all_goals_are_rechecked(monkeypatch, enabled, disabled_stage):
     module = importlib.import_module('commissioning_correction')
-    state = dict(c_minus=.0002, g_minus=.8, revision=0)
+    state = dict(c_minus=.001 if disabled_stage == 'coupling' else .0002, g_minus=.8, revision=0)
     line = SimpleNamespace(get=lambda names: [state[name] for name in names])
     calls, chromatic_reads = [], []
     def twiss():
@@ -207,7 +206,7 @@ def test_chromatic_stage_is_optional_and_all_goals_are_rechecked(monkeypatch, en
     coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), c_minus_tol=.0003,
         compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)),
         goal=lambda m: m.c_minus < .0003)
-    optics = SimpleNamespace(measurement=phase, goal=lambda m: True,
+    optics = SimpleNamespace(measurement=phase, goal=lambda m: disabled_stage != 'optics',
         compute_metrics=lambda m: dict(phase_rms=np.zeros(2), dx_rms=0., tune_error=np.zeros(2)))
     chromatic_measurement = SyntheticMeasurement(line,
         readout=lambda tw: chromatic_reads.append(tw) or dict(g_plus=0j))
@@ -215,7 +214,6 @@ def test_chromatic_stage_is_optional_and_all_goals_are_rechecked(monkeypatch, en
     class Stage:
         def __init__(self, name):
             self.name = name
-            self.enabled = False
             self.measurement = chromatic_measurement
             self.knob_names = ['revision']
             self.optimizer = SimpleNamespace(preparation_report={})
@@ -252,21 +250,28 @@ def test_chromatic_stage_is_optional_and_all_goals_are_rechecked(monkeypatch, en
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
     correction = module.CommissioningCorrection(line, settings=None, phase_rng=None)
-    correction.chromatic_coupling.enabled = enabled
+    correction.enabled.chromatic_coupling = enabled
+    if disabled_stage is not None:
+        setattr(correction.enabled, disabled_stage, False)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(1.,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True,
         tunes=SimpleNamespace(gains=(1.,)), chromatic_coupling=SimpleNamespace(gains=(1.,)))
     result = correction.correct(twiss=twiss(), settings=settings, max_iterations=3,
                                 orbit_corrector_strength_weight=100.)
     assert result.report['status'] == 'converged' and result.metrics['all_targets_met']
+    stages = [stage for stage in ('coupling', 'optics') if stage != disabled_stage]
+    passes = 1
     if enabled:
-        assert calls == ['coupling', 'optics', 'chromatic_coupling'] * 2
-        first, second = result.report['history']
+        stages.append('chromatic_coupling')
+        passes = 1 if disabled_stage == 'coupling' else 2
+        first = result.report['history'][0]
         assert first['chromatic_coupling_target_met'] and not first['on_momentum_ready']
-        assert second['all_targets_met']
-        assert len(chromatic_reads) == 4  # One reading per retained machine state.
-        assert result.metrics['coupling']['c_minus'] == .0002
+        assert first['all_targets_met'] == (disabled_stage == 'coupling')
+        assert len(chromatic_reads) == 2 * passes
     else:
-        assert calls == ['coupling', 'optics']
         assert not chromatic_reads
         assert result.metrics['chromatic_coupling'] is None
+    assert calls == stages * passes
+    assert result.metrics['on_momentum_ready'] == (disabled_stage is None)
+    if disabled_stage is not None:
+        assert not result.metrics[disabled_stage + '_target_met']

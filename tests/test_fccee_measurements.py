@@ -103,7 +103,7 @@ def test_goal_checks_use_retained_readings_instead_of_truth():
     measurement = SyntheticMeasurement(None, readout=readout)
     measured = measurement.from_twiss(truth)
     correction = CommissioningCorrection.__new__(CommissioningCorrection)
-    correction.chromatic_coupling = SimpleNamespace(enabled=False)
+    correction.enabled = SimpleNamespace(coupling=True, optics=True, chromatic_coupling=False)
     correction.coupling_optimizer = SimpleNamespace(measurement=measurement,
         settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
         goal=lambda m: abs(m.c_minus) < .003,

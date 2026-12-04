@@ -136,8 +136,8 @@ def test_lazy_response_and_direct_correction_without_other_trims(problem):
     p = problem
     p.mode = 'bad_coupling'
     correction = module.ChromaticCouplingCorrection(p.line, settings=p.settings.chromatic_coupling)
-    assert not correction.enabled and correction.optimizer is None
-    assert len(p.calls) == 1  # Constructing a disabled stage does not measure.
+    assert not hasattr(correction, 'enabled') and correction.optimizer is None
+    assert len(p.calls) == 1  # Constructing a stage does not measure.
     measured = p.measurement.from_twiss(p.reference)
     assert not correction.goal(measured)
     result = correction.correct(measured=measured, max_iterations=1, gains=(1., .5))

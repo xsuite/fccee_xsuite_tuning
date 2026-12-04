@@ -671,7 +671,10 @@ steps h/2, h and 2h, and response steps epsilon and epsilon/2, recording and
 logging the differences. The selected 2-by-8 response must have rank two at
 relative cutoff 1e-9. Its SVD is reused for minimum-norm directions.
 
-`combined_correction.chromatic_coupling.enabled` is false during initial
+`combined_correction.enabled` holds the coordinator switches: `coupling=True`,
+`optics=True`, and `chromatic_coupling=False` by default. Individual correction
+objects have no enable flag; a direct `.correct()` call always runs them.
+`combined_correction.enabled.chromatic_coupling` stays false during initial
 correction, squeezing and coupling polishing. The workflow sets it to true
 at the end and calls the same `combined_correction.correct()` again. Each
 outer iteration runs coupling and optics with their existing inner orbit/tune
@@ -687,7 +690,8 @@ when the other stage targets already pass.
 
 After each full pass, all enabled goals are checked on the same retained
 machine state. `on_momentum_ready` reports the ordinary goals;
-`all_targets_met` also requires chromatic coupling when enabled. The tighter
+`all_targets_met` checks only enabled stage goals, while always requiring orbit
+and tune readiness. Disabled chromatic coupling is not measured. The tighter
 coupling-polishing tolerance stays active throughout. A small chromatic slope
 alone cannot terminate the combined loop, and subsequent optics correction
 must not invalidate the final slope. Exhaustion or failure is reported as

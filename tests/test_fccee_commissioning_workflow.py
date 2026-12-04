@@ -66,7 +66,7 @@ def problem(monkeypatch, tmp_path):
         p.prepared.append(factor)
         rng.normal()
         def correct(**kwargs):
-            if squeeze.combined_correction.chromatic_coupling.enabled:
+            if squeeze.combined_correction.enabled.chromatic_coupling:
                 assert kwargs['twiss'] is squeeze.polishing_result.twiss
                 assert kwargs['orbit_corrector_strength_weight'] == squeeze.orbit_corrector_strength_weight
                 assert squeeze.beta_star_scale == 1.
@@ -130,7 +130,7 @@ def problem(monkeypatch, tmp_path):
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
             return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
-        return SimpleNamespace(correct=correct, chromatic_coupling=SimpleNamespace(enabled=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
+        return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromatic_coupling=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=lambda measured: dict(on_momentum_ready=(measured.original_ready
                 and abs(measured.c_minus) < squeeze.combined_correction.coupling_optimizer.c_minus_tol),

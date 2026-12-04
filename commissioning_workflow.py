@@ -193,7 +193,7 @@ class CommissioningWorkflow:
             self.status = 'polishing_incomplete'
 
         # Enable direct chromatic-coupling steps in the same combined correction loop.
-        self.combined_correction.chromatic_coupling.enabled = True
+        self.combined_correction.enabled.chromatic_coupling = True
         self.chromatic_coupling_result = self.combined_correction.correct(
             twiss=self.accepted_twiss, settings=self.settings,
             max_iterations=self.settings.chromatic_coupling.max_iterations,
