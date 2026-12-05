@@ -1,7 +1,7 @@
 """Thread the prepared machine and commission it through the beta squeeze.
 
 Edit constants and run with Python or IPython's %run. Models and correction
-objects remain available in the script namespace. Q' is corrected at squeeze destinations.
+objects remain available in the script namespace. Q' is corrected during squeezing and final refinement.
 """
 
 from copy import copy

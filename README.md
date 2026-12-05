@@ -322,7 +322,7 @@ then accepts or restores the previous point. `CommissioningCorrection` is constr
 directly after applying each nominal optics setting. Final coupling polishing
 reuses the nominal endpoint object. Its optional `chromatic_coupling` stage is enabled afterward, adding direct
 skew-sextupole steps to the same outer loop. The `chromaticity` stage is enabled
-only at squeeze destinations, after on-momentum goals pass.
+at squeeze destinations and throughout final refinement, after on-momentum goals pass.
 
 Set constants in the script and run it with Python or IPython. `line`, `workflow`,
 `result`, `twiss` and `report` stay in the script namespace. Inspect
@@ -594,8 +594,8 @@ reports are under `experiments/direct_commissioning/`.
 ## Beta squeeze with endpoint chromaticity correction
 
 `CommissioningWorkflow.run()` sets `combined_correction.enabled.chromaticity = True`
-for squeeze destinations and turns it off before final coupling polishing.
-Startup, polishing and chromatic-coupling correction do not correct Q'.
+for squeeze destinations and final coupling polishing, and keeps it enabled
+during chromatic-coupling correction. Startup leaves Q' correction disabled.
 
 The Q' stage reuses `corr_chromaticity` and the four existing sextupole-family
 trims. Its fixed clean-model response uses central differences of `1e-4 m^-3`,
@@ -610,21 +610,29 @@ rechecked, and the outer loop repairs any disturbed on-momentum observables
 before another Q' attempt. A destination is accepted only when all goals pass
 together; rejection restores sextupole trims along with the other machine knobs.
 The per-destination report retains chromaticity errors, trials and stage timing.
-`chromaticity_checked=False` in the final report refers to the endpoint after
-polishing and chromatic coupling; `squeeze_chromaticity_checked` records the
-checks at accepted squeeze endpoints.
+Final convergence requires on-momentum, Q' and chromatic-coupling goals to pass
+together. `chromaticity_checked` records whether final Q' readings were available;
+`squeeze_chromaticity_checked` records checks at accepted squeeze endpoints.
 
-Seed 12398 with the configured orbit/RDT/phase noise completed in 356.1 s
+Before enabling Q' during final refinement, seed 12398 with the configured
+orbit/RDT/phase noise completed in 356.1 s
 (357.7 s including experiment reporting, 2.75 GiB peak RSS). All four squeeze
 destinations passed; each needed one full-gain Q' trial, about 1.6 s, with
 absolute residuals below 0.0014. The last destination needed three outer passes
 before its Q' step. Polishing then took one pass and chromatic coupling seven,
 ending at `abs(C_minus)=1.903e-4` and `abs(g_minus)=0.02703`.
 The saved endpoint's Q' errors were `+0.01063 / -0.34541`: vertical Q' drifted
-outside the 0.1 tolerance during the final stages where its correction is disabled.
-Thus the squeeze endpoints pass Q', while the final chromatic-coupling endpoint
-does not satisfy that inactive goal. Logs, report, machine and independent
+outside the 0.1 tolerance during the final stages where its correction was disabled.
+That drift motivated keeping Q' active through final refinement. Logs, report, machine and independent
 endpoint measurements are under `experiments/squeeze_chromaticity_20261204/seed_12398/`.
+
+With Q' enabled throughout final refinement, the same seed completed in 384.6 s
+(386.0 s including experiment reporting, 2.80 GiB peak RSS). Final refinement
+converged in ten passes, taking 96.4 s. One additional full-gain Q' correction
+was needed on pass nine. All goals passed together: Q' errors
+`+0.000828 / +0.000229`, `abs(C_minus)=1.283e-4` and `abs(g_minus)=0.03695`.
+Logs, report and saved machine are under
+`experiments/final_chromaticity_20261205/seed_12398/`.
 
 After threading, `101` runs orbit cleanup, initial correction, the full squeeze, coupling polishing and chromatic coupling
 in one `CommissioningWorkflow.run(...)` call. A failed initial correction
@@ -755,8 +763,8 @@ alone cannot terminate the combined loop, and subsequent optics correction
 must not invalidate the final slope. Exhaustion or failure is reported as
 `chromatic_coupling_incomplete`, retaining the last state of the ordinary
 combined loop. This deliberately replaces the specification's nested
-refinement-before-acceptance algorithm. Q' correction stays disabled during this
-final stage, so final Q' readiness is not claimed.
+refinement-before-acceptance algorithm. Q' stays enabled, and its 0.1-per-plane
+goal must pass along with the on-momentum and chromatic-coupling goals.
 
 Settings live in `settings.chromatic_coupling` in `101_correct.py`, including
 the outer-iteration budget. The stage and lazily built optimizer are available

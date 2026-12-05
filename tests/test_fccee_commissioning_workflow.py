@@ -49,7 +49,8 @@ def problem(monkeypatch, tmp_path):
                         input_values=line.values.copy(), module=module, start_ready=True,
                         corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success',
                         c_minus=2e-4, polished_c_minus=1e-4, polished_ready=True,
-                        polishing_status='converged', polishing_error=None, chromatic_target_met=True)
+                        polishing_status='converged', polishing_error=None, chromatic_target_met=True,
+                        final_chromaticity_target_met=True)
     settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=100.),
         tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
         initial_reduction=.30, max_reduction=.50, min_reduction=.01,
@@ -68,14 +69,16 @@ def problem(monkeypatch, tmp_path):
         rng.phase.normal()
         def correct(**kwargs):
             if squeeze.combined_correction.enabled.chromatic_coupling:
-                assert not squeeze.combined_correction.enabled.chromaticity
+                assert squeeze.combined_correction.enabled.chromaticity
                 assert kwargs['twiss'] is squeeze.polishing_result.twiss
                 assert kwargs['orbit_corrector_strength_weight'] == squeeze.orbit_corrector_strength_weight
                 assert squeeze.beta_star_scale == 1.
                 p.chromatic_call = kwargs
                 metrics = dict(squeeze.polishing_result.metrics,
                     chromatic_coupling_target_met=p.chromatic_target_met,
-                    all_targets_met=(p.chromatic_target_met and squeeze.polishing_result.metrics['on_momentum_ready']))
+                    chromaticity_target_met=p.final_chromaticity_target_met,
+                    all_targets_met=(p.chromatic_target_met and p.final_chromaticity_target_met
+                                     and squeeze.polishing_result.metrics['on_momentum_ready']))
                 return SimpleNamespace(twiss=kwargs['twiss'], metrics=metrics,
                     report=dict(status='converged' if metrics['all_targets_met'] else 'stalled', **metrics))
             rng.phase.normal()
@@ -164,7 +167,7 @@ def test_squeeze_adapts_steps_and_reaches_nominal(problem):
     assert max(t['log_step'] for t in result.report['attempts']) <= -np.log(.5)
     assert p.line.values['nominal'] == 1. and p.line.values['betx'] == .09
     assert result.report['nominal_reached']
-    assert not result.report['chromaticity_checked']
+    assert result.report['chromaticity_checked']
     assert result.report['chromatic_coupling_checked']
     assert result.report['chromatic_coupling'] is p.squeeze.chromatic_coupling_result.report
 
@@ -481,13 +484,24 @@ def test_unmet_chromatic_coupling_target_is_reported_separately(problem):
     assert not result.report['chromatic_coupling']['chromatic_coupling_target_met']
 
 
-def test_chromaticity_enabled_only_for_squeeze_destinations(problem):
+@pytest.mark.parametrize('beta_star_scale', [5., 1.])
+def test_chromaticity_enabled_for_squeeze_and_final_refinement(problem, beta_star_scale):
     p = problem
-    p.squeeze.run(beta_star_scale=5., co_guess=None)
+    p.squeeze.run(beta_star_scale=beta_star_scale, co_guess=None)
     assert not p.corrections[0]['chromaticity_enabled']
-    assert all(c['chromaticity_enabled'] for c in p.corrections[1:-1])
-    assert not p.corrections[-1]['chromaticity_enabled']
-    assert p.squeeze.report['squeeze_chromaticity_checked']
+    assert all(c['chromaticity_enabled'] for c in p.corrections[1:])
+    assert p.squeeze.report['chromaticity_checked']
+    assert p.squeeze.report['squeeze_chromaticity_checked'] == (beta_star_scale > 1.)
+
+
+def test_final_refinement_requires_chromaticity_too(problem):
+    p = problem
+    p.final_chromaticity_target_met = False
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert result.report['status'] == 'chromatic_coupling_incomplete'
+    assert result.report['metrics']['on_momentum_ready']
+    assert result.report['metrics']['chromatic_coupling_target_met']
+    assert not result.report['metrics']['all_targets_met']
 
 
 def test_failed_chromaticity_rejects_destination_and_restores_family_trims(problem):

@@ -174,8 +174,8 @@ class CommissioningWorkflow:
                 self.next_log_beta_step = log_beta_step / 2
         self.status = 'completed'
 
-        # Polish coupling at nominal beta, reusing the endpoint models and orbit weight.
-        self.combined_correction.enabled.chromaticity = False
+        # Polish coupling at nominal beta while keeping Q' within tolerance.
+        self.combined_correction.enabled.chromaticity = True
         self.combined_correction.coupling_optimizer.c_minus_tol = self.settings.polishing.c_minus_tol
         self.polishing_result = self.combined_correction.correct(
             twiss=self.accepted_twiss, settings=self.settings,
@@ -215,7 +215,8 @@ class CommissioningWorkflow:
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,
             total_seconds=perf_counter()-self.run_started,
             nominal_reached=self.beta_star_scale == 1. and self.accepted_knob_values is not None,
-            chromaticity_checked=False, chromatic_coupling_checked=True, ready_for_squeeze=False,
+            chromaticity_checked=self.accepted_metrics['chromaticity_target_met'] is not None,
+            chromatic_coupling_checked=True, ready_for_squeeze=False,
             squeeze_chromaticity_checked=bool(self.squeeze_history),
             accepted_steps=sum(step_report['accepted'] for step_report in self.squeeze_history),
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
