@@ -221,8 +221,8 @@ by `CommissioningCorrection` during construction; cleanup and Twiss-search timin
 ## Initial closed-orbit cleanup
 
 `101_correct.py` continues from threading in memory. It computes the clean
-reference, builds the orbit, coupling, phase-optics and tune responses, and
-computes all five SVDs. Initial cleanup then acquires the closed orbit without
+reference, builds the orbit, coupling, phase-optics, tune and Q' responses, and
+computes all six SVDs. Initial cleanup then acquires the closed orbit without
 requiring full Twiss on the erroneous machine. Threading responses remain
 local to `101`. The same `OrbitCleanup` object is used for initial orbit cleanup
 and correction at the initial beta, so its matrices and SVDs are reused.
@@ -297,7 +297,7 @@ Both C- and vertical-dispersion goals apply from the start. Errors and nonlinear
 strengths remain fixed.
 
 The orbit weight comes from the initial cleanup's selected state, falling back
-to `settings.orbit.corrector_strength_weight = 1e-3` if that state has no selected weight. All five
+to `settings.orbit.corrector_strength_weight = 1e-3` if that state has no selected weight. All six
 response SVDs are prepared before cleanup and reused for the initial correction.
 If the first periodic `twiss4d(chrom=False)` fails, `find_stable_twiss` tries the
 nine-point tune scan with spacing `settings.tunes.scan_step = .05`.
@@ -321,14 +321,14 @@ the proposed nominal strengths, prepares models, cleans the orbit, corrects,
 then accepts or restores the previous point. `CommissioningCorrection` is constructed
 directly after applying each nominal optics setting. Final coupling polishing
 reuses the nominal endpoint object. Its optional `chromatic_coupling` stage is enabled afterward, adding direct
-skew-sextupole steps to the same outer loop. Chromaticity
-correction remains unimplemented in this workflow.
+skew-sextupole steps to the same outer loop. The `chromaticity` stage is enabled
+only at squeeze destinations, after on-momentum goals pass.
 
 Set constants in the script and run it with Python or IPython. `line`, `workflow`,
 `result`, `twiss` and `report` stay in the script namespace. Inspect
 `workflow.combined_correction` for the fixed-optics correction and its prepared
 `reference_twiss`, `orbit_cleanup`, `coupling_optimizer`, `optics_optimizer` and
-`tune_optimizer`. Each optimizer retains its cached SVD at `response.svd`. Inspect
+`tune_optimizer` and `chromaticity_optimizer`. Each optimizer retains its cached SVD at `response.svd`. Inspect
 `workflow.orbit_cleanup_result`, `workflow.initial_twiss_result` and `workflow.initial_correction_result` for
 startup diagnostics. Cleanup results retain readings and reports, but not the
 optimizers, so initial response matrices and SVDs can be released when preparing
@@ -568,8 +568,8 @@ new snapshot only when the returned Twiss changes. The phase RNG is never rewoun
 
 `workflow.initial_correction_result` retains the initial fixed-optics correction report,
 Twiss and actual noisy before/after measurements. The `on_momentum_ready` flag
-refers only to orbit, coupling, dispersion, phases and tunes. Chromaticity
-correction and the remaining squeeze-readiness checks are subsequent work.
+refers only to orbit, coupling, dispersion, phases and tunes. At squeeze
+destinations, `all_targets_met` also requires the Q' goal.
 
 The earlier independent coupling -> optics -> tunes sequence stalled after five
 passes for seed 12345: useful optics steps were rejected because temporary tune
@@ -591,13 +591,47 @@ speed benchmarks. The follow-up squeeze for 12346 and correction for 12357 were
 stopped by the user; the planned fresh seed 12360 was not started. Logs and
 reports are under `experiments/direct_commissioning/`.
 
-## Experimental squeeze without chromaticity
+## Beta squeeze with endpoint chromaticity correction
+
+`CommissioningWorkflow.run()` sets `combined_correction.enabled.chromaticity = True`
+for squeeze destinations and turns it off before final coupling polishing.
+Startup, polishing and chromatic-coupling correction do not correct Q'.
+
+The Q' stage reuses `corr_chromaticity` and the four existing sextupole-family
+trims. Its fixed clean-model response uses central differences of `1e-4 m^-3`,
+`delta_chrom=2e-4` and SVD cutoff `1e-8`. `ChromaticityMeasurement` supplies
+noise-free `dqx`/`dqy` through the shared acquisition interface. Settings live in
+`settings.chromaticity`; the active tolerance belongs to `chromaticity_optimizer`.
+
+After on-momentum goals pass, one Q' direction is tried with gains from 1 to
+1/256. The first finite reduction of the squared Q' residuals is accepted;
+these trials do not run inner orbit or tune correction. All goals are then
+rechecked, and the outer loop repairs any disturbed on-momentum observables
+before another Q' attempt. A destination is accepted only when all goals pass
+together; rejection restores sextupole trims along with the other machine knobs.
+The per-destination report retains chromaticity errors, trials and stage timing.
+`chromaticity_checked=False` in the final report refers to the endpoint after
+polishing and chromatic coupling; `squeeze_chromaticity_checked` records the
+checks at accepted squeeze endpoints.
+
+Seed 12398 with the configured orbit/RDT/phase noise completed in 356.1 s
+(357.7 s including experiment reporting, 2.75 GiB peak RSS). All four squeeze
+destinations passed; each needed one full-gain Q' trial, about 1.6 s, with
+absolute residuals below 0.0014. The last destination needed three outer passes
+before its Q' step. Polishing then took one pass and chromatic coupling seven,
+ending at `abs(C_minus)=1.903e-4` and `abs(g_minus)=0.02703`.
+The saved endpoint's Q' errors were `+0.01063 / -0.34541`: vertical Q' drifted
+outside the 0.1 tolerance during the final stages where its correction is disabled.
+Thus the squeeze endpoints pass Q', while the final chromatic-coupling endpoint
+does not satisfy that inactive goal. Logs, report, machine and independent
+endpoint measurements are under `experiments/squeeze_chromaticity_20261204/seed_12398/`.
 
 After threading, `101` runs orbit cleanup, initial correction, the full squeeze, coupling polishing and chromatic coupling
 in one `CommissioningWorkflow.run(...)` call. A failed initial correction
 stops before squeezing. The initial correction uses exactly the same coordinator
 as later points, with a larger iteration budget and optional startup tune rescue.
-Chromaticity remains unchecked. Chromatic coupling is corrected only after polishing.
+Q' is corrected at each squeeze destination, after the on-momentum goals pass.
+Chromatic coupling is corrected only after polishing.
 
 `beta_star_scale` is the nominal multiplier of both horizontal and vertical
 beta* at all four IPs. Scale 1 corresponds to approximately 9 cm / 0.8 mm;
@@ -612,11 +646,11 @@ correction trims, and keeps errors and nonlinear master strengths at one.
 It evaluates each destination; it does not track during the magnet ramp.
 The first beta-factor reduction is 30%, with a maximum reduction of 50% and
 minimum of 1%. A destination gets up to ten correction passes with unchanged
-phase, orbit, coupling, dispersion and tune thresholds. Chromaticity is never
-measured or corrected in this experiment.
+phase, orbit, coupling, dispersion and tune thresholds, plus Q' errors below
+0.1 in each plane relative to the clean reference at that optics setting.
 
 `CommissioningCorrection.build_optimizers(settings=..., measurement_rngs=...)` builds the
-clean reference, measurement actions, optimizers and all five SVDs. Construction
+clean reference, measurement actions, optimizers and all six SVDs. Construction
 calls it automatically; calling it again rebuilds the models for the installed
 nominal optics and reconnects their correction stages. It takes the line, settings and measurement RNGs, and constructs all
 measurement actions internally without acquiring the installed-machine orbit.
@@ -721,7 +755,8 @@ alone cannot terminate the combined loop, and subsequent optics correction
 must not invalidate the final slope. Exhaustion or failure is reported as
 `chromatic_coupling_incomplete`, retaining the last state of the ordinary
 combined loop. This deliberately replaces the specification's nested
-refinement-before-acceptance algorithm. Chromaticity correction remains deferred.
+refinement-before-acceptance algorithm. Q' correction stays disabled during this
+final stage, so final Q' readiness is not claimed.
 
 Settings live in `settings.chromatic_coupling` in `101_correct.py`, including
 the outer-iteration budget. The stage and lazily built optimizer are available

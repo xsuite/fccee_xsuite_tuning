@@ -1,7 +1,7 @@
 """Thread the prepared machine and commission it through the beta squeeze.
 
 Edit constants and run with Python or IPython's %run. Models and correction
-objects remain available in the script namespace. Chromaticity is unchecked.
+objects remain available in the script namespace. Q' is corrected at squeeze destinations.
 """
 
 from copy import copy
@@ -53,6 +53,8 @@ settings = SimpleNamespace(
         gains=tuple(2.**-i for i in range(9))),
     alternate_tunes=True, initial_max_iterations=40, max_iterations=10,
     polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40),
+    chromaticity=SimpleNamespace(chromaticity_tol=.1, response_step=1e-4,
+        delta_chrom=2e-4, rcond=1e-8, gains=tuple(2.**-i for i in range(9))),
     chromatic_coupling=SimpleNamespace(
         observation_name='septum.p', delta_step=1e-4, response_step=1e-2,
         g_minus_tol=5e-2, rcond=1e-9, max_iterations=40,

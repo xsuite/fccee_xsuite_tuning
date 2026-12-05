@@ -68,6 +68,7 @@ def problem(monkeypatch, tmp_path):
         rng.phase.normal()
         def correct(**kwargs):
             if squeeze.combined_correction.enabled.chromatic_coupling:
+                assert not squeeze.combined_correction.enabled.chromaticity
                 assert kwargs['twiss'] is squeeze.polishing_result.twiss
                 assert kwargs['orbit_corrector_strength_weight'] == squeeze.orbit_corrector_strength_weight
                 assert squeeze.beta_star_scale == 1.
@@ -79,7 +80,8 @@ def problem(monkeypatch, tmp_path):
                     report=dict(status='converged' if metrics['all_targets_met'] else 'stalled', **metrics))
             rng.phase.normal()
             p.corrections.append(dict(factor=factor, correction=squeeze.combined_correction,
-                active_c_minus_tol=squeeze.combined_correction.coupling_optimizer.c_minus_tol, **kwargs))
+                active_c_minus_tol=squeeze.combined_correction.coupling_optimizer.c_minus_tol,
+                chromaticity_enabled=squeeze.combined_correction.enabled.chromaticity, **kwargs))
             if squeeze.combined_correction.coupling_optimizer.c_minus_tol == settings.polishing.c_minus_tol:
                 p.before_polishing = line.values.copy()
                 p.polishing_input = kwargs['twiss']
@@ -110,7 +112,7 @@ def problem(monkeypatch, tmp_path):
             tw = line.twiss4d()
             return SimpleNamespace(twiss=tw, measurement=tw,
                 report=dict(status='converged' if ready else 'stalled',
-                            on_momentum_ready=ready, iterations_attempted=2))
+                            on_momentum_ready=ready, all_targets_met=ready and mode != 'reject_chromaticity', iterations_attempted=2))
         def clean_initial(*, co_guess, require_ready):
             assert require_ready
             p.initial_co_guess = co_guess
@@ -131,7 +133,7 @@ def problem(monkeypatch, tmp_path):
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
             return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
-        return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromatic_coupling=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
+        return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromaticity=False, chromatic_coupling=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
             tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=lambda measured: dict(on_momentum_ready=(measured.original_ready
                 and abs(measured.c_minus) < squeeze.combined_correction.coupling_optimizer.c_minus_tol),
@@ -228,8 +230,8 @@ def test_failed_model_preparation_propagates(problem, monkeypatch):
     p = problem
     line = p.line
     line.metadata['correction_knobs']['switches'] = dict(
-        errors='on_errors', tunes='on_tunes', nonlinear='on_nonlinear')
-    line.set(dict(on_errors=1., on_tunes=1., on_nonlinear=1.))
+        errors='on_errors', tunes='on_tunes', chromaticity='on_chromaticity', nonlinear='on_nonlinear')
+    line.set(dict(on_errors=1., on_tunes=1., on_chromaticity=1., on_nonlinear=1.))
     monkeypatch.setattr(type(line), '__getitem__', lambda self, key: self.values[key], raising=False)
     def fail(**kwargs):
         assert line.values['on_errors'] == line.values['on_tunes'] == 0.
@@ -246,10 +248,10 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     module = importlib.import_module('commissioning_correction')
     line = problem.line
     circuits = line.metadata['correction_knobs']
-    circuits['switches'] = dict(errors='on_errors', tunes='on_tunes', nonlinear='on_nonlinear')
+    circuits['switches'] = dict(errors='on_errors', tunes='on_tunes', chromaticity='on_chromaticity', nonlinear='on_nonlinear')
     for plane in 'xy':
         circuits['orbit'][plane]['monitors'] = ['bpm']
-    line.set(dict(on_errors=1., on_tunes=1., on_nonlinear=1.))
+    line.set(dict(on_errors=1., on_tunes=1., on_chromaticity=1., on_nonlinear=1.))
     monkeypatch.setattr(type(line), '__getitem__', lambda self, key: self.values[key], raising=False)
     monkeypatch.setattr(type(line), '__setitem__', lambda self, key, value: self.values.update({key: value}), raising=False)
     expected = line.values.copy()
@@ -302,9 +304,15 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     monkeypatch.setattr(module.corr_optics, 'build_phase_optics_corr_optimizer',
                         lambda **kw: optimizer('quad', kw['measurement']))
     monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
+    def chromaticity(**kwargs):
+        assert line['chrom'] == 0. and line['on_chromaticity'] == 1.
+        assert line['on_errors'] == line['on_tunes'] == 0.
+        return optimizer('chrom', SimpleNamespace())
+    monkeypatch.setattr(module.corr_chromaticity, 'build_chromaticity_corr_optimizer', chromaticity)
     settings = SimpleNamespace(orbit=SimpleNamespace(noise_std=1e-6),
         coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003, rdt_noise_std=1.25e-3), tunes=None,
         optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()),
+        chromaticity=SimpleNamespace(delta_chrom=2e-4),
         chromatic_coupling=SimpleNamespace(observation_name='septum.p', delta_step=1e-4))
     options = dict(settings=settings, measurement_rngs=problem.rng)
     if fail_svd:
@@ -343,7 +351,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.coupling_measurement.rng is problem.rng.coupling
     builds = 1 if fail_svd else 2
     assert len(orbit_measurements) == builds
-    assert prepared == ['orbit_x', 'orbit_y', 'skew', 'quad', 'tune'] * builds
+    assert prepared == (['orbit_x', 'orbit_y', 'skew', 'quad', 'tune']
+                        + ([] if fail_svd else ['chrom'])) * builds
     if not fail_svd:
         assert line.values == expected
 
@@ -470,3 +479,22 @@ def test_unmet_chromatic_coupling_target_is_reported_separately(problem):
     assert result.report['metrics']['on_momentum_ready']
     assert result.report['chromatic_coupling_checked']
     assert not result.report['chromatic_coupling']['chromatic_coupling_target_met']
+
+
+def test_chromaticity_enabled_only_for_squeeze_destinations(problem):
+    p = problem
+    p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert not p.corrections[0]['chromaticity_enabled']
+    assert all(c['chromaticity_enabled'] for c in p.corrections[1:-1])
+    assert not p.corrections[-1]['chromaticity_enabled']
+    assert p.squeeze.report['squeeze_chromaticity_checked']
+
+
+def test_failed_chromaticity_rejects_destination_and_restores_family_trims(problem):
+    p = problem
+    p.mode = 'reject_chromaticity'
+    with pytest.raises(RuntimeError, match='Beta squeeze failed'):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert p.line.values == p.input_values
+    assert all(not attempt['accepted'] for attempt in p.squeeze.squeeze_history)
+    assert all(attempt['correction']['on_momentum_ready'] for attempt in p.squeeze.squeeze_history)

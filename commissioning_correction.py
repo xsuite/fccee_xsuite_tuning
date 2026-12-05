@@ -1,4 +1,4 @@
-"""Combined correction at one nominal optics setting, with optional chromatic coupling."""
+"""Combined correction at one nominal optics setting, with optional chromatic stages."""
 
 import logging
 from types import SimpleNamespace
@@ -7,6 +7,7 @@ from time import perf_counter
 import numpy as np
 
 import corr_coupling
+import corr_chromaticity
 import corr_chromatic_coupling
 import corr_optics
 import corr_tune
@@ -19,17 +20,19 @@ logger = logging.getLogger(__name__)
 
 
 class CommissioningCorrection:
-    """Prepare and correct one nominal optics point, without chromaticity correction.
+    """Prepare and correct one nominal optics point, with optional chromatic stages.
 
     Construction builds the clean responses and SVDs and restores the machine.
     Call correct() to alternate coupling/optics with inner orbit/tunes.
+    Set enabled.chromaticity to correct Q' once on-momentum goals pass.
     Set enabled.chromatic_coupling for a direct skew-sextupole step after each pass;
     its corrected-machine response is built only on first use.
     """
 
     def __init__(self, line, *, settings, measurement_rngs):
         self.line = line
-        self.enabled = SimpleNamespace(coupling=True, optics=True, chromatic_coupling=False)
+        self.enabled = SimpleNamespace(coupling=True, optics=True,
+                                       chromaticity=False, chromatic_coupling=False)
         self.build_optimizers(settings=settings, measurement_rngs=measurement_rngs)
 
     def build_optimizers(self, *, settings, measurement_rngs):
@@ -86,6 +89,18 @@ class CommissioningCorrection:
             line=line, reference=self.reference_twiss, measurement=self.phase_measurement,
             interaction_points=settings.optics.interaction_points, settings=settings.optics)
 
+        # Build Q' targets and the four-family response at nominal nonlinear strength.
+        chromaticity_reference = line.twiss4d(chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
+        chromaticity_knobs = circuits['chromaticity']['knobs']
+        saved_chromaticity_values = line.get(chromaticity_knobs)
+        line.set(chromaticity_knobs, np.zeros(len(chromaticity_knobs)))
+        line[circuits['switches']['chromaticity']] = 1.
+        self.chromaticity_optimizer = corr_chromaticity.build_chromaticity_corr_optimizer(
+            line=line, reference=chromaticity_reference, settings=settings.chromaticity,
+            delta_chrom=settings.chromaticity.delta_chrom)
+        line[circuits['switches']['chromaticity']] = 0.
+        line.set(chromaticity_knobs, saved_chromaticity_values)
+
         # Enable tune knobs at zero trim to compute their response.
         line.set(tune_knobs, np.zeros(len(tune_knobs)))
         line[circuits['switches']['tunes']] = 1.
@@ -95,7 +110,7 @@ class CommissioningCorrection:
 
         # Materialize the cached SVDs before any correction starts.
         for optimizer in [*self.orbit_cleanup.optimizers, self.coupling_optimizer,
-                          self.optics_optimizer, self.tune_optimizer]:
+                          self.optics_optimizer, self.tune_optimizer, self.chromaticity_optimizer]:
             _ = optimizer.response.svd
 
         # Restore the machine after preparing the models.
@@ -111,11 +126,14 @@ class CommissioningCorrection:
         self.optics_correction = corr_optics.OpticsCorrection(line,
             optics_optimizer=self.optics_optimizer, orbit_correction=self.orbit_cleanup,
             tune_correction=self.tune_correction)
+        self.chromaticity_correction = corr_chromaticity.ChromaticityCorrection(line,
+            chromaticity_optimizer=self.chromaticity_optimizer)
         # Chromatic coupling stays disabled; its response needs a corrected machine.
         self.chromatic_coupling = corr_chromatic_coupling.ChromaticCouplingCorrection(
             line, settings=settings.chromatic_coupling)
         self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
-            + self.optics_correction.knob_names + self.chromatic_coupling.knob_names))
+            + self.optics_correction.knob_names + self.chromaticity_correction.knob_names
+            + self.chromatic_coupling.knob_names))
         logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
     def evaluate(self, measured_optics):
@@ -132,7 +150,8 @@ class CommissioningCorrection:
         readings require two off-momentum Twiss calculations on first access.
         all_targets_met checks enabled stage goals plus orbit and tunes;
         on_momentum_ready always reports all ordinary goals. Disabled chromatic
-        coupling is not measured.
+        coupling is not measured. Q' is measured only when enabled and all
+        on-momentum goals pass; its first read may require a chromatic Twiss.
         """
         # Read coupling and tunes from the same acquisition as the phase optics.
         acquisition = measured_optics.acquisition
@@ -162,6 +181,13 @@ class CommissioningCorrection:
 
         # Combine all readiness criteria and return the metrics together.
         on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
+        chromaticity_metrics = None
+        chromaticity_target_met = None
+        if self.enabled.chromaticity and on_momentum_ready:
+            measured_chromaticity = acquisition.get(self.chromaticity_optimizer.measurement)
+            chromaticity_metrics = {key: np.asarray(value).tolist() for key, value in
+                self.chromaticity_optimizer.compute_metrics(measured_chromaticity).items()}
+            chromaticity_target_met = self.chromaticity_optimizer.goal(measured_chromaticity)
         # Measure chromatic coupling only when the workflow has enabled it.
         chromatic_metrics = None
         chromatic_target_met = None
@@ -172,12 +198,14 @@ class CommissioningCorrection:
         all_targets_met = (orbit_ready and tune_target_met
             and (not self.enabled.coupling or coupling_target_met)
             and (not self.enabled.optics or optics_target_met)
+            and (not self.enabled.chromaticity or chromaticity_target_met)
             and (not self.enabled.chromatic_coupling or chromatic_target_met))
         return dict(coupling=coupling_metrics,
             phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
             orbit_ready=orbit_ready, coupling_target_met=coupling_target_met,
             optics_target_met=optics_target_met, tune_target_met=tune_target_met,
             on_momentum_ready=on_momentum_ready, all_targets_met=bool(all_targets_met),
+            chromaticity=chromaticity_metrics, chromaticity_target_met=chromaticity_target_met,
             chromatic_coupling=chromatic_metrics, chromatic_coupling_target_met=chromatic_target_met)
 
     def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight,
@@ -200,12 +228,13 @@ class CommissioningCorrection:
         orbit_failures = 0
         all_knobs = self.knob_names
         history = []
-        stages = [stage for stage in ('coupling', 'optics', 'chromatic_coupling')
+        stages = [stage for stage in ('coupling', 'optics', 'chromaticity', 'chromatic_coupling')
                   if getattr(self.enabled, stage)]
         stage_seconds = dict.fromkeys(stages, 0.)
         status = 'iteration_limit'
         stop_reason = None
         self.coupling_result = self.optics_result = self.chromatic_coupling_result = None
+        self.chromaticity_result = None
         for iteration in range(1, max_iterations + 1):
             previous_values = np.array(line.get(all_knobs))
             iteration_report = dict(iteration=iteration, stages={})
@@ -227,6 +256,13 @@ class CommissioningCorrection:
                         alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
                         noise_margin_sigma=settings.optics.noise_margin_sigma, **orbit_options)
                     self.optics_result = stage_result = optics_result
+                elif stage == 'chromaticity':
+                    # Adjust Q' only after on-momentum correction; recheck all goals afterwards.
+                    if not self.evaluate(measured_optics)['on_momentum_ready']:
+                        continue
+                    self.chromaticity_result = stage_result = self.chromaticity_correction.correct(
+                        measured=measured_optics.acquisition.get(self.chromaticity_optimizer.measurement),
+                        max_iterations=1, gains=settings.chromaticity.gains)
                 else:
                     # Accept the direct skew-sextupole effect; do not refine inside the trial.
                     self.chromatic_coupling_result = stage_result = self.chromatic_coupling.correct(
@@ -258,6 +294,9 @@ class CommissioningCorrection:
             if self.enabled.chromatic_coupling:
                 logger.info('  Chromatic coupling |g-|=%g; all goals met: %s',
                     metrics['chromatic_coupling']['g_minus_abs'], metrics['all_targets_met'])
+            if metrics['chromaticity'] is not None:
+                logger.info('  Chromaticity errors=%s; all goals met: %s',
+                    metrics['chromaticity']['chromaticity_error'], metrics['all_targets_met'])
             if status in ('failed', 'not_ready', 'interrupted'):
                 break
             if metrics['all_targets_met']:

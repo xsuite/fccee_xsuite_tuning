@@ -178,3 +178,61 @@ def test_chromaticity_builder_leaves_nonlinear_strength_unchanged_on_failure(chr
         chromaticity_module.build_chromaticity_corr_optimizer(
             line, xd.Table(dict(name=np.array(['ip']), dqx=2., dqy=3.), col_names=['name']))
     assert line['on_nonlinear'] == .25
+
+
+def test_chromaticity_measurement_reuses_chromatic_twiss_and_caches_readout(chromaticity_module):
+    calls = []
+    co_guess = object()
+    chromatic = xd.Table(dict(name=np.array([]), particle_on_co=co_guess, dqx=2., dqy=3.), col_names=['name'])
+    def twiss4d(**kwargs):
+        calls.append(kwargs)
+        return chromatic
+    measurement = chromaticity_module.ChromaticityMeasurement(SimpleNamespace(twiss4d=twiss4d))
+    source = xd.Table(dict(name=np.array([]), particle_on_co=co_guess), col_names=['name'])
+    measured = measurement.from_twiss(source)
+    assert measured.dqx == 2. and measured.dqy == 3.
+    assert measured.acquisition.get(measurement).dqx == 2.
+    assert len(calls) == 1 and calls[0] == dict(chrom=True, delta_chrom=2e-4, co_guess=co_guess)
+    assert measured.uncertainty == dict(dqx=0., dqy=0.)
+    measurement.from_twiss(chromatic)
+    assert len(calls) == 1
+    measurement.run(co_guess=co_guess)
+    assert len(calls) == 2  # One chromatic Twiss per trial, without a second extraction call.
+    chromatic['dqx'] = np.nan
+    with pytest.raises(ValueError, match='Non-finite chromaticity'):
+        measurement.from_twiss(chromatic)
+
+
+@pytest.mark.parametrize('fail_trials', [False, True])
+def test_direct_chromaticity_trials_backtrack_and_restore(chromaticity_module, monkeypatch, fail_trials):
+    line = sextupole_line()
+    knobs = chromaticity_module.install_chromaticity_knobs(line)
+    matrix = np.array([[10., 20., 3., 4.], [-1., -2., -30., -40.]])
+    state = dict(error=np.zeros(2), response_scale=1.)
+    def twiss(**kwargs):
+        trims = np.array(line.get(knobs))
+        if fail_trials and np.any(trims):
+            raise ValueError('Trial unstable')
+        values = np.array([2., 3.]) + state['error'] + state['response_scale'] * matrix @ trims
+        return xd.Table(dict(name=np.array(['ip']), particle_on_co=object(),
+            completed_init='periodic', periodic=True, dqx=values[0], dqy=values[1]), col_names=['name'])
+    monkeypatch.setattr(line, 'twiss', twiss)
+    # Build the response before turning on synthetic errors and response mismatch.
+    fail_trials, requested_failure = False, fail_trials
+    optimizer = chromaticity_module.build_chromaticity_corr_optimizer(line, twiss())
+    state.update(error=np.array([1., -2.]), response_scale=3.)
+    fail_trials = requested_failure
+    measured = optimizer.measurement.run()
+    direction = optimizer.correction_direction(measured)
+    np.testing.assert_allclose(matrix @ direction, -state['error'], atol=1e-9)
+    correction = chromaticity_module.ChromaticityCorrection(line, chromaticity_optimizer=optimizer)
+    result = correction.correct(measured=measured, max_iterations=1, gains=(1., .5))
+    assert not result.report['trials'][0]['accepted']
+    if fail_trials:
+        assert result.report['status'] == 'stalled'
+        np.testing.assert_array_equal(line.get(knobs), np.zeros(4))
+        assert result.measurement is measured
+    else:
+        assert result.report['trials'][1]['accepted']
+        np.testing.assert_allclose(line.get(knobs), .5 * direction)
+        assert optimizer.compute_metrics(result.measurement)['objective'] == pytest.approx(1.25)

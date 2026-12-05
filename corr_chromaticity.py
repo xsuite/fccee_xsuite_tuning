@@ -1,12 +1,15 @@
 """Chromaticity correction using four sextupole family offsets."""
 
 from copy import copy
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
+from correction_with_orbit import CorrectionWithOrbit
+from beam_measurements import ChromaticityMeasurement
 from correction_knobs import install_correction_knob
 
 
@@ -19,11 +22,11 @@ DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
 SEXTUPOLE_FAMILY_KNOBS = ('ksf1', 'ksf2', 'ksd1', 'ksd2')
 
 
-def build_chromaticity_corr_optimizer(line, reference, *, settings=None, **twiss_kwargs):
+def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measurement=None, **twiss_kwargs):
     """Build a fixed family response and target the aligned machine's chromaticities.
 
     The shared reference includes chromaticities at nominal nonlinear strength.
-    The workflow uses this correction during refinement, after increasing errors.
+    The caller chooses when to apply the correction.
     """
     if settings is None:
         settings = copy(DEFAULT_CHROMATICITY_CORR_SETTINGS)
@@ -50,6 +53,9 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, **twiss
     optimizer.ideal_chromaticities = np.array([reference.dqx, reference.dqy])
     optimizer.chromaticity_tol = settings.chromaticity_tol
     optimizer.rcond = settings.rcond
+    optimizer.measurement = measurement or ChromaticityMeasurement(
+        line, delta_chrom=twiss_kwargs['delta_chrom'])
+    optimizer.correction_direction = partial(correction_direction, optimizer)
     optimizer.set_response(build_chromaticity_response(
         line, reference, knobs=knobs, step=settings.response_step, **twiss_kwargs))
     return optimizer
@@ -81,10 +87,10 @@ def build_chromaticity_response(line, reference, *, knobs, step, **twiss_kwargs)
     try:
         for column, knob in enumerate(knobs):
             line[knob] = baseline[column] + step
-            plus = line.twiss(method='4d', delta0=0., chrom=True, radiation_integrals=False,
+            plus = line.twiss4d(delta0=0., chrom=True, radiation_integrals=False,
                                co_guess=reference.particle_on_co, **twiss_kwargs)
             line[knob] = baseline[column] - step
-            minus = line.twiss(method='4d', delta0=0., chrom=True, radiation_integrals=False,
+            minus = line.twiss4d(delta0=0., chrom=True, radiation_integrals=False,
                                co_guess=reference.particle_on_co, **twiss_kwargs)
             response[:, column] = np.array([plus.dqx - minus.dqx,
                                              plus.dqy - minus.dqy]) / (2 * step)
@@ -96,10 +102,23 @@ def build_chromaticity_response(line, reference, *, knobs, step, **twiss_kwargs)
 
 def compute_metrics(optimizer, tw):
     if 'dqx' not in tw or 'dqy' not in tw:
-        return dict(chromaticities=None, chromaticity_error=None)
+        return dict(chromaticities=None, chromaticity_error=None, objective=None)
     values = np.array([tw.dqx, tw.dqy])
-    return dict(chromaticities=values,
-                chromaticity_error=values - optimizer.ideal_chromaticities)
+    error = values - optimizer.ideal_chromaticities
+    return dict(chromaticities=values, chromaticity_error=error, objective=float(error @ error))
+
+
+def correction_direction(optimizer, measured):
+    """Minimum-norm sextupole-family increment from the fixed clean response."""
+    residual = optimizer.compute_metrics(measured)['chromaticity_error']
+    return -optimizer.response.svd.lstsq(residual, rcond=optimizer.rcond)
+
+
+class ChromaticityCorrection(CorrectionWithOrbit):
+    """Backtrack direct sextupole trials; the caller rechecks other observables."""
+
+    def __init__(self, line, *, chromaticity_optimizer):
+        super().__init__(line, optimizer=chromaticity_optimizer)
 
 
 def goal(optimizer, tw):

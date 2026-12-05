@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class CommissioningWorkflow:
-    """Correct each optics point before advancing; chromaticity is unchecked."""
+    """Correct each optics point, including Q' at the end of squeeze steps."""
 
     def __init__(self, line, *, optics_scan, measurement_rngs, settings):
         self.line = line
@@ -117,6 +117,7 @@ class CommissioningWorkflow:
                 gc.collect()
                 self.combined_correction = CommissioningCorrection(self.line,
                     measurement_rngs=self.measurement_rngs, settings=self.settings)
+                self.combined_correction.enabled.chromaticity = True
 
                 # Correct the orbit at the weight selected during initial cleanup.
                 orbit_correction_result = self.combined_correction.orbit_cleanup.correct_orbit_at_fixed_weight(
@@ -137,8 +138,8 @@ class CommissioningWorkflow:
                 if correction_result.report['status'] == 'interrupted':
                     raise KeyboardInterrupt
 
-                # Accept the complete change only when all on-momentum goals pass.
-                step_report['accepted'] = bool(correction_result.report['on_momentum_ready']
+                # Accept the complete change only when on-momentum and Q' goals pass together.
+                step_report['accepted'] = bool(correction_result.report['all_targets_met']
                     and correction_result.report['status'] not in ('failed', 'not_ready'))
                 if step_report['accepted']:
                     self.beta_star_scale = float(target_beta_star_scale)
@@ -174,6 +175,7 @@ class CommissioningWorkflow:
         self.status = 'completed'
 
         # Polish coupling at nominal beta, reusing the endpoint models and orbit weight.
+        self.combined_correction.enabled.chromaticity = False
         self.combined_correction.coupling_optimizer.c_minus_tol = self.settings.polishing.c_minus_tol
         self.polishing_result = self.combined_correction.correct(
             twiss=self.accepted_twiss, settings=self.settings,
@@ -214,6 +216,7 @@ class CommissioningWorkflow:
             total_seconds=perf_counter()-self.run_started,
             nominal_reached=self.beta_star_scale == 1. and self.accepted_knob_values is not None,
             chromaticity_checked=False, chromatic_coupling_checked=True, ready_for_squeeze=False,
+            squeeze_chromaticity_checked=bool(self.squeeze_history),
             accepted_steps=sum(step_report['accepted'] for step_report in self.squeeze_history),
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
             settings=self.settings)

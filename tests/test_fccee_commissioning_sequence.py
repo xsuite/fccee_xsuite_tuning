@@ -176,7 +176,7 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
     monkeypatch.setattr(correction, 'evaluate', lambda measured: dict(
         coupling=dict(c_minus=.01, dy_rms=.01),
         phase_optics=dict(phase_rms=[.01, .01], dx_rms=.01, tune_error=[.01, .01]),
-        on_momentum_ready=False, all_targets_met=False))
+        on_momentum_ready=False, all_targets_met=False, chromaticity=None))
     settings = SimpleNamespace(coupling=coupling_settings,
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
         tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True)
@@ -275,3 +275,66 @@ def test_chromatic_stage_is_optional_and_all_goals_are_rechecked(monkeypatch, en
     assert result.metrics['on_momentum_ready'] == (disabled_stage is None)
     if disabled_stage is not None:
         assert not result.metrics[disabled_stage + '_target_met']
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch, enabled):
+    module = importlib.import_module('commissioning_correction')
+    state = dict(c_minus=.01, dqx=1., revision=0)
+    line = SimpleNamespace(get=lambda names: [state[name] for name in names])
+    calls, reads = [], []
+    def twiss():
+        return SimpleNamespace(**state, particle_on_co=object(), bx=np.zeros(2), by=np.zeros(2))
+    phase = SyntheticMeasurement(line)
+    coupling = SimpleNamespace(measurement=phase, c_minus_tol=.003,
+        compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)),
+        goal=lambda m: m.c_minus < .003)
+    optics = SimpleNamespace(measurement=phase, goal=lambda m: True,
+        compute_metrics=lambda m: dict(phase_rms=np.zeros(2), dx_rms=0., tune_error=np.zeros(2)))
+    qprime = SyntheticMeasurement(line, readout=lambda tw: reads.append(tw.c_minus) or {})
+    chromaticity = SimpleNamespace(measurement=qprime, goal=lambda m: abs(m.dqx) < .1,
+        compute_metrics=lambda m: dict(chromaticity_error=[m.dqx, 0.], objective=m.dqx**2))
+    class Stage:
+        def __init__(self, name):
+            self.name = name
+        def correct(self, *, measured, **kwargs):
+            calls.append(self.name)
+            if self.name == 'coupling':
+                # Leave the first pass unready; Q' must neither measure nor correct.
+                state['c_minus'] = .005 if calls.count('coupling') == 1 else .001
+            elif self.name == 'chromaticity':
+                assert state['c_minus'] < .003
+                assert 'alternate_orbit' not in kwargs and 'alternate_tunes' not in kwargs
+                assert kwargs['max_iterations'] == 1
+                if abs(state['dqx']) > .1:
+                    state.update(dqx=0., c_minus=.01)  # Q' improves but disturbs coupling.
+            state['revision'] += 1
+            measured = phase.from_twiss(twiss())
+            return SimpleNamespace(twiss=measured.twiss, measurement=measured,
+                report=dict(status='converged', orbit_failures=0))
+    def prepare(self, **kwargs):
+        self.coupling_optimizer, self.optics_optimizer = coupling, optics
+        self.tune_optimizer = SimpleNamespace(measurement=phase, goal=lambda m: True)
+        self.orbit_cleanup = SimpleNamespace(measurement=phase,
+            settings=SimpleNamespace(max_bpm_rms=1e-4, max_bpm_abs=.002))
+        self.coupling_correction, self.optics_correction = Stage('coupling'), Stage('optics')
+        self.chromaticity_optimizer, self.chromaticity_correction = chromaticity, Stage('chromaticity')
+        self.knob_names = ['revision']
+    monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
+    correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
+    correction.enabled.chromaticity = enabled
+    settings = SimpleNamespace(coupling=SimpleNamespace(gains=(1.,), rescale_tunes=True),
+        optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True,
+        tunes=SimpleNamespace(gains=(1.,)), chromaticity=SimpleNamespace(gains=(1.,)))
+    result = correction.correct(twiss=twiss(), settings=settings, max_iterations=4,
+                                orbit_corrector_strength_weight=100.)
+    assert result.metrics['all_targets_met']
+    assert calls[:4] == ['coupling', 'optics', 'coupling', 'optics']
+    if enabled:
+        assert calls[4:] == ['chromaticity', 'coupling', 'optics', 'chromaticity']
+        assert all(value < .003 for value in reads)
+        assert not result.report['history'][1]['on_momentum_ready']
+        assert result.metrics['chromaticity_target_met']
+    else:
+        assert not reads and len(calls) == 4
+        assert result.metrics['chromaticity'] is None

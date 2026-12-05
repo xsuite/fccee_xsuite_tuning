@@ -12,6 +12,29 @@ class TuneMeasurement(Measurement):
                     uncertainty=dict(qx=0., qy=0.)), ['name']
 
 
+class ChromaticityMeasurement(Measurement):
+    """Noise-free Q' readout, cached within the current machine acquisition.
+
+    A supplied on-momentum Twiss seeds a chromatic Twiss on first access.
+    Trials already computed with chrom=True reuse their chromaticities directly.
+    """
+
+    def __init__(self, line, *, delta_chrom=2e-4):
+        super().__init__(line, delta_chrom=delta_chrom)
+        self.twiss_kwargs['chrom'] = True
+
+    def _extract(self, acquisition):
+        twiss = acquisition.twiss
+        if 'dqx' not in twiss or 'dqy' not in twiss:
+            twiss = self.line.twiss4d(co_guess=twiss.particle_on_co, **self.twiss_kwargs)
+        return dict(name=np.array([], dtype=str), dqx=float(twiss.dqx), dqy=float(twiss.dqy),
+                    uncertainty=dict(dqx=0., dqy=0.)), ['name']
+
+    def _validate(self, data):
+        if not np.isfinite([data['dqx'], data['dqy']]).all():
+            raise ValueError('Non-finite chromaticity measurement')
+
+
 class DispersionMeasurement(Measurement):
     def _extract(self, acquisition):
         twiss = acquisition.twiss
