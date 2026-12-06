@@ -52,6 +52,15 @@ The [large-beta optics workflow](large_beta_optics/README.md) uses the same
 local lattice inputs.
 Auxiliary `ssxt` sextupoles use the error recipe's existing “other arc element”
 tolerances; SF/SD-specific trim-coil errors remain restricted to SF/SD magnets.
+Systematic field errors follow the aperture parity in the
+[August magnet tables, slides 9–10](https://indico.cern.ch/event/1721388/contributions/7241892/attachments/3332620/5970546/260826_tuning.pdf#page=9).
+Adjacent arcs alternate apertures: even normal and odd skew systematic terms
+reverse in dipoles; odd normal and even skew terms reverse in quadrupoles.
+Arc 0 keeps the recipe's left-aperture dipole signs, so systematic b4 alternates
+between +0.5 and -0.5 units. Random samples and their sequence are unchanged.
+Saved error metadata records `systematic_sign_convention='aperture_parity_v1'`.
+Machines prepared with the previous sign convention must be regenerated;
+updating the installer does not modify existing JSON files.
 Settings such as the random seed, correction tolerances, and ramp increments
 are near the top of the scripts or in the corresponding `corr_*` module.
 Input and output paths are resolved relative to the scripts.

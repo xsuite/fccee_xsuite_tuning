@@ -5,8 +5,12 @@ https://indico.cern.ch/event/1704042/contributions/7166876/attachments/3307462/5
 
 Field harmonics are in 1e-4 units at 10 mm. The factorial/radius conversion is
 the one in xmask/xmask/lhc/load_wise.py. Coefficients here use the lattice frame;
-LHC measurement-frame sign factors are not imported. Alternate arc orientations
-reverse systematic a2/b3/a4 in dipoles and the quadrupole magnetic-centre dx.
+LHC measurement-frame sign factors are not imported. Between apertures,
+systematic even normal / odd skew terms reverse in dipoles, and odd normal /
+even skew terms reverse in quadrupoles (including magnetic-centre dx).
+The sign rule is from the August 2026 magnet tables, slides 9-10 (SIGN_SOURCE).
+The existing coefficients define arc 0; for dipoles these have the left-aperture
+signs of that table (positive b4). Adjacent arcs alternate apertures.
 
 This is an example mapping, not the original pyAT simulation: neighbouring
 quad/sextupole groups stand in for girders, with common translations and roll.
@@ -24,6 +28,8 @@ import numpy as np
 
 SOURCE = ('https://indico.cern.ch/event/1704042/contributions/7166876/'
           'attachments/3307462/5918024/LCC_tuning02072026.pdf')
+SIGN_SOURCE = ('https://indico.cern.ch/event/1721388/contributions/7241892/'
+               'attachments/3332620/5970546/260826_tuning.pdf')
 R_REF = 0.010
 TRUNCATION = 2.5
 AXES = {'dx': 'shift_x', 'dy': 'shift_y', 'ds': 'shift_s', 'roll': 'rot_s_rad'}
@@ -260,8 +266,11 @@ def install_errors(line, seed=12345):
             mean, sigma = settings['systematic'], settings['random_sigma']
             n = int(harmonic[1:]) - 1
             skew = harmonic[0] == 'a'
-            # Mirror-related systematic field terms change sign each octant.
-            if category == 'arc_dipole' and harmonic in ('a2', 'b3', 'a4'):
+            # Relative harmonics under aperture reflection:
+            # b_n -> (-1)**(n-m) b_n; a_n -> (-1)**(n-m+1) a_n.
+            # Both orders here are zero based. Only the systematic mean flips;
+            # independent random draws and their sequence remain unchanged.
+            if category in ('arc_dipole', 'arc_quad') and (n - order + skew) % 2:
                 mean *= (-1)**group['arc_index']
             sample = sigma * truncated_normal(rng) if sigma else 0.0
             record['field_units'][harmonic] = [mean, sample]
@@ -301,6 +310,9 @@ def install_errors(line, seed=12345):
 
     line.metadata['tuning_errors'] = dict(
         source=SOURCE, slide=7, seed=seed, reference_radius_m=R_REF,
+        sign_source=SIGN_SOURCE, sign_slides=[9, 10],
+        systematic_sign_convention='aperture_parity_v1',
+        arc_zero_dipole_aperture='left',
         gaussian_cut=TRUNCATION, knobs=sorted(knob_names),
         counts=dict(Counter(g['category'] for g in groups)),
         magnets=records, girders=girder_records, bpm_samples=bpm_samples,
@@ -309,7 +321,8 @@ def install_errors(line, seed=12345):
                                 phase=1e-4, coupling_rdts=1e-4),
         assumptions=[
             'Static slide-7 recipe; current-dependent trim errors excluded.',
-            'Lattice-frame harmonics; alternate dipole a2/b3/a4 and quad dx signs.',
+            'Alternate systematic dipole even normal/odd skew and quad odd normal/even skew terms.',
+            'Arc 0 retains recipe signs (dipole left aperture); random draws do not alternate.',
             'Contiguous pieces of the same family share errors across zero-length inserts.',
             'Arc quad and nearest sextupole share girder translations and roll.',
             'Auxiliary arc/DS SSXT sextupoles, octupoles and decapoles use Other elt. tolerances.',
