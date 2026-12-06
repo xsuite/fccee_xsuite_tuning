@@ -55,10 +55,6 @@ settings = SimpleNamespace(
     polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40),
     chromaticity=SimpleNamespace(chromaticity_tol=.1, response_step=1e-4,
         delta_chrom=2e-4, rcond=1e-8, gains=tuple(2.**-i for i in range(9))),
-    chromatic_coupling=SimpleNamespace(
-        observation_name='septum.p', delta_step=1e-4, response_step=1e-2,
-        g_minus_tol=5e-2, rcond=1e-9, max_iterations=40,
-        gains=(.5, .25, .125, .0625), relative_improvement=1e-6),
     max_orbit_failures=6, max_consecutive_orbit_failures=3,  # Squeeze destinations only.
     initial_reduction=.30, max_reduction=.50, min_reduction=.01)
 settings.orbit.corrector_strength_weight = 1e-3  # Fallback before initial cleanup selects a weight.
@@ -109,9 +105,8 @@ closure_result = close_trajectory(
 workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
     measurement_rngs=measurement_rngs, settings=settings)
 
-# Clean the orbit, squeeze to nominal, polish coupling, then correct its momentum slope.
+# Clean the orbit, squeeze to nominal, then polish coupling while correcting Q'.
 result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)
 twiss, report = result.twiss, result.report
 combined_correction = workflow.combined_correction
-chromatic_coupling_correction = combined_correction.chromatic_coupling
 logger.info('101 total: %.1f s', perf_counter()-started)

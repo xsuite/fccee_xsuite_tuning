@@ -14,7 +14,6 @@ import corr_optics
 import corr_coupling
 import corr_tune
 import corr_chromaticity
-import corr_chromatic_coupling
 from error_recipe import install_errors
 from correction_workflow import install_nonlinear_switch
 
@@ -36,7 +35,6 @@ install_nonlinear_switch(line)  # Stays at one throughout commissioning.
 corr_orbit.install_orbit_knobs(line)
 corr_optics.install_optics_knobs(line)
 corr_coupling.install_coupling_knobs(line)
-corr_chromatic_coupling.install_chromatic_coupling_knobs(line)
 corr_tune.install_tune_knobs(line, families=['kqf2.p', 'kqd1.p'])
 corr_chromaticity.install_chromaticity_knobs(
     line, families=['ksf1.p', 'ksf2.p', 'ksd1.p', 'ksd2.p'])

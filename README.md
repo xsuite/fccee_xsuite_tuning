@@ -92,11 +92,7 @@ install errors with seed 12345 and zero-valued correction trims, and
 save `experiments/commissioning/prepared.json` as the input to threading. Radiation is off
 and cavity settings are unchanged. Preparation does not compute Twiss or perform
 correction; the initial optics are selected in `101_correct.py`.
-Preparation also attaches eight arc skew-sextupole knobs to the 104 existing
-`ssxt.*.p` magnets (13 per arc), initially zero. Each knob is the integrated
-skew strength per magnet in m^-2; existing strengths and alignment/field errors
-are preserved. Both `on_chromatic_coupling_corr` and `on_nonlinear` scale the new
-contribution. Second-order chromaticity knobs are not installed in this workflow.
+Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
 `101_correct.py` uses `OpticsScan(OPTICS_DIR)` to select the largest available
@@ -329,8 +325,7 @@ directly, separated by phase comments. Each squeeze attempt explicitly applies
 the proposed nominal strengths, prepares models, cleans the orbit, corrects,
 then accepts or restores the previous point. `CommissioningCorrection` is constructed
 directly after applying each nominal optics setting. Final coupling polishing
-reuses the nominal endpoint object. Its optional `chromatic_coupling` stage is enabled afterward, adding direct
-skew-sextupole steps to the same outer loop. The `chromaticity` stage is enabled
+reuses the nominal endpoint object. The `chromaticity` stage is enabled
 at squeeze destinations and throughout final refinement, after on-momentum goals pass.
 
 Set constants in the script and run it with Python or IPython. `line`, `workflow`,
@@ -366,15 +361,15 @@ or the source Twiss table.
 and plane (threading, turn boundary and closed orbit), and 1.25e-3 RMS magnitude
 per complex on-momentum RDT (`f1001`, `f1010`). Each RDT component therefore has
 standard deviation 1.25e-3 / sqrt(2). BPM offsets/rolls and the existing 1e-4-turn
-phase-advance noise remain active. Tune, dispersion, `c_minus` and off-momentum
-chromatic-coupling readouts remain exact. The orbit, coupling and phase RNGs are
+phase-advance noise remain active. Tune, dispersion and `c_minus` readouts
+remain exact. The orbit, coupling and phase RNGs are
 independent, persist across optics points and are not rewound on rejection.
 Noise is disabled by default in the measurement classes, preserving the
 error-ramp workflow. Ideal references bypass readout noise without drawing it.
 
 With this noise configuration, orbit cleanup stops on objective changes below
-1%, and final chromatic-coupling correction starts at half gain with up to
-40 passes. For machine-error seed 12398 and the script's noise seeds:
+1%. The following historical comparison used the now-removed chromatic-coupling
+stage (half gain, up to 40 passes), machine-error seed 12398 and the script's noise seeds:
 
 | Orbit stopping rule | Full experiment time | Final-stage passes | Result |
 | --- | ---: | ---: | --- |
@@ -603,8 +598,8 @@ reports are under `experiments/direct_commissioning/`.
 ## Beta squeeze with endpoint chromaticity correction
 
 `CommissioningWorkflow.run()` sets `combined_correction.enabled.chromaticity = True`
-for squeeze destinations and final coupling polishing, and keeps it enabled
-during chromatic-coupling correction. Startup leaves Q' correction disabled.
+for squeeze destinations and final coupling polishing. Startup leaves Q'
+correction disabled.
 
 The Q' stage reuses `corr_chromaticity` and the four existing sextupole-family
 trims. Its fixed clean-model response uses central differences of `1e-4 m^-3`,
@@ -619,9 +614,11 @@ rechecked, and the outer loop repairs any disturbed on-momentum observables
 before another Q' attempt. A destination is accepted only when all goals pass
 together; rejection restores sextupole trims along with the other machine knobs.
 The per-destination report retains chromaticity errors, trials and stage timing.
-Final convergence requires on-momentum, Q' and chromatic-coupling goals to pass
-together. `chromaticity_checked` records whether final Q' readings were available;
+Final convergence requires on-momentum and Q' goals to pass together. `chromaticity_checked` records whether final Q' readings were available;
 `squeeze_chromaticity_checked` records checks at accepted squeeze endpoints.
+
+The following two historical benchmarks included the now-removed chromatic-coupling
+stage; their timings do not describe the current workflow.
 
 Before enabling Q' during final refinement, seed 12398 with the configured
 orbit/RDT/phase noise completed in 356.1 s
@@ -643,12 +640,12 @@ was needed on pass nine. All goals passed together: Q' errors
 Logs, report and saved machine are under
 `experiments/final_chromaticity_20261205/seed_12398/`.
 
-After threading, `101` runs orbit cleanup, initial correction, the full squeeze, coupling polishing and chromatic coupling
-in one `CommissioningWorkflow.run(...)` call. A failed initial correction
+After threading, `101` runs orbit cleanup, initial correction, the full squeeze
+and coupling polishing in one `CommissioningWorkflow.run(...)` call. A failed initial correction
 stops before squeezing. The initial correction uses exactly the same coordinator
 as later points, with a larger iteration budget and optional startup tune rescue.
 Q' is corrected at each squeeze destination, after the on-momentum goals pass.
-Chromatic coupling is corrected only after polishing.
+Q' correction remains enabled during polishing.
 
 `beta_star_scale` is the nominal multiplier of both horizontal and vertical
 beta* at all four IPs. Scale 1 corresponds to approximately 9 cm / 0.8 mm;
@@ -728,77 +725,20 @@ and the final state may miss on-momentum readiness criteria.
 readiness metrics and timings. The initial point is under `initial`; later
 proposals are under `attempts`; `polishing` holds the combined correction report
 directly, including its `status` and `on_momentum_ready` flags.
-`workflow.polishing_result` retains the pre-chromatic polishing endpoint.
-`workflow.chromatic_coupling_result`, `result.twiss` and the top-level metrics
-describe the final retained endpoint, evaluated with the tighter coupling tolerance.
+`workflow.polishing_result`, `result.twiss` and the top-level metrics describe
+the final retained endpoint, evaluated with the tighter coupling tolerance.
 An exception leaves the accumulated diagnostics available on `workflow`, but
 does not finalize the summary report or return a result.
-The final chromatic-coupling stage measures complex central differences of
-`f1001` and `f1010` at `septum.p`, using periodic `twiss4d(chrom=False)` at
-momentum offsets ±1e-4 and the on-momentum closed orbit as seed. It uses the
-common measurement hooks and adds no noise. Only the real and imaginary parts
-of the `f1001` slope (`g_minus`) enter correction and acceptance; `g_plus` is
-reported. The target is `abs(g_minus) < 0.05`.
-
-`corr_chromatic_coupling.py` probes the eight circuits on the corrected input
-with integrated-strength steps of 0.01 m^-2 per magnet. It compares momentum
-steps h/2, h and 2h, and response steps epsilon and epsilon/2, recording and
-logging the differences. The selected 2-by-8 response must have rank two at
-relative cutoff 1e-9. Its SVD is reused for minimum-norm directions.
-
 `combined_correction.enabled` holds the coordinator switches: `coupling=True`,
-`optics=True`, and `chromatic_coupling=False` by default. Individual correction
-objects have no enable flag; a direct `.correct()` call always runs them.
-`combined_correction.enabled.chromatic_coupling` stays false during initial
-correction, squeezing and coupling polishing. The workflow sets it to true
-at the end and calls the same `combined_correction.correct()` again. Each
-outer iteration runs coupling and optics with their existing inner orbit/tune
-correction, then one direct chromatic-coupling step. There is no combined
-correction or polishing inside a skew-sextupole trial.
+`optics=True`, and `chromaticity=False` by default. Individual correction objects
+have no enable flag; a direct `.correct()` call always runs them. After each
+pass, `on_momentum_ready` reports the ordinary goals; `all_targets_met` checks
+all enabled stage goals, while always requiring orbit and tune readiness.
+The workflow enables Q' correction during squeezing and final polishing.
 
-The chromatic step tries gains 1, 1/2, 1/4, 1/8 and 1/16 and accepts a relative
-improvement in `abs(g_minus)` exceeding 1e-6. Other correctors remain fixed
-while measuring and accepting the trial. Unstable or rejected trials restore
-the skew-sextupole knobs. The next outer iteration corrects any resulting
-on-momentum disturbance; orbit cleanup still runs if BPM bounds fail even
-when the other stage targets already pass.
-
-After each full pass, all enabled goals are checked on the same retained
-machine state. `on_momentum_ready` reports the ordinary goals;
-`all_targets_met` checks only enabled stage goals, while always requiring orbit
-and tune readiness. Disabled chromatic coupling is not measured. The tighter
-coupling-polishing tolerance stays active throughout. A small chromatic slope
-alone cannot terminate the combined loop, and subsequent optics correction
-must not invalidate the final slope. Exhaustion or failure is reported as
-`chromatic_coupling_incomplete`, retaining the last state of the ordinary
-combined loop. This deliberately replaces the specification's nested
-refinement-before-acceptance algorithm. Q' stays enabled, and its 0.1-per-plane
-goal must pass along with the on-momentum and chromatic-coupling goals.
-
-Settings live in `settings.chromatic_coupling` in `101_correct.py`, including
-the outer-iteration budget. The stage and lazily built optimizer are available
-as `combined_correction.chromatic_coupling` and its `.optimizer`. No response
-probing or chromatic measurement occurs while the stage is disabled. The
-first enabled correction builds the response on its corrected input, and
-later passes reuse it. The combined report under `report['chromatic_coupling']`
-contains per-stage trial histories, current slopes and response diagnostics.
-Complex slopes are reported as `[real, imag]`.
-
-The correctors are the existing finite-length SSXT magnets with their installed
-errors, replacing the specification's new ideal thin magnets.
-Regenerate the prepared machine with `100_prepare_machine.py` before running
-this version of `101_correct.py`.
-
-The direct-stage workflow was tested on fresh seed 12398. The final combined
-loop converged in eight passes (seven skew-sextupole steps): `abs(g_minus)`
-fell from 2.9669 to 0.03765, with final `abs(C_minus)` 2.746e-4 and all enabled
-goals passing together. The slope first passed at iteration five; the loop
-continued until coupling and tunes passed too. The final stage took 83.5 s,
-including 30.3 s of response preparation and diagnostics. The complete `101`
-script took 372.1 s before the experiment's final save; peak RSS was 3.17 GiB.
-The uncorrected diagnostic `abs(g_plus)` increased from 0.316 to 8.375.
-Logs, the report and output machine are under
-`experiments/chromatic_coupling_direct_20261204/seed_12398/`.
+Chromatic-coupling correction and its skew-sextupole knob installation have
+been removed. Commissioning finishes with coupling polishing and Q' correction.
+Saved diagnostic experiments remain available under `experiments/` and `analysis/`.
 
 No checkpoints are written or reloaded. To follow a run from the terminal:
 
@@ -968,7 +908,6 @@ default. For interactive plotting, start IPython and run:
 | [`measurement.py`](measurement.py), [`beam_measurements.py`](beam_measurements.py) | Shared acquisitions, observable readouts and instrument-error hooks. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |
-| `corr_chromatic_coupling.py` | Arc skew-sextupole knobs, chromatic-coupling response and direct trials. |
 | [`response_builders.py`](response_builders.py) | Analytical orbit, normal-quadrupole, and skew-quadrupole responses. |
 | [`tests/`](tests/) | Focused installation, response, workflow, and analysis checks. |
 
