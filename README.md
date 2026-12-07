@@ -944,6 +944,58 @@ default. For interactive plotting, start IPython and run:
   `analysis/da_ma_6d/`; suppressing arc-dipole b4 selects `analysis/da_ma_6d_b4_off/`.
 
 
+## Analyze a commissioned machine
+
+`110_analyze_after_squeeze.py` and `111_da_ma.py` mirror the prototype analysis
+scripts for the current commissioning output. Both default to the successful
+seed 12401 from `experiments/robustness_final_chromaticity_20261205/`; change
+`SEED` or `INPUT` near the top to select another saved machine. They run at
+script scope, so their measurements and results remain available in IPython.
+
+```python
+%matplotlib
+%run 110_analyze_after_squeeze.py
+# or
+%run 111_da_ma.py
+```
+
+- **110:** on-momentum phase, beta, dispersion, tune, chromaticity and IP
+  diagnostics; clean/corrected tunes and **C-minus versus momentum offset**
+  over ±1%. Failed or unreached Twiss points remain NaN, with errors recorded.
+  Results are in `analysis/commissioning_seed_12401/momentum_scan/`, including
+  `momentum_scan.npz`, `summary.json` and PNG/PDF plots. The NPZ includes
+  `c_minus` and `clean_c_minus` on the saved `delta` grid.
+- **111:** a preliminary 300-turn dynamic-aperture map and an initial-momentum
+  offset versus transverse-amplitude survival map at `septum.p`. The pilot
+  reports an approximate runtime before the full scans. Results are in
+  `analysis/commissioning_seed_12401/da_ma/`, with particle losses, launch
+  coordinates and PNG/PDF comparison plots. `RUN_SCANS=False` runs only the
+  preparation and pilot. This is a survival map, not a local Touschek momentum
+  acceptance or lifetime calculation.
+
+Both use explicit `twiss4d()` calls, radiation and RF kicks off. Each clean
+comparison starts from the same saved machine, retaining nominal optics and
+nonlinear strengths while disabling errors and every installed correction
+switch. The corrected copy retains its saved strengths; no correction or
+radiation tapering is applied. Physical orbit and noiseless optics diagnostics
+are independent of the simulated correction readout noise. The input machine
+is not overwritten. Existing `003`/`004` analysis scripts remain unchanged.
+Eight-thread tracking requires an OpenMP-capable compiler. In the local `py313`
+environment, select it before starting Python/IPython with
+`export CC="$CONDA_PREFIX/bin/clang"`; Apple's system compiler does not accept
+`-fopenmp`. Setting `TRACKING_THREADS=0` uses serial tracking instead.
+
+For seed 12401, all 21 momentum-scan points succeeded. Noiseless BPM beta-beating
+RMS was 0.12% / 0.25% (x/y), with on-momentum `C_minus=1.55e-4`.
+`C_minus` grew to 0.0835 / 0.0758 at −1% / +1% momentum offset. In the 300-turn
+DA scan, all clean launches survived through the tested 20σ radius; all corrected
+sampled angles survived through 12σ, with first losses at 14σ. DA survivors were
+176/176 clean and 155/176 corrected. Momentum-offset/amplitude survivors were
+390/572 clean and 252/572 corrected. These are preliminary grid results with
+radiation/RF off, no aperture elements and the input's 1 m global tracking limit.
+Logs and a compact result summary are under
+`experiments/commissioning_analysis_20261205/seed_12401/`.
+
 ## Code and documentation
 
 | File | Responsibility |

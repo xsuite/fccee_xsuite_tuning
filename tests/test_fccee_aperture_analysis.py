@@ -1,18 +1,30 @@
 """Launch conventions and loss bookkeeping for the standalone 6D analysis."""
+import ast
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import xtrack as xt
 
-spec = importlib.util.spec_from_file_location('fccee_aperture',
-    Path(__file__).resolve().parents[1] / '004_da_ma_6d.py')
-analysis = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(analysis)
+@pytest.fixture(params=['004_da_ma_6d.py', '111_da_ma.py'])
+def analysis(request):
+    path = Path(__file__).resolve().parents[1] / request.param
+    spec = importlib.util.spec_from_file_location('fccee_aperture', path)
+    module = importlib.util.module_from_spec(spec)
+    # The commissioning script runs at module scope; load its definitions only.
+    tree = ast.parse(path.read_text())
+    for i, node in enumerate(tree.body):
+        if (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == 'started'):
+            tree.body = tree.body[:i]
+            break
+    exec(compile(tree, str(path), 'exec'), module.__dict__)
+    return module
 
 
-def test_ma_actions_and_eight_phase_directions():
+def test_ma_actions_and_eight_phase_directions(analysis):
     _, grid = analysis.launch_grids()
     shape = (len(analysis.MA_AMPLITUDES), len(analysis.MA_DELTAS), len(analysis.MA_PHASES))
     x, px, y, py = [grid[k].reshape(shape) for k in ('x_norm', 'px_norm', 'y_norm', 'py_norm')]
@@ -25,7 +37,7 @@ def test_ma_actions_and_eight_phase_directions():
     np.testing.assert_allclose(np.sort(directions.ravel()), np.arange(8)*np.pi/4)
 
 
-def test_loss_bookkeeping_after_particle_reordering():
+def test_loss_bookkeeping_after_particle_reordering(analysis):
     p = SimpleNamespace(particle_id=np.array([2, 0, 3, 1]),
         state=np.array([1, -1, 1, -1]), at_turn=np.array([300, 7, 300, 0]),
         at_element=np.array([0, 12, 0, 91]))
@@ -35,7 +47,7 @@ def test_loss_bookkeeping_after_particle_reordering():
     np.testing.assert_array_equal(result['at_element'], [12, 91, 0, 0])
 
 
-def test_launch_fixes_physical_longitudinal_coordinates_and_includes_dispersion():
+def test_launch_fixes_physical_longitudinal_coordinates_and_includes_dispersion(analysis):
     line = xt.Line(elements=[xt.Drift(length=1)])
     line.particle_ref = xt.Particles(p0c=45.6e9, mass0=xt.ELECTRON_MASS_EV)
     line.build_tracker()
@@ -59,7 +71,7 @@ def test_launch_fixes_physical_longitudinal_coordinates_and_includes_dispersion(
     np.testing.assert_allclose(p.x[1], expected_x, atol=1e-14)
 
 
-def test_separate_action_fits_do_not_alias_horizontal_curvature_into_vertical_slope():
+def test_separate_action_fits_do_not_alias_horizontal_curvature_into_vertical_slope(analysis):
     actions = analysis.DETUNING_AMPLITUDES**2 * np.array([analysis.GEMITT_X, analysis.GEMITT_Y]) / 2
     detuning = np.array([[1.7e5, 2.2e5], [2.2e5, -3.3e5]])
     tunes = np.array([.157, .2]) + actions @ detuning.T
