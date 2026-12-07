@@ -31,7 +31,7 @@ line.configure_radiation(model=None)
 line.twiss_default.clear()
 
 install_errors(line, seed=SEED)
-install_nonlinear_switch(line)  # Stays at one throughout commissioning.
+install_nonlinear_switch(line)  # Full strength for the squeeze; ramped by 101b.
 corr_orbit.install_orbit_knobs(line)
 corr_optics.install_optics_knobs(line)
 corr_coupling.install_coupling_knobs(line)

@@ -84,6 +84,56 @@ tapering off. Both chromatic corrections are skipped during the error ramp and
 applied during refinement, first order before second order. All correction
 goals are rechecked after changes.
 
+## Error ramp with the commissioning correction engine
+
+`101b_correct_error_ramp.py` is an alternative to the beta-squeeze script. Both
+load the same `experiments/commissioning/prepared.json` from `100_prepare_machine.py`.
+`101b` selects beta-star scale 1 through `OpticsScan`, skips threading and uses
+`ErrorRampWorkflow` with the same `CommissioningCorrection` as `101`.
+The existing `001`/`002` workflow remains available unchanged.
+
+The correction settings in the two scripts use the same observables, targets
+and gain trials: phase advances and horizontal dispersion, coupling RDTs and
+vertical dispersion, orbit and tunes. `101b` disables random readout noise on
+orbit, coupling RDTs and phase advances; installed machine errors and BPM
+offsets/rolls remain active. `101` keeps its configured measurement noise.
+Q' stays disabled during the error ramp. Final polishing tightens C-minus to
+3e-4 and enables Q' with a 0.1 tolerance in each plane. There is no second-order chromaticity correction.
+
+`ErrorRampWorkflow.run()` visibly owns the progression and rollback:
+
+1. Zero correction trims and build clean responses/SVDs once at full nominal
+   nonlinear strength, then set errors and nonlinear strengths to zero.
+2. Clean the starting orbit and choose the fixed orbit penalty.
+3. Propose a higher common error/nonlinear fraction; extrapolate accepted
+   correction trims by the fraction ratio, excluding Q' family trims that
+   already scale through `on_nonlinear`.
+4. Clean the orbit, compute periodic `twiss4d(chrom=False)`, then run the shared
+   coupling/optics correction with inner orbit and tune correction.
+5. Accept only if all enabled goals pass. Otherwise restore all trims and both
+   strength switches and halve the increment. Measurement RNGs are not rewound.
+6. At full strength, run the same final coupling polishing with Q' as `101`.
+
+The initial increment is 0.0125, the maximum 0.10 and the minimum 1e-5. An
+accepted step requiring at most three correction passes grows the next increment
+by 1.25. A retry below the minimum raises with the last accepted machine restored;
+polishing does not start. Unexpected errors and interrupts also restore a ramp
+trial before propagating. Polishing retains its endpoint and reports
+`polishing_incomplete` if it does not converge, as in the beta-squeeze workflow.
+
+Both scripts expose `line`, `workflow`, `combined_correction`, `twiss` and `report`
+at module scope. They save `final_machine.json` on completion, or
+`partial_machine.json` for incomplete polishing, under separate directories:
+`experiments/commissioning/` for `101`, `experiments/error_ramp/` for `101b`.
+The report remains in memory; there are no intermediate checkpoints or reloads.
+Set `INPUT` in the common `110_analyze_after_squeeze.py` and `111_da_ma.py` to
+either output to compare their chromatic properties and tracked acceptance.
+
+```sh
+python 100_prepare_machine.py
+python -u 101b_correct_error_ramp.py > experiments/commissioning/error_ramp.log 2>&1
+```
+
 ## High-beta commissioning
 
 The separate `100_`, `101_`, ... series starts with full errors and nonlinear
@@ -909,6 +959,7 @@ default. For interactive plotting, start IPython and run:
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |
 | [`response_builders.py`](response_builders.py) | Analytical orbit, normal-quadrupole, and skew-quadrupole responses. |
+| [`error_ramp_workflow.py`](error_ramp_workflow.py) | Adaptive error/nonlinear ramp using the shared commissioning correction engine. |
 | [`tests/`](tests/) | Focused installation, response, workflow, and analysis checks. |
 
 Read the [response-matrix note](doc/response_matrices.pdf) for the equations,

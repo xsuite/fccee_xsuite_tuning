@@ -23,6 +23,7 @@ from optics_scan import OpticsScan
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
+OUTPUT_DIR = HERE / 'experiments' / 'commissioning'
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
 logging.basicConfig(level=LOG_LEVEL, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)  # Avoid logging every knob assignment.
@@ -110,3 +111,9 @@ result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)
 twiss, report = result.twiss, result.report
 combined_correction = workflow.combined_correction
 logger.info('101 total: %.1f s', perf_counter()-started)
+
+# Save the retained machine for the common 110/111 analysis scripts.
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+output = OUTPUT_DIR / ('final_machine.json' if report['status'] == 'completed' else 'partial_machine.json')
+line.to_json(output)
+logger.info('Saved %s (%s)', output, report['status'])
