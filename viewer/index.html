@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FCC-ee · Correction progress</title>
+  <link rel="stylesheet" href="/viewer.css">
+  <script src="/viewer.js" defer></script>
+</head>
+<body>
+<header>
+  <div><div class="eyebrow">FCC-ee / Xsuite</div><h1>Correction progress</h1></div>
+  <div class="controls"><label>Workflow <select id="run"></select></label>
+    <label class="freeze"><input type="checkbox" id="freeze"> Freeze display</label>
+    <span id="connection" class="badge">Connecting…</span></div>
+</header>
+<main>
+  <section id="empty" class="panel empty"><h2>Waiting for a simulation</h2>
+    <p>Start <code>101_correct.py</code> or <code>101b_correct_error_ramp.py</code>. Progress appears automatically.</p>
+    <p id="empty-detail" class="path"></p></section>
+  <div id="dashboard" hidden>
+    <section id="activity" class="activity" aria-live="polite" aria-atomic="true">
+      <div class="eyebrow">Now</div><h2 id="activity-title">Waiting for progress</h2><p id="activity-detail"></p>
+    </section>
+    <section class="run-heading"><div><span id="status" class="badge"></span><h2 id="phase"></h2>
+      <p id="stage"></p></div><div class="run-clock"><strong id="elapsed"></strong><span id="freshness"></span></div></section>
+    <div id="notice" class="notice" hidden></div>
+    <section class="stats">
+      <article class="panel"><span id="accepted-label">Accepted</span><strong id="accepted">—</strong><small>Last accepted machine</small></article>
+      <article class="panel"><span>Current trial</span><strong id="proposed">—</strong><small id="step-size">No trial in progress</small></article>
+      <article class="panel"><span>Steps</span><strong id="steps">—</strong><small id="rejections"></small></article>
+      <article class="panel"><span>Outer iterations</span><strong id="iterations">—</strong><small id="noise"></small></article>
+    </section>
+    <section class="panel progress-panel"><div class="panel-title"><h3 id="progress-title">Machine progression</h3>
+      <span class="legend"><i class="accepted-dot"></i>Accepted <i class="rejected-dot"></i>Rejected <i class="trial-dot"></i>Trial</span></div>
+      <svg id="progress-chart" viewBox="0 0 1000 190" role="img" aria-label="Accepted and proposed machine settings by attempt"></svg>
+      <div class="progress-caption"><span>Attempt number</span><span>Reaching the final setting is followed by polishing.</span></div></section>
+    <section><div class="section-title"><div><h3>Correction observables</h3><p id="metric-context">No measurements yet</p></div>
+      <label>History <select id="window"><option value="100">Last 100 iterations</option><option value="2000">All retained iterations</option></select></label></div>
+      <div id="metric-grid" class="metric-grid"></div>
+      <p class="hint">Charts show absolute error / target. Dashed line = target. Values are the latest readout, including unaccepted trials.</p>
+      <div class="readiness"><span id="orbit-ready"></span><span id="all-ready"></span><span id="chroma-ready"></span></div>
+    </section>
+    <section class="panel" id="trial-details" hidden><div class="panel-title"><div><h3>Correction trials</h3><p id="trial-status" class="hint"></p></div>
+      <label>Stage <select id="trial-stage"><option value="coupling">Coupling</option><option value="optics">Optics</option><option value="chromaticity">Chromaticity</option></select></label></div>
+      <div class="table-wrap"><table><thead><tr><th>Gain</th><th>Objective improvement</th><th>Noise margin</th><th>Decision</th></tr></thead><tbody id="gain-trials"></tbody></table></div>
+      <p class="hint">Positive improvement means a lower objective. Coupling accepts RDT/Dy improvement; C− is a stopping goal.</p></section>
+    <section class="panel"><div class="panel-title"><h3>Attempt history</h3><small>Most recent first · up to 500 attempts</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Attempt</th><th>From</th><th>To</th><th>Result</th><th>Time</th></tr></thead><tbody id="attempts"></tbody></table></div></section>
+    <section class="panel"><div class="panel-title"><h3>Live log</h3><small>Latest 300 Python log messages</small></div><pre id="log" tabindex="0"></pre></section>
+    <footer><p id="source" class="path"></p><p>Read-only viewer. Freezing or closing this page does not affect the simulation.</p></footer>
+  </div>
+</main>
+</body>
+</html>

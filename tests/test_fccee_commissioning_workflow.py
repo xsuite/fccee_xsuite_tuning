@@ -426,6 +426,8 @@ def test_polishing_reuses_models_and_returns_correction_endpoint(problem, c_minu
     assert 'c_minus_tol' not in polishing
     assert p.squeeze.combined_correction.coupling_optimizer.c_minus_tol == 3e-4
     assert polishing['orbit_corrector_strength_weight'] == endpoint['orbit_corrector_strength_weight']
+    assert polishing['orbit_only_if_needed']
+    assert not any(call.get('orbit_only_if_needed', False) for call in p.corrections[:-1])
     assert 'max_orbit_failures' not in polishing and 'max_consecutive_orbit_failures' not in polishing
     assert result.report['polishing'] is p.squeeze.polishing_result.report
     assert result.report['status'] == ('completed' if status == 'converged' else 'polishing_incomplete')

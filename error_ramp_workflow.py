@@ -55,6 +55,9 @@ class ErrorRampWorkflow:
         self.polishing_result = None
         self.report = dict(initial_error_fraction=0., initial={}, attempts=self.ramp_history)
 
+        logger.info('Starting error ramp.', extra={'event': 'workflow_started',
+                    'progress': {'value': self.error_fraction}})
+
         # Build clean responses at full nonlinear strength, then start at zero.
         line.set(self.correction_knob_names, np.zeros(len(self.correction_knob_names)))
         line.set({'on_errors': 0., 'on_nonlinear': 1.})
@@ -83,7 +86,8 @@ class ErrorRampWorkflow:
                 increment=increment, accepted=False)
             self.ramp_history.append(step_report)
             logger.info('ERROR RAMP %d: %.8f -> %.8f', step_report['index'],
-                        self.error_fraction, target_error_fraction)
+                        self.error_fraction, target_error_fraction,
+                        extra={'event': 'trial_started', 'progress': step_report})
             try:
                 # Extrapolate accepted trims and set the proposed machine strengths.
                 if self.error_fraction > 0.:
@@ -124,7 +128,8 @@ class ErrorRampWorkflow:
                 line.set(self.machine_knob_names, self.accepted_knob_values)
                 step_report['seconds'] = perf_counter()-step_started
             logger.info('  %s in %.1f s', 'ACCEPTED' if step_report['accepted'] else 'REJECTED',
-                        step_report['seconds'])
+                        step_report['seconds'],
+                        extra={'event': 'trial_finished', 'progress': step_report})
 
             # Keep the existing error-ramp adaptation: grow easy steps, halve failures.
             if step_report['accepted']:
@@ -133,17 +138,20 @@ class ErrorRampWorkflow:
                     self.next_increment = min(1.25 * increment, max_increment)
             elif increment / 2 < min_increment:
                 self.status = self.report['status'] = 'failed'
+                logger.error('Minimum error increment reached.', extra={'event': 'run_failed'})
                 raise RuntimeError(f'Error ramp failed at fraction {self.error_fraction:g}: '
                                    'the next increment would be below the minimum allowed')
             else:
                 self.next_increment = increment / 2
 
-        # Polish at full strength with the same tighter C-minus target and Q' correction.
+        # Polish coupling and Q', leaving an orbit already at its target untouched.
+        logger.info('Polishing coupling with Q-prime correction.', extra={'event': 'polishing_started'})
         self.combined_correction.enabled.chromaticity = True
         self.combined_correction.coupling_optimizer.c_minus_tol = settings.polishing.c_minus_tol
         self.polishing_result = self.combined_correction.correct(
             twiss=self.accepted_twiss, settings=settings,
             max_iterations=settings.polishing.max_iterations,
+            orbit_only_if_needed=True,
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
         self.report['polishing'] = self.polishing_result.report
         self.accepted_twiss = self.polishing_result.twiss
@@ -163,6 +171,7 @@ class ErrorRampWorkflow:
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
             settings=settings)
         logger.info('Error ramp %s: fraction %g, %.1f s.',
-                    self.status, self.error_fraction, self.report['total_seconds'])
+                    self.status, self.error_fraction, self.report['total_seconds'],
+                    extra={'event': 'run_finished', 'progress': self.report})
         return SimpleNamespace(twiss=self.accepted_twiss, error_fraction=self.error_fraction,
                                beta_star_scale=1., report=self.report)

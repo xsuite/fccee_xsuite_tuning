@@ -50,6 +50,9 @@ class CommissioningWorkflow:
         self.polishing_result = None
         self.report = dict(initial_beta_factor=self.beta_star_scale, initial={}, attempts=self.squeeze_history)
 
+        logger.info('Starting commissioning at beta scale %g.', self.beta_star_scale,
+                    extra={'event': 'workflow_started', 'progress': {'value': self.beta_star_scale}})
+
         # Set the initial optics and prepare the shared correction models.
         self.line.set(self.optics_scan.strengths(self.beta_star_scale))
 
@@ -107,7 +110,8 @@ class CommissioningWorkflow:
             step_report = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
                 to_factor=float(target_beta_star_scale), log_step=float(log_beta_step), accepted=False)
             self.squeeze_history.append(step_report)
-            logger.info(f'SQUEEZE {step_report["index"]}: {self.beta_star_scale:.8f} -> {target_beta_star_scale:.8f}')
+            logger.info(f'SQUEEZE {step_report["index"]}: {self.beta_star_scale:.8f} -> {target_beta_star_scale:.8f}',
+                        extra={'event': 'trial_started', 'progress': step_report})
             try:
                 # Configure the proposed machine optics, then build its models.
                 self.line.set(self.optics_scan.strengths(target_beta_star_scale))
@@ -153,7 +157,8 @@ class CommissioningWorkflow:
                 step_report['seconds'] = perf_counter()-squeeze_step_started
                 # Release trial snapshots before the next model build.
                 orbit_correction_result = orbit_cleaned_twiss = correction_result = None
-            logger.info(f'  {"ACCEPTED" if step_report["accepted"] else "REJECTED"} in {step_report["seconds"]:.1f} s')
+            logger.info(f'  {"ACCEPTED" if step_report["accepted"] else "REJECTED"} in {step_report["seconds"]:.1f} s',
+                        extra={'event': 'trial_finished', 'progress': step_report})
 
             # Choose the next step from this attempt's outcome.
             if step_report['accepted']:
@@ -165,6 +170,7 @@ class CommissioningWorkflow:
                     self.next_log_beta_step = log_beta_step
             elif log_beta_step / 2 < self.min_log_beta_step:
                 self.status = 'failed'
+                logger.error('Minimum beta step reached.', extra={'event': 'run_failed'})
                 raise RuntimeError(
                     f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
                     'the next step would be below the minimum allowed')
@@ -173,12 +179,14 @@ class CommissioningWorkflow:
                 self.next_log_beta_step = log_beta_step / 2
         self.status = 'completed'
 
-        # Polish coupling at nominal beta while keeping Q' within tolerance.
+        # Polish coupling and Q', leaving an orbit already at its target untouched.
+        logger.info('Polishing coupling with Q-prime correction.', extra={'event': 'polishing_started'})
         self.combined_correction.enabled.chromaticity = True
         self.combined_correction.coupling_optimizer.c_minus_tol = self.settings.polishing.c_minus_tol
         self.polishing_result = self.combined_correction.correct(
             twiss=self.accepted_twiss, settings=self.settings,
             max_iterations=self.settings.polishing.max_iterations,
+            orbit_only_if_needed=True,
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
 
         # Store the polishing result in the report.
@@ -205,5 +213,6 @@ class CommissioningWorkflow:
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
             settings=self.settings)
         logger.info('Commissioning %s: beta* scale %g, %.1f s.',
-                    self.status, self.beta_star_scale, self.report['total_seconds'])
+                    self.status, self.beta_star_scale, self.report['total_seconds'],
+                    extra={'event': 'run_finished', 'progress': self.report})
         return SimpleNamespace(twiss=self.accepted_twiss, beta_star_scale=self.beta_star_scale, report=self.report)

@@ -116,6 +116,8 @@ def test_shared_models_extrapolation_and_final_polishing(problem):
         assert call['values']['chrom'] == pytest.approx(6 * previous)
     assert not any(call['polishing'] for call in p.calls[:-1])
     assert p.calls[-1]['polishing']
+    assert p.calls[-1]['orbit_only_if_needed']
+    assert not any(call.get('orbit_only_if_needed', False) for call in p.calls[:-1])
     assert result.report['status'] == 'completed' and result.error_fraction == 1.
     assert result.twiss is p.workflow.polishing_result.twiss
     assert p.line.values['nominal'] == 7.

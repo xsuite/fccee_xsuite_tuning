@@ -1,0 +1,244 @@
+"""Serve the local, read-only commissioning viewer using only the standard library."""
+
+import argparse
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+class RunFeed:
+    """Follow complete JSONL records; retain bounded chart and log histories."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.Lock()
+        self.identity = None
+        self.position = 0
+        self.reset()
+
+    def reset(self):
+        self.run_id = None
+        self.metadata = {}
+        self.status = 'waiting'
+        self.phase = 'Waiting for simulation'
+        self.stage = None
+        self.stage_results = {}
+        self.started = self.updated = None
+        self.accepted = self.initial = None
+        self.trial = None
+        self.metrics = self.accepted_metrics = None
+        self.metrics_attempt = None
+        self.c_minus_tol = None
+        self.accepted_count = self.rejected_count = self.iteration_count = 0
+        self.invalid_lines = 0
+        self.attempts = deque(maxlen=500)
+        self.iterations = deque(maxlen=2000)
+        self.logs = deque(maxlen=300)
+
+    def apply(self, record):
+        if record['run_id'] != self.run_id:
+            self.reset()
+            self.run_id = record['run_id']
+        event, data, timestamp = record['event'], record.get('data', {}), record['time']
+        self.updated = timestamp
+        if record.get('message'):
+            self.logs.append(dict(time=timestamp, level=record.get('level', 'INFO'),
+                                  logger=record.get('logger', ''), message=record['message']))
+        if event == 'run_started':
+            self.metadata = data
+            self.started = timestamp
+            self.status, self.phase = 'in_progress', 'Loading machine'
+        elif event == 'workflow_started':
+            self.initial = data['value']
+            self.phase = 'Initial correction'
+        elif event == 'trial_started':
+            self.stage_results = {}
+            if self.accepted is None:
+                self.accepted = data.get('from_fraction', data.get('from_factor'))
+            self.trial = dict(data, started=timestamp, status='in_progress')
+            self.phase = 'Error ramp' if self.metadata['workflow'] == 'error_ramp' else 'Beta squeeze'
+            self.stage = None
+        elif event == 'trial_finished':
+            trial = dict(self.trial or {}, **data)
+            trial['status'] = 'accepted' if data['accepted'] else 'rejected'
+            self.attempts.append(trial)
+            if data['accepted']:
+                self.accepted = data.get('to_fraction', data.get('to_factor'))
+                self.accepted_metrics = self.metrics
+                self.accepted_count += 1
+            else:
+                self.rejected_count += 1
+            self.trial = None
+            self.stage = None
+        elif event == 'polishing_started':
+            self.stage_results = {}
+            self.phase, self.stage = 'Final polishing', None
+            self.c_minus_tol = self.metadata['targets']['c_minus_polishing']
+        elif event == 'stage_started':
+            self.stage = data['stage']
+        elif event == 'stage_finished':
+            self.stage_results[data['stage']] = data
+        elif event == 'iteration':
+            self.metrics = data
+            self.metrics_attempt = self.trial['index'] if self.trial else None
+            self.c_minus_tol = data.get('c_minus_tol', self.c_minus_tol)
+            self.iteration_count += 1
+            self.iterations.append(dict(time=timestamp, sample=self.iteration_count,
+                attempt=self.metrics_attempt, phase=self.phase, metrics=data))
+        elif event == 'correction_finished':
+            if (self.phase == 'Initial correction' and data.get('all_targets_met')
+                    and data['status'] not in ('failed', 'not_ready', 'interrupted')):
+                self.accepted = self.initial
+                self.accepted_metrics = self.metrics
+            self.stage = 'Correction: ' + data['status'].replace('_', ' ')
+        elif event == 'run_finished':
+            self.status = data['status']
+            self.phase, self.stage = 'Finished', None
+            self.metrics = data['metrics']
+            self.accepted = data.get('error_fraction', data.get('beta_factor'))
+        elif event == 'run_failed':
+            self.status, self.stage = 'failed', None
+        elif event == 'log':
+            message = record.get('message', '')
+            if message.startswith('Preparing correction responses'):
+                self.stage = 'Preparing responses / SVDs'
+            elif message.startswith('Correction responses and SVDs prepared'):
+                self.stage = 'Preparing orbit for correction'
+            elif message.startswith('Cleaning the initial orbit'):
+                self.stage = 'Initial orbit cleanup'
+            elif message.startswith('Threading to'):
+                self.phase, self.stage = 'Threading', message
+            elif message.startswith('Turn boundary:'):
+                self.phase, self.stage = 'Turn boundary', None
+            elif message.startswith('Finding full optics'):
+                self.stage = 'Finding stable optics'
+
+    def snapshot(self):
+        with self.lock:
+            try:
+                stat = self.path.stat()
+            except FileNotFoundError:
+                self.reset()
+                self.position, self.identity = 0, None
+                return dict(available=False, path=str(self.path), status='waiting')
+            identity = (stat.st_dev, stat.st_ino)
+            # The header identifies a new run even if truncation/refill reused the inode.
+            with self.path.open('rb') as stream:
+                header = stream.readline()
+                identity += (header,)
+                if identity != self.identity or stat.st_size < self.position:
+                    self.reset()
+                    self.position, self.identity = 0, identity
+                stream.seek(self.position)
+                # Bound each refresh, allowing later polls to catch up on large feeds.
+                limit = self.position + 4*1024*1024
+                while stream.tell() < limit:
+                    before = stream.tell()
+                    line = stream.readline()
+                    if not line or not line.endswith(b'\n'):
+                        stream.seek(before)
+                        break
+                    try:
+                        record = json.loads(line)
+                        if record.get('version') != 1:
+                            raise ValueError('Unsupported progress version')
+                        self.apply(record)
+                    except (ValueError, KeyError, TypeError):
+                        self.invalid_lines += 1
+                    self.position = stream.tell()
+            pid = self.metadata.get('pid')
+            process_present = None
+            if pid:
+                try:
+                    os.kill(pid, 0)
+                    process_present = True
+                except ProcessLookupError:
+                    process_present = False
+                except PermissionError:
+                    pass
+            return dict(available=bool(self.run_id), path=str(self.path), run_id=self.run_id,
+                metadata=self.metadata, status=self.status, phase=self.phase, stage=self.stage,
+                started=self.started, updated=self.updated, server_time=time.time(),
+                process_present=process_present, initial=self.initial, accepted=self.accepted,
+                trial=self.trial, metrics=self.metrics, metrics_attempt=self.metrics_attempt,
+                accepted_metrics=self.accepted_metrics, stage_results=self.stage_results, c_minus_tol=self.c_minus_tol,
+                accepted_count=self.accepted_count, rejected_count=self.rejected_count,
+                iteration_count=self.iteration_count, invalid_lines=self.invalid_lines,
+                attempts=list(self.attempts), iterations=list(self.iterations), logs=list(self.logs))
+
+
+def make_handler(feeds):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urlparse(self.path)
+            if url.path == '/api/runs':
+                return self.send_json([dict(id=key, path=str(feed.path)) for key, feed in feeds.items()])
+            if url.path == '/api/progress':
+                key = parse_qs(url.query).get('run', [next(iter(feeds))])[0]
+                if key not in feeds:
+                    return self.send_error(404)
+                return self.send_json(feeds[key].snapshot())
+            files = {'/': 'index.html', '/viewer.js': 'viewer.js', '/viewer.css': 'viewer.css'}
+            if url.path not in files:
+                return self.send_error(404)
+            path = ROOT / 'viewer' / files[url.path]
+            content_type = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}[path.suffix]
+            self.send_data(path.read_bytes(), content_type)
+
+        def send_json(self, data):
+            self.send_data(json.dumps(data, allow_nan=False).encode(), 'application/json')
+
+        def send_data(self, data, content_type):
+            self.send_response(200)
+            self.send_header('Content-Type', content_type + '; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format, *args):
+            pass
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--file', type=Path, help='Follow a different progress.jsonl file')
+    parser.add_argument('--run', action='append', default=[], metavar='NAME=FILE',
+                        help='Add a named progress log; repeat for concurrent runs')
+    parser.add_argument('--port', type=int, default=8765)
+    args = parser.parse_args()
+    feeds = {
+        'error_ramp': RunFeed(ROOT / 'experiments/error_ramp/progress.jsonl'),
+        'squeeze': RunFeed(ROOT / 'experiments/commissioning/progress.jsonl')}
+    if args.file:
+        feeds['custom'] = RunFeed(args.file.resolve())
+    for run in args.run:
+        name, separator, path = run.partition('=')
+        if not separator or not name or not path or name in feeds:
+            parser.error('--run requires a unique NAME=FILE')
+        feeds[name] = RunFeed(Path(path).resolve())
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(feeds))
+    suffix = '/?run=custom' if args.file else '/'
+    print(f'Progress viewer: http://127.0.0.1:{server.server_port}{suffix}', flush=True)
+    print('Read-only; Ctrl+C stops the viewer, not the simulation.', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == '__main__':
+    main()

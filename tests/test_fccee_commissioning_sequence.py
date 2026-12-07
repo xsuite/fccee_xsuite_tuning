@@ -44,6 +44,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             assert kwargs['max_iterations'] == 1 and kwargs['alternate_orbit']
             assert kwargs['alternate_tunes'] and kwargs['tune_gains'] == (1.,)
             assert kwargs['orbit_corrector_strength_weight'] == 100.
+            assert kwargs['orbit_only_if_needed'] == (mode == 'polish')
             if self.name == 'coupling':
                 assert kwargs['min_iterations'] == 0 and coupling.dy_rms_tol == .003
                 assert 'c_minus_tol' not in kwargs and 'dispersion_rms_tol' not in kwargs
@@ -103,7 +104,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         correction.coupling_optimizer.c_minus_tol = 3e-4
         assert not correction.evaluate(measured)['coupling_target_met']
     result = correction.correct(twiss=current, settings=settings, max_iterations=4,
-        orbit_corrector_strength_weight=100.)
+        orbit_corrector_strength_weight=100., orbit_only_if_needed=(mode == 'polish'))
     assert coupling.settings.c_minus_tol == .003
     report = result.report
     assert result.metrics['coupling'] == report['coupling']

@@ -1,0 +1,181 @@
+"""Progress publication and live-feed state, including retries and file restarts."""
+import json
+import logging
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from progress_log import ProgressLog, start_progress_log
+from progress_viewer import RunFeed
+
+
+def test_named_runs(monkeypatch, tmp_path):
+    import progress_viewer
+    captured = {}
+
+    class Server:
+        server_port = 8765
+
+        def __init__(self, address, handler):
+            captured['feeds'] = handler
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    first, second = tmp_path/'first.jsonl', tmp_path/'second.jsonl'
+    monkeypatch.setattr(sys, 'argv', ['progress_viewer.py', '--run', f'seed_1={first}',
+                                    '--run', f'seed_2={second}'])
+    monkeypatch.setattr(progress_viewer, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(progress_viewer, 'make_handler', lambda feeds: feeds)
+    progress_viewer.main()
+    assert captured['feeds']['seed_1'].path == first
+    assert captured['feeds']['seed_2'].path == second
+
+
+@pytest.fixture
+def settings():
+    return SimpleNamespace(coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003, rdt_noise_std=0.),
+        orbit=SimpleNamespace(noise_std=0.), optics=SimpleNamespace(phase_rms_tol=3e-4,
+            horizontal_dispersion_rms_tol=.001, phase_noise_std=0.),
+        tunes=SimpleNamespace(tune_tol=1e-5), polishing=SimpleNamespace(c_minus_tol=3e-4),
+        chromaticity=SimpleNamespace(chromaticity_tol=.1))
+
+
+def emit(handler, event, data=None, **extra):
+    record=logging.LogRecord('diagnostic', logging.INFO, __file__, 1, 'Update %s', (event,), None)
+    record.event=event
+    record.progress=data or {}
+    for key,value in extra.items(): setattr(record,key,value)
+    handler.handle(record)
+
+
+def test_flush_compact_trials_and_nonfinite_readouts(tmp_path, settings):
+    path=tmp_path/'progress.jsonl'
+    with_handler=ProgressLog(path, workflow='error_ramp', settings=settings, input_file='input.json')
+    emit(with_handler,'iteration',dict(iteration=1,coupling=dict(c_minus=np.float64(.002)),
+        phase_optics=dict(phase_rms=np.array([np.nan, .0002])),stages={'large':'not exported'}))
+    emit(with_handler,'stage_finished',dict(status='stalled', trials=[dict(gain=.5, accepted=False,
+        objective_before=3., after=dict(objective=2.), noise_margin=1.2, orbit={'huge':'history'})]),stage_name='optics')
+    # The file must be usable before closing the publisher.
+    records=[json.loads(line) for line in path.read_text().splitlines()]
+    assert records[1]['data']['phase_optics']['phase_rms']==[None,.0002]
+    assert 'stages' not in records[1]['data']
+    trial=records[2]['data']['gain_trials'][0]
+    assert trial['after']['objective']==2. and 'orbit' not in trial
+    assert records[0]['data']['targets']['c_minus_polishing']==3e-4
+    with_handler.close()
+
+
+def test_accepted_progress_is_separate_from_rejected_trial_metrics(tmp_path,settings):
+    path=tmp_path/'progress.jsonl'
+    handler=ProgressLog(path,workflow='error_ramp',settings=settings,input_file='input.json')
+    feed=RunFeed(path)
+    emit(handler,'workflow_started',dict(value=0.))
+    emit(handler,'trial_started',dict(index=1,from_fraction=0.,to_fraction=.1,accepted=False))
+    emit(handler,'iteration',dict(iteration=1,coupling=dict(c_minus=.001)))
+    emit(handler,'trial_finished',dict(index=1,from_fraction=0.,to_fraction=.1,accepted=True,seconds=3.))
+    emit(handler,'trial_started',dict(index=2,from_fraction=.1,to_fraction=.2,accepted=False))
+    emit(handler,'iteration',dict(iteration=1,coupling=dict(c_minus=.02)))
+    emit(handler,'trial_finished',dict(index=2,from_fraction=.1,to_fraction=.2,accepted=False,seconds=4.))
+    state=feed.snapshot()
+    assert state['accepted']==.1 and state['trial'] is None
+    assert state['accepted_metrics']['coupling']['c_minus']==.001
+    assert state['metrics']['coupling']['c_minus']==.02 and state['metrics_attempt']==2
+    assert state['accepted_count']==state['rejected_count']==1
+    assert state['iteration_count']==2
+    assert feed.snapshot()['iteration_count']==2  # No duplicate ingestion on polling.
+    handler.close()
+
+
+def test_full_squeeze_is_not_completion_before_polishing(tmp_path,settings):
+    path=tmp_path/'progress.jsonl'
+    handler=ProgressLog(path,workflow='squeeze',settings=settings,input_file='input.json')
+    feed=RunFeed(path)
+    emit(handler,'workflow_started',dict(value=5.))
+    emit(handler,'trial_started',dict(index=1,from_factor=5.,to_factor=1.))
+    emit(handler,'trial_finished',dict(index=1,from_factor=5.,to_factor=1.,accepted=True))
+    state=feed.snapshot()
+    assert state['accepted']==1. and state['status']=='in_progress'
+    emit(handler,'polishing_started')
+    assert feed.snapshot()['c_minus_tol']==3e-4
+    emit(handler,'run_finished',dict(status='polishing_incomplete',beta_factor=1.,metrics={}))
+    assert feed.snapshot()['status']=='polishing_incomplete'
+    handler.close()
+
+
+def test_partial_lines_and_restart_with_same_inode(tmp_path,settings):
+    path=tmp_path/'progress.jsonl';feed=RunFeed(path)
+    assert not feed.snapshot()['available']
+    handler=ProgressLog(path,workflow='squeeze',settings=settings,input_file='input.json')
+    old=feed.snapshot()['run_id'];handler.close()
+    record=dict(version=1,run_id=old,event='workflow_started',time=100.,data=dict(value=5.))
+    payload=json.dumps(record).encode()
+    with path.open('ab') as stream: stream.write(payload[:25])
+    assert feed.snapshot()['initial'] is None
+    with path.open('ab') as stream: stream.write(payload[25:]+b'\n')
+    assert feed.snapshot()['initial']==5.
+    # Truncate/refill in place, larger than the old feed: size/inode alone cannot detect it.
+    handler=ProgressLog(path,workflow='error_ramp',settings=settings,input_file='new.json')
+    for _ in range(10): emit(handler,'log',dict(note='new'))
+    state=feed.snapshot()
+    assert state['run_id']!=old and state['initial'] is None
+    assert state['metadata']['workflow']=='error_ramp'
+    handler.close()
+
+
+def test_deleted_or_corrupt_file_and_bounded_history(tmp_path,settings):
+    path=tmp_path/'progress.jsonl';feed=RunFeed(path)
+    handler=ProgressLog(path,workflow='error_ramp',settings=settings,input_file='input.json')
+    for i in range(2010): emit(handler,'iteration',dict(iteration=i))
+    handler.close()
+    with path.open('a') as stream: stream.write('not json\n')
+    state=feed.snapshot()
+    assert len(state['iterations'])==2000 and state['iteration_count']==2010
+    assert len(state['logs'])==300 and state['invalid_lines']==1
+    path.unlink()
+    assert not feed.snapshot()['available'] and feed.run_id is None
+
+
+def test_ipython_rerun_replaces_previous_handler(tmp_path,settings):
+    root=logging.getLogger();old_level=root.level
+    first=start_progress_log(tmp_path/'first.jsonl',workflow='error_ramp',settings=settings,input_file='a')
+    second=start_progress_log(tmp_path/'second.jsonl',workflow='squeeze',settings=settings,input_file='b')
+    try:
+        assert first.stream.closed and first not in root.handlers
+        assert sum(isinstance(h,ProgressLog) for h in root.handlers)==1
+        logging.getLogger('diagnostic').info('new run')
+        assert 'new run' not in (tmp_path/'first.jsonl').read_text()
+        assert 'new run' in (tmp_path/'second.jsonl').read_text()
+    finally:
+        root.removeHandler(second);second.close();root.setLevel(old_level)
+
+
+def test_initial_setting_is_not_accepted_before_correction(tmp_path,settings):
+    path=tmp_path/'progress.jsonl'
+    handler=ProgressLog(path,workflow='squeeze',settings=settings,input_file='input.json')
+    feed=RunFeed(path)
+    emit(handler,'workflow_started',dict(value=5.))
+    assert feed.snapshot()['accepted'] is None
+    emit(handler,'correction_finished',dict(status='converged',all_targets_met=True))
+    assert feed.snapshot()['accepted']==5.
+    handler.close()
+
+
+def test_preparation_activity_advances_after_svds(tmp_path,settings):
+    path=tmp_path/'progress.jsonl'
+    handler=ProgressLog(path,workflow='squeeze',settings=settings,input_file='input.json')
+    feed=RunFeed(path)
+    for message,expected in [('Preparing correction responses and SVDs.','Preparing responses / SVDs'),
+        ('Correction responses and SVDs prepared in 30.0 s.','Preparing orbit for correction')]:
+        record=logging.LogRecord('commissioning_correction',logging.INFO,__file__,1,message,(),None)
+        handler.handle(record)
+        assert feed.snapshot()['stage']==expected
+    handler.close()

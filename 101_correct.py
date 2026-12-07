@@ -18,6 +18,7 @@ from corr_threading import thread_trajectory, close_trajectory
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
 from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
+from progress_log import start_progress_log
 
 
 HERE = Path(__file__).resolve().parent
@@ -76,6 +77,10 @@ measurement_rngs = SimpleNamespace(
     orbit=np.random.default_rng(settings.orbit.noise_seed),
     coupling=np.random.default_rng(settings.coupling.rdt_noise_seed),
     phase=np.random.default_rng(settings.optics.phase_noise_seed))
+
+# Publish progress for the local viewer, without retaining extra machine snapshots.
+progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
+    workflow='squeeze', settings=settings, input_file=INPUT)
 
 # Load the prepared machine and start at the largest beta in the optics scan.
 started = perf_counter()

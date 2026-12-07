@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
+from orbit_cleanup import OrbitState
+
 
 logger = logging.getLogger(__name__)
 
@@ -36,13 +38,15 @@ class CorrectionWithOrbit:
         return self._twiss(self.measured)
 
     def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
-                orbit_corrector_strength_weight=None, alternate_tunes=False,
+                orbit_corrector_strength_weight=None, orbit_only_if_needed=False, alternate_tunes=False,
                 tune_gains=None, min_iterations=0, max_orbit_failures=None,
                 max_consecutive_orbit_failures=None):
         """Backtrack fixed directions, accepting all trial changes together.
 
         With orbit alternation, clean the baseline and every trial at the supplied
-        weight. Optionally adjust tunes after each trial's orbit cleanup, then
+        weight. With orbit_only_if_needed, retain the existing measurement and
+        trims when the preferred orbit RMS target and peak bound already pass.
+        Optionally adjust tunes after each trial's orbit cleanup, then
         judge the complete change. On failure or interruption retain the accepted
         endpoint; unexpected errors propagate after restoring it. Subclasses may require an initial
         attempt before testing their goal through min_iterations.
@@ -55,6 +59,7 @@ class CorrectionWithOrbit:
         if alternate_tunes and self.tune_correction is None:
             raise ValueError('Tune alternation requires a tune correction')
         self.alternate_orbit = alternate_orbit
+        self.orbit_only_if_needed = orbit_only_if_needed
         self.orbit_corrector_strength_weight = orbit_corrector_strength_weight
         self.tune_gains = gains if tune_gains is None else tune_gains
         self.measured = initial_measurement = measured
@@ -63,6 +68,7 @@ class CorrectionWithOrbit:
         orbit_failures = 0
         self.report = report = dict(status='iteration_limit', stop_reason=None, ready=False, iterations_attempted=0,
             alternate_orbit=alternate_orbit,
+            orbit_only_if_needed=orbit_only_if_needed,
             alternate_tunes=alternate_tunes,
             orbit_corrector_strength_weight=float(orbit_corrector_strength_weight) if alternate_orbit else None,
             before=self._metrics(measured), trials=[])
@@ -189,8 +195,16 @@ class CorrectionWithOrbit:
 
     def _clean_orbit(self, measured):
         cleanup = self.orbit_correction
+        orbit = measured.acquisition.get(cleanup.measurement)
+        if self.orbit_only_if_needed:
+            state = OrbitState(orbit=orbit, optimizers=cleanup.optimizers,
+                               settings=cleanup.settings, source={})
+            if state.target_met:
+                return measured, dict(ready=True, endpoint_target_met=True,
+                    iterations_attempted=0, stop_reason='already_at_orbit_target',
+                    metrics=state.metrics, trials=[])
         result = cleanup.correct_orbit_at_fixed_weight(
-            orbit=measured.acquisition.get(cleanup.measurement),
+            orbit=orbit,
             corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
         measured = self._measure(co_guess=result.orbit.particle_on_co)
         return measured, result.report

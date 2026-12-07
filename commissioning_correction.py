@@ -191,12 +191,14 @@ class CommissioningCorrection:
             chromaticity=chromaticity_metrics, chromaticity_target_met=chromaticity_target_met)
 
     def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight,
-                max_orbit_failures=None, max_consecutive_orbit_failures=None):
+                orbit_only_if_needed=False, max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Alternate stages, sharing a total allowance through their reported counts.
 
         Orbit-failure limits default to None for initial commissioning. Squeeze
         callers supply a total per destination and a consecutive limit per direction.
         Each optimizer owns the tolerances used by its stage and the combined goal.
+        orbit_only_if_needed avoids moving an orbit already at its preferred
+        RMS target and within its peak bound during coupling/optics trials.
         """
         started = perf_counter()
         line = self.line
@@ -205,6 +207,7 @@ class CommissioningCorrection:
         measured_optics = phase_measurement.from_twiss(twiss)
         initial_measurement = measured_optics
         orbit_options = dict(max_iterations=1, alternate_orbit=True,
+            orbit_only_if_needed=orbit_only_if_needed,
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         orbit_failures = 0
@@ -222,6 +225,10 @@ class CommissioningCorrection:
             iteration_report = dict(iteration=iteration, stages={})
             history.append(iteration_report)
             for stage in stages:
+                if stage == 'chromaticity' and not self.evaluate(measured_optics)['on_momentum_ready']:
+                    continue
+                logger.info('Correction stage: %s (iteration %d).', stage, iteration,
+                            extra={'event': 'stage_started', 'progress': {'stage': stage, 'iteration': iteration}})
                 stage_started = perf_counter()
                 orbit_options['max_orbit_failures'] = (
                     None if max_orbit_failures is None else max_orbit_failures - orbit_failures)
@@ -240,13 +247,13 @@ class CommissioningCorrection:
                     self.optics_result = stage_result = optics_result
                 elif stage == 'chromaticity':
                     # Adjust Q' only after on-momentum correction; recheck all goals afterwards.
-                    if not self.evaluate(measured_optics)['on_momentum_ready']:
-                        continue
                     self.chromaticity_result = stage_result = self.chromaticity_correction.correct(
                         measured=measured_optics.acquisition.get(self.chromaticity_optimizer.measurement),
                         max_iterations=1, gains=settings.chromaticity.gains)
                 stage_seconds[stage] += perf_counter() - stage_started
                 iteration_report['stages'][stage] = stage_result.report
+                logger.info('%s correction: %s.', stage, stage_result.report['status'],
+                            extra={'event': 'stage_finished', 'stage_name': stage, 'progress': stage_result.report})
                 orbit_failures += stage_result.report['orbit_failures']
                 if max_orbit_failures is not None and orbit_failures >= max_orbit_failures:
                     # Reject before acquiring more observables or starting another stage.
@@ -267,7 +274,9 @@ class CommissioningCorrection:
                      f'Dy RMS={metrics["coupling"]["dy_rms"]:.3g} m, '
                      f'phase RMS={metrics["phase_optics"]["phase_rms"]}, '
                      f'Dx RMS={metrics["phase_optics"]["dx_rms"]:.3g} m, '
-                     f'tune errors={metrics["phase_optics"]["tune_error"]}')
+                     f'tune errors={metrics["phase_optics"]["tune_error"]}',
+                     extra={'event': 'iteration', 'progress': dict(iteration=iteration,
+                            c_minus_tol=self.coupling_optimizer.c_minus_tol, **metrics)})
             if metrics['chromaticity'] is not None:
                 logger.info('  Chromaticity errors=%s; all goals met: %s',
                     metrics['chromaticity']['chromaticity_error'], metrics['all_targets_met'])
@@ -280,12 +289,14 @@ class CommissioningCorrection:
                 status = 'stalled'
                 break
         report = dict(status=status, stop_reason=stop_reason, orbit_failures=orbit_failures,
+            orbit_only_if_needed=orbit_only_if_needed,
             c_minus_tol=self.coupling_optimizer.c_minus_tol,
             history=history, iterations_attempted=len(history),
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
         logger.info('Combined correction %s after %d iterations in %.1f s.',
-                    status, len(history), report['correction_seconds'])
+                    status, len(history), report['correction_seconds'],
+                    extra={'event': 'correction_finished', 'progress': report})
         self.result = SimpleNamespace(initial_measurement=initial_measurement,
                                       measurement=measured_optics, twiss=twiss, metrics=metrics, report=report)
         return self.result

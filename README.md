@@ -134,6 +134,63 @@ python 100_prepare_machine.py
 python -u 101b_correct_error_ramp.py > experiments/commissioning/error_ramp.log 2>&1
 ```
 
+## Live progress viewer
+
+Start the local viewer in a separate terminal:
+
+```sh
+python progress_viewer.py
+```
+
+Open **http://127.0.0.1:8765**, then select **Error ramp · 101b** or
+**Beta squeeze · 101**. Run either correction script normally, including with
+IPython `%run`. Both scripts now automatically write `progress.jsonl` in their
+`OUTPUT_DIR`; no terminal redirection or viewer imports in the IPython session
+are needed. A simulation already running older code needs to be restarted to
+publish this feed.
+
+To follow concurrent runs, give each simulation a separate `OUTPUT_DIR` and add
+its progress file under a name:
+
+```sh
+python progress_viewer.py \
+  --run seed_12407=experiments/my_batch/seed_12407/progress.jsonl \
+  --run seed_12408=experiments/my_batch/seed_12408/progress.jsonl
+```
+
+Select the seed in the dropdown, or open
+`http://127.0.0.1:8765/?run=seed_12407` directly. The viewer only reads the files;
+closing the browser or stopping the viewer does not stop the simulations.
+
+The HTML/JavaScript dashboard shows accepted and proposed machine settings,
+accepted/rejected steps, current correction stage, observable histories relative
+to their actual configured targets, gain-trial decisions and recent Python log
+messages. It distinguishes reaching nominal settings from completing final
+polishing. The C-minus target tightens on screen when polishing starts. Readouts
+from rejected trials remain labelled as trial measurements; they do not advance
+the accepted machine setting. Charts retain 2,000 outer iterations, the attempt
+table 500 steps and the live log 300 messages; the JSONL file retains all records.
+
+For a different output directory or a saved run:
+
+```sh
+python progress_viewer.py --file experiments/my_run/progress.jsonl --port 8765
+```
+
+The server uses only the Python standard library and binds to localhost. The
+viewer has no machine controls and never calls Twiss or takes machine snapshots.
+Closing the browser, freezing its display or stopping the server does not stop
+correction. A quiet feed is explicitly reported as uncertain: it can mean a long
+calculation or a stopped IPython run. Exceptions printed only to the terminal
+are not automatically captured as Python log messages.
+
+`progress_log.py` attaches a standard logging handler; workflow progress uses
+small structured fields on the existing log messages. It flushes each JSONL
+record so the viewer can follow it immediately. Every script run replaces that
+output directory's previous feed, and the viewer detects the new run automatically.
+Use separate `OUTPUT_DIR` values for concurrent runs. The progress file is a
+monitoring record, not a machine checkpoint or a reload mechanism.
+
 ## High-beta commissioning
 
 The separate `100_`, `101_`, ... series starts with full errors and nonlinear
@@ -762,6 +819,13 @@ coupling tolerance remains on the object afterward. As in initial correction,
 the squeeze-specific orbit-failure limits are omitted. The combined correction
 handles an endpoint already meeting the target through its ordinary stage goals.
 
+Both commissioning workflows pass `orbit_only_if_needed=True` during final
+polishing. Coupling and optics trials keep the orbit trims and existing readings
+when both planes already meet the preferred 50 um RMS target and the peak bound.
+Otherwise they run the usual fixed-weight orbit cleanup. This avoids disturbing
+a good orbit in response to BPM noise; all final readiness checks remain active.
+The option defaults to `False`, preserving initial correction, squeeze and ramp behavior.
+
 This first implementation keeps the existing combined RDT/dispersion objective
 and stage acceptance rules; it does not implement the specification's separate
 coupling-driven trial/recovery algorithm. The workflow directly adopts the
@@ -1012,6 +1076,7 @@ Logs and a compact result summary are under
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |
 | [`response_builders.py`](response_builders.py) | Analytical orbit, normal-quadrupole, and skew-quadrupole responses. |
 | [`error_ramp_workflow.py`](error_ramp_workflow.py) | Adaptive error/nonlinear ramp using the shared commissioning correction engine. |
+| [`progress_log.py`](progress_log.py), [`progress_viewer.py`](progress_viewer.py), [`viewer/`](viewer/) | Structured progress logging and a local read-only HTML/JavaScript dashboard. |
 | [`tests/`](tests/) | Focused installation, response, workflow, and analysis checks. |
 
 Read the [response-matrix note](doc/response_matrices.pdf) for the equations,

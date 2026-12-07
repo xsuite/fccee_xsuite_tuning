@@ -237,12 +237,14 @@ class CouplingCorrection(CorrectionWithOrbit):
 
     def correct(self, *, measured, max_iterations, gains, rescale_tunes,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,
+                orbit_only_if_needed=False,
                 alternate_tunes=False, tune_gains=None, min_iterations=1,
                 max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Use the optimizer's goal; startup requires one attempt by default."""
         self.rescale_tunes = rescale_tunes
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            orbit_only_if_needed=orbit_only_if_needed,
             alternate_tunes=alternate_tunes, tune_gains=tune_gains,
             min_iterations=min_iterations, max_orbit_failures=max_orbit_failures,
             max_consecutive_orbit_failures=max_consecutive_orbit_failures)
