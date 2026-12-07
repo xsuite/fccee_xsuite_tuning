@@ -62,40 +62,12 @@ function chartMetric(spec, rows, targets) {
     if(last){const circle=svg(chart,'circle',{cx:x(last[0]),cy:y(last[1]),r:3,fill:i?'#a265b1':'#087d6c'});svg(circle,'title',{},`${i?'y':'x'}: ${last[1].toFixed(3)} × target`);}
   }
 }
-function chartProgress(data) {
-  const chart=$('progress-chart'); chart.replaceChildren();
-  const width=Math.max(260,chart.clientWidth);chart.setAttribute('viewBox',`0 0 ${width} 190`);
-  const mode=data.metadata.workflow, trials=[...data.attempts,...(data.trial?[data.trial]:[])];
-  if(!finite(data.initial)||!finite(data.accepted)){svg(chart,'text',{x:20,y:90},'Waiting for the initial machine setting');return;}
-  const maxIndex=Math.max(1,...trials.map(t=>t.index)), ymin=mode==='error_ramp'?0:1;
-  const ymax=mode==='error_ramp'?1:Math.max(1.1,data.initial);
-  const x=i=>50+i/maxIndex*(width-65), y=v=>155-(v-ymin)/(ymax-ymin)*135;
-  for(let i=0;i<=4;i++){
-    const v=ymin+(ymax-ymin)*i/4;
-    svg(chart,'line',{x1:50,x2:width-15,y1:y(v),y2:y(v),stroke:'#e6edf1'});
-    svg(chart,'text',{x:40,y:y(v)+4,'text-anchor':'end'},mode==='error_ramp'?`${(v*100).toFixed(0)}%`:v.toFixed(2));
-  }
-  let held=data.initial, path=`M${x(0)},${y(held)} `;
-  trials.forEach(t=>{
-    const to=t.to_fraction??t.to_factor;
-    if(t.status==='accepted')held=to;
-    path+=`L${x(t.index)},${y(held)} `;
-  });
-  svg(chart,'path',{d:path,fill:'none',stroke:'#087d6c','stroke-width':2.5});
-  trials.forEach(t=>{
-    const to=t.to_fraction??t.to_factor;
-    if(!finite(to))return;
-    const color=t.status==='accepted'?'#087d6c':t.status==='rejected'?'#bb4051':'#b57a15';
-    const point=svg(chart,'circle',{cx:x(t.index),cy:y(to),r:4,fill:t.status==='accepted'?color:'#fff',stroke:color,'stroke-width':2});
-    svg(point,'title',{},`Attempt ${t.index}: ${position(to,mode)} · ${t.status.replace('_',' ')}`);
-  });
-  for(const i of [...new Set([0,Math.round(maxIndex/2),maxIndex])])svg(chart,'text',{x:x(i),y:181,'text-anchor':'middle'},String(i));
-}
 function renderActivity(data, age) {
   const operations={coupling:'Correcting coupling and vertical dispersion',
     optics:'Correcting phase advances and horizontal dispersion',
     chromaticity:'Correcting chromaticity Q′',
     'Preparing responses / SVDs':'Computing response matrices and SVDs',
+    'Loading responses / SVDs':'Loading saved response matrices and SVDs',
     'Initial orbit cleanup':'Cleaning the initial orbit and selecting its weight',
     'Preparing orbit for correction':'Cleaning the orbit and finding periodic optics',
     'Finding stable optics':'Finding stable optics; scanning tunes if needed'};
@@ -146,8 +118,6 @@ function render(data) {
   const noise=data.metadata.noise||{};
   $('noise').textContent=Object.values(noise).some(v=>v>0)?`Readout noise enabled`:'Readout noise off';
   $('noise').title=`Orbit: ${fmt(noise.orbit)} m; RDT: ${fmt(noise.coupling)}; phase: ${fmt(noise.phase)} turns`;
-  $('progress-title').textContent=mode==='error_ramp'?'Error and nonlinear-strength ramp':'Beta squeeze';
-  chartProgress(data);
   const rows=data.iterations.slice(-Number($('window').value)), targets=data.metadata.targets||{};
   $('metric-context').textContent=data.metrics ? `Latest readout · ${data.metrics_attempt?`attempt ${data.metrics_attempt}`:data.phase.toLowerCase()} · green x / purple y`:'No measurements yet';
   for(const spec of metricSpecs){
@@ -212,7 +182,6 @@ async function init(){
 }
 $('run').addEventListener('change',()=>{localStorage.setItem('fccee-viewer-run',$('run').value);controller?.abort();latest=null;$('dashboard').hidden=true;$('empty').hidden=false;});
 $('trial-stage').addEventListener('change',()=>{if(latest)render(latest);});
-window.addEventListener('resize',()=>{if(latest)chartProgress(latest);});
 $('window').addEventListener('change',()=>{if(latest)render(latest);});
 $('freeze').addEventListener('change',()=>{if($('freeze').checked){controller?.abort();badge('connection','Display frozen','warn');}else poll();});
 init();

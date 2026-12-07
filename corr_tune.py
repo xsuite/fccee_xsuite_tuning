@@ -23,14 +23,16 @@ DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
 )
 
 
-def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None, **twiss_kwargs):
-    """Build a correction optimizer with local targets, response and diagnostics."""
+def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None, response_matrix=None, **twiss_kwargs):
+    """Build tune correction; response_matrix optionally bypasses knob probes."""
     if settings is None:
         settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
     circuits = line.metadata['correction_knobs']['tunes']
     knobs = circuits['knobs']
-    response = build_tune_response(
-        reference, line=line, tune_knobs=knobs, **twiss_kwargs)
+    response = response_matrix
+    if response is None:
+        response = build_tune_response(
+            reference, line=line, tune_knobs=knobs, **twiss_kwargs)
     targets = [
         xt.Target('qx', value=reference.qx,
                   tol=settings.tune_tol, tag='qx'),

@@ -110,6 +110,8 @@ class RunFeed:
             message = record.get('message', '')
             if message.startswith('Preparing correction responses'):
                 self.stage = 'Preparing responses / SVDs'
+            elif message.startswith('Loading saved correction responses'):
+                self.stage = 'Loading responses / SVDs'
             elif message.startswith('Correction responses and SVDs prepared'):
                 self.stage = 'Preparing orbit for correction'
             elif message.startswith('Cleaning the initial orbit'):

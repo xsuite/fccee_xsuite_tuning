@@ -31,8 +31,11 @@ DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
 
 
 def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_names=(),
-                                 settings=None, measurement=None, **twiss_kwargs):
+                                 settings=None, measurement=None, response_matrix=None, **twiss_kwargs):
     """Build on the clean machine, using explicit reference optics.
+
+    response_matrix optionally supplies raw derivatives in target/knob order.
+    Knob scales are still derived from the supplied reference.
 
     For commissioning, supply script-defined settings and BPM-only
     observation_names, leaving ip_names empty. The workflow restores
@@ -43,11 +46,16 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_name
         settings = copy(DEFAULT_COUPLING_CORR_SETTINGS)
     circuits = line.metadata['correction_knobs']['coupling']
     knobs = circuits['knobs']
+    # Empty observations compute only knob scales when reusing a raw response.
     response, scales = skew_quadrupole_response(
-        line, reference, circuits['magnet_groups'], observation_names)
-    # Analytical rows group by quantity; targets group by location.
-    response = response.reshape(5, len(observation_names), len(knobs))
-    response = response.transpose(1, 0, 2).reshape(5 * len(observation_names), len(knobs))
+        line, reference, circuits['magnet_groups'],
+        observation_names if response_matrix is None else [])
+    if response_matrix is None:
+        # Analytical rows group by quantity; targets group by location.
+        response = response.reshape(5, len(observation_names), len(knobs))
+        response = response.transpose(1, 0, 2).reshape(5 * len(observation_names), len(knobs))
+    else:
+        response = response_matrix
 
     targets = []
     for name in observation_names:

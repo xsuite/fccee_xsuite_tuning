@@ -446,6 +446,11 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         script.write_text(source)
         return runpy.run_path(str(script))
 
+    cache_dir = tmp_path / 'experiments' / 'response_cache'
+    cache_dir.mkdir(parents=True)
+    (cache_dir / 'points.json').write_text(json.dumps([
+        dict(beta_star_scale=5., directory='high_beta'),
+        dict(beta_star_scale=1., directory='nominal')]))
     calls = []
     class Workflow:
         def __init__(self, current_line, **kwargs):
@@ -461,6 +466,7 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     first = execute(prepared)
     assert first['workflow'].line is first['line']
     assert calls[0]['optics_scan'] is first['optics_scan']
+    assert calls[0]['response_cache'] is first['response_cache']
     assert 'orbit_measurement' not in calls[0] and 'orbit_measurement' not in first
     assert first['line']['betx_ipa'] == .45
     assert calls[0]['settings'] is first['settings']
@@ -510,3 +516,63 @@ def test_relative_stop_preserves_bounds_and_rollback(cleanup_problem, monkeypatc
         assert result.orbit is not initial
     np.testing.assert_array_equal(line.get(cleanup.knob_names),
                                   [result.orbit[k] for k in cleanup.knob_names])
+
+
+@pytest.mark.parametrize('bound', ['rms', 'peak'])
+@pytest.mark.parametrize('iterations', [1, 2])
+def test_cleanup_can_approach_bounds_over_multiple_iterations(cleanup_problem, monkeypatch, bound, iterations):
+    module, line, reference, measurement, _, _, settings = cleanup_problem
+    line.set(measurement.knob_names, np.zeros(len(measurement.knob_names)))
+    if bound == 'peak':
+        settings.max_bpm_rms = 1e-3
+        settings.max_bpm_abs = 100e-6
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, settings=settings)
+    initial = measurement.run()
+    initial.bx[:], initial.by[:] = 200e-6, 0.
+    run = measurement.run
+    readings = iter([150e-6, 75e-6])
+
+    def trial(**kwargs):
+        measured = run(**kwargs)
+        measured.bx[:], measured.by[:] = next(readings), 0.
+        return measured
+
+    monkeypatch.setattr(measurement, 'run', trial)
+    if iterations == 1:
+        with pytest.raises(ValueError, match='outside the BPM bounds'):
+            cleanup.correct_orbit_at_fixed_weight(orbit=initial,
+                corrector_strength_weight=1e-12, max_iterations=iterations, require_ready=True)
+        assert not cleanup.current_state.ready
+        np.testing.assert_allclose(cleanup.current_state.orbit.bx, 150e-6)
+    else:
+        result = cleanup.correct_orbit_at_fixed_weight(orbit=initial,
+            corrector_strength_weight=1e-12, max_iterations=iterations, require_ready=True)
+        assert result.report['ready']
+        assert [t['accepted'] for t in result.report['trials']] == [True, True]
+        assert [t['within_bounds'] for t in result.report['trials']] == [False, True]
+        np.testing.assert_allclose(result.orbit.bx, 75e-6)
+
+
+@pytest.mark.parametrize('initial_rms', [75e-6, 200e-6])
+def test_objective_improvement_cannot_worsen_bound_violation(cleanup_problem, monkeypatch, initial_rms):
+    module, line, reference, measurement, _, _, settings = cleanup_problem
+    line.set(measurement.knob_names, np.zeros(len(measurement.knob_names)))
+    settings.max_bpm_abs = 100e-6
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, settings=settings)
+    initial = measurement.run()
+    initial.bx[:], initial.by[:] = initial_rms, 0.
+    run = measurement.run
+
+    def trial(**kwargs):
+        measured = run(**kwargs)
+        measured.bx[:], measured.by[:] = 0., 0.
+        measured.bx[0] = 2 * initial_rms  # Lower RMS/objective, but a worse peak violation.
+        return measured
+
+    monkeypatch.setattr(measurement, 'run', trial)
+    result = cleanup.correct_orbit_at_fixed_weight(orbit=initial,
+        corrector_strength_weight=1e-12, max_iterations=1)
+    assert result.orbit is initial
+    assert result.report['stop_reason'] == 'no_acceptable_step'
+    assert all(t['objective_after'] < t['objective_before'] for t in result.report['trials'])
+    assert not any(t['accepted'] for t in result.report['trials'])

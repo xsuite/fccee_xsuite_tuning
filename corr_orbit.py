@@ -81,8 +81,11 @@ class OrbitMeasurement(Measurement):
 
 
 def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
-                               measurement=None, orbit=None, **twiss_kwargs):
+                               measurement=None, orbit=None, response_matrix=None, **twiss_kwargs):
     """Build a fixed-response BPM correction with optional strength penalty.
+
+    response_matrix may supply the full raw response in target/knob order,
+    including strength rows when enabled, instead of computing it.
 
     Parameters
     ----------
@@ -142,12 +145,15 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
     targets = [measurement.target('b' + plane, at=name, value=0.,
                tol=settings.orbit_tol, weight=1 / np.sqrt(len(monitors)),
                tag=f'b{plane}@{name}') for name in monitors]
-    response = orbit_response(reference, monitors, circuits['correctors'], plane)
+    response = response_matrix
+    if response is None:
+        response = orbit_response(reference, monitors, circuits['correctors'], plane)
     if settings.corrector_weight > 0:
         targets += [measurement.target(knob, value=0., tol=1e-15,
                     weight=settings.corrector_weight / np.sqrt(len(knobs)),
                     tag=f'strength@{knob}') for knob in knobs]
-        response = np.vstack([response, np.eye(len(knobs))])
+        if response_matrix is None:
+            response = np.vstack([response, np.eye(len(knobs))])
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: orbit},

@@ -202,6 +202,40 @@ correction; the initial optics are selected in `101_correct.py`.
 Second-order chromaticity knobs are not installed in this workflow.
 The preparation script cycles the saved line to `septum.p`.
 
+`100b_prepare_responses.py` prepares the response cache once, before `101`:
+
+```sh
+python 100_prepare_machine.py
+python -u 100b_prepare_responses.py
+python -u 101_correct.py
+```
+
+`100b` computes the six clean responses (horizontal/vertical orbit, coupling,
+phase optics, tunes and Q') and their weighted SVDs. It does no threading or
+correction and draws no measurement noise. `OPTICS_INDICES` selects scan points
+49, 42, 35, 28, 21, 14, 7 and 0: beta* scales **5, 3.973, 3.157, 2.508,
+1.993, 1.584, 1.258 and 1**. Raw matrices and SVD factors occupy about **9.1 GiB**
+in `experiments/response_cache/`; only the current point is loaded by `101`.
+The factors are read-only memory maps. The cache contains numerical arrays and
+JSON, not machine snapshots or pickled optimizers, and is shared across seeds.
+
+Both scripts obtain fresh settings from `commissioning_settings.py`; edit response
+weights there before running `100b`. `101` checks the nominal reference optics,
+observable/knob ordering, active selections and weights against the cache.
+A mismatch raises an error asking to rerun `100b`, rather than treating it as a
+failed squeeze step. Regenerate the cache after changing the lattice, response
+formulas or response-building settings. Measurement noise and correction stopping
+thresholds that do not change response weights do not require regeneration.
+`101b` and the legacy `002` continue to prepare their own models.
+
+Validation on seed 12411: all seven cached squeeze steps were accepted on the
+first attempt and final polishing completed at `C_minus=1.97e-4`. Total runtime
+was 235 s including loading/saving, with 2.89 GiB peak RSS. Model setup took
+5.7–7.5 s per cached point, versus about 32 s to calculate a point. The eight-point
+cache took 288 s to prepare once. The run explicitly checked that cached builds
+performed no response calculations or SVD decompositions. Its log, report and
+final machine are in `experiments/cached_responses_20261207/seed_12411/`.
+
 `101_correct.py` uses `OpticsScan(OPTICS_DIR)` to select the largest available
 beta scale and apply its nominal strengths before computing `reference_twiss`.
 The same scan supplies all subsequent squeeze settings; no initial optics
@@ -352,9 +386,12 @@ Each new beta destination gets its own clean reference and prepared responses.
   corrector strength weight.
 - Reuse the ordinary orbit optimizers' **two SVDs across all weights** via the
   spectral regularization formula. No augmented matrix or extra SVD cutoff.
-- Accept only a finite, strictly decreased objective, BPM RMS <=100 um in each
-  plane and every absolute BPM reading <=2 mm. No tune guard. Restore rejected
-  trials, including failed orbit searches, and halve the gain down to 1/128.
+- Accept only a finite, strictly decreased objective. Starting outside the BPM
+  bounds (100 um RMS per plane, 2 mm peak), allow intermediate states that reduce
+  the largest RMS/limit or peak/limit ratio. Once inside, every accepted trial
+  must stay inside. Destination cleanup must finish inside before optics
+  correction starts. No tune guard. Restore rejected trials, including failed
+  orbit searches, and halve the gain down to 1/128.
 - At fixed weight, stop on exhausted backtracking, a small absolute objective
   change, or 15 attempted iterations. A change is small when
   `abs(J_after - J_before) <= relative_tolerance * J_before` and both states
@@ -765,8 +802,11 @@ The saved 50-point optics scan spans scheduled beta factors 1 to 5. The squeeze
 linearly interpolates the saved absolute nominal strengths, carries all accumulated
 correction trims, and keeps errors and nonlinear master strengths at one.
 It evaluates each destination; it does not track during the magnet ramp.
-The first beta-factor reduction is 30%, with a maximum reduction of 50% and
-minimum of 1%. A destination gets up to ten correction passes with unchanged
+With the response cache, each proposed destination is the next saved point.
+If it fails, the workflow halves the logarithmic step and computes fresh models
+at the intermediate point. After accepting that point, it retries the pending
+saved destination. Fallback models are not written to disk. The minimum
+reduction remains 1%. A destination gets up to ten correction passes with unchanged
 phase, orbit, coupling, dispersion and tune thresholds, plus Q' errors below
 0.1 in each plane relative to the clean reference at that optics setting.
 
@@ -783,12 +823,17 @@ destination fixed-weight orbit correction. Construction does not perform correct
 `CommissioningCorrection.correct()` runs the same coupling/optics loop
 used at every beta point, with inner orbit and tune correction. At each new destination, `CommissioningWorkflow` releases the previous
 models before building replacements; all responses are reused within a
-destination. There is no cross-destination SVD cache.
+destination. Passing `responses=...` loads the saved raw matrices and SVD factors
+instead of calculating them. Reference Twiss and measurement objects are still
+constructed for the current line. The Xdeps SVD import bookkeeping is isolated
+in `response_cache.py`; later changes to weights/active selections still
+invalidate the SVD normally.
 
-A successful destination reached within four passes increases the logarithmic
-step by 1.5, up to its limit. A failed destination restores the last accepted
-nominal strengths and **all** correction trims, then halves the logarithmic
-step. Three consecutive failed orbit corrections stop a direction's backtracking;
+Without a response cache, `CommissioningWorkflow` retains its continuous policy:
+start with a 30% reduction, increase a successful logarithmic step by 1.5 after
+at most four correction passes, and cap reductions at 50%. Both policies restore
+the last accepted nominal strengths and **all** correction trims after failure
+and halve the failed logarithmic step. Three consecutive failed orbit corrections stop a direction's backtracking;
 six failures over a destination reject it. Ordinary objective rejections do not
 count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
 RNG progress is never rolled back. If the next retry would fall below the
@@ -797,7 +842,7 @@ restored; polishing does not start. Startup failures propagate. During a squeeze
 errors and Ctrl+C propagate after restoring the last accepted machine.
 
 The squeeze limits are `settings.max_consecutive_orbit_failures = 3` and
-`settings.max_orbit_failures = 6` in `101_correct.py`. Each correction call
+`settings.max_orbit_failures = 6` in `commissioning_settings.py`. Each correction call
 counts its own failures and returns `orbit_failures` and `stop_reason` in its
 report. `CommissioningCorrection.correct()` adds the counts across coupling
 and optics and passes the remaining allowance to each stage. Exhausting the
@@ -1070,6 +1115,8 @@ Logs and a compact result summary are under
 | [`commissioning_correction.py`](commissioning_correction.py) | Clean-model preparation and coupling/optics correction at one nominal optics setting. |
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
+| [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
+| [`commissioning_settings.py`](commissioning_settings.py) | Shared 100b/101 response weights and correction settings. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
 | [`measurement.py`](measurement.py), [`beam_measurements.py`](beam_measurements.py) | Shared acquisitions, observable readouts and instrument-error hooks. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |

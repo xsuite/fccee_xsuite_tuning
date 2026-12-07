@@ -497,3 +497,39 @@ def test_failed_chromaticity_rejects_destination_and_restores_family_trims(probl
     assert p.line.values == p.input_values
     assert all(not attempt['accepted'] for attempt in p.squeeze.squeeze_history)
     assert all(attempt['correction']['on_momentum_ready'] for attempt in p.squeeze.squeeze_history)
+
+
+@pytest.mark.parametrize('mode', ['success', 'first_reject'])
+def test_cached_destinations_and_intermediate_retry(problem, mode):
+    p = problem
+    p.mode = mode
+    requested = []
+    def saved_responses(beta):
+        requested.append(beta)
+        return object() if beta in (5., 2., 1.) else None
+    p.squeeze.response_cache = SimpleNamespace(beta_star_scales=[5., 2., 1.], at=saved_responses)
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    attempts = result.report['attempts']
+    if mode == 'first_reject':
+        assert [t['accepted'] for t in attempts] == [False, True, True, True]
+        np.testing.assert_allclose([t['to_factor'] for t in attempts], [2., np.sqrt(10), 2., 1.])
+        # Retry the original cached point, not a new point beyond the midpoint.
+        assert attempts[2]['from_factor'] == pytest.approx(np.sqrt(10))
+    else:
+        assert [t['to_factor'] for t in attempts] == [2., 1.]
+    assert result.report['status'] == 'completed'
+    assert requested[0] == requested[1] == 5.
+    assert requested[2:] == [t['to_factor'] for t in attempts]
+
+
+def test_cached_failures_still_obey_minimum_step(problem):
+    p = problem
+    p.mode = 'reject'
+    p.squeeze.response_cache = SimpleNamespace(beta_star_scales=[5., 2., 1.], at=lambda beta: object())
+    with pytest.raises(RuntimeError, match='below the minimum'):
+        p.squeeze.run(beta_star_scale=5., co_guess=None)
+    attempts = p.squeeze.squeeze_history
+    assert len(attempts) > 1
+    np.testing.assert_allclose([t['log_step'] for t in attempts],
+                              np.log(5./2.) * 2.**-np.arange(len(attempts)))
+    assert p.line.values == p.input_values

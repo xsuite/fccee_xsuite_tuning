@@ -38,6 +38,8 @@ class OrbitState:
         BPM and kick RMS/peak values for each plane.
     ready, target_met : bool
         Outer-bound and preferred-target checks, respectively.
+    bpm_bound_ratio : float
+        Largest RMS/limit or peak/limit ratio; values above one violate a bound.
     worst_bpm_rms, total_trim_squared : float
         Quantities used to select the best usable state.
     scaled_bpm_sum_squared, scaled_trim_sum_squared : float
@@ -82,6 +84,8 @@ class OrbitState:
         self.strengths_y = strengths['y']
         self.metrics = metrics
         self.ready = ready
+        self.bpm_bound_ratio = max(worst_rms / settings.max_bpm_rms,
+                                   peak / settings.max_bpm_abs)
         self.target_met = bool(ready and worst_rms <= settings.target_bpm_rms)
         self.worst_bpm_rms = worst_rms
         self.total_trim_squared = float(np.sum(all_strengths**2))
@@ -128,7 +132,8 @@ class OrbitCleanup:
     ``run()`` searches the corrector strength weight. At each fixed weight,
     it computes correction steps using the nominal response matrices and
     tests them on the machine, reducing the step size until the measured
-    objective decreases and BPM readings satisfy the bounds. It reuses the
+    objective decreases and the orbit stays within the bounds or moves closer
+    to them from outside. It reuses the
     two response SVDs, installs the best retained state, and returns the
     selected orbit and a report of the search.
 
@@ -142,6 +147,8 @@ class OrbitCleanup:
         Copy of ``DEFAULT_ORBIT_CLEANUP_SETTINGS``.
     measurement : corr_orbit.OrbitMeasurement, optional
         Shared orbit-only acquisition for both planes.
+    response_matrices : dict, optional
+        Raw BPM responses keyed by x/y; otherwise compute them from the reference.
 
     Notes
     -----
@@ -151,7 +158,7 @@ class OrbitCleanup:
     Two response SVDs are reused throughout. No tune guard or full-Twiss veto.
     """
 
-    def __init__(self, line, reference, *, settings=None, measurement=None):
+    def __init__(self, line, reference, *, settings=None, measurement=None, response_matrices=None):
         """Prepare orbit cleanup; call ``run()`` to perform the correction.
 
         Store the machine, BPM measurement action, two correction optimizers,
@@ -171,7 +178,8 @@ class OrbitCleanup:
            retained machine, calculate a correction that reduces the combined
            orbit-and-strength objective. Apply it and remeasure. Accept only
            if the objective decreases and the BPM readings satisfy the outer
-           bounds. Otherwise try a smaller step. Repeat until progress stalls
+           bounds, or improve the worst normalized violation while starting
+           outside. Otherwise try a smaller step. Repeat until progress stalls
            or the iteration allowance is exhausted.
         2. Outer loop: try increasingly strong weights. Start at 0.001. If
            the inner loop ends with both BPM RMS values at most 50 um, try
@@ -185,7 +193,7 @@ class OrbitCleanup:
         self.measurement = OrbitMeasurement(line) if measurement is None else measurement
         if self.measurement.line is not line:
             raise ValueError('Measurement must use the supplied line')
-        self.optimizers = _build_optimizers(line, reference, self.measurement, self.settings)
+        self.optimizers = _build_optimizers(line, reference, self.measurement, self.settings, response_matrices)
         self.knob_names = [name for opt in self.optimizers for name in opt.knob_names]
         if len(set(self.knob_names)) != len(self.knob_names):
             raise ValueError('The two planes must have disjoint correction knobs')
@@ -290,6 +298,9 @@ class OrbitCleanup:
         Stop when the absolute objective change is within relative_tolerance
         times the starting objective and both states satisfy the BPM bounds.
         Improving trials are retained; worsening trials are rolled back.
+        Outside the BPM bounds, intermediate trials may remain outside if they
+        reduce both the objective and the largest normalized bound violation.
+        Once inside, all subsequent trials must stay inside the bounds.
 
         Initial cleanup passes ``select_best=True`` to retain candidates in
         ``best_state``. Other callers leave it false. ``stage_index`` labels
@@ -368,7 +379,9 @@ class OrbitCleanup:
                             + corrector_strength_weight * candidate_state.scaled_trim_sum_squared)
                         accepted = bool(
                             np.isfinite(objective_after)
-                            and objective_after < objective_before and candidate_state.ready)
+                            and objective_after < objective_before
+                            and (candidate_state.ready or (not state_at_start_iter.ready
+                                and candidate_state.bpm_bound_ratio < state_at_start_iter.bpm_bound_ratio)))
                         small_change = bool(state_at_start_iter.ready and candidate_state.ready
                             and abs(objective_before - objective_after)
                                 <= settings.relative_tolerance * max(objective_before, 1e-30))
@@ -409,7 +422,7 @@ class OrbitCleanup:
         return SimpleNamespace(orbit=self.current_state.orbit, report=report)
 
 
-def _build_optimizers(line, reference, measurement, settings):
+def _build_optimizers(line, reference, measurement, settings, response_matrices=None):
     """Build the two ordinary orbit optimizers with response A = R*kick_scale/bpm_scale.
 
     Parameters
@@ -430,7 +443,8 @@ def _build_optimizers(line, reference, measurement, settings):
     optimizers = []
     for plane in 'xy':
         opt = build_orbit_corr_optimizer(line, reference, plane=plane,
-            measurement=measurement, orbit=model_orbit, settings=orbit_settings)
+            measurement=measurement, orbit=model_orbit, settings=orbit_settings,
+            response_matrix=None if response_matrices is None else response_matrices[plane])
         for target in opt.targets:
             target.weight = 1 / settings.bpm_scale
         for vary in opt.vary:

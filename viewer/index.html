@@ -14,8 +14,8 @@
     <span id="connection" class="badge">Connecting…</span></div>
 </header>
 <main>
-  <section id="empty" class="panel empty"><h2>Waiting for a simulation</h2>
-    <p>Start <code>101_correct.py</code> or <code>101b_correct_error_ramp.py</code>. Progress appears automatically.</p>
+  <section id="empty" class="panel empty"><h2>Waiting for correction progress</h2>
+    <p>No correction log yet. Machine preparation may still be running; this page updates automatically when correction starts.</p>
     <p id="empty-detail" class="path"></p></section>
   <div id="dashboard" hidden>
     <section id="activity" class="activity" aria-live="polite" aria-atomic="true">
@@ -30,10 +30,8 @@
       <article class="panel"><span>Steps</span><strong id="steps">—</strong><small id="rejections"></small></article>
       <article class="panel"><span>Outer iterations</span><strong id="iterations">—</strong><small id="noise"></small></article>
     </section>
-    <section class="panel progress-panel"><div class="panel-title"><h3 id="progress-title">Machine progression</h3>
-      <span class="legend"><i class="accepted-dot"></i>Accepted <i class="rejected-dot"></i>Rejected <i class="trial-dot"></i>Trial</span></div>
-      <svg id="progress-chart" viewBox="0 0 1000 190" role="img" aria-label="Accepted and proposed machine settings by attempt"></svg>
-      <div class="progress-caption"><span>Attempt number</span><span>Reaching the final setting is followed by polishing.</span></div></section>
+    <section class="panel"><div class="panel-title"><h3>Attempt history</h3><small>Most recent first · up to 500 attempts</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Attempt</th><th>From</th><th>To</th><th>Result</th><th>Time</th></tr></thead><tbody id="attempts"></tbody></table></div></section>
     <section><div class="section-title"><div><h3>Correction observables</h3><p id="metric-context">No measurements yet</p></div>
       <label>History <select id="window"><option value="100">Last 100 iterations</option><option value="2000">All retained iterations</option></select></label></div>
       <div id="metric-grid" class="metric-grid"></div>
@@ -44,8 +42,7 @@
       <label>Stage <select id="trial-stage"><option value="coupling">Coupling</option><option value="optics">Optics</option><option value="chromaticity">Chromaticity</option></select></label></div>
       <div class="table-wrap"><table><thead><tr><th>Gain</th><th>Objective improvement</th><th>Noise margin</th><th>Decision</th></tr></thead><tbody id="gain-trials"></tbody></table></div>
       <p class="hint">Positive improvement means a lower objective. Coupling accepts RDT/Dy improvement; C− is a stopping goal.</p></section>
-    <section class="panel"><div class="panel-title"><h3>Attempt history</h3><small>Most recent first · up to 500 attempts</small></div>
-      <div class="table-wrap"><table><thead><tr><th>Attempt</th><th>From</th><th>To</th><th>Result</th><th>Time</th></tr></thead><tbody id="attempts"></tbody></table></div></section>
+
     <section class="panel"><div class="panel-title"><h3>Live log</h3><small>Latest 300 Python log messages</small></div><pre id="log" tabindex="0"></pre></section>
     <footer><p id="source" class="path"></p><p>Read-only viewer. Freezing or closing this page does not affect the simulation.</p></footer>
   </div>
