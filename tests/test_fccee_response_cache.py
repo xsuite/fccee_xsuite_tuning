@@ -64,3 +64,43 @@ def test_invalid_cache_schedule_fails_before_correction(tmp_path, points):
         dict(beta_star_scale=beta, directory=str(i)) for i, beta in enumerate(points)]))
     with pytest.raises(CacheMismatchError, match='descend to nominal'):
         OpticsResponseCache(tmp_path)
+
+
+@pytest.mark.parametrize('target,current,excluded,expected', [
+    (3.5, 5., (), 3.6),
+    (4.3, 5., (), 4.5),
+    (4.3, 5., (4.5,), 4.3),
+    (4.8, 5., (4.5,), 4.8),  # Do not snap back to the current accepted point.
+    (2.8, 5., (), 2.8),      # No cache point within 10%.
+    (1., 1.2, (), 1.),
+])
+def test_snap_uses_only_nearby_untried_points_below_current(target, current, excluded, expected):
+    from response_cache import OpticsResponseCache
+    cache = OpticsResponseCache.__new__(OpticsResponseCache)
+    cache.beta_star_scales = np.array([5., 4.5, 3.6, 2., 1.])
+    saved = object()
+    cache.at = lambda beta: saved if beta in cache.beta_star_scales else None
+    selected, responses = cache.snap(target, current_beta_star_scale=current, exclude=excluded)
+    assert selected == expected
+    assert responses is (saved if selected in cache.beta_star_scales else None)
+
+
+def test_every_fifth_scan_grid_has_no_misses_on_accepted_only_paths():
+    from response_cache import OpticsResponseCache
+    cache = OpticsResponseCache.__new__(OpticsResponseCache)
+    cache.beta_star_scales = np.geomspace(1., 5., 50)[[49,44,39,34,29,24,19,14,9,4,0]]
+    saved = object()
+    cache.at = lambda beta: saved if beta in cache.beta_star_scales else None
+    pending = [(5., -np.log(.7))]
+    while pending:
+        beta, step = pending.pop()
+        if beta == 1.:
+            continue
+        target = np.exp(max(0., np.log(beta)-step))
+        selected, responses = cache.snap(target, current_beta_star_scale=beta)
+        assert responses is saved
+        assert selected in cache.beta_star_scales
+        assert selected < beta
+        actual_step = np.log(beta/selected)
+        # Cover both <=4 and >4 iterations at every successful destination.
+        pending.extend([(selected, min(1.5*actual_step, np.log(2))), (selected, actual_step)])

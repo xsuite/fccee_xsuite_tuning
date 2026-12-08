@@ -80,7 +80,7 @@ closure_result = close_trajectory(
     rcond=BOUNDARY_RCOND, enable_apertures=True,
     noise_std=settings.orbit.noise_std, rng=measurement_rngs.orbit)
 
-# Follow the saved response points, computing intermediate models only on failure.
+# Adapt the beta steps, snapping to nearby cached points when available.
 workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
     measurement_rngs=measurement_rngs, settings=settings, response_cache=response_cache)
 

@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 class CommissioningWorkflow:
     """Correct each optics point, including Q' at the end of squeeze steps.
 
-    With response_cache, target successive saved points and bisect failed steps.
-    Without it, choose continuous beta steps from correction performance.
+    Choose beta steps from correction performance, optionally snapping each
+    proposal to an untried cached point within 10% of its target.
     """
 
     def __init__(self, line, *, optics_scan, measurement_rngs, settings, response_cache=None):
@@ -47,12 +47,7 @@ class CommissioningWorkflow:
         self.run_started = perf_counter()
         self.beta_star_scale = float(beta_star_scale)
         self.next_log_beta_step = self.initial_log_beta_step
-        if self.response_cache is not None:
-            if self.response_cache.at(self.beta_star_scale) is None:
-                raise ValueError('The initial beta* point must be in the response cache')
-            remaining_destinations = [float(beta) for beta in self.response_cache.beta_star_scales
-                                      if beta < self.beta_star_scale]
-            next_beta_star_scale = remaining_destinations[0] if remaining_destinations else 1.
+        attempted_beta_star_scales = set()
         self.squeeze_history = []
         self.status = 'running'
         self.accepted_knob_values = None
@@ -72,9 +67,10 @@ class CommissioningWorkflow:
         gc.collect()
 
         # Allocate the combined correction model for the current line and settings.
+        responses = None if self.response_cache is None else self.response_cache.at(self.beta_star_scale)
         self.combined_correction = CommissioningCorrection(self.line,
             measurement_rngs=self.measurement_rngs, settings=self.settings,
-            responses=None if self.response_cache is None else self.response_cache.at(self.beta_star_scale))
+            responses=responses)
 
         # Clean the initial orbit and choose the fixed weight for later corrections.
         self.orbit_cleanup_result = self.combined_correction.orbit_cleanup.run(
@@ -115,14 +111,15 @@ class CommissioningWorkflow:
         # Squeeze to nominal beta star, adapting the step after each destination.
         while self.beta_star_scale > 1.:
             log_beta = np.log(self.beta_star_scale)
+            log_beta_step = min(self.next_log_beta_step, log_beta)
+            target_log_beta = log_beta - log_beta_step
+            target_beta_star_scale = np.exp(target_log_beta)
+            responses = None
             if self.response_cache is not None:
-                # Keep the saved beta exactly, so lookup never depends on exp/log rounding.
-                target_beta_star_scale = next_beta_star_scale
+                target_beta_star_scale, responses = self.response_cache.snap(target_beta_star_scale,
+                    current_beta_star_scale=self.beta_star_scale, exclude=attempted_beta_star_scales)
                 log_beta_step = log_beta - np.log(target_beta_star_scale)
-            else:
-                log_beta_step = min(self.next_log_beta_step, log_beta)
-                target_log_beta = log_beta - log_beta_step
-                target_beta_star_scale = np.exp(target_log_beta)
+            attempted_beta_star_scales.add(target_beta_star_scale)
             squeeze_step_started = perf_counter()
             step_report = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
                 to_factor=float(target_beta_star_scale), log_step=float(log_beta_step), accepted=False)
@@ -137,7 +134,7 @@ class CommissioningWorkflow:
                 gc.collect()
                 self.combined_correction = CommissioningCorrection(self.line,
                     measurement_rngs=self.measurement_rngs, settings=self.settings,
-                    responses=None if self.response_cache is None else self.response_cache.at(target_beta_star_scale))
+                    responses=responses)
                 self.combined_correction.enabled.chromaticity = True
 
                 # Correct the orbit at the weight selected during initial cleanup.
@@ -180,13 +177,8 @@ class CommissioningWorkflow:
 
             # Choose the next step from this attempt's outcome.
             if step_report['accepted']:
-                if self.response_cache is not None:
-                    # An intermediate success retries the pending saved destination.
-                    if self.beta_star_scale == remaining_destinations[0]:
-                        remaining_destinations.pop(0)
-                    if remaining_destinations:
-                        next_beta_star_scale = remaining_destinations[0]
-                elif step_report['correction']['iterations_attempted'] <= 4:
+                attempted_beta_star_scales.clear()
+                if step_report['correction']['iterations_attempted'] <= 4:
                     # we can attempt to go faster on the next step
                     self.next_log_beta_step = min(1.5 * log_beta_step, self.max_log_beta_step)
                 else:
@@ -201,8 +193,6 @@ class CommissioningWorkflow:
             else:
                 # we attempt a smaller step on the next iteration
                 self.next_log_beta_step = log_beta_step / 2
-                if self.response_cache is not None:
-                    next_beta_star_scale = np.exp(log_beta - log_beta_step / 2)
         self.status = 'completed'
 
         # Polish coupling and Q', leaving an orbit already at its target untouched.

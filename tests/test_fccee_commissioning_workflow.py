@@ -499,37 +499,62 @@ def test_failed_chromaticity_rejects_destination_and_restores_family_trims(probl
     assert all(attempt['correction']['on_momentum_ready'] for attempt in p.squeeze.squeeze_history)
 
 
-@pytest.mark.parametrize('mode', ['success', 'first_reject'])
-def test_cached_destinations_and_intermediate_retry(problem, mode):
-    p = problem
-    p.mode = mode
+def attach_cache(problem, points):
+    from response_cache import OpticsResponseCache
+    cache = OpticsResponseCache.__new__(OpticsResponseCache)
+    cache.beta_star_scales = np.array(points)
     requested = []
-    def saved_responses(beta):
+    def responses(beta):
         requested.append(beta)
-        return object() if beta in (5., 2., 1.) else None
-    p.squeeze.response_cache = SimpleNamespace(beta_star_scales=[5., 2., 1.], at=saved_responses)
+        return object() if beta in points else None
+    cache.at = responses
+    problem.squeeze.response_cache = cache
+    return requested
+
+
+def test_cache_snaps_adaptive_proposals_instead_of_visiting_every_point(problem):
+    p = problem
+    requested = attach_cache(p, [5., 4.4, 3.6, 2.7, 2.2, 1.])
     result = p.squeeze.run(beta_star_scale=5., co_guess=None)
     attempts = result.report['attempts']
-    if mode == 'first_reject':
-        assert [t['accepted'] for t in attempts] == [False, True, True, True]
-        np.testing.assert_allclose([t['to_factor'] for t in attempts], [2., np.sqrt(10), 2., 1.])
-        # Retry the original cached point, not a new point beyond the midpoint.
-        assert attempts[2]['from_factor'] == pytest.approx(np.sqrt(10))
-    else:
-        assert [t['to_factor'] for t in attempts] == [2., 1.]
+    assert [t['to_factor'] for t in attempts] == [3.6, 2.2, 1.]
+    assert requested == [5., 3.6, 2.2, 1.]
+    assert attempts[0]['log_step'] == pytest.approx(np.log(5./3.6))
     assert result.report['status'] == 'completed'
-    assert requested[0] == requested[1] == 5.
-    assert requested[2:] == [t['to_factor'] for t in attempts]
 
 
-def test_cached_failures_still_obey_minimum_step(problem):
+def test_failed_cached_destination_is_eligible_after_intermediate_acceptance(problem):
+    p = problem
+    p.mode = 'first_reject'
+    requested = attach_cache(p, [5., 4.4, 3.6, 2.7, 2.2, 1.])
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    first, second, third, *rest = result.report['attempts']
+    assert not first['accepted'] and second['accepted'] and third['accepted']
+    assert [t['to_factor'] for t in (first, second, third)] == [3.6, 4.4, 3.6]
+    assert third['from_factor'] == 4.4
+    assert requested[:4] == [5., 3.6, 4.4, 3.6]
+    assert result.report['status'] == 'completed'
+
+
+def test_cache_miss_keeps_the_continuous_target_including_at_startup(problem):
+    p = problem
+    requested = attach_cache(p, [2., 1.])
+    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    assert requested[0] == 5.
+    assert result.report['attempts'][0]['to_factor'] == pytest.approx(3.5)
+    assert result.report['status'] == 'completed'
+
+
+def test_cache_does_not_repeat_failed_snap_and_still_obeys_minimum_step(problem):
     p = problem
     p.mode = 'reject'
-    p.squeeze.response_cache = SimpleNamespace(beta_star_scales=[5., 2., 1.], at=lambda beta: object())
+    attach_cache(p, [5., 4.5, 1.])
     with pytest.raises(RuntimeError, match='below the minimum'):
         p.squeeze.run(beta_star_scale=5., co_guess=None)
     attempts = p.squeeze.squeeze_history
-    assert len(attempts) > 1
-    np.testing.assert_allclose([t['log_step'] for t in attempts],
-                              np.log(5./2.) * 2.**-np.arange(len(attempts)))
+    targets = [t['to_factor'] for t in attempts]
+    assert targets[0] == pytest.approx(3.5)
+    assert targets[1] == 4.5
+    assert targets[2] == pytest.approx(np.sqrt(5.*4.5))
+    assert len(set(targets)) == len(targets)
     assert p.line.values == p.input_values

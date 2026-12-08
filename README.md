@@ -213,8 +213,10 @@ python -u 101_correct.py
 `100b` computes the six clean responses (horizontal/vertical orbit, coupling,
 phase optics, tunes and Q') and their weighted SVDs. It does no threading or
 correction and draws no measurement noise. `OPTICS_INDICES` selects scan points
-49, 42, 35, 28, 21, 14, 7 and 0: beta* scales **5, 3.973, 3.157, 2.508,
-1.993, 1.584, 1.258 and 1**. Raw matrices and SVD factors occupy about **9.1 GiB**
+49, 44, 39, 34, 29, 24, 19, 14, 9, 4 and 0: every fifth scan point,
+plus the nominal endpoint. The eleven points have about 15.1% reductions
+in beta* (12.3% for the last interval). Raw matrices and SVD factors occupy
+about **12.5 GiB**
 in `experiments/response_cache/`; only the current point is loaded by `101`.
 The factors are read-only memory maps. The cache contains numerical arrays and
 JSON, not machine snapshots or pickled optimizers, and is shared across seeds.
@@ -228,13 +230,20 @@ formulas or response-building settings. Measurement noise and correction stoppin
 thresholds that do not change response weights do not require regeneration.
 `101b` and the legacy `002` continue to prepare their own models.
 
-Validation on seed 12411: all seven cached squeeze steps were accepted on the
-first attempt and final polishing completed at `C_minus=1.97e-4`. Total runtime
+Earlier validation with the eight-point cache on seed 12411: all seven cached
+squeeze steps were accepted on the first attempt and final polishing completed at `C_minus=1.97e-4`. Total runtime
 was 235 s including loading/saving, with 2.89 GiB peak RSS. Model setup took
 5.7–7.5 s per cached point, versus about 32 s to calculate a point. The eight-point
 cache took 288 s to prepare once. The run explicitly checked that cached builds
 performed no response calculations or SVD decompositions. Its log, report and
 final machine are in `experiments/cached_responses_20261207/seed_12411/`.
+
+With every fifth scan point and adaptive snapping, seed 12417 completed all four
+squeeze attempts without rejection or cache misses: 5 → 3.600 → 2.200 → 1.140 → 1.
+Final polishing reached `C_minus=1.88e-4`; total runtime including loading/saving
+was 185 s, with 2.43 GiB peak RSS. Cached model setup took 5.8–6.0 s per point.
+The eleven-point cache occupies 12.55 GiB and took 433 s to prepare in this run.
+Logs, report and the saved machine are in `experiments/cache_snapping_20261208/seed_12417/`.
 
 `101_correct.py` uses `OpticsScan(OPTICS_DIR)` to select the largest available
 beta scale and apply its nominal strengths before computing `reference_twiss`.
@@ -802,11 +811,14 @@ The saved 50-point optics scan spans scheduled beta factors 1 to 5. The squeeze
 linearly interpolates the saved absolute nominal strengths, carries all accumulated
 correction trims, and keeps errors and nonlinear master strengths at one.
 It evaluates each destination; it does not track during the magnet ramp.
-With the response cache, each proposed destination is the next saved point.
-If it fails, the workflow halves the logarithmic step and computes fresh models
-at the intermediate point. After accepting that point, it retries the pending
-saved destination. Fallback models are not written to disk. The minimum
-reduction remains 1%. A destination gets up to ten correction passes with unchanged
+The workflow uses the original adaptive step proposal, then optionally snaps it
+to the nearest cached beta* within 10% of that target. Only points numerically
+below the current accepted beta* are eligible, so snapping cannot undo the squeeze
+or leave it at the same point. Points already attempted from this accepted machine
+are excluded; accepting a new machine clears those exclusions. If no point qualifies,
+the original target is kept and its models are computed without saving them.
+The next step is adapted using the actual logarithmic step after snapping.
+A destination gets up to ten correction passes with unchanged
 phase, orbit, coupling, dispersion and tune thresholds, plus Q' errors below
 0.1 in each plane relative to the clean reference at that optics setting.
 
@@ -829,11 +841,12 @@ constructed for the current line. The Xdeps SVD import bookkeeping is isolated
 in `response_cache.py`; later changes to weights/active selections still
 invalidate the SVD normally.
 
-Without a response cache, `CommissioningWorkflow` retains its continuous policy:
-start with a 30% reduction, increase a successful logarithmic step by 1.5 after
-at most four correction passes, and cap reductions at 50%. Both policies restore
+`CommissioningWorkflow` starts with a 30% reduction, increases a successful
+logarithmic step by 1.5 after at most four correction passes, and caps proposed
+reductions at 50%. Snapping may change the actual reduction slightly. It restores
 the last accepted nominal strengths and **all** correction trims after failure
-and halve the failed logarithmic step. Three consecutive failed orbit corrections stop a direction's backtracking;
+and halves the failed logarithmic step. The minimum retry reduction is 1%.
+Three consecutive failed orbit corrections stop a direction's backtracking;
 six failures over a destination reject it. Ordinary objective rejections do not
 count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
 RNG progress is never rolled back. If the next retry would fall below the

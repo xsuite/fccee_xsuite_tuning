@@ -1,4 +1,4 @@
-"""Prepare reusable responses/SVDs at eight saved nominal optics points.
+"""Prepare reusable responses/SVDs at eleven saved nominal optics points.
 
 Run after 100_prepare_machine.py. No threading, measurement noise or correction
 is applied. The cache is shared across machine-error seeds; 101 loads one point
@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 OUTPUT_DIR = HERE / 'experiments' / 'response_cache'
-OPTICS_INDICES = (49, 42, 35, 28, 21, 14, 7, 0)  # Descending beta*, including both endpoints.
+OPTICS_INDICES = (49, 44, 39, 34, 29, 24, 19, 14, 9, 4, 0)  # Descending beta*, including both endpoints.
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
@@ -54,6 +54,6 @@ for index in OPTICS_INDICES:
     combined_correction = None
     gc.collect()
 
-# 101 uses this index to select the next saved destination and load its responses.
+# 101 uses this index to snap adaptive beta proposals and load their responses.
 (OUTPUT_DIR / 'points.json').write_text(json.dumps(points, indent=2) + '\n')
 logger.info('Saved %d response points in %.1f s: %s', len(points), perf_counter()-started, OUTPUT_DIR)

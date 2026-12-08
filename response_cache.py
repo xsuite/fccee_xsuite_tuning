@@ -91,7 +91,7 @@ class CachedResponses:
 
 
 class OpticsResponseCache:
-    """The saved subset, descending in beta*, with exact-point response lookup."""
+    """Snap beta proposals to saved points and load their responses."""
 
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -103,8 +103,21 @@ class OpticsResponseCache:
             raise CacheMismatchError('Cache points must descend to nominal beta* scale 1; rerun 100b.')
 
     def at(self, beta_star_scale):
-        """Return saved responses, or None for an intermediate fallback point."""
+        """Return saved responses at this exact beta*, or None if it is not cached."""
         for point in self.points:
             if beta_star_scale == point['beta_star_scale']:
                 return CachedResponses(self.directory / point['directory'])
         return None
+
+    def snap(self, target, *, current_beta_star_scale, exclude=(), relative_tolerance=.1):
+        """Return (beta_star_scale, responses); responses is None on a cache miss.
+
+        Only consider points below the current beta. exclude contains attempts
+        from that same accepted machine; clear it after accepting a new machine.
+        If no point qualifies, retain the proposed target and compute its models.
+        """
+        candidates = [float(beta) for beta in self.beta_star_scales
+                      if beta < current_beta_star_scale and beta not in exclude
+                      and abs(beta / target - 1) <= relative_tolerance]
+        selected = min(candidates, key=lambda beta: abs(beta / target - 1)) if candidates else target
+        return selected, self.at(selected)
