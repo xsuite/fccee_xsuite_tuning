@@ -76,7 +76,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     line = SimpleNamespace(get=lambda names: [state[name] for name in names])
     coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), compute_metrics=coupling_metrics,
         settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
-        c_minus_tol=.003, dy_rms_tol=.003, rdt_rms_tol=np.inf, rdt_ip_tol=np.inf, dy_ip_tol=np.inf)
+        c_minus_tol=.003, dy_rms_tol=.003)
     coupling.goal = lambda measured: module.corr_coupling.goal(coupling, measured)
     optics = SimpleNamespace(compute_metrics=optics_metrics,
         goal=lambda m: m.twiss.phase < .0003 and abs(m.twiss.tune) < 1e-5,

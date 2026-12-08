@@ -281,7 +281,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
 
     def optimizer(name, measurement):
         return SimpleNamespace(measurement=measurement, vary=[SimpleNamespace(name=name)],
-                               response=Response(name), settings=SimpleNamespace(c_minus_tol=.003))
+                               response=Response(name), settings=SimpleNamespace(c_minus_tol=.003),
+                               c_minus_tol=.003, dy_rms_tol=.003)
 
     def cleanup(**kwargs):
         assert 'orbit' not in kwargs
@@ -323,8 +324,6 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.reference_twiss.factor == 5.
         assert correction.coupling_optimizer.c_minus_tol == .003
         assert correction.coupling_optimizer.dy_rms_tol == .003
-        assert correction.coupling_optimizer.rdt_rms_tol == np.inf
-        assert correction.coupling_optimizer.rdt_ip_tol == correction.coupling_optimizer.dy_ip_tol == np.inf
         assert not hasattr(correction, 'c_minus_tol')
         assert correction.optics_correction.optimizer is correction.optics_optimizer
         assert correction.coupling_correction.orbit_correction is correction.orbit_cleanup

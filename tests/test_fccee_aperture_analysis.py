@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-@pytest.fixture(params=['004_da_ma_6d.py', '111_da_ma.py'])
-def analysis(request):
-    path = Path(__file__).resolve().parents[1] / request.param
+@pytest.fixture
+def analysis():
+    path = Path(__file__).resolve().parents[1] / '111_da_ma.py'
     spec = importlib.util.spec_from_file_location('fccee_aperture', path)
     module = importlib.util.module_from_spec(spec)
     # The commissioning script runs at module scope; load its definitions only.

@@ -82,11 +82,6 @@ class CommissioningCorrection:
             line=line, reference=self.reference_twiss, observation_names=bpm_names,
             settings=settings.coupling, measurement=self.coupling_measurement,
             response=None if responses is None else responses['coupling'])
-        self.coupling_optimizer.c_minus_tol = settings.coupling.c_minus_tol
-        self.coupling_optimizer.dy_rms_tol = settings.coupling.dispersion_rms_tol
-        # Commissioning has no separate RDT or IP readiness gates.
-        self.coupling_optimizer.rdt_rms_tol = np.inf
-        self.coupling_optimizer.rdt_ip_tol = self.coupling_optimizer.dy_ip_tol = np.inf
 
         # Build phase-optics correction with the supplied phase-noise stream.
         self.phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=self.reference_twiss,

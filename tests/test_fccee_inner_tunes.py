@@ -142,7 +142,7 @@ def test_coupling_can_use_the_same_inner_tune_correction(inner):
     optimizer = SimpleNamespace(measurement=SyntheticMeasurement(p.line), vary=p.optics.vary,
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                         coupling_rms=np.array([abs(tw.quad), 0.]), coupling_ip=0., dy_ip=0.),
-        c_minus_tol=.003, dy_rms_tol=np.inf, rdt_rms_tol=np.inf, rdt_ip_tol=np.inf, dy_ip_tol=np.inf,
+        c_minus_tol=.003, dy_rms_tol=np.inf,
         objective=lambda tw: tw.quad**2+tw.kick**2,
         correction_direction=lambda tw, **kw: np.array([-2*tw.quad]))
     optimizer.goal = lambda measured: module.goal(optimizer, measured)

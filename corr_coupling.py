@@ -14,32 +14,21 @@ from response_builders import skew_quadrupole_response
 
 DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
     rcond=1e-6,
-    coupling_ip_weight=20.,
-    coupling_rms_tol=0.003,
-    coupling_ip_tol=0.002,
     c_minus_tol=0.0003,
     dispersion_rms_tol=0.001,
-    dispersion_ip_tol=0.00002,
-    intermediate_c_minus_tol=0.003,
-    intermediate_coupling_rms_tol=0.03,
-    intermediate_coupling_ip_tol=0.03,
-    intermediate_dispersion_rms_tol=0.005,
-    intermediate_dispersion_ip_tol=0.0001,
     dispersion_weight=1.,
-    step_scale=0.5,
 )
 
 
-def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_names=(),
+def build_coupling_corr_optimizer(line, reference, *, observation_names,
                                  settings=None, measurement=None, response=None, **twiss_kwargs):
     """Build on the clean machine, using explicit reference optics.
 
     response accepts a raw matrix or exported Xdeps response data, including SVD.
     Knob scales are still derived from the supplied reference.
 
-    For commissioning, supply script-defined settings and BPM-only
-    observation_names, leaving ip_names empty. The workflow restores
-    errors/trims after model preparation and owns
+    Supply workflow-defined settings and BPM observation_names. The workflow
+    restores errors/trims after model preparation and owns
     all measurement, trial acceptance and rollback.
     """
     if settings is None:
@@ -58,8 +47,6 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_name
     targets = []
     for name in observation_names:
         weight = 1 / np.sqrt(len(observation_names))
-        if name in ip_names:
-            weight *= settings.coupling_ip_weight
         target = xt.Target('f1001.real', at=name,
             value=reference['f1001', name].real, tol=1e-15,
             weight=weight, tag=f'real_f1001@{name}')
@@ -79,9 +66,6 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_name
         targets.append(target)
 
         weight = settings.dispersion_weight / np.sqrt(len(observation_names))
-        if name in ip_names:
-            weight *= (settings.coupling_ip_weight * settings.dispersion_rms_tol
-                       / settings.dispersion_ip_tol)
         target = xt.Target('dy', at=name, value=reference['dy', name],
                            tol=1e-15, weight=weight, tag=f'dy@{name}')
         targets.append(target)
@@ -100,18 +84,13 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names, ip_name
         name='coupling and vertical dispersion', vary=vary, targets=targets)
     optimizer.measurement = measurement or CouplingMeasurement(line)
     optimizer.coupling_indices = reference.rows.indices[observation_names]
-    optimizer.ip_indices = reference.rows.indices[list(ip_names)]
     optimizer.rcond = settings.rcond
     optimizer.set_response(response)
     optimizer.correction_direction = partial(correction_direction, optimizer)
     optimizer.objective = partial(objective, optimizer)
 
-    optimizer.step_scale = settings.step_scale
-    optimizer.rdt_rms_tol = settings.intermediate_coupling_rms_tol
-    optimizer.rdt_ip_tol = settings.intermediate_coupling_ip_tol
-    optimizer.c_minus_tol = settings.intermediate_c_minus_tol
-    optimizer.dy_rms_tol = settings.intermediate_dispersion_rms_tol
-    optimizer.dy_ip_tol = settings.intermediate_dispersion_ip_tol
+    optimizer.c_minus_tol = settings.c_minus_tol
+    optimizer.dy_rms_tol = settings.dispersion_rms_tol
 
     return optimizer
 
@@ -148,21 +127,17 @@ def install_coupling_knobs(line):
 
 
 def compute_metrics(optimizer, tw):
-    """RDT and vertical dispersion errors at BPMs/IPs, and global c_minus."""
+    """RDT and vertical dispersion errors at BPMs, and global c_minus."""
     reference = optimizer.reference
     coupling_indices = optimizer.coupling_indices
-    ip_indices = optimizer.ip_indices
     f1001 = tw['f1001'] - reference['f1001']
     f1010 = tw['f1010'] - reference['f1010']
     dy = tw.dy - reference.dy
     return dict(
         coupling_rms=np.array([np.sqrt(np.mean(np.abs(f1001[coupling_indices])**2)),
                                np.sqrt(np.mean(np.abs(f1010[coupling_indices])**2))]),
-        coupling_ip=(max(np.max(np.abs(f1001[ip_indices])),
-                         np.max(np.abs(f1010[ip_indices]))) if len(ip_indices) else np.nan),
         c_minus=float(tw.c_minus),
         dy_rms=float(np.sqrt(np.mean(dy[coupling_indices]**2))),
-        dy_ip=float(np.max(np.abs(dy[ip_indices]))) if len(ip_indices) else np.nan,
     )
 
 
@@ -196,22 +171,14 @@ def correction_direction(optimizer, tw, *, rescale_tunes=False):
 
 def goal(optimizer, tw):
     m = optimizer.compute_metrics(tw)
-    return bool(np.all(m['coupling_rms'] < optimizer.rdt_rms_tol)
-                and (optimizer.rdt_ip_tol == np.inf or m['coupling_ip'] < optimizer.rdt_ip_tol)
-                and abs(m['c_minus']) < optimizer.c_minus_tol
-                and m['dy_rms'] < optimizer.dy_rms_tol
-                and (optimizer.dy_ip_tol == np.inf or m['dy_ip'] < optimizer.dy_ip_tol))
+    return bool(abs(m['c_minus']) < optimizer.c_minus_tol
+                and m['dy_rms'] < optimizer.dy_rms_tol)
 
 
 def print_metrics(optimizer, tw, *, log=print):
     m = optimizer.compute_metrics(tw)
-    if not len(optimizer.ip_indices):
-        log('Coupling: RDT RMS', m['coupling_rms'], '|C-|', abs(m['c_minus']),
-            'Dy RMS [mm]', 1e3 * m['dy_rms'])
-        return
-    log('Coupling: RDT RMS/IP', m['coupling_rms'], m['coupling_ip'],
-        '|C-|', abs(m['c_minus']), 'Dy RMS/IP [mm]',
-        1e3 * m['dy_rms'], 1e3 * m['dy_ip'])
+    log('Coupling: RDT RMS', m['coupling_rms'], '|C-|', abs(m['c_minus']),
+        'Dy RMS [mm]', 1e3 * m['dy_rms'])
 
 
 def coupling_vector(tw, *, tw_ref, coupling_indices, rescale_tunes=False):

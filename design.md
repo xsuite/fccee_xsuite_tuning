@@ -1,4 +1,9 @@
-# Externally evaluated FCC-ee correction
+# Archived design: legacy FCC-ee correction
+
+This document records the retired `001`–`004` workflow and earlier experiments.
+Its APIs and execution instructions are historical. See [README.md](README.md)
+for the supported `100b`/`101`/`101b` workflows and `110`/`111` analysis.
+The removed implementation remains in Git history.
 
 ## Integrated second-order chromaticity correction
 

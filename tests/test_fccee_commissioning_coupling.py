@@ -48,7 +48,7 @@ def problem(monkeypatch, temp_context_default_func):
         correction_direction=direction, objective=lambda tw: tw.objective,
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                        coupling_rms=np.array([abs(tw.skew), 0.]), coupling_ip=0., dy_ip=0.),
-        c_minus_tol=.003, dy_rms_tol=np.inf, dy_ip_tol=np.inf, rdt_rms_tol=np.inf, rdt_ip_tol=np.inf)
+        c_minus_tol=.003, dy_rms_tol=np.inf)
     coupling.goal = lambda measured: importlib.import_module('corr_coupling').goal(coupling, measured)
     cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
         measurement=SyntheticMeasurement(line),

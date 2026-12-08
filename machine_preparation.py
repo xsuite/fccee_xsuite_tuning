@@ -10,7 +10,7 @@ import corr_coupling
 import corr_tune
 import corr_chromaticity
 from error_recipe import install_errors
-from correction_workflow import install_nonlinear_switch
+from correction_knobs import install_nonlinear_switch
 
 
 logger = logging.getLogger(__name__)

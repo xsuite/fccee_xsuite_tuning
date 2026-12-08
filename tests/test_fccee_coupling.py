@@ -114,7 +114,7 @@ def coupling_response_problem(coupling_problem, monkeypatch):
 def test_coupling_targets_match_response_in_observation_order(coupling_response_problem):
     module, line, knobs, matrix, reference, evaluate = coupling_response_problem
     opt = module.build_coupling_corr_optimizer(
-        line, reference, observation_names=['sd', 'sf.0'], ip_names=['sd'])
+        line, reference, observation_names=['sd', 'sf.0'])
     assert opt.action_twiss.line is line
     assert all(target.action is opt.action_twiss for target in opt.targets)
     assert opt.action_twiss.kwargs['method'] == '4d'
@@ -124,10 +124,7 @@ def test_coupling_targets_match_response_in_observation_order(coupling_response_
     np.testing.assert_array_equal(opt.response.matrix, expected)
     settings = opt.settings
     np.testing.assert_allclose([target.weight for target in opt.targets],
-        np.array([settings.coupling_ip_weight] * 4
-                 + [settings.dispersion_weight * settings.coupling_ip_weight
-                    * settings.dispersion_rms_tol / settings.dispersion_ip_tol]
-                 + [1.] * 4 + [settings.dispersion_weight]) / np.sqrt(2))
+        np.tile([1., 1., 1., 1., settings.dispersion_weight], 2) / np.sqrt(2))
     errors = np.array([.002, -.001])
     line.set(knobs, errors)
     tw = evaluate()
@@ -153,7 +150,7 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
     opt = module.build_coupling_corr_optimizer(
         line=line, reference=reference, observation_names=['sd', 'sf.0'],
         settings=commissioning_settings)
-    assert opt.rcond == 1e-6 and len(opt.ip_indices) == 0
+    assert opt.rcond == 1e-6
     weights = np.tile([1., 1., 1., 1., 10.], 2) / np.sqrt(2)
     scales = np.array([.5, 2.])
     response = matrix[[0, 2, 4, 6, 8, 1, 3, 5, 7, 9]]
@@ -206,7 +203,7 @@ def test_coupling_tolerance_changes_goal_without_changing_objective_or_svd(coupl
     module, line, _, _, reference, evaluate = coupling_response_problem
     optimizer = module.build_coupling_corr_optimizer(
         line=line, reference=reference, observation_names=['sd', 'sf.0'])
-    optimizer.rdt_rms_tol = optimizer.rdt_ip_tol = optimizer.dy_ip_tol = np.inf
+    optimizer.c_minus_tol = .003
     twiss = evaluate()
     twiss['dx'] = np.zeros(len(twiss))
     measured = optimizer.measurement.from_twiss(twiss)

@@ -2,12 +2,12 @@
 
 Installation of misalignments and multipolar imperfection followed by correction
 for the FCC-ee lattice using Xsuite. The workflow starts from a clean lattice,
-installs reproducible errors and correction knobs, and gradually increases the
-errors while correcting the machine. Separate analysis scripts compare clean
+installs reproducible errors and correction knobs, then corrects through a
+beta squeeze or an error-strength ramp. Separate analysis scripts compare clean
 and corrected optics, dynamic aperture (DA), and momentum-dependent survival (MA).
 
-The correction covers horizontal and vertical orbit, beta and alpha functions,
-dispersion, transverse coupling, tunes, and first- and second-order chromaticity.
+The correction covers horizontal and vertical orbit, phase advances,
+dispersion, transverse coupling, tunes, and first-order chromaticity.
 The scripts expose their configuration and intermediate objects for interactive
 inspection.
 
@@ -47,8 +47,10 @@ line = env.z_p
 ```
 
 The model uses beam-suffixed element and family names (for example `septum.p`
-and `kqf2.p`). `000` loads this model; the subsequent scripts consume the
-error-installed, correction-ready, and corrected outputs in order.
+and `kqf2.p`). The standalone `000_install_errors.py` utility loads this model
+and writes a machine with errors for inspection. Commissioning instead loads
+the matched nominal lattice from `large_beta_optics/optics/` directly in `101`
+or `101b`; neither needs the output of `000`.
 The [large-beta optics workflow](large_beta_optics/README.md) uses the same
 local lattice inputs.
 Auxiliary `ssxt` sextupoles use the error recipe's existing “other arc element”
@@ -66,24 +68,17 @@ Settings such as the random seed, correction tolerances, and ramp increments
 are near the top of the scripts or in the corresponding `corr_*` module.
 Input and output paths are resolved relative to the scripts.
 
-| Step | Script | Result |
-| --- | --- | --- |
-| 000 | [`000_install_errors.py`](000_install_errors.py) | Installs alignment, field, and BPM errors; writes `fccee_z_lcc_errors.json`. |
-| 001 | [`001_install_correction_knobs.py`](001_install_correction_knobs.py) | Installs correction circuits and records their metadata; writes `fccee_z_lcc_correction_knobs.json`. |
-| 002 | [`002_correct.py`](002_correct.py) | Prepares the clean reference, builds optimizers, ramps errors, and performs iterative corrections and final refinement. 
+| Script | Result |
+| --- | --- |
+| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare shared response matrices/SVDs once for the beta squeeze. |
+| [`101_correct.py`](101_correct.py) | Install errors and knobs, thread, clean the orbit, squeeze beta*, and polish. |
+| [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
+| [`110_analyze_after_squeeze.py`](110_analyze_after_squeeze.py) | Compare clean/corrected optics and scan tunes and coupling versus momentum. |
+| [`111_da_ma.py`](111_da_ma.py) | Track dynamic aperture and momentum-offset survival. |
 
-
-A successful correction at full error
-strength writes **`response_api_class/machine.json`**, the standard input to the
-analysis scripts.
-the analysis scripts do not select it automatically.
-
-`002` explicitly creates `reference_twiss` before constructing `FCCeeCorrection`.
-The reference has errors and correction trims off, with nominal nonlinear
-strengths and chromatic quantities enabled. Correction uses radiation and
-tapering off. Both chromatic corrections are skipped during the error ramp and
-applied during refinement, first order before second order. All correction
-goals are rechecked after changes.
+The old `001`--`004` scripts have been retired. `101b` supplies the error-ramp
+use case with the same observables and correction engine as `101`. Both save
+`final_machine.json` on success; use that file as the input to `110`/`111`.
 
 ## Error ramp with the commissioning correction engine
 
@@ -94,7 +89,6 @@ at the top of either script. There is no separate `100` step or intermediate
 `prepared.json` file.
 `101b` selects beta-star scale 1 through `OpticsScan`, skips threading and uses
 `ErrorRampWorkflow` with the same `CommissioningCorrection` as `101`.
-The existing `001`/`002` workflow remains available unchanged.
 
 The correction settings in the two scripts use the same observables, targets
 and gain trials: phase advances and horizontal dispersion, coupling RDTs and
@@ -248,7 +242,7 @@ squeeze step; rerun `100b` after fixing incompatible model settings. Regenerate
 the cache after changing the lattice, response formulas or response-building
 settings. Measurement noise and correction stopping
 thresholds that do not change response weights do not require regeneration.
-`101b` and the legacy `002` continue to prepare their own models.
+`101b` prepares its own models.
 
 Earlier validation with the eight-point cache on seed 12411: all seven cached
 squeeze steps were accepted on the first attempt and final polishing completed at `C_minus=1.97e-4`. Total runtime
@@ -583,9 +577,6 @@ both perturbation hooks for clean targets. Each reading carries an
 `uncertainty` mapping of standard deviations, separate from correction weights;
 the existing optics acceptance still uses its phase-only variance model.
 
-The `002_correct.py` error-ramp workflow retains its existing Twiss-based
-optics/coupling/tune optimizer actions and shared orbit measurement.
-
 ## Phase-optics measurement and response
 
 `101` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
@@ -638,7 +629,7 @@ Rejected trials restore main, orbit and tune trims together and retain the
 accepted measurement without rewinding its RNG. Interruption inside the tune
 helper propagates to the parent, which restores the accepted complete state.
 Preparation, stage sequencing and saving stay in the script. The numerical
-`CorrectionOptimizer` and the `002` error-ramp path remain separate.
+`CorrectionOptimizer` remains separate from the correction controller.
 
 `corr_optics.PhaseOpticsMeasurement` measures adjacent-BPM phase advances in
 both planes, including the last-to-first pair, together with BPM horizontal
@@ -660,7 +651,6 @@ measurement, explicit interaction-point names and script-defined settings.
 It uses the installed individual normal-quadrupole trims. Its analytical
 response integrates phase, dispersion and tune derivatives through thick
 quadrupoles; model preparation does not track, probe knobs or draw noise.
-The legacy beta/alpha builder and its error-ramp goals remain unchanged.
 
 The objective uses phase residuals scaled by `1e-4` turns, dispersion residuals
 weighted by `3e3` per metre, and tune residuals scaled by `1e-5`. Phase and
@@ -1011,13 +1001,9 @@ settings.dispersion_rms_tol = 0.003
 optimizer = corr_coupling.build_coupling_corr_optimizer(
     line=line, reference=reference, observation_names=bpm_names,
     settings=settings)
-optimizer.c_minus_tol = settings.c_minus_tol
-optimizer.dy_rms_tol = settings.dispersion_rms_tol
-optimizer.rdt_rms_tol = optimizer.rdt_ip_tol = optimizer.dy_ip_tol = np.inf
 ```
 
-Supply only BPMs in `observation_names` and leave `ip_names` empty for equal
-BPM weights. The default SVD cutoff is `rcond=1e-6`.
+Supply BPMs in `observation_names`; each BPM has equal weight. The default SVD cutoff is `rcond=1e-6`.
 Build using clean reference optics at the current beta setting. The response
 comes directly from analytic formulas, with no tracking probe or discrepancy
 gate. Model preparation and restoration of errors and trims belong to the caller.
@@ -1053,10 +1039,9 @@ responses or cached SVDs. `CouplingCorrection` delegates its stopping check to
 individual optimizer goals. No tolerance is copied onto either wrapper or
 passed to its `correct()` call.
 
-The builder has no workflow-selection flag. Commissioning sets the C-minus and
-Dy RMS limits and disables RDT/IP gates with infinite tolerances during model
-preparation. The error-ramp workflow retains its intermediate/final optimizer
-tolerances, including IP/RDT limits, and its existing `run_lstsq` calls.
+The coupling builder initializes C-minus and Dy RMS limits from the supplied
+settings. These are its stopping criteria in both workflows; RDTs remain in
+the correction objective, with no separate RDT/IP gates.
 Phase optics similarly owns `phase_rms_tol`, `phase_max_tol`,
 `horizontal_dispersion_rms_tol` and `tune_tol` on its optimizer. The tune
 optimizer already owns `tune_tol`. Orbit cleanup's RMS/peak machine-acceptance
@@ -1067,29 +1052,6 @@ bounds remain on the cleanup settings, separately from optimizer stopping goals.
 Ad-hoc experiments, their runners, logs and result files belong under
 `experiments/`, which is excluded from Git. Keep each experiment in a subfolder
 with its input/settings provenance and a result summary.
-
-## Analyze the corrected machine
-
-Analysis scripts load `response_api_class/machine.json` and construct clean
-vs corrected comparisons. They save standalone results and show plots by
-default. For interactive plotting, start IPython and run:
-
-```python
-%matplotlib
-%run 003_analyze_after_correction.py
-# or
-%run 004_da_ma_6d.py
-```
-
-- [`003_analyze_after_correction.py`](003_analyze_after_correction.py) compares
-  on-momentum beta functions and scans orbit, beta functions, and tunes versus
-  momentum offset in 4D. Results go to `analysis/momentum_scan/`. Failed or
-  unreached scan points are retained as NaNs.
-- [`004_da_ma_6d.py`](004_da_ma_6d.py) performs 6D DA/MA tracking from the septum
-  with active RF and independent mean-radiation tapering for each machine.
-  `RADIATION_MODEL` selects mean or quantum radiation. Results normally go to
-  `analysis/da_ma_6d/`; suppressing arc-dipole b4 selects `analysis/da_ma_6d_b4_off/`.
-
 
 ## Analyze a commissioned machine
 
@@ -1126,7 +1088,7 @@ nonlinear strengths while disabling errors and every installed correction
 switch. The corrected copy retains its saved strengths; no correction or
 radiation tapering is applied. Physical orbit and noiseless optics diagnostics
 are independent of the simulated correction readout noise. The input machine
-is not overwritten. Existing `003`/`004` analysis scripts remain unchanged.
+is not overwritten.
 Eight-thread tracking requires an OpenMP-capable compiler. In the local `py313`
 environment, select it before starting Python/IPython with
 `export CC="$CONDA_PREFIX/bin/clang"`; Apple's system compiler does not accept
@@ -1148,7 +1110,7 @@ Logs and a compact result summary are under
 | File | Responsibility |
 | --- | --- |
 | [`error_recipe.py`](error_recipe.py) | Error specifications, sampling, installation, and BPM alignment. |
-| [`correction_workflow.py`](correction_workflow.py) | Clean reference preparation, correction sequencing, error ramp, accepted state, and rollback. |
+| [`correction_knobs.py`](correction_knobs.py) | Family offsets that survive optics loading, and the nonlinear-strength switch. |
 | [`correction_with_orbit.py`](correction_with_orbit.py) | Shared correction loop, optional orbit alternation and combined trial rollback. |
 | [`commissioning_correction.py`](commissioning_correction.py) | Clean-model preparation and coupling/optics correction at one nominal optics setting. |
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
@@ -1159,7 +1121,7 @@ Logs and a compact result summary are under
 | [`machine_preparation.py`](machine_preparation.py) | Shared lattice loading, seeded errors and correction-knob installation for `100b`, `101` and `101b`. |
 | [`measurement.py`](measurement.py), [`beam_measurements.py`](beam_measurements.py) | Shared acquisitions, observable readouts and instrument-error hooks. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
-| `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |
+| `corr_tune.py`, `corr_chromaticity.py` | Tune and chromatic corrections. |
 | [`response_builders.py`](response_builders.py) | Analytical orbit, normal-quadrupole, and skew-quadrupole responses. |
 | [`error_ramp_workflow.py`](error_ramp_workflow.py) | Adaptive error/nonlinear ramp using the shared commissioning correction engine. |
 | [`progress_log.py`](progress_log.py), [`progress_viewer.py`](progress_viewer.py), [`viewer/`](viewer/) | Structured progress logging and a local read-only HTML/JavaScript dashboard. |

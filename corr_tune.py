@@ -50,7 +50,6 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=Non
         compute_metrics=compute_metrics, goal=goal,
         print_metrics=print_metrics,
         name='tunes',
-        nominal_knob_values=circuits['nominal_values'],
         vary=vary, targets=targets)
     optimizer.measurement = measurement or TuneMeasurement(line)
     optimizer.rcond = 0.

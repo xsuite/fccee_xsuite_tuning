@@ -15,7 +15,7 @@ class CorrectionOptimizer(OptimizeLine):
     """
 
     def __init__(self, line, reference_twiss, *, settings, compute_metrics, goal,
-                 print_metrics=None, nominal_knob_values=None,
+                 print_metrics=None,
                  action_results=None, **kwargs):
         if action_results is None:
             action_results = [reference_twiss]
@@ -27,9 +27,6 @@ class CorrectionOptimizer(OptimizeLine):
         self.goal = partial(goal, self)
         if print_metrics is not None:
             self.print_metrics = partial(print_metrics, self)
-        self.nominal_knob_values = dict.fromkeys((v.name for v in self.vary), 0.)
-        if nominal_knob_values is not None:
-            self.nominal_knob_values.update(nominal_knob_values)
 
     def run_lstsq(self, *args, tag_outcome=False, **kwargs):
         """Apply a correction without evaluating or tagging its outcome by default."""

@@ -33,10 +33,10 @@ Gauss--Legendre integration and the propagation of optics inside a quadrupole.
 
 \section{Reference machine and matrix convention}
 
-\code{prepare_reference} in \code{correction_workflow.py} prepares a common
-reference with errors off, correction trims zero, and nominal nonlinear
-strengths (\code{on_nonlinear=1}). It computes periodic 4D Twiss at
-\code{delta0=0} with chromatic quantities enabled. Correction is performed
+\code{CommissioningCorrection.build_optimizers} prepares a common reference
+with errors and correction switches off and nominal nonlinear strengths
+(\code{on_nonlinear=1}). It uses explicit \code{twiss4d()} calls, with a
+separate chromatic reference for the chromaticity optimizer. Correction is performed
 without radiation or tapering. The periodic correction builders use this clean reference;
 the resulting matrices remain fixed during correction, while residuals are
 evaluated on the current machine.
@@ -494,26 +494,13 @@ individual thick quadrupoles. Its rows are grouped by quantity:
 $\beta_x$, $\beta_y$, $\alpha_x$, $\alpha_y$, $D_x$, $Q_x$, $Q_y$.
 Beta, alpha, and dispersion can have different observation lists.
 
-\code{build_normal_quad_optics_response_matrix} in \code{corr_optics.py}
-finds the quadrupoles controlled by each independent knob through xdeps.
-Let $K_{1j}$ be the magnet's total integrated normal strength, obtained from
-\code{get_total_knl_ksl()[0][1]}. For knob $u_b$ and its configured probe step
-$h_b$, the strength slope is measured without running Twiss:
-\begin{equation}
- C_{jb}\simeq\frac{K_{1j}(u_b+h_b)-K_{1j}(u_b-h_b)}{2h_b},\qquad
- R_{ab}=\sum_j\frac{B_{aj}}{L_j}C_{jb}.
- \label{eq:chain}
-\end{equation}
-Each knob is restored after the probes, also on failure. The factor $1/L_j$
-converts a distributed-gradient response into an integrated-strength response.
-This handles knobs shared by several quadrupoles, derived family expressions,
-and contributions to the total strength beyond the main \code{k1} field.
-Integrated changes are modeled as distributed uniformly over each magnet.
-The supported magnets are unsliced thick quadrupoles with fixed positive
-lengths. The matrix is reordered into the actual target list before use.
+The current phase-optics optimizer uses one independent $k_1$ trim per
+quadrupole, so these magnet derivatives are already derivatives with respect
+to its knobs. It requests adjacent-BPM phase advances, $D_x$, $Q_x$ and $Q_y$
+from \code{normal_quadrupole_response}; it does not probe knob dependencies.
+The beta and alpha responses described above remain available in the
+low-level analytical kernel but are not correction targets in this workflow.
 
-The standard optics optimizer has five rows per observation,
-$(\beta_x,\beta_y,\alpha_x,\alpha_y,D_x)$, followed by $Q_x,Q_y$.
 The low-level helper also returns
 \begin{equation}
  s_j^{\rm quad}=
@@ -627,53 +614,28 @@ Four additive sextupole-family offsets control \code{ksf1}, \code{ksf2},
 Each probe uses \code{chrom=True}; the targets are the shared reference
 chromaticities at nominal nonlinear strengths.
 
-\subsection{Second-order chromaticity}
-
-The two knobs \code{dko_arc_f} and \code{dko_arc_d} represent $k_3$ offsets
-in $\mathrm{m}^{-4}$. They act on the quadrupoles controlled by the two arc
-quadrupole families. For each affected element the installer adds
-$\Delta\code{knl[3]}=u_b L_j$ (with its correction switch), preserving the
-existing multipole expression. The $2\times2$ response is
-\begin{equation}
- R^{Q''}_{pb}=\frac{Q''_p(\boldsymbol{u}_0+h\boldsymbol{e}_b)
-                        -Q''_p(\boldsymbol{u}_0-h\boldsymbol{e}_b)}{2h},
- \qquad h=0.01\,\mathrm{m}^{-4}\quad\text{by default}.
-\end{equation}
-Twiss returns $Q''_p$ as \code{ddqx} and \code{ddqy}. The reported quadratic
-coefficient is instead $Q''_p/2$, since
-\begin{equation}
- Q_p(\delta)=Q_p(0)+Q'_p\delta+\tfrac12 Q''_p\delta^2+\cdots.
-\end{equation}
-The optimizer stores derivatives and targets of $Q''$ without dividing by two.
-Consequently a tolerance of one on $Q''/2$ corresponds to a target tolerance
-of two on \code{ddqx} or \code{ddqy}.
-
-For both chromatic responses, the Twiss momentum step is
-\code{delta_chrom=2e-4}. This momentum step is distinct from the family-knob
-probe $h$. It is shared by reference and probe calculations; the earlier
-$10^{-6}$ momentum step gave unreliable second derivatives in this workflow.
-Both chromatic corrections are used in refinement, after the error ramp,
-with first-order correction preceding second-order correction.
+The chromatic Twiss momentum step is \code{delta_chrom=2e-4}, distinct
+from the family-knob probe $h$. The current workflows do not install or
+correct second-order chromaticity knobs.
 
 \section{Implementation map and scope}
 
 The analytical kernels are in \code{response_builders.py}. Assembly and
 target ordering are in \code{corr_orbit.py}, \code{corr_optics.py}, and
-\code{corr_coupling.py}. The numerical derivatives are in \code{corr_tune.py},
-\code{corr_chromaticity.py}, and \code{corr_second_order_chrom.py}.
+\code{corr_coupling.py}. The numerical derivatives are in \code{corr_tune.py} and
+\code{corr_chromaticity.py}.
 
 The unweighted matrices are installed with \code{set_response} by
 \code{CorrectionOptimizer}. Evaluations and the correction sequence belong
-to \code{FCCeeCorrection}.
+to \code{CommissioningCorrection}, driven by the beta-squeeze or error-ramp workflow.
 
 The periodic analytical formulas describe a stable reference away from their
 resonant denominators. The single-pass formula instead uses forward transport
 with fixed injection coordinates and has no resonant denominator.
 These models are not exact responses of a strongly coupled,
 misaligned, nonlinear, radiating machine. Finite-difference Twiss tests in
-\code{tests/test_fccee_optics_response.py} check normal-optics responses,
-including compound knobs and distinct beta/alpha locations. The coupling
-directional check provides an additional runtime consistency test. Four-point
+\code{tests/test_fccee_phase_optics.py} check the phase, dispersion and tune
+response used by correction, including knob restoration after probes. Four-point
 quadrature improves the longitudinal integration of the chosen model; it
 does not remove that model's approximations. Neither response validation nor
 correction convergence establishes dynamic or momentum acceptance.
@@ -804,7 +766,6 @@ needed at the integration samples.
 The code vectorizes these calculations over all quadrupoles and four samples,
 returning arrays of shape $(N_{\rm quad},4)$ for beta, phase, integration
 weight, and dispersion. It uses the main \code{k1} field for this internal
-transport. The separate knob-to-strength mapping in Eq.~\eqref{eq:chain}
-accounts for changes in total integrated normal strength.
+transport. The current optics trims vary this distributed \code{k1} directly.
 
 \end{document}

@@ -161,31 +161,6 @@ def test_invalid_readings_fail_before_changing_controls(orbit_problem):
         measurement.from_twiss(reference)
 
 
-def test_legacy_loop_reuses_full_twiss_without_extra_orbit_search(orbit_problem, monkeypatch):
-    module, line, reference, measurement = orbit_problem
-    workflow = importlib.import_module('correction_workflow')
-    state = object.__new__(workflow.FCCeeCorrection)
-    state.line, state.orbit_measurement = line, measurement
-    state.log = lambda *a, **kw: None
-    line.vars.update(dict(trim_h0=2e-5, trim_v2=-3e-5))
-    tw = line.twiss4d(chrom=False)
-    orbit = measurement.from_twiss(tw)
-    state.optimizers = SimpleNamespace()
-    for plane in 'xy':
-        setattr(state.optimizers, 'orbit_'+plane, module.build_orbit_corr_optimizer(
-            line, reference, plane=plane, measurement=measurement, orbit=orbit))
-    for name in ('optics', 'coupling', 'tunes'):
-        setattr(state.optimizers, name, SimpleNamespace(
-            goal=lambda tw: True, print_metrics=lambda tw, **kw: None))
-    calls = []
-    def twiss(**kwargs):
-        calls.append(kwargs)
-        return line.twiss4d(chrom=False, co_guess=kwargs['co_guess'])
-    state.twiss = twiss
-    monkeypatch.setattr(measurement, 'run', lambda **kw: pytest.fail('Extra orbit search'))
-    corrected, iterations = state.correct_at_fixed_strengths(tw, max_iterations=2)
-    assert iterations == 1 and len(calls) == 1
-    assert state.goals_met(corrected, chrom=False)
 
 
 def test_orbit_noise_follows_alignment_and_is_cached(orbit_problem):

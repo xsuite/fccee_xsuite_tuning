@@ -10,7 +10,7 @@ from test_fccee_optics_response import optics_problem
 
 @pytest.fixture
 def phase_problem(optics_problem):
-    module, line, reference, _, _ = optics_problem
+    module, line, reference = optics_problem
     module.install_optics_knobs(line)
     settings = SimpleNamespace(
         phase_scale=1e-4, dispersion_weight=3e3, tune_tol=1e-5,

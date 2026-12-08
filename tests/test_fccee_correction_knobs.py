@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+import numpy as np
 import xtrack as xt
 
 
@@ -62,3 +63,23 @@ def test_family_knob_survives_optics_load_and_reload(monkeypatch, tmp_path, has_
     install(env, 'kq.p', .01)
     assert env['q'].k1 == pytest.approx(.71)
     assert env['q_derived'].k1 == pytest.approx(1.52)
+@pytest.mark.parametrize('fraction', [0., .35, 1.])
+def test_nonlinear_switch_scales_main_fields_and_relative_errors_once(fraction):
+    from correction_knobs import install_nonlinear_switch
+
+    line = xt.Line(elements=dict(
+        q=xt.Quadrupole(length=.4, k1=.2, knl=[0., 0., .01], knl_rel=[0.]*4, ksl_rel=[0.]*4),
+        s=xt.Sextupole(length=.3, k2=.4, knl_rel=[0.]*4, ksl_rel=[0.]*4),
+        o=xt.Octupole(length=.2, k3=.5, knl_rel=[0.]*4, ksl_rel=[0.]*4)))
+    line['relative_error'] = .03
+    for name in line.element_names:
+        line.ref[name].knl_rel[3] = line.ref['relative_error']
+        line.ref[name].ksl_rel[3] = 2 * line.ref['relative_error']
+    original = {name: np.array(line[name].get_total_knl_ksl()) for name in line.element_names}
+    install_nonlinear_switch(line)
+    line['on_nonlinear'] = fraction
+    for name in line.element_names:
+        fields = np.array(line[name].get_total_knl_ksl())
+        np.testing.assert_allclose(fields[:, :2], original[name][:, :2])
+        np.testing.assert_allclose(fields[:, 2:], fraction * original[name][:, 2:])
+    assert line.metadata['correction_knobs']['switches']['nonlinear'] == 'on_nonlinear'
