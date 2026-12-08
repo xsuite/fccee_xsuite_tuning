@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -178,16 +179,31 @@ class RunFeed:
 
 
 def make_handler(feeds):
+    @lru_cache(maxsize=16)
+    def folder_feed(folder):
+        return RunFeed(folder / 'progress.jsonl')
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urlparse(self.path)
             if url.path == '/api/runs':
                 return self.send_json([dict(id=key, path=str(feed.path)) for key, feed in feeds.items()])
             if url.path == '/api/progress':
-                key = parse_qs(url.query).get('run', [next(iter(feeds))])[0]
-                if key not in feeds:
-                    return self.send_error(404)
-                return self.send_json(feeds[key].snapshot())
+                query = parse_qs(url.query)
+                try:
+                    if 'folder' in query:
+                        folder = Path(query['folder'][0]).expanduser()
+                        if not folder.is_absolute():
+                            folder = ROOT / folder
+                        feed = folder_feed(folder.resolve())
+                    else:
+                        key = query.get('run', [next(iter(feeds))])[0]
+                        if key not in feeds:
+                            return self.send_error(404)
+                        feed = feeds[key]
+                    return self.send_json(feed.snapshot())
+                except (OSError, ValueError) as error:
+                    return self.send_json(dict(error=str(error)), status=400)
             files = {'/': 'index.html', '/viewer.js': 'viewer.js', '/viewer.css': 'viewer.css'}
             if url.path not in files:
                 return self.send_error(404)
@@ -195,11 +211,11 @@ def make_handler(feeds):
             content_type = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}[path.suffix]
             self.send_data(path.read_bytes(), content_type)
 
-        def send_json(self, data):
-            self.send_data(json.dumps(data, allow_nan=False).encode(), 'application/json')
+        def send_json(self, data, status=200):
+            self.send_data(json.dumps(data, allow_nan=False).encode(), 'application/json', status)
 
-        def send_data(self, data, content_type):
-            self.send_response(200)
+        def send_data(self, data, content_type, status=200):
+            self.send_response(status)
             self.send_header('Content-Type', content_type + '; charset=utf-8')
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')

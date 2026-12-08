@@ -143,15 +143,22 @@ Start the local viewer in a separate terminal:
 python progress_viewer.py
 ```
 
-Open **http://127.0.0.1:8765**, then select **Error ramp · 101b** or
-**Beta squeeze · 101**. Run either correction script normally, including with
+Open **http://127.0.0.1:8765**, paste the simulation output folder into
+**Run folder**, and click **Monitor** (or press Enter). The viewer follows
+`progress.jsonl` inside that folder. Absolute paths, `~/...`, and paths relative
+to this repository are accepted. The folder can be selected before the log
+exists; the page waits for it automatically. The selected folder is kept in the
+URL, so you can bookmark it or open different folders in separate tabs.
+The **Workflow** dropdown still offers **Error ramp · 101b**, **Beta squeeze · 101**,
+and any runs supplied on the command line. Run either correction script normally, including with
 IPython `%run`. Both scripts now automatically write `progress.jsonl` in their
 `OUTPUT_DIR`; no terminal redirection or viewer imports in the IPython session
 are needed. A simulation already running older code needs to be restarted to
 publish this feed.
 
-To follow concurrent runs, give each simulation a separate `OUTPUT_DIR` and add
-its progress file under a name:
+To follow concurrent runs, give each simulation a separate `OUTPUT_DIR` and
+open each folder in its own browser tab. Optionally, add named dropdown entries
+when starting the server:
 
 ```sh
 python progress_viewer.py \

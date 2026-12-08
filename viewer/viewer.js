@@ -2,6 +2,8 @@
 const $ = id => document.getElementById(id);
 const ns = 'http://www.w3.org/2000/svg';
 let latest = null, busy = false, controller = null;
+let selectedFolder = '';
+const sourceQuery = () => new URLSearchParams(selectedFolder ? {folder:selectedFolder} : {run:$('run').value}).toString();
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const fmt = value => finite(value) ? (value === 0 ? '0' : value.toExponential(2)) : '—';
 const duration = seconds => {
@@ -158,29 +160,51 @@ function render(data) {
   $('source').textContent=`${data.path} · input: ${data.metadata.input||'—'} · run ${data.run_id?.slice(0,8)||'—'}`;
 }
 async function poll(){
-  if(busy||$('freeze').checked||!$('run').value)return;
-  busy=true;controller=new AbortController();const run=$('run').value;
+  if(busy||$('freeze').checked||(!selectedFolder&&!$('run').value))return;
+  busy=true;controller=new AbortController();const source=sourceQuery();
   const timeout=setTimeout(()=>controller.abort(),5000);
   try{
-    const response=await fetch(`/api/progress?run=${encodeURIComponent(run)}`,{signal:controller.signal,cache:'no-store'});
-    if(!response.ok)throw new Error(`HTTP ${response.status}`);
+    const response=await fetch(`/api/progress?${source}`,{signal:controller.signal,cache:'no-store'});
+    if(!response.ok){
+      if(response.status===400)throw new Error((await response.json()).error);
+      throw new Error(`HTTP ${response.status}`);
+    }
     const data=await response.json();
-    if(run!==$('run').value)return;
+    if(source!==sourceQuery())return;
+    $('folder-error').hidden=true;
     badge('connection','Viewer connected','good');render(data);
-  }catch(error){if(run===$('run').value&&!$('freeze').checked)badge('connection','Viewer disconnected','bad');}
+  }catch(error){if(source===sourceQuery()&&!$('freeze').checked){
+    badge('connection','Unable to read progress','bad');
+    $('folder-error').textContent=error.message;$('folder-error').hidden=false;
+  }}
   finally{clearTimeout(timeout);busy=false;}
 }
 async function init(){
   try{
     const response=await fetch('/api/runs');if(!response.ok)throw new Error('Unable to list runs');
     const runs=await response.json();
+    const custom=document.createElement('option');custom.value='';custom.textContent='Folder below';custom.disabled=true;$('run').append(custom);
     for(const run of runs){const option=document.createElement('option');option.value=run.id;option.textContent=({error_ramp:'Error ramp · 101b',squeeze:'Beta squeeze · 101',custom:'Custom run'})[run.id]||run.id.replaceAll('_',' ');$('run').append(option);}
-    const preferred=new URLSearchParams(location.search).get('run')||localStorage.getItem('fccee-viewer-run');
-    if(runs.some(r=>r.id===preferred))$('run').value=preferred;
+    const params=new URLSearchParams(location.search);
+    selectedFolder=params.get('folder')||'';
+    const preferred=params.get('run')||localStorage.getItem('fccee-viewer-run');
+    $('run').value=runs.some(r=>r.id===preferred)?preferred:runs[0].id;
+    if(selectedFolder){$('folder').value=selectedFolder;$('run').value='';}
     poll();setInterval(poll,1000);
   }catch(error){badge('connection','Viewer unavailable','bad');$('empty-detail').textContent='Could not connect. Reload the page after starting progress_viewer.py.';}
 }
-$('run').addEventListener('change',()=>{localStorage.setItem('fccee-viewer-run',$('run').value);controller?.abort();latest=null;$('dashboard').hidden=true;$('empty').hidden=false;});
+function changeSource(){
+  controller?.abort();latest=null;$('freeze').checked=false;
+  $('dashboard').hidden=true;$('empty').hidden=false;$('empty-detail').textContent='Connecting…';
+  $('folder-error').hidden=true;history.replaceState(null,'',`?${sourceQuery()}`);poll();
+}
+$('folder-form').addEventListener('submit',event=>{
+  event.preventDefault();const folder=$('folder').value.trim();if(!folder)return;
+  selectedFolder=folder;$('run').value='';changeSource();
+});
+$('run').addEventListener('change',()=>{
+  selectedFolder='';$('folder').value='';localStorage.setItem('fccee-viewer-run',$('run').value);changeSource();
+});
 $('trial-stage').addEventListener('change',()=>{if(latest)render(latest);});
 $('window').addEventListener('change',()=>{if(latest)render(latest);});
 $('freeze').addEventListener('change',()=>{if($('freeze').checked){controller?.abort();badge('connection','Display frozen','warn');}else poll();});

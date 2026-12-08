@@ -4,7 +4,12 @@ import logging
 import os
 from pathlib import Path
 import sys
+import threading
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import numpy as np
 import pytest
@@ -12,6 +17,56 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from progress_log import ProgressLog, start_progress_log
 from progress_viewer import RunFeed
+
+
+def test_browser_folder_selection(tmp_path, monkeypatch, settings):
+    import progress_viewer
+
+    monkeypatch.setattr(progress_viewer, 'ROOT', tmp_path)
+    monkeypatch.setenv('HOME', str(tmp_path))
+    first = tmp_path / 'seed one + two'
+    second = tmp_path / 'seed_three'
+    first.mkdir()
+    with closing(ProgressLog(first/'progress.jsonl', workflow='squeeze', settings=settings,
+                             input_file='first.json')) as log:
+        emit(log, 'workflow_started', dict(value=5.))
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), progress_viewer.make_handler(
+        {'existing': RunFeed(first/'progress.jsonl')}))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = HTTPConnection(*server.server_address)
+
+    def get(**query):
+        connection.request('GET', '/api/progress?' + urlencode(query))
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    try:
+        for folder in (str(first), first.name, '~/' + first.name):
+            status, data = get(folder=folder)
+            assert status == 200 and data['initial'] == 5.
+            assert data['path'] == str(first/'progress.jsonl')
+        assert get(run='existing')[1]['run_id'] == data['run_id']
+
+        # A selected folder can start publishing later, without restarting the server.
+        assert get(folder=str(second))[1]['available'] is False
+        second.mkdir()
+        with closing(ProgressLog(second/'progress.jsonl', workflow='error_ramp', settings=settings,
+                                 input_file='second.json')) as log:
+            emit(log, 'workflow_started', dict(value=0.))
+        status, data = get(folder=str(second))
+        assert status == 200 and data['metadata']['workflow'] == 'error_ramp'
+        assert get(folder=str(first))[1]['initial'] == 5.
+
+        # A file pasted instead of a folder gives a readable error, not a dropped request.
+        status, data = get(folder=str(first/'progress.jsonl'))
+        assert status == 400 and data['error']
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 def test_named_runs(monkeypatch, tmp_path):

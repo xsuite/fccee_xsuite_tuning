@@ -14,6 +14,13 @@
     <span id="connection" class="badge">Connecting…</span></div>
 </header>
 <main>
+  <form id="folder-form" class="panel folder-picker">
+    <label for="folder">Run folder</label>
+    <input id="folder" type="text" placeholder="/path/to/run or experiments/my_run" required spellcheck="false">
+    <button type="submit">Monitor</button>
+    <small>Follows progress.jsonl in this folder. Relative paths start at the tuning repository.</small>
+    <p id="folder-error" role="alert" hidden></p>
+  </form>
   <section id="empty" class="panel empty"><h2>Waiting for correction progress</h2>
     <p>No correction log yet. Machine preparation may still be running; this page updates automatically when correction starts.</p>
     <p id="empty-detail" class="path"></p></section>
