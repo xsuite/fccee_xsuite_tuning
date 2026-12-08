@@ -19,11 +19,10 @@ def test_roundtrip_reuses_factors_and_preserves_weight_invalidation(cleanup_prob
     save_responses(tmp_path, correction)
     cached = CachedResponses(tmp_path)
     cached.check_reference(reference)
-    restored = module._build_optimizers(line, reference, measurement, settings,
-        response_matrices=dict(x=cached.matrix('orbit_x'), y=optimizers[1].response.matrix))[0]
     with monkeypatch.context() as patch:
         patch.setattr(np.linalg, 'svd', lambda *a, **kw: pytest.fail('Cached solve decomposed again'))
-        cached.restore_svd('orbit_x', restored)
+        restored = module._build_optimizers(line, reference, measurement, settings,
+            responses=dict(x=cached['orbit_x'], y=optimizers[1].response.matrix))[0]
         np.testing.assert_array_equal(restored.response.matrix, optimizer.response.matrix)
         np.testing.assert_allclose(restored.response.svd.lstsq(rhs, rcond=1e-8), original, atol=1e-14)
         assert isinstance(restored.response.svd.U, np.memmap)
@@ -47,13 +46,13 @@ def test_cache_mismatch_is_not_a_recoverable_correction_failure(cleanup_problem,
     elif change == 'activation':
         optimizer.vary[0].active = False
     elif change == 'order':
-        optimizer.response.columns = optimizer.response.columns[::-1]
+        cached.metadata['orbit_x']['layout']['columns'].reverse()
     else:
         reference.betx[0] *= 1.01
     assert not issubclass(CacheMismatchError, (ValueError, RuntimeError))
-    with pytest.raises(CacheMismatchError, match='rerun 100b'):
+    with pytest.raises(CacheMismatchError):
         cached.check_reference(reference)
-        cached.restore_svd('orbit_x', optimizer)
+        optimizer.set_response(cached['orbit_x'])
 
 
 @pytest.mark.parametrize('points', [[], [5., 2.], [1., 5.], [5., 5., 1.]])

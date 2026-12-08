@@ -147,8 +147,9 @@ class OrbitCleanup:
         Copy of ``DEFAULT_ORBIT_CLEANUP_SETTINGS``.
     measurement : corr_orbit.OrbitMeasurement, optional
         Shared orbit-only acquisition for both planes.
-    response_matrices : dict, optional
-        Raw BPM responses keyed by x/y; otherwise compute them from the reference.
+    responses : dict, optional
+        Raw matrices or exported Xdeps response data keyed by x/y. Otherwise
+        compute the responses from the reference.
 
     Notes
     -----
@@ -158,7 +159,7 @@ class OrbitCleanup:
     Two response SVDs are reused throughout. No tune guard or full-Twiss veto.
     """
 
-    def __init__(self, line, reference, *, settings=None, measurement=None, response_matrices=None):
+    def __init__(self, line, reference, *, settings=None, measurement=None, responses=None):
         """Prepare orbit cleanup; call ``run()`` to perform the correction.
 
         Store the machine, BPM measurement action, two correction optimizers,
@@ -193,7 +194,7 @@ class OrbitCleanup:
         self.measurement = OrbitMeasurement(line) if measurement is None else measurement
         if self.measurement.line is not line:
             raise ValueError('Measurement must use the supplied line')
-        self.optimizers = _build_optimizers(line, reference, self.measurement, self.settings, response_matrices)
+        self.optimizers = _build_optimizers(line, reference, self.measurement, self.settings, responses)
         self.knob_names = [name for opt in self.optimizers for name in opt.knob_names]
         if len(set(self.knob_names)) != len(self.knob_names):
             raise ValueError('The two planes must have disjoint correction knobs')
@@ -422,7 +423,7 @@ class OrbitCleanup:
         return SimpleNamespace(orbit=self.current_state.orbit, report=report)
 
 
-def _build_optimizers(line, reference, measurement, settings, response_matrices=None):
+def _build_optimizers(line, reference, measurement, settings, responses=None):
     """Build the two ordinary orbit optimizers with response A = R*kick_scale/bpm_scale.
 
     Parameters
@@ -444,11 +445,8 @@ def _build_optimizers(line, reference, measurement, settings, response_matrices=
     for plane in 'xy':
         opt = build_orbit_corr_optimizer(line, reference, plane=plane,
             measurement=measurement, orbit=model_orbit, settings=orbit_settings,
-            response_matrix=None if response_matrices is None else response_matrices[plane])
-        for target in opt.targets:
-            target.weight = 1 / settings.bpm_scale
-        for vary in opt.vary:
-            vary.weight = settings.kick_scale
+            response=None if responses is None else responses[plane],
+            bpm_weight=1 / settings.bpm_scale, kick_weight=settings.kick_scale)
         optimizers.append(opt)
     return optimizers
 

@@ -4,27 +4,15 @@ Only numerical arrays and JSON are saved, never optimizers or machine objects.
 Each point is opened independently; the SVD factors use read-only memory maps.
 """
 
+from copy import deepcopy
 import json
 from pathlib import Path
 
 import numpy as np
-from xdeps.optimize.matrixutils import SVD
+from xdeps import ResponseMismatchError as CacheMismatchError
 
 
 REFERENCE_COLUMNS = ('s', 'betx', 'bety', 'alfx', 'alfy', 'mux', 'muy', 'dx', 'dpx', 'dy', 'dpy')
-
-
-class CacheMismatchError(Exception):
-    """The cache needs rebuilding; this is not a failed machine-correction trial."""
-
-
-def response_layout(optimizer):
-    """Observable order, knob order and scaling that define the weighted solve."""
-    return dict(rows=list(optimizer.response.rows), columns=list(optimizer.response.columns),
-        target_weights=[float(t.weight if t.weight is not None else 1.) for t in optimizer.targets],
-        knob_weights=[float(v.weight if v.weight is not None else 1.) for v in optimizer.vary],
-        targets_active=[bool(t.active) for t in optimizer.targets],
-        knobs_active=[bool(v.active) for v in optimizer.vary])
 
 
 def save_responses(directory, correction):
@@ -36,12 +24,11 @@ def save_responses(directory, correction):
         **{key: np.asarray(reference[key]) for key in (*REFERENCE_COLUMNS, 'qx', 'qy')})
     metadata = {}
     for name, optimizer in correction.optimizers.items():
-        response, svd = optimizer.response, optimizer.response.svd
-        np.save(directory / f'{name}_matrix.npy', response.matrix)
+        data = optimizer.response.to_dict(include_svd=True)
+        np.save(directory / f'{name}_matrix.npy', data.pop('matrix'))
         for key in ('U', 's', 'Vh'):
-            np.save(directory / f'{name}_{key}.npy', getattr(svd, key))
-        metadata[name] = dict(layout=response_layout(optimizer),
-            rcond=svd.rcond, sing_val_cutoff=svd.sing_val_cutoff)
+            np.save(directory / f'{name}_{key}.npy', data['svd'].pop(key))
+        metadata[name] = data
     (directory / 'responses.json').write_text(json.dumps(metadata, indent=2) + '\n')
 
 
@@ -52,8 +39,13 @@ class CachedResponses:
         self.directory = Path(directory)
         self.metadata = json.loads((self.directory / 'responses.json').read_text())
 
-    def matrix(self, name):
-        return np.load(self.directory / f'{name}_matrix.npy', mmap_mode='r')
+    def __getitem__(self, name):
+        """Load one portable Xdeps response, including its memory-mapped SVD."""
+        data = deepcopy(self.metadata[name])
+        data['matrix'] = np.load(self.directory / f'{name}_matrix.npy', mmap_mode='r')
+        for key in ('U', 's', 'Vh'):
+            data['svd'][key] = np.load(self.directory / f'{name}_{key}.npy', mmap_mode='r')
+        return data
 
     def check_reference(self, reference):
         with np.load(self.directory / 'reference.npz') as saved:
@@ -63,31 +55,6 @@ class CachedResponses:
                 for key in (*REFERENCE_COLUMNS, 'qx', 'qy'))
         if not matches:
             raise CacheMismatchError(f'Nominal optics differ from {self.directory}; rerun 100b.')
-
-    def restore_svd(self, name, optimizer):
-        """Attach saved factors without decomposition, after final weights are set.
-
-        Xdeps currently exposes SVDs but has no public import API. Keep its cache
-        bookkeeping here; weight/activation changes still invalidate it normally.
-        """
-        metadata = self.metadata[name]
-        if response_layout(optimizer) != metadata['layout']:
-            raise CacheMismatchError(f'{name} observables, knobs or weights changed; rerun 100b.')
-        response = optimizer.response
-        scaled = response._scaled()
-        inputs = np.array(metadata['layout']['knobs_active'], dtype=bool)
-        outputs = np.array(metadata['layout']['targets_active'], dtype=bool)
-        svd = SVD(np.empty((0, 0)), rcond=metadata['rcond'])  # Empty constructor does not decompose.
-        svd.matrix = scaled if inputs.all() and outputs.all() else scaled[outputs, :][:, inputs]
-        svd.U, svd.s, svd.Vh = (np.load(self.directory / f'{name}_{key}.npy', mmap_mode='r')
-                              for key in ('U', 's', 'Vh'))
-        svd.empty = False
-        svd.cond = np.inf if svd.s[-1] < 1e-16 else svd.s[0] / svd.s[-1]
-        svd.rank = int(np.count_nonzero(svd.s > svd.s[0] * max(svd.matrix.shape) * np.finfo(svd.s.dtype).eps))
-        svd.sing_val_cutoff = metadata['sing_val_cutoff']
-        response._svd = svd
-        response._svd_source = scaled
-        response._svd_masks = (inputs.tobytes(), outputs.tobytes())
 
 
 class OpticsResponseCache:

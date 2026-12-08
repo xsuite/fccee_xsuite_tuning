@@ -67,8 +67,8 @@ class CommissioningCorrection:
             rng=measurement_rngs.orbit)
         self.orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=self.reference_twiss,
             measurement=self.orbit_measurement, settings=settings.orbit,
-            response_matrices=None if responses is None else
-                {plane: responses.matrix(f'orbit_{plane}') for plane in 'xy'})
+            responses=None if responses is None else
+                {plane: responses[f'orbit_{plane}'] for plane in 'xy'})
 
         # Share dispersion and tune measurements across correction stages.
         self.dispersion_measurement = DispersionMeasurement(line)
@@ -81,7 +81,7 @@ class CommissioningCorrection:
         self.coupling_optimizer = corr_coupling.build_coupling_corr_optimizer(
             line=line, reference=self.reference_twiss, observation_names=bpm_names,
             settings=settings.coupling, measurement=self.coupling_measurement,
-            response_matrix=None if responses is None else responses.matrix('coupling'))
+            response=None if responses is None else responses['coupling'])
         self.coupling_optimizer.c_minus_tol = settings.coupling.c_minus_tol
         self.coupling_optimizer.dy_rms_tol = settings.coupling.dispersion_rms_tol
         # Commissioning has no separate RDT or IP readiness gates.
@@ -95,7 +95,7 @@ class CommissioningCorrection:
         self.optics_optimizer = corr_optics.build_phase_optics_corr_optimizer(
             line=line, reference=self.reference_twiss, measurement=self.phase_measurement,
             interaction_points=settings.optics.interaction_points, settings=settings.optics,
-            response_matrix=None if responses is None else responses.matrix('optics'))
+            response=None if responses is None else responses['optics'])
 
         # Build Q' targets and the four-family response at nominal nonlinear strength.
         chromaticity_reference = line.twiss4d(chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
@@ -106,7 +106,7 @@ class CommissioningCorrection:
         self.chromaticity_optimizer = corr_chromaticity.build_chromaticity_corr_optimizer(
             line=line, reference=chromaticity_reference, settings=settings.chromaticity,
             delta_chrom=settings.chromaticity.delta_chrom,
-            response_matrix=None if responses is None else responses.matrix('chromaticity'))
+            response=None if responses is None else responses['chromaticity'])
         line[circuits['switches']['chromaticity']] = 0.
         line.set(chromaticity_knobs, saved_chromaticity_values)
 
@@ -116,18 +116,15 @@ class CommissioningCorrection:
         self.tune_optimizer = corr_tune.build_tune_corr_optimizer(
             line=line, reference=self.reference_twiss, settings=settings.tunes,
             measurement=self.tune_measurement,
-            response_matrix=None if responses is None else responses.matrix('tunes'))
+            response=None if responses is None else responses['tunes'])
 
-        # Load or compute SVDs after setting all target and knob weights.
+        # Materialize new SVDs; imported responses already carry their factors.
         self.optimizers = dict(orbit_x=self.orbit_cleanup.optimizers[0],
             orbit_y=self.orbit_cleanup.optimizers[1], coupling=self.coupling_optimizer,
             optics=self.optics_optimizer, tunes=self.tune_optimizer,
             chromaticity=self.chromaticity_optimizer)
-        for name, optimizer in self.optimizers.items():
-            if responses is not None:
-                responses.restore_svd(name, optimizer)
-            else:
-                _ = optimizer.response.svd
+        for optimizer in self.optimizers.values():
+            _ = optimizer.response.svd
 
         # Restore the machine after preparing the models.
         line.set(tune_knobs, saved_tune_values)

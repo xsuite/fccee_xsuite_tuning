@@ -22,7 +22,8 @@ Install the production Xsuite package in your Python environment:
 pip install xsuite
 ```
 
-The required optimizer functionality is included in the production versions.
+This branch additionally requires the portable-response API from the local
+Xdeps branch `dev/portable-response-svd` (editable installation).
 Matplotlib is used for analysis plots, and IPython is useful for interactive
 work. `nafflib` is needed only for the optional amplitude-detuning diagnostic.
 Tests require `pytest` and `pytest-mock`.
@@ -224,9 +225,10 @@ JSON, not machine snapshots or pickled optimizers, and is shared across seeds.
 Both scripts obtain fresh settings from `commissioning_settings.py`; edit response
 weights there before running `100b`. `101` checks the nominal reference optics,
 observable/knob ordering, active selections and weights against the cache.
-A mismatch raises an error asking to rerun `100b`, rather than treating it as a
-failed squeeze step. Regenerate the cache after changing the lattice, response
-formulas or response-building settings. Measurement noise and correction stopping
+A mismatch raises a configuration error rather than treating it as a failed
+squeeze step; rerun `100b` after fixing incompatible model settings. Regenerate
+the cache after changing the lattice, response formulas or response-building
+settings. Measurement noise and correction stopping
 thresholds that do not change response weights do not require regeneration.
 `101b` and the legacy `002` continue to prepare their own models.
 
@@ -837,9 +839,14 @@ used at every beta point, with inner orbit and tune correction. At each new dest
 models before building replacements; all responses are reused within a
 destination. Passing `responses=...` loads the saved raw matrices and SVD factors
 instead of calculating them. Reference Twiss and measurement objects are still
-constructed for the current line. The Xdeps SVD import bookkeeping is isolated
-in `response_cache.py`; later changes to weights/active selections still
-invalidate the SVD normally.
+constructed for the current line. Cache entries use the public Xdeps
+`ResponseMatrix.to_dict(include_svd=True)` / `optimizer.set_response(data)` API.
+Each correction builder accepts `response=...`, either a raw matrix or a portable
+response dictionary including its SVD. Orbit weights are set before installation,
+so no separate SVD-restoration pass or private Xdeps-field manipulation is needed.
+Later changes to weights/active selections still invalidate the SVD normally.
+The earlier local cache metadata was converted to this format without recomputing
+its numerical arrays; regenerate other caches with `100b` when updating.
 
 `CommissioningWorkflow` starts with a 30% reduction, increases a successful
 logarithmic step by 1.5 after at most four correction passes, and caps proposed

@@ -22,12 +22,12 @@ DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
 SEXTUPOLE_FAMILY_KNOBS = ('ksf1', 'ksf2', 'ksd1', 'ksd2')
 
 
-def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measurement=None, response_matrix=None, **twiss_kwargs):
+def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measurement=None, response=None, **twiss_kwargs):
     """Build a fixed family response and target the aligned machine's chromaticities.
 
     The shared reference includes chromaticities at nominal nonlinear strength.
-    The caller chooses when to apply the correction. response_matrix optionally
-    supplies raw derivatives in target/knob order, bypassing the knob probes.
+    The caller chooses when to apply the correction. response accepts a raw
+    matrix or exported Xdeps response data, including SVD, bypassing knob probes.
     """
     if settings is None:
         settings = copy(DEFAULT_CHROMATICITY_CORR_SETTINGS)
@@ -57,10 +57,10 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measure
     optimizer.measurement = measurement or ChromaticityMeasurement(
         line, delta_chrom=twiss_kwargs['delta_chrom'])
     optimizer.correction_direction = partial(correction_direction, optimizer)
-    if response_matrix is None:
-        response_matrix = build_chromaticity_response(
+    if response is None:
+        response = build_chromaticity_response(
             line, reference, knobs=knobs, step=settings.response_step, **twiss_kwargs)
-    optimizer.set_response(response_matrix)
+    optimizer.set_response(response)
     return optimizer
 
 

@@ -31,10 +31,10 @@ DEFAULT_OPTICS_CORR_SETTINGS = SimpleNamespace(
 
 
 def build_phase_optics_corr_optimizer(line, reference, *, measurement,
-                                      interaction_points, settings, response_matrix=None):
+                                      interaction_points, settings, response=None):
     """Build phase/Dx/tune correction for the installed individual k1 trims.
 
-    response_matrix optionally supplies raw derivatives in target/knob order.
+    response accepts a raw matrix or exported Xdeps response data, including SVD.
 
     Settings and noise configuration belong to the workflow. Model preparation
     uses analytic thick-quadrupole responses, without tracking, knob probes or
@@ -70,7 +70,6 @@ def build_phase_optics_corr_optimizer(line, reference, *, measurement,
         vary=[xt.Vary(knob, step=1e-7, weight=1.) for knob in circuits['knobs']], targets=targets)
     optimizer.measurement = measurement
     optimizer.reference_measurement = target_values
-    response = response_matrix
     if response is None:
         response, _ = normal_quadrupole_response(
             line, reference, circuits['quadrupoles'], [], [], names, phase_at=names)
