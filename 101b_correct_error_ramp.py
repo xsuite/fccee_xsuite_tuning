@@ -1,4 +1,4 @@
-"""Correct the prepared machine by ramping errors at nominal beta star.
+"""Prepare and correct the machine by ramping errors at nominal beta star.
 
 Edit constants and run with Python or IPython's %run. The shared correction
 engine uses the same observables and targets as 101, with readout noise off.
@@ -12,8 +12,8 @@ from time import perf_counter
 from types import SimpleNamespace
 
 import numpy as np
-import xtrack as xt
 
+from machine_preparation import prepare_machine
 import corr_coupling
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
 from error_ramp_workflow import ErrorRampWorkflow
@@ -22,7 +22,9 @@ from progress_log import start_progress_log
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
+INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
+SEED = 12345
+START = 'septum.p'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 OUTPUT_DIR = HERE / 'experiments' / 'error_ramp'
 INITIAL_INCREMENT = .0125
@@ -74,9 +76,9 @@ measurement_rngs = SimpleNamespace(
 progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
     workflow='error_ramp', settings=settings, input_file=INPUT)
 
-# Load the shared prepared machine and select nominal optics directly.
+# Prepare the machine and select nominal optics directly.
 started = perf_counter()
-line = xt.load(INPUT)
+line = prepare_machine(INPUT, seed=SEED, start=START)
 optics_scan = OpticsScan(OPTICS_DIR)
 beta_star_scale = 1.
 line.set(optics_scan.strengths(beta_star_scale))

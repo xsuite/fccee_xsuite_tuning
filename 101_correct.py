@@ -1,4 +1,4 @@
-"""Thread the prepared machine and commission it through the beta squeeze.
+"""Prepare the machine, thread it, and commission it through the beta squeeze.
 
 Edit constants and run with Python or IPython's %run. Models and correction
 objects remain available in the script namespace. Run 100b_prepare_responses.py
@@ -11,8 +11,8 @@ from time import perf_counter
 from types import SimpleNamespace
 
 import numpy as np
-import xtrack as xt
 
+from machine_preparation import prepare_machine
 from corr_threading import thread_trajectory, close_trajectory
 from commissioning_settings import make_commissioning_settings
 from response_cache import OpticsResponseCache
@@ -22,7 +22,9 @@ from progress_log import start_progress_log
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
+INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
+SEED = 12345
+START = 'septum.p'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 RESPONSE_DIR = HERE / 'experiments' / 'response_cache'
 OUTPUT_DIR = HERE / 'experiments' / 'commissioning'
@@ -54,9 +56,9 @@ measurement_rngs = SimpleNamespace(
 progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
     workflow='squeeze', settings=settings, input_file=INPUT)
 
-# Load the prepared machine and start at the largest beta in the optics scan.
+# Prepare the machine and start at the largest beta in the optics scan.
 started = perf_counter()
-line = xt.load(INPUT)
+line = prepare_machine(INPUT, seed=SEED, start=START)
 optics_scan = OpticsScan(OPTICS_DIR)
 response_cache = OpticsResponseCache(RESPONSE_DIR)
 beta_star_scale = float(optics_scan.beta_star_scales.max())

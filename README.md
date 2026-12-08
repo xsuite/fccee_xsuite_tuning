@@ -88,7 +88,10 @@ goals are rechecked after changes.
 ## Error ramp with the commissioning correction engine
 
 `101b_correct_error_ramp.py` is an alternative to the beta-squeeze script. Both
-load the same `experiments/commissioning/prepared.json` from `100_prepare_machine.py`.
+prepare their machine in memory from the nominal lattice, using the shared
+`machine_preparation.prepare_machine()` function. Set `INPUT`, `SEED` and `START`
+at the top of either script. There is no separate `100` step or intermediate
+`prepared.json` file.
 `101b` selects beta-star scale 1 through `OpticsScan`, skips threading and uses
 `ErrorRampWorkflow` with the same `CommissioningCorrection` as `101`.
 The existing `001`/`002` workflow remains available unchanged.
@@ -131,8 +134,7 @@ Set `INPUT` in the common `110_analyze_after_squeeze.py` and `111_da_ma.py` to
 either output to compare their chromatic properties and tracked acceptance.
 
 ```sh
-python 100_prepare_machine.py
-python -u 101b_correct_error_ramp.py > experiments/commissioning/error_ramp.log 2>&1
+python -u 101b_correct_error_ramp.py
 ```
 
 ## Live progress viewer
@@ -201,19 +203,20 @@ monitoring record, not a machine checkpoint or a reload mechanism.
 
 ## High-beta commissioning
 
-The separate `100_`, `101_`, ... series starts with full errors and nonlinear
-strengths. Run `python 100_prepare_machine.py` to load the lattice,
-install errors with seed 12345 and zero-valued correction trims, and
-save `experiments/commissioning/prepared.json` as the input to threading. Radiation is off
-and cavity settings are unchanged. Preparation does not compute Twiss or perform
-correction; the initial optics are selected in `101_correct.py`.
+The commissioning workflow starts with full errors and nonlinear
+strengths. `101_correct.py` loads the nominal lattice, installs errors with
+`SEED = 12345` and zero-valued correction trims, then continues directly into
+threading and correction. Radiation is off and cavity settings are unchanged.
+The shared preparation function does not compute Twiss or perform correction;
+the script selects the initial optics through `OpticsScan`.
 Second-order chromaticity knobs are not installed in this workflow.
-The preparation script cycles the saved line to `septum.p`.
+The line is cycled to `START = 'septum.p'` before correction.
 
-`100b_prepare_responses.py` prepares the response cache once, before `101`:
+`100b_prepare_responses.py` remains separate: it prepares its own machine and
+computes the response cache once, before `101`. The cache is independent of the
+machine-error seed and can be reused for subsequent runs:
 
 ```sh
-python 100_prepare_machine.py
 python -u 100b_prepare_responses.py
 python -u 101_correct.py
 ```
@@ -267,7 +270,7 @@ one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
 for local threading and on for turn-boundary correction. They apply the installed BPM offsets and rolls to the
 readings. The `threading_result` and `closure_result` objects retain the trajectories, readings
 and correction histories in memory. Script-level exceptions propagate directly.
-Regenerate `prepared.json` with `100_prepare_machine.py` before running it.
+Each invocation prepares a fresh machine with the script's configured error seed.
 
 For repeated acquisitions, build a measurement once with
 `TrajectoryMeasurement(line, bpm_names, end=stop)`, then call
@@ -348,16 +351,16 @@ after orbit cleanup; if it fails, it tries the tune grid described below before
 starting combined correction. The present sequence does not yet include the
 prototype's full-pass refinement between local threading and closure.
 
-Run preparation, then the complete commissioning sequence:
+Run the complete commissioning sequence (with the response cache already prepared):
 
 ```sh
-python 100_prepare_machine.py
 python 101_correct.py
 ```
 
 `101_correct.py` is the single entry script; the former `102` and `103` scripts
-have been removed. Set `INPUT`, `OPTICS_DIR` and correction constants at its
-top. It loads the prepared machine once and executes in the script namespace
+have been removed, and preparation from the former `100` is now included.
+Set `INPUT`, `SEED`, `START`, `OPTICS_DIR` and correction constants at its
+top. It prepares the machine once and executes in the script namespace
 for `%run` in IPython, with no argument parser or main/run function. The threading
 objects (`reference_twiss`, `threading_result`, `closure_result`) and the subsequent
 `optics_scan`, `measurement_rngs`, `workflow`,
@@ -1145,6 +1148,7 @@ Logs and a compact result summary are under
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
 | [`commissioning_settings.py`](commissioning_settings.py) | Shared 100b/101 response weights and correction settings. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
+| [`machine_preparation.py`](machine_preparation.py) | Shared lattice loading, seeded errors and correction-knob installation for `100b`, `101` and `101b`. |
 | [`measurement.py`](measurement.py), [`beam_measurements.py`](beam_measurements.py) | Shared acquisitions, observable readouts and instrument-error hooks. |
 | `corr_orbit.py`, `corr_optics.py`, `corr_coupling.py` | Orbit, normal optics/dispersion, and coupling/vertical-dispersion correction. |
 | `corr_tune.py`, `corr_chromaticity.py`, `corr_second_order_chrom.py` | Tune and chromatic corrections. |

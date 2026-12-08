@@ -1,8 +1,8 @@
 """Prepare reusable responses/SVDs at eleven saved nominal optics points.
 
-Run after 100_prepare_machine.py. No threading, measurement noise or correction
-is applied. The cache is shared across machine-error seeds; 101 loads one point
-at a time. Edit the shared configuration in commissioning_settings.py.
+Loads and prepares its own machine. No threading, measurement noise or
+correction is applied. The cache is shared across machine-error seeds; 101
+loads one point at a time. Edit the shared configuration in commissioning_settings.py.
 """
 
 import gc
@@ -12,8 +12,7 @@ from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 
-import xtrack as xt
-
+from machine_preparation import prepare_machine
 from commissioning_correction import CommissioningCorrection
 from commissioning_settings import make_commissioning_settings
 from optics_scan import OpticsScan
@@ -21,7 +20,9 @@ from response_cache import save_responses
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'experiments' / 'commissioning' / 'prepared.json'
+INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
+SEED = 12345
+START = 'septum.p'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 OUTPUT_DIR = HERE / 'experiments' / 'response_cache'
 OPTICS_INDICES = (49, 44, 39, 34, 29, 24, 19, 14, 9, 4, 0)  # Descending beta*, including both endpoints.
@@ -31,9 +32,9 @@ logger = logging.getLogger(__name__)
 settings = make_commissioning_settings()
 measurement_rngs = SimpleNamespace(orbit=None, coupling=None, phase=None)
 
-# Load the prepared lattice and the matched nominal strengths.
+# Prepare the lattice and load the matched nominal strengths.
 started = perf_counter()
-line = xt.load(INPUT)
+line = prepare_machine(INPUT, seed=SEED, start=START)
 optics_scan = OpticsScan(OPTICS_DIR)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 # Publish the point index only after every point has been saved successfully.

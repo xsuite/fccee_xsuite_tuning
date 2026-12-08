@@ -413,7 +413,8 @@ def test_require_ready_allows_missed_preferred_target(cleanup_problem, monkeypat
     np.testing.assert_array_equal(line.get(cleanup.knob_names), before)
 
 
-def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tmp_path):
+@pytest.mark.parametrize('script_name', ['101_correct.py', '101b_correct_error_ramp.py'])
+def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tmp_path, script_name):
     _, line, _, _ = orbit_problem
     line['on_orbit_corr'] = 1.
     line.metadata['correction_knobs']['switches'] = dict(
@@ -435,7 +436,7 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         '{"high_beta.json": {"beta_factor": 5.0}, "nominal.json": {"beta_factor": 1.0}}')
 
     def execute(input_file):
-        name = '101_correct.py'
+        name = script_name
         source = (root / name).read_text()
         source = source.replace("HERE = Path(__file__).resolve().parent", f"HERE = Path({str(tmp_path)!r})")
         source = source.replace(next(row for row in source.splitlines() if row.startswith('INPUT = ')),
@@ -462,20 +463,30 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
             return SimpleNamespace(twiss=None, beta_star_scale=1., report=dict(status='completed'))
     monkeypatch.setattr(importlib.import_module('commissioning_workflow'),
                         'CommissioningWorkflow', Workflow)
+    monkeypatch.setattr(importlib.import_module('error_ramp_workflow'),
+                        'ErrorRampWorkflow', Workflow)
 
+    monkeypatch.setattr(importlib.import_module('machine_preparation'),
+                        'prepare_machine', lambda input_file, **kwargs: xt.load(input_file))
     first = execute(prepared)
     assert first['workflow'].line is first['line']
-    assert calls[0]['optics_scan'] is first['optics_scan']
-    assert calls[0]['response_cache'] is first['response_cache']
     assert 'orbit_measurement' not in calls[0] and 'orbit_measurement' not in first
-    assert first['line']['betx_ipa'] == .45
     assert calls[0]['settings'] is first['settings']
-    assert calls[0]['settings'].initial_max_iterations == 40
     assert calls[0]['settings'].max_iterations == 10
     assert calls[0]['settings'].orbit.corrector_strength_weight == 1e-3
     assert calls[0]['settings'].coupling.gains == tuple(2.**-i for i in range(1, 10))
-    assert calls[1] == dict(beta_star_scale=5., co_guess=None)
-    assert 'threading_result' in first and 'closure_result' in first
+    if script_name == '101_correct.py':
+        assert calls[0]['optics_scan'] is first['optics_scan']
+        assert calls[0]['response_cache'] is first['response_cache']
+        assert calls[0]['settings'].initial_max_iterations == 40
+        assert first['line']['betx_ipa'] == .45
+        assert calls[1] == dict(beta_star_scale=5., co_guess=None)
+        assert 'threading_result' in first and 'closure_result' in first
+    else:
+        assert first['line']['betx_ipa'] == .09
+        assert calls[1] == dict(initial_increment=.0125, min_increment=1e-5, max_increment=.1)
+    assert first['output'].name == 'final_machine.json'
+    assert first['output'].exists()
 
 
 @pytest.mark.parametrize('factor,tolerance,within_bounds,expected_stop,trial_count', [
