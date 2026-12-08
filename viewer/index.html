@@ -40,9 +40,10 @@
     <section class="panel"><div class="panel-title"><h3>Attempt history</h3><small>Most recent first · up to 500 attempts</small></div>
       <div class="table-wrap"><table><thead><tr><th>Attempt</th><th>From</th><th>To</th><th>Result</th><th>Time</th></tr></thead><tbody id="attempts"></tbody></table></div></section>
     <section><div class="section-title"><div><h3>Correction observables</h3><p id="metric-context">No measurements yet</p></div>
-      <label>History <select id="window"><option value="100">Last 100 iterations</option><option value="2000">All retained iterations</option></select></label></div>
+      <label>History <select id="window"><option value="100">Last 100 samples</option><option value="2000">All retained samples</option></select></label></div>
       <div id="metric-grid" class="metric-grid"></div>
-      <p class="hint">Charts show absolute error / target. Dashed line = target. Values are the latest readout, including unaccepted trials.</p>
+      <p class="hint">Error charts show absolute error / target. Dashed line = target; dispersion uses each plane's own target. Corrector strengths are shown directly in µrad. Green = x, purple = y.</p>
+      <p class="hint">Orbit and corrector strengths update during initial cleanup, then after each outer iteration through correction, squeezing or error ramping, and polishing. Readouts include unaccepted trials; the last point at completion is the retained machine.</p>
       <div class="readiness"><span id="orbit-ready"></span><span id="all-ready"></span><span id="chroma-ready"></span></div>
     </section>
     <section class="panel" id="trial-details" hidden><div class="panel-title"><div><h3>Correction trials</h3><p id="trial-status" class="hint"></p></div>

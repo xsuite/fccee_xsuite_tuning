@@ -25,10 +25,11 @@ function position(value, mode) {
   return finite(value) ? mode === 'error_ramp' ? `${(100*value).toFixed(3)}%` : `${value.toFixed(4)} × nominal β*` : '—';
 }
 const metricSpecs = [
+  {key:'orbit',name:'Orbit RMS · x / y',unit:'m',orbitHistory:true,target:'orbit_rms',get:m=>[m?.orbit?.x?.bpm_rms,m?.orbit?.y?.bpm_rms]},
+  {key:'kicks',name:'Corrector strength RMS · x / y',unit:'µrad',orbitHistory:true,get:m=>[m?.orbit?.x?.kick_rms,m?.orbit?.y?.kick_rms].map(v=>finite(v)?v*1e6:null)},
   {key:'cminus',name:'Coupling |C−|',unit:'',target:'c_minus',get:m=>[m?.coupling?.c_minus].map(v=>finite(v)?Math.abs(v):null)},
   {key:'phase',name:'Phase RMS · x / y',unit:'turns',target:'phase_rms',get:m=>m?.phase_optics?.phase_rms || []},
-  {key:'dy',name:'Vertical dispersion RMS',unit:'m',target:'dy_rms',get:m=>[m?.coupling?.dy_rms]},
-  {key:'dx',name:'Horizontal dispersion RMS',unit:'m',target:'dx_rms',get:m=>[m?.phase_optics?.dx_rms]},
+  {key:'dispersion',name:'Dispersion RMS error · x / y',unit:'m',target:['dx_rms','dy_rms'],get:m=>[m?.phase_optics?.dx_rms,m?.coupling?.dy_rms]},
   {key:'tunes',name:'Tune error · x / y',unit:'',target:'tune',get:m=>m?.phase_optics?.tune_error || []},
   {key:'chroma',name:'Chromaticity error · x / y',unit:'',target:'chromaticity',get:m=>m?.chromaticity?.chromaticity_error || []}
 ];
@@ -39,29 +40,32 @@ for (const spec of metricSpecs) {
   for (const [tag, suffix, cls] of [['div','value','value'],['small','target',''],['svg','chart','']]) {
     const element=tag==='svg'?document.createElementNS(ns,tag):document.createElement(tag);
     element.id=`${spec.key}-${suffix}`; if(tag!=='svg')element.className=cls;
-    if (tag==='svg') {element.setAttribute('viewBox','0 0 360 80');element.setAttribute('role','img');element.setAttribute('aria-label',`${spec.name} relative to target`);}
+    if (tag==='svg') {element.setAttribute('viewBox','0 0 360 80');element.setAttribute('role','img');element.setAttribute('aria-label',`${spec.name} ${spec.target?'relative to target':`in ${spec.unit}`}`);}
     card.append(element);
   }
   $('metric-grid').append(card);
 }
+const metricTarget = (spec, targets, plane) => targets[Array.isArray(spec.target)?spec.target[plane]:spec.target];
 function chartMetric(spec, rows, targets) {
   const chart=$(spec.key+'-chart'); chart.replaceChildren();
   const series=[0,1].map(plane=>rows.map((row,i)=>{
     const v=spec.get(row.metrics)[plane];
-    const target=spec.key==='cminus' ? (row.metrics.c_minus_tol || targets.c_minus) : targets[spec.target];
+    if(!spec.target)return finite(v)?[i,v]:null;
+    const target=spec.key==='cminus' ? (row.metrics.c_minus_tol || targets.c_minus) : metricTarget(spec,targets,plane);
     return finite(v)&&finite(target)&&target>0 ? [i,Math.abs(v)/target] : null;
   }));
   const values=series.flat().filter(Boolean).map(p=>p[1]);
   if (!values.length) {svg(chart,'text',{x:8,y:44},'No recorded measurements');return;}
-  const max=Math.max(1.2,...values), x=i=>8+i/Math.max(1,rows.length-1)*344, y=v=>67-v/max*55;
-  svg(chart,'line',{x1:8,x2:352,y1:y(1),y2:y(1),stroke:'#b2bfc8','stroke-dasharray':'4 4'});
-  svg(chart,'text',{x:8,y:10},'1 = target');
+  const max=spec.target?Math.max(1.2,...values):Math.max(1e-12,...values)*1.1;
+  const x=i=>8+i/Math.max(1,rows.length-1)*344, y=v=>67-v/max*55;
+  if(spec.target)svg(chart,'line',{x1:8,x2:352,y1:y(1),y2:y(1),stroke:'#b2bfc8','stroke-dasharray':'4 4'});
+  svg(chart,'text',{x:8,y:10},spec.target?'1 = target':`Full scale: ${fmt(max)} ${spec.unit}`);
   for (const [i, points] of series.entries()) {
     let path='', connected=false;
     points.forEach(p=>{if(!p){connected=false;return;}path+=`${connected?'L':'M'}${x(p[0])},${y(p[1])} `;connected=true;});
     svg(chart,'path',{d:path,fill:'none',stroke:i?'#a265b1':'#087d6c','stroke-width':1.7});
     const last=points.at(-1);
-    if(last){const circle=svg(chart,'circle',{cx:x(last[0]),cy:y(last[1]),r:3,fill:i?'#a265b1':'#087d6c'});svg(circle,'title',{},`${i?'y':'x'}: ${last[1].toFixed(3)} × target`);}
+    if(last){const circle=svg(chart,'circle',{cx:x(last[0]),cy:y(last[1]),r:3,fill:i?'#a265b1':'#087d6c'});svg(circle,'title',{},`${i?'y':'x'}: ${last[1].toFixed(3)} ${spec.target?'× target':spec.unit}`);}
   }
 }
 function renderActivity(data, age) {
@@ -113,8 +117,10 @@ function render(data) {
   $('notice').hidden=!notices.length; $('notice').textContent=notices.join(' ');
   $('accepted-label').textContent=mode==='error_ramp'?'Accepted error strength':'Accepted beta scale';
   $('accepted').textContent=position(data.accepted,mode);
-  $('proposed').textContent=position(data.trial?.to_fraction??data.trial?.to_factor,mode);
-  $('step-size').textContent=data.trial?`Attempt ${data.trial.index} · ${duration(now-data.trial.started)} elapsed`:'No trial in progress';
+  const initialCorrection=data.phase==='Initial correction'&&!terminal;
+  $('proposed').textContent=position(data.trial?.to_fraction??data.trial?.to_factor??(initialCorrection?data.initial:null),mode);
+  $('step-size').textContent=data.trial?`Attempt ${data.trial.index} · ${duration(now-data.trial.started)} elapsed`
+    :initialCorrection?'Initial correction':'No trial in progress';
   $('steps').textContent=`${data.accepted_count} accepted`; $('rejections').textContent=`${data.rejected_count} rejected`;
   $('iterations').textContent=data.iteration_count;
   const noise=data.metadata.noise||{};
@@ -123,11 +129,16 @@ function render(data) {
   const rows=data.iterations.slice(-Number($('window').value)), targets=data.metadata.targets||{};
   $('metric-context').textContent=data.metrics ? `Latest readout · ${data.metrics_attempt?`attempt ${data.metrics_attempt}`:data.phase.toLowerCase()} · green x / purple y`:'No measurements yet';
   for(const spec of metricSpecs){
-    const values=spec.get(data.metrics), target=spec.key==='cminus'?(data.c_minus_tol||targets.c_minus):targets[spec.target];
-    const available=values.length&&values.every(finite), good=available&&values.every(v=>Math.abs(v)<target);
-    const element=$(spec.key+'-value'); element.textContent=available?values.map(fmt).join(' / '):'—';element.className=`value ${available?(good?'good':'bad'):''}`;
-    $(spec.key+'-target').textContent=`Target < ${fmt(target)}${spec.key==='chroma'&&!available?' · not measured':''}`;
-    chartMetric(spec,rows,targets);
+    const history=spec.orbitHistory?(data.orbit_history||[]).slice(-Number($('window').value)):rows;
+    const measured=spec.orbitHistory?history.at(-1)?.metrics:data.metrics;
+    const values=spec.get(measured);
+    const limits=[0,1].map(plane=>spec.key==='cminus'?(data.c_minus_tol||targets.c_minus):metricTarget(spec,targets,plane));
+    const available=values.length&&values.every(finite), good=available&&values.every((v,i)=>Math.abs(v)<limits[i]);
+    const element=$(spec.key+'-value'); element.textContent=available?values.map(fmt).join(' / '):'—';element.className=`value ${available&&spec.target?(good?'good':'bad'):''}`;
+    $(spec.key+'-target').textContent=spec.target
+      ?`Target${Array.isArray(spec.target)?' x / y':''} < ${(Array.isArray(spec.target)?limits:[limits[0]]).map(fmt).join(' / ')}${spec.key==='chroma'&&!available?' · not measured':''}`
+      :'Smaller kicks preferred';
+    chartMetric(spec,history,targets);
   }
   for(const [id,key,title] of [['orbit-ready','orbit_ready','Orbit bounds'],['all-ready','all_targets_met','Enabled goals'],['chroma-ready','chromaticity_target_met',"Q′ goal"]]){
     const value=data.metrics?.[key]; $(id).textContent=`${title}: ${value===true?'pass':value===false?'not met':'not measured'}`;

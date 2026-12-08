@@ -98,7 +98,7 @@ def test_named_runs(monkeypatch, tmp_path):
 @pytest.fixture
 def settings():
     return SimpleNamespace(coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003, rdt_noise_std=0.),
-        orbit=SimpleNamespace(noise_std=0.), optics=SimpleNamespace(phase_rms_tol=3e-4,
+        orbit=SimpleNamespace(noise_std=0., target_bpm_rms=50e-6), optics=SimpleNamespace(phase_rms_tol=3e-4,
             horizontal_dispersion_rms_tol=.001, phase_noise_std=0.),
         tunes=SimpleNamespace(tune_tol=1e-5), polishing=SimpleNamespace(c_minus_tol=3e-4),
         chromaticity=SimpleNamespace(chromaticity_tol=.1))
@@ -219,8 +219,33 @@ def test_initial_setting_is_not_accepted_before_correction(tmp_path,settings):
     feed=RunFeed(path)
     emit(handler,'workflow_started',dict(value=5.))
     assert feed.snapshot()['accepted'] is None
+    # Orbit cleanup publishes retained readings without counting outer iterations.
+    for rms in (2e-4, 4e-5, 3e-5):
+        emit(handler, 'orbit_progress', dict(orbit=dict(x=dict(bpm_rms=rms), y=dict(bpm_rms=rms/2))))
+    state = feed.snapshot()
+    assert state['initial'] == 5. and state['trial'] is None
+    assert state['iteration_count'] == 0 and len(state['orbit_history']) == 3
+    assert state['metadata']['targets']['orbit_rms'] == 50e-6
+    # Initial coupling/optics samples appear before any squeeze attempt exists.
+    emit(handler, 'iteration', dict(iteration=1, coupling=dict(c_minus=.002)))
+    state = feed.snapshot()
+    assert state['iterations'][0]['phase'] == 'Initial correction'
+    assert state['iterations'][0]['metrics']['coupling']['c_minus'] == .002
     emit(handler,'correction_finished',dict(status='converged',all_targets_met=True))
     assert feed.snapshot()['accepted']==5.
+    emit(handler, 'trial_started', dict(index=1, from_factor=5., to_factor=3.5))
+    state = feed.snapshot()
+    assert state['phase'] == 'Beta squeeze' and state['trial']['to_factor'] == 3.5
+    assert len(state['orbit_history']) == 3 and len(state['iterations']) == 1
+    squeeze_orbit = dict(x=dict(bpm_rms=4e-5, kick_rms=2e-6), y=dict(bpm_rms=2e-5, kick_rms=1e-6))
+    emit(handler, 'iteration', dict(iteration=1, orbit=squeeze_orbit))
+    assert feed.snapshot()['orbit_history'][-1]['metrics']['orbit'] == squeeze_orbit
+    emit(handler, 'polishing_started')
+    emit(handler, 'iteration', dict(iteration=1, orbit=squeeze_orbit))
+    emit(handler, 'run_finished', dict(status='completed', beta_factor=1., metrics=dict(orbit=squeeze_orbit)))
+    state = feed.snapshot()
+    assert len(state['orbit_history']) == 6 and state['iteration_count'] == 3
+    assert state['orbit_history'][-1]['metrics']['orbit'] == state['metrics']['orbit']
     handler.close()
 
 

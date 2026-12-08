@@ -42,6 +42,7 @@ class RunFeed:
         self.invalid_lines = 0
         self.attempts = deque(maxlen=500)
         self.iterations = deque(maxlen=2000)
+        self.orbit_history = deque(maxlen=2000)
         self.logs = deque(maxlen=300)
 
     def apply(self, record):
@@ -59,7 +60,7 @@ class RunFeed:
             self.status, self.phase = 'in_progress', 'Loading machine'
         elif event == 'workflow_started':
             self.initial = data['value']
-            self.phase = 'Initial correction'
+            self.phase, self.stage = 'Initial correction', None
         elif event == 'trial_started':
             self.stage_results = {}
             if self.accepted is None:
@@ -87,8 +88,12 @@ class RunFeed:
             self.stage = data['stage']
         elif event == 'stage_finished':
             self.stage_results[data['stage']] = data
+        elif event == 'orbit_progress':
+            self.orbit_history.append(dict(time=timestamp, metrics=data))
         elif event == 'iteration':
             self.metrics = data
+            if 'orbit' in data:
+                self.orbit_history.append(dict(time=timestamp, metrics=data))
             self.metrics_attempt = self.trial['index'] if self.trial else None
             self.c_minus_tol = data.get('c_minus_tol', self.c_minus_tol)
             self.iteration_count += 1
@@ -104,12 +109,22 @@ class RunFeed:
             self.status = data['status']
             self.phase, self.stage = 'Finished', None
             self.metrics = data['metrics']
+            if 'orbit' in self.metrics:
+                self.orbit_history.append(dict(time=timestamp, metrics=self.metrics))
             self.accepted = data.get('error_fraction', data.get('beta_factor'))
         elif event == 'run_failed':
             self.status, self.stage = 'failed', None
         elif event == 'log':
             message = record.get('message', '')
-            if message.startswith('Preparing correction responses'):
+            if message.startswith('Preparing machine with error seed'):
+                self.phase, self.stage = 'Machine preparation', 'Loading lattice'
+            elif message.startswith('Installing errors'):
+                self.stage = 'Installing errors'
+            elif message.startswith('Installing correction knobs'):
+                self.stage = 'Installing correction knobs'
+            elif message.startswith('Machine prepared at'):
+                self.stage = 'Preparing initial optics'
+            elif message.startswith('Preparing correction responses'):
                 self.stage = 'Preparing responses / SVDs'
             elif message.startswith('Loading saved correction responses'):
                 self.stage = 'Loading responses / SVDs'
@@ -175,7 +190,8 @@ class RunFeed:
                 accepted_metrics=self.accepted_metrics, stage_results=self.stage_results, c_minus_tol=self.c_minus_tol,
                 accepted_count=self.accepted_count, rejected_count=self.rejected_count,
                 iteration_count=self.iteration_count, invalid_lines=self.invalid_lines,
-                attempts=list(self.attempts), iterations=list(self.iterations), logs=list(self.logs))
+                attempts=list(self.attempts), iterations=list(self.iterations),
+                orbit_history=list(self.orbit_history), logs=list(self.logs))
 
 
 def make_handler(feeds):

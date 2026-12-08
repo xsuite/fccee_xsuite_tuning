@@ -224,6 +224,8 @@ class OrbitCleanup:
             orbit=orbit, optimizers=self.optimizers, settings=settings,
             source=dict(stage='input', corrector_strength_weight=None, iteration=None))
         self.current_state = self.best_state = self.initial_state
+        logger.info('Initial orbit readings.', extra={'event': 'orbit_progress',
+                    'progress': {'orbit': self.initial_state.metrics}})
         history = []
         iterations_attempted = 0
         corrector_strength_weight = settings.corrector_strength_weight_min
@@ -278,7 +280,8 @@ class OrbitCleanup:
             orbit_trials=sum(len(report['trials']) for report in history),
             settings=vars(settings), history=history, seconds=perf_counter()-started)
         logger.info(f'Orbit cleanup: {report["status"]}; preferred target: {best.target_met}; '
-                 f'stop: {stop_reason}; selected: {best.source}; {report["seconds"]:.1f} s')
+                 f'stop: {stop_reason}; selected: {best.source}; {report["seconds"]:.1f} s',
+                 extra={'event': 'orbit_progress', 'progress': {'orbit': best.metrics}})
         if require_ready and not best.ready:
             raise ValueError('Orbit cleanup did not reach the BPM bounds')
         return SimpleNamespace(initial_orbit=self.initial_state.orbit, orbit=best.orbit,
@@ -406,6 +409,12 @@ class OrbitCleanup:
                 self.line.set(self.knob_names, np.concatenate(
                     [self.current_state.strengths_x, self.current_state.strengths_y]))
 
+            if select_best:
+                logger.info('Orbit cleanup iteration %d, weight %g: BPM RMS x/y = %.3f/%.3f um.',
+                    iteration, corrector_strength_weight,
+                    self.current_state.metrics['x']['bpm_rms'] * 1e6,
+                    self.current_state.metrics['y']['bpm_rms'] * 1e6,
+                    extra={'event': 'orbit_progress', 'progress': {'orbit': self.current_state.metrics}})
             if small_change:
                 report['stop_reason'] = 'small_objective_change'
                 break

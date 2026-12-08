@@ -37,6 +37,7 @@ class ProgressLog(logging.Handler):
         self.write(dict(event='run_started', time=time.time(), data=dict(
             workflow=workflow, pid=os.getpid(), input=str(input_file),
             targets=dict(c_minus=settings.coupling.c_minus_tol,
+                orbit_rms=settings.orbit.target_bpm_rms,
                 c_minus_polishing=settings.polishing.c_minus_tol,
                 dy_rms=settings.coupling.dispersion_rms_tol,
                 phase_rms=settings.optics.phase_rms_tol,

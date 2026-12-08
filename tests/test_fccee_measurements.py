@@ -95,7 +95,7 @@ def test_shared_readouts_are_lazy_and_sampled_once():
 def test_goal_checks_use_retained_readings_instead_of_truth():
     from measurement_helpers import SyntheticMeasurement
 
-    truth = SimpleNamespace(c_minus=0., tune_error=0., bx=np.zeros(2), by=np.zeros(2))
+    truth = SimpleNamespace(c_minus=0., tune_error=0., bx=np.zeros(2), by=np.zeros(2), kick=2e-6)
     calls = []
     def readout(twiss):
         calls.append('readout')
@@ -112,12 +112,15 @@ def test_goal_checks_use_retained_readings_instead_of_truth():
     correction.tune_optimizer = SimpleNamespace(measurement=measurement,
         goal=lambda m: abs(m.tune_error) < 1e-5)
     correction.orbit_cleanup = SimpleNamespace(measurement=measurement,
+        optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002))
     for _ in range(3):
         report = correction.evaluate(measured)
         assert not report['coupling_target_met']
         assert not report['tune_target_met']
         assert not report['orbit_ready']
+        assert report['orbit']['x']['bpm_rms'] == .001
+        assert report['orbit']['y']['kick_rms'] == 2e-6
         assert not report['on_momentum_ready']
     assert calls == ['readout']
 

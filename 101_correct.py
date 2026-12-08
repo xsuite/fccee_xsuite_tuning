@@ -53,6 +53,7 @@ measurement_rngs = SimpleNamespace(
     phase=np.random.default_rng(settings.optics.phase_noise_seed))
 
 # Publish progress for the local viewer, without retaining extra machine snapshots.
+print(f'Output folder (paste into the viewer):\n{OUTPUT_DIR.resolve()}\n', flush=True)
 progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
     workflow='squeeze', settings=settings, input_file=INPUT)
 

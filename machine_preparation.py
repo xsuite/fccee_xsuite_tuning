@@ -29,7 +29,10 @@ def prepare_machine(input_file, *, seed, start='septum.p'):
     # Remove numerical overrides inherited from the optics-generation file.
     line.twiss_default.clear()
 
+    logger.info('Installing errors (seed %d).', seed)
     install_errors(line, seed=seed)
+
+    logger.info('Installing correction knobs.')
     install_nonlinear_switch(line)  # Full strength for the squeeze; ramped by 101b.
     corr_orbit.install_orbit_knobs(line)
     corr_optics.install_optics_knobs(line)

@@ -176,7 +176,15 @@ The HTML/JavaScript dashboard shows accepted and proposed machine settings,
 accepted/rejected steps, current correction stage, observable histories relative
 to their actual configured targets, gain-trial decisions and recent Python log
 messages. It distinguishes reaching nominal settings from completing final
-polishing. The C-minus target tightens on screen when polishing starts. Readouts
+polishing. During initial correction, the current-trial box shows the starting
+beta scale (or error fraction). The initial-orbit RMS plot updates at every
+cleanup iteration, then continues after each outer iteration through the
+squeeze or error ramp and final polishing. Its final point is the retained
+machine. An adjacent corrector-RMS plot follows the same history in µrad; horizontal/vertical dispersion
+share one plot with their respective targets. The coupling/optics plots
+include initial correction, updating after each outer iteration. These displays
+use existing readings without extra measurements or noise draws. The C-minus
+target tightens on screen when polishing starts. Readouts
 from rejected trials remain labelled as trial measurements; they do not advance
 the accepted machine setting. Charts retain 2,000 outer iterations, the attempt
 table 500 steps and the live log 300 messages; the JSONL file retains all records.

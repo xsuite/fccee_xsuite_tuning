@@ -180,6 +180,13 @@ class CommissioningCorrection:
         orbit_ready = bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
             and np.max(np.abs(readings)) <= orbit_settings.max_bpm_abs)
+        orbit_metrics = {}
+        for optimizer in self.orbit_cleanup.optimizers:
+            bpm = orbit['b' + optimizer.plane][optimizer.monitor_indices]
+            kicks = np.array([orbit[name] for name in optimizer.knob_names])
+            orbit_metrics[optimizer.plane] = dict(
+                bpm_rms=float(np.sqrt(np.mean(bpm**2))), bpm_max=float(np.max(np.abs(bpm))),
+                kick_rms=float(np.sqrt(np.mean(kicks**2))), kick_max=float(np.max(np.abs(kicks))))
 
         # Check each optimizer's goals on this retained machine state.
         coupling_target_met = coupling.goal(measured_coupling)
@@ -199,7 +206,7 @@ class CommissioningCorrection:
             and (not self.enabled.coupling or coupling_target_met)
             and (not self.enabled.optics or optics_target_met)
             and (not self.enabled.chromaticity or chromaticity_target_met))
-        return dict(coupling=coupling_metrics,
+        return dict(orbit=orbit_metrics, coupling=coupling_metrics,
             phase_optics={key: np.asarray(value).tolist() for key, value in optics_metrics.items()},
             orbit_ready=orbit_ready, coupling_target_met=coupling_target_met,
             optics_target_met=optics_target_met, tune_target_met=tune_target_met,
