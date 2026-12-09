@@ -1,0 +1,752 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,array}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype,placeins}
+
+\newcommand{\T}{^{\mathsf T}}
+\newcommand{\avg}[1]{\left\langle #1\right\rangle}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\DeclareMathOperator{\Cov}{Cov}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\spec}{spec}
+
+\title{Phase-averaged radiation balance\\
+A fixed-tune estimate of vertical emittance with chromatic coupling}
+\author{FCC-ee Xsuite tuning}
+\date{9 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We estimate the stationary vertical beam covariance with two small matrix
+solves: the ordinary linear radiation balance and an additional balance for
+chromatic-coupling-driven motion. Horizontal and synchrotron oscillations
+have uniformly distributed phases but retain their correlations between
+turns. Radiation damping and photon excitation continually renew these
+driving oscillations. We neglect amplitude detuning and use the central
+linear tunes throughout. Consequently only the mean horizontal and
+longitudinal actions are needed: there is no action quadrature or many-turn
+tracking. For the tested FCC-ee seed, the predicted vertical covariance
+eigenemittance is $0.0572$ or $0.0663\,\mathrm{pm}$, depending on the
+photon-excitation calibration. The covariance calculations for both cases
+take about $0.8\,\mathrm{ms}$ with prepared inputs. The method is a
+leading-order estimate; it neglects feedback onto the driving modes and
+other nonlinear effects. We define the inputs, derive the stationary
+covariance equation, and compare with saved tracking results.
+\end{abstract}
+
+\section{The calculation in four steps}
+
+At a fixed observation point in a storage ring:
+\begin{enumerate}
+ \item Obtain the central linear map, radiation damping, photon-excitation
+ covariance and momentum derivative of the transverse coupling.
+ \item Solve the linear radiation equilibrium. This supplies a baseline
+ covariance and the mean actions of the horizontal and longitudinal modes.
+ \item Solve one additional stationary covariance equation for the
+ vertical motion driven by products of those two modes.
+ \item Add that contribution to the baseline and reconstruct physical
+ beam sizes and covariance eigenemittances.
+\end{enumerate}
+We use fixed central tunes: no fitted tune offsets, amplitude-detuning
+coefficients, action-distribution model or action cutoff enter the calculation.
+Input calibration can require short tracking, but the equilibrium solve
+itself follows no particles. All inputs were already saved in the present
+test; no new tracking was run. Long-tracking emittances are comparison
+results, not fit targets.
+
+The method extends the linear covariance-balance approach to radiation
+equilibria~\cite{ohmi,wolski} by adding a leading chromatic-coupling source.
+It is not a general solution of the nonlinear radiation equilibrium.
+
+\section{Coordinates and observables}
+
+We follow the Xsuite physics manual, Secs.~4.1 and 4.3--4.5~\cite{xsuite}:
+$\bm z$ denotes physical coordinates, $\hat{\bm z}$ normalized coordinates,
+$\Sigma$ physical covariance, $E$ normalized-coordinate covariance, and
+$S$ the symplectic matrix. The longitudinal mode is labeled $\zeta$.
+We use $R$ for the one-turn map and $R_{\mathrm{rot}}$ for a pure rotation.
+The auxiliary covariance introduced later is called $\mathcal C$, keeping
+it distinct from $S$.
+
+At the observation point use
+\begin{equation}
+ \bm z=(x,p_x,y,p_y,\zeta,p_\zeta)\T,\qquad
+ p_\zeta=\frac{E-E_0}{\beta_0p_0c},\qquad
+ \delta=\frac{p-p_0}{p_0}.
+\end{equation}
+The transverse canonical momenta are normalized by the reference momentum.
+The longitudinal convention is $\zeta=s-\beta_0ct$, with plain $s$ the
+position along the reference trajectory. At this energy $p_\zeta\simeq\delta$,
+but physical covariance eigenemittances use $p_\zeta$.
+
+Let $\bm z_0$ be the central closed orbit and $W=W(0)$ its fixed
+on-momentum mode basis:
+\begin{equation}
+ \bm z-\bm z_0=W\hat{\bm z},\qquad
+ \hat{\bm z}=(\hat x,\hat p_x,\hat y,\hat p_y,\hat\zeta,\hat p_\zeta)\T
+       =(\hat{\bm z}_x\T,\hat{\bm z}_y\T,\hat{\bm z}_\zeta\T)\T.
+\end{equation}
+Here $\hat{\bm z}_x=(\hat x,\hat p_x)\T$ and $\hat{\bm z}_y=(\hat y,\hat p_y)\T$ are transverse mode vectors;
+$\hat{\bm z}_\zeta=(\hat\zeta,\hat p_\zeta)\T$ is the longitudinal mode vector, not the position along
+the ring. In this basis
+\begin{equation}
+ J_x=\tfrac12(\hat x^2+\hat p_x^2),\qquad
+ J_y=\tfrac12(\hat y^2+\hat p_y^2),\qquad
+ J_\zeta=\tfrac12(\hat\zeta^2+\hat p_\zeta^2).
+\end{equation}
+For a centered mode with uniform phase, its mean action $e_j$ gives the
+isotropic covariance $e_j I_2$. We use $e_j$ for the baseline mean action;
+in the matched canonical case it equals the guide's mode emittance
+$\varepsilon_j$. Hats denote optical normalization, before any division
+by the rms beam size; angle brackets denote ensemble averages.
+
+Define the physical covariance and vertical size by
+\begin{equation}
+ \Sigma=\avg{(\bm z-\avg{\bm z})(\bm z-\avg{\bm z})\T},\qquad
+ \sigma_y=\sqrt{(\Sigma)_{yy}}.
+\end{equation}
+In normalized coordinates define
+\begin{equation}
+ E=\Cov(\hat{\bm z}),\qquad \Sigma=WEW\T.
+\end{equation}
+The guide's matched, independent-mode case has
+$E=\diag(\varepsilon_x,\varepsilon_x,\varepsilon_y,\varepsilon_y,
+\varepsilon_\zeta,\varepsilon_\zeta)$. Here we allow $E$ to be non-diagonal.
+The subscript $\mathrm{lin}$ will denote its linear baseline; the
+superscript $\mathrm{pred}$ will denote the final prediction.
+
+With $S_2=\left(\begin{smallmatrix}0&1\\-1&0\end{smallmatrix}\right)$
+and $S=\diag(S_2,S_2,S_2)$, the covariance eigenemittances obey
+\begin{equation}
+ \spec(\Sigma S)=\{\pm\ii\varepsilon_1,
+                      \pm\ii\varepsilon_2,\pm\ii\varepsilon_3\}.
+ \label{eq:eigenemittances}
+\end{equation}
+Here $\spec$ means the set of eigenvalues; for positive-definite $\Sigma$
+they occur in imaginary conjugate pairs. The vertical label follows the
+predominantly vertical mode. This quantity differs in general from the
+projected emittance
+$\sqrt{\Sigma_{yy}\Sigma_{p_yp_y}-\Sigma_{yp_y}^2}$ and the fixed-basis
+mean action $\tfrac12\tr E_{yy}$. All emittances here have units of
+metres; $1\,\mathrm{pm}=10^{-12}\,\mathrm{m}$.
+
+\section{Inputs and linear radiation balance}
+
+\subsection{Central map and damping}
+
+\paragraph{The map in physical coordinates.}
+First consider deterministic motion: radiation removes the mean energy,
+the RF supplies energy, and random photon fluctuations are temporarily
+excluded. Let $\mathcal F_{\mathrm{mean}}$ take a particle from the
+observation point around the ring and back to the same point one turn
+later. The reference closed orbit is a fixed point,
+$\mathcal F_{\mathrm{mean}}(\bm z_0)=\bm z_0$.
+
+For a small displacement $\Delta\bm z_n=\bm z_n-\bm z_0$, linearization gives
+\begin{equation}
+ \Delta\bm z_{n+1}\simeq R_0\Delta\bm z_n,\qquad
+ R_0=\left.\frac{\partial\mathcal F_{\mathrm{mean}}}
+                         {\partial\bm z}\right|_{\bm z_0}.
+ \label{eq:physical-map}
+\end{equation}
+This $6\times6$ matrix is the \emph{one-turn Jacobian}. Its element
+$(R_0)_{ab}$ is the change in output coordinate $a$ caused by a small
+change in input coordinate $b$. A mean-radiation 6D Twiss calculation
+supplies this matrix and the closed orbit. The notation $R_0=R(0)$ means
+the central reference momentum; $R(\Delta\delta)$ later denotes matrices
+at shifted momenta. In physical coordinates the modes are generally
+mixed, so $R_0$ need not be block diagonal.
+
+\paragraph{The same map in mode coordinates.}
+The columns of $W=W(0)$ define three pairs of real mode coordinates,
+constructed from the oscillatory eigenmodes of $R_0$. A mode is a
+combination of physical coordinates that oscillates and damps with its
+own frequency and damping rate. The labels $x,y,\zeta$ identify the
+predominantly horizontal, vertical and longitudinal modes; they do not
+assert that the physical planes are uncoupled.
+
+By definition $\Delta\bm z_n=W\hat{\bm z}_n$. Substituting this into
+Eq.~\eqref{eq:physical-map} gives the coordinate change explicitly:
+\begin{equation}
+ W\hat{\bm z}_{n+1}=R_0W\hat{\bm z}_n
+ \quad\Longrightarrow\quad
+ \hat{\bm z}_{n+1}=\underbrace{W^{-1}R_0W}_{\widehat R}\hat{\bm z}_n.
+\end{equation}
+Reading the product from right to left: $W$ converts mode coordinates
+to physical coordinates, $R_0$ transports them one turn, and $W^{-1}$
+converts the result back. No physics is changed by this operation.
+The basis is kept fixed throughout the estimate.
+
+For the saved radiating mode basis, the result is block diagonal to
+numerical precision:
+\begin{equation}
+ \widehat R=
+ \begin{pmatrix}\widehat R_x&0&0\\0&\widehat R_y&0\\0&0&\widehat R_\zeta\end{pmatrix},\qquad
+ \hat{\bm z}_{x,n+1}=\widehat R_x\hat{\bm z}_{x,n},\quad
+ \hat{\bm z}_{y,n+1}=\widehat R_y\hat{\bm z}_{y,n},\quad
+ \hat{\bm z}_{\zeta,n+1}=\widehat R_\zeta\hat{\bm z}_{\zeta,n}.
+\end{equation}
+Each $\widehat R_j$ is $2\times2$ and advances one coordinate--momentum pair.
+This separation describes the central \emph{linear} motion. The
+momentum-dependent coupling added later is an additional nonlinear
+effect. Also, a basis that decouples a radiating map is not automatically
+canonical; the normalization limitation of the saved $W$ is discussed
+in the final section.
+
+\paragraph{Each block rotates and shrinks its mode.}
+In these mode coordinates, write
+\begin{equation}
+ \widehat R_j=r_jR_{\mathrm{rot},j},\qquad
+ R_{\mathrm{rot},j}=\begin{pmatrix}\cos\mu_j&\sin\mu_j\\
+                    -\sin\mu_j&\cos\mu_j\end{pmatrix},
+ \qquad j=x,y,\zeta.
+ \label{eq:rotations}
+\end{equation}
+The rotation $R_{\mathrm{rot},j}$ advances the phase by a signed angle $\mu_j$ per
+turn. It preserves the squared radius because $R_{\mathrm{rot},j}\T R_{\mathrm{rot},j}=I_2$, where
+$I_2$ is the $2\times2$ identity. The positive scalar $r_j<1$ then
+shrinks that radius. For example, for a generic mode pair $(\hat q_j,\hat p_j)$,
+\begin{equation}
+ \begin{pmatrix}\hat q_j\\\hat p_j\end{pmatrix}_{n+1}
+ =r_jR_{\mathrm{rot},j}\begin{pmatrix}\hat q_j\\\hat p_j\end{pmatrix}_n,\qquad
+ \hat q_{j,n+1}^2+\hat p_{j,n+1}^2
+ =r_j^2\bigl(\hat q_{j,n}^2+\hat p_{j,n}^2\bigr).
+\end{equation}
+With $r_j=1$ the motion lies on a circle in this mode plane; with
+$r_j<1$ it spirals inward. This is the deterministic damping that
+photon excitation must balance at equilibrium.
+
+Define the amplitude damping decrement by
+\begin{equation}
+ \alpha_j=-\ln r_j,\qquad r_j=e^{-\alpha_j},\qquad
+ \lambda_{j,\pm}=r_je^{\pm\ii\mu_j}.
+\end{equation}
+The last expression gives the eigenvalues of $\widehat R_j$: their modulus
+measures damping, while their phase measures oscillation. The amplitude
+falls by a factor $e$ in $1/\alpha_j$ turns. Since action is proportional
+to squared amplitude,
+\begin{equation}
+ J_j(n)=r_j^{2n}J_j(0)=e^{-2\alpha_j n}J_j(0)
+\end{equation}
+when excitation is absent. Thus the action damping time is half the
+amplitude damping time.
+
+All $\widehat R_j$, $r_j$ and $R_{\mathrm{rot},j}$ used here come from the central saved map.
+The signed rotation angles are read from its blocks; in particular,
+the synchrotron rotation sign is not inferred from a positive tune
+magnitude. We keep these rotations fixed, without amplitude detuning.
+
+\subsection{Photon-excitation covariance}
+
+Let $Q$ be the centered one-turn photon-kick covariance in the $\hat{\bm z}$
+basis. Mean energy loss and damping are already included in the reference
+and $\widehat R$; $Q$ represents fluctuations, not measurement noise.
+Two calibrations are compared:
+\begin{itemize}
+ \item \textbf{Closed orbit:} track identical particles from the
+ radiating closed orbit for one turn with independent photon emissions.
+ Transform their endpoints by $W^{-1}$ and measure the covariance.
+ \item \textbf{Finite bunch:} start with prescribed linear-Twiss
+ emittances and, for each initial particle, subtract its deterministic
+ mean-radiation endpoint from its quantum-radiation endpoint:
+ \begin{equation}
+ \bm\eta^{(k)}=W^{-1}\left(\bm z^{(k)}_{\mathrm{quantum,out}}
+                         -\bm z^{(k)}_{\mathrm{mean,out}}\right),
+ \qquad Q=\Cov_k(\bm\eta^{(k)}).
+ \end{equation}
+\end{itemize}
+The saved calibrations used eight batches of 2048 particles and one bunch
+of 8192 particles, respectively. They include transport of distributed
+emissions to the observation point. Each $Q$ is held fixed in the estimate.
+The two results probe a modeling choice; they are not an uncertainty interval.
+
+The ordinary linear equilibrium is
+\begin{equation}
+ \boxed{E_{\mathrm{lin}}=\widehat R E_{\mathrm{lin}}\widehat R\T+Q.}
+ \label{eq:baseline}
+\end{equation}
+For a stable damped map this discrete Lyapunov equation has a unique
+stationary solution. Retain its full covariance, including cross-mode
+correlations. Define mean-action scales
+\begin{equation}
+ e_x=\tfrac12\tr(E_{\mathrm{lin}})_{xx},\qquad
+ e_y=\tfrac12\tr(E_{\mathrm{lin}})_{yy},\qquad
+ e_{\zeta}=\tfrac12\tr(E_{\mathrm{lin}})_{\zeta\zeta}.
+ \label{eq:actions}
+\end{equation}
+These are baseline mode amplitudes, not necessarily physical covariance
+eigenemittances. The baseline follows the supplied $Q$; it is not adjusted
+to force agreement with the radiation-Twiss emittance.
+
+\subsection{Leading chromatic coupling}
+
+Obtain one-turn Jacobians $R(\Delta\delta)$ near the central momentum,
+using shifted 6D Twiss calculations and their actual closed-orbit momenta.
+Keep $W=W(0)$ fixed and calculate
+\begin{equation}
+ B=\left.\frac{\partial}{\partial\Delta\delta}
+        \left(W^{-1}R(\Delta\delta)W\right)\right|_0.
+\end{equation}
+For the vertical drive, we need only the $2\times2$ block $B_{yx}$:
+rows $(\hat y,\hat p_y)$ and columns $(\hat x,\hat p_x)$.
+It measures how a horizontal input contributes to the vertical output
+after one turn as momentum changes. To leading order,
+\begin{equation}
+ \hat{\bm z}_{y,n+1}
+ =\widehat R_y\hat{\bm z}_{y,n}
+  +\Delta\delta_n B_{yx}\hat{\bm z}_{x,n}.
+ \label{eq:direct-drive}
+\end{equation}
+The derivative is used directly, without projection onto a Hamiltonian
+generator. Its contribution is already at the output of the turn; it
+must not be transported through $\widehat R_y$ a second time.
+
+Approximate momentum offset using the longitudinal mode alone:
+\begin{equation}
+ \Delta\delta\simeq\bm d\T\hat{\bm z}_\zeta,\qquad
+ \hat{\bm z}_\zeta=\begin{pmatrix}\hat\zeta\\\hat p_\zeta\end{pmatrix},\qquad
+ \bm d=\begin{pmatrix}W_{p_\zeta,\hat\zeta}\\W_{p_\zeta,\hat p_\zeta}\end{pmatrix}.
+\end{equation}
+This uses $\Delta p_\zeta\simeq\Delta\delta$ and neglects the transverse
+modes' contribution to momentum. The resulting vertical recurrence is
+\begin{equation}
+ \hat{\bm z}_{y,n+1}
+ =\widehat R_y\hat{\bm z}_{y,n}
+  +B_{yx}\hat{\bm z}_{x,n}
+        (\bm d\T\hat{\bm z}_{\zeta,n}).
+ \label{eq:kick}
+\end{equation}
+The present estimate keeps this vertical drive and treats the horizontal
+and longitudinal modes as prescribed sources. Reciprocal horizontal motion
+and the associated longitudinal Hamiltonian kick are omitted. This is a
+weak-feedback approximation, not the complete canonical nonlinear map.
+The auxiliary covariance dynamics below do not require a symplectic map.
+They still retain correlations over many turns through the stationary
+balance equation.
+
+\section{Statistics of the driving products}
+
+Introduce four product coordinates
+\begin{equation}
+ \bm q=\hat{\bm z}_x\otimes\hat{\bm z}_\zeta
+ =(\hat x\hat\zeta,\hat x\hat p_\zeta,\hat p_x\hat\zeta,\hat p_x\hat p_\zeta)\T.
+\end{equation}
+Here $\otimes$ is the Kronecker product. The bilinear source in
+Eq.~\eqref{eq:kick} can then be written as a matrix times $\bm q$:
+\begin{equation}
+ \boxed{K=B_{yx}\otimes\bm d\T,}\qquad
+ \hat{\bm z}_{y,n+1}=\widehat R_y\hat{\bm z}_{y,n}+K\bm q_n.
+ \label{eq:vertical}
+\end{equation}
+From here onward, $\hat{\bm z}_y$ denotes only the \emph{additional driven}
+vertical component; direct vertical photon excitation is already in
+$E_{\mathrm{lin}}$.
+
+For the additional drive, assume independent horizontal and longitudinal
+modes with uniform phases. Then
+\begin{equation}
+ \avg{\hat{\bm z}_x\hat{\bm z}_x\T}=e_xI_2,\qquad
+ \avg{\hat{\bm z}_\zeta\hat{\bm z}_\zeta\T}=e_{\zeta}I_2,\qquad
+ \boxed{V\equiv\avg{\bm q\bm q\T}=e_xe_{\zeta}I_4.}
+ \label{eq:V}
+\end{equation}
+Since the rotations are independent of amplitude, these mean actions are
+sufficient. No specific action distribution or Gaussian assumption is
+needed for this factorization beyond the stated independence and isotropy.
+
+The product transport matrix is
+\begin{equation}
+ F=\widehat R_x\otimes \widehat R_\zeta.
+\end{equation}
+Represent its second moments by
+\begin{equation}
+ \bm q_{n+1}=F\bm q_n+\bm\xi_n,\qquad
+ D_q\equiv\avg{\bm\xi_n\bm\xi_n\T}=V-FVF\T
+      =(1-r_x^2r_\zeta^2)e_xe_{\zeta}I_4.
+ \label{eq:product-noise}
+\end{equation}
+The innovation $\bm\xi_n$ is zero mean and uncorrelated with prior states
+and innovations at other turns. Its covariance is fixed by the requirement
+that $V$ remain stationary under damping; it is not an extra fitted
+excitation strength.
+
+For independent linear stochastic oscillators, expanding
+$(\widehat R_x\hat{\bm z}_x+\bm\eta_x)\otimes(\widehat R_\zeta\hat{\bm z}_\zeta+\bm\eta_\zeta)$ gives precisely this
+second-moment balance. The product innovation contains two single-noise
+terms and a noise-product term. The product need not itself be Gaussian.
+Its stationary temporal correlation is
+\begin{equation}
+ \avg{\bm q_{n+k}\bm q_n\T}=F^kV,\qquad k\geq0.
+ \label{eq:correlation}
+\end{equation}
+\textbf{Uniform phases do not mean new independent phases every turn.}
+The rotations and damping in $F$ retain the correlations that determine the
+response to a synchro-betatron sideband. Randomizing phases each turn would
+remove those correlations and change the prediction.
+
+\section{One additional stationary covariance solve}
+
+Combine the driven vertical coordinates and product coordinates:
+\begin{equation}
+ \bm u=\begin{pmatrix}\hat{\bm z}_y\\\bm q\end{pmatrix},\qquad
+ L=\begin{pmatrix}\widehat R_y&K\\0&F\end{pmatrix},\qquad
+ D=\begin{pmatrix}0&0\\0&D_q\end{pmatrix}.
+\end{equation}
+A notation reminder for this equation:
+\begin{itemize}
+ \item $\hat{\bm z}_y=(\hat y,\hat p_y)\T$: two coordinates of the additional vertical motion.
+ \item $\bm q=(\hat x\hat\zeta,\hat x\hat p_\zeta,\hat p_x\hat\zeta,\hat p_x\hat p_\zeta)\T$: four driving products.
+ \item $\widehat R_y$ ($2\times2$): central vertical rotation and damping.
+ \item $K$ ($2\times4$): converts products into the transported vertical drive.
+ \item $F$ ($4\times4$): advances the products by one turn.
+ \item $D_q$ ($4\times4$): replenishment covariance of the products per turn.
+\end{itemize}
+Thus $L$ transports six \emph{auxiliary} variables, not the six physical
+phase-space coordinates. $D$ is their random-increment covariance, and
+$\mathcal C=\Cov(\bm u)$ is the covariance to determine. The superscript
+$\mathsf T$ denotes transpose. The spectral radius $\rho(L)$ is the largest
+absolute value of its eigenvalues. For stable damping, $\rho(L)<1$ and
+\begin{equation}
+ \boxed{\mathcal C=L\mathcal C L\T+D.}
+ \label{eq:balance}
+\end{equation}
+The upper-left block $\mathcal C_{yy}$ is the additional stationary vertical
+covariance. Equivalently,
+$\mathcal C=\sum_{k=0}^{\infty}L^kD(L\T)^k$: each term is an older excitation
+transported to the observation turn. A linear-algebra solver evaluates the
+stationary result without summing turns explicitly.
+
+Writing $\mathcal C=\left(\begin{smallmatrix}\mathcal C_{yy}&P\\P\T&V\end{smallmatrix}\right)$
+shows why correlations matter:
+\begin{align}
+ P&=\widehat R_yPF\T+KVF\T,\\
+ \mathcal C_{yy}&=\widehat R_y\mathcal C_{yy}\widehat R_y\T+KVK\T+\widehat R_yPK\T+KP\T \widehat R_y\T.
+\end{align}
+Here $P=\avg{\hat{\bm z}_y\bm q\T}$ need not vanish even though the free phases
+are uniformly distributed. Dropping it would remove accumulation of the
+correlated drive across turns.
+
+The zero vertical block of $D$ avoids double-counting direct vertical
+photon excitation. We add $\mathcal C_{yy}$ to the baseline, neglecting their mutual
+cross covariance at the retained order. Cross-mode correlations in the
+measured $Q$ remain in the baseline but are omitted from the extra product
+source.
+
+\subsection{Scaling and reconstruction}
+
+For numerical conditioning solve with
+\begin{equation}
+ \widetilde{\bm z}_y=\frac{\hat{\bm z}_y}{\sqrt{e_y}},\qquad
+ \widetilde{\bm q}=\frac{\bm q}{\sqrt{e_xe_{\zeta}}},\qquad
+ \widetilde L=\begin{pmatrix}\widehat R_y&K\sqrt{e_xe_{\zeta}/e_y}\\0&F\end{pmatrix},
+ \quad \widetilde D=\begin{pmatrix}0&0\\0&I_4-FF\T\end{pmatrix}.
+\end{equation}
+This rescaling is numerical conditioning, not a canonical transformation.
+
+\subsection{Extracting the corrected vertical emittance}
+
+Here ``corrected'' means the equilibrium prediction including the added
+chromatic-coupling contribution; it does not mean that any machine
+correction knobs have been changed. Starting from the scaled solve, the
+explicit steps are:
+\begin{enumerate}
+ \item \textbf{Extract and unscale the driven vertical block.}
+ Solve $\widetilde{\mathcal C}=\widetilde L\widetilde{\mathcal C}
+ \widetilde L\T+\widetilde D$. Its first two coordinates describe the
+ driven vertical motion, so take its upper-left block and set
+ \begin{equation}
+  \mathcal C_{yy}=e_y
+  \begin{pmatrix}
+   \widetilde{\mathcal C}_{11}&\widetilde{\mathcal C}_{12}\\
+   \widetilde{\mathcal C}_{21}&\widetilde{\mathcal C}_{22}
+  \end{pmatrix}
+  \equiv\begin{pmatrix}c_{11}&c_{12}\\c_{12}&c_{22}\end{pmatrix}.
+ \end{equation}
+ This is the \emph{additional} covariance, not yet the total covariance.
+
+ \item \textbf{Add it to the baseline vertical block.}
+ The vertical normalized coordinates $(\hat y,\hat p_y)$ occupy
+ positions 3 and 4 of $\hat{\bm z}$. Thus
+ \begin{equation}
+  E^{\mathrm{pred}}=E_{\mathrm{lin}}+
+  \begin{pmatrix}
+   0_{2\times2}&0&0\\
+   0&\mathcal C_{yy}&0\\
+   0&0&0_{2\times2}
+  \end{pmatrix}.
+  \label{eq:corrected-E}
+ \end{equation}
+ For example, $E^{\mathrm{pred}}_{33}=(E_{\mathrm{lin}})_{33}+c_{11}$,
+ $E^{\mathrm{pred}}_{34}=(E_{\mathrm{lin}})_{34}+c_{12}$ and
+ $E^{\mathrm{pred}}_{44}=(E_{\mathrm{lin}})_{44}+c_{22}$, with the
+ symmetric entry $E_{43}$ updated as well. All other entries retain
+ their baseline values. These indices start at 1.
+
+ \item \textbf{Transform the complete covariance to physical coordinates.}
+ \begin{equation}
+  \boxed{\Sigma^{\mathrm{pred}}=WE^{\mathrm{pred}}W\T.}
+ \end{equation}
+ This step retains the physical dispersion and coupling contained in $W$.
+
+ \item \textbf{Extract the eigenemittances.}
+ Calculate the six eigenvalues of $\Sigma^{\mathrm{pred}}S$:
+ \begin{equation}
+  \lambda_{j,\pm}=\pm\ii\varepsilon_j^{\mathrm{pred}},\qquad
+  \varepsilon_j^{\mathrm{pred}}=
+       \left|\operatorname{Im}\lambda_{j,\pm}\right|.
+ \end{equation}
+ Keep one positive magnitude from each conjugate pair. The corrected
+ vertical emittance is the magnitude belonging to the vertical mode.
+ In this flat-beam example it is the smallest of the three; that ordering
+ is not a general mode-identification rule.
+\end{enumerate}
+These are the steps used for the emittances reported in the results table.
+The vertical beam size follows separately from
+$\sigma_y^{\mathrm{pred}}=\sqrt{\Sigma^{\mathrm{pred}}_{33}}$.
+
+\paragraph{A simpler formula when the modes are decoupled.}
+If $W$ is canonical and $E^{\mathrm{pred}}$ is block diagonal between
+modes, the vertical eigenemittance can be obtained directly from the
+$2\times2$ normalized vertical block:
+\begin{equation}
+ \varepsilon_y^{\mathrm{pred}}
+ =\sqrt{\det\!\left((E_{\mathrm{lin}})_{yy}+\mathcal C_{yy}\right)}.
+\end{equation}
+If additionally $(E_{\mathrm{lin}})_{yy}=e_yI_2$, this becomes the
+explicit scalar expression
+\begin{equation}
+ \boxed{\varepsilon_y^{\mathrm{pred}}
+ =\sqrt{(e_y+c_{11})(e_y+c_{22})-c_{12}^2}.}
+ \label{eq:corrected-emittance}
+\end{equation}
+Only for an isotropic added covariance, $c_{11}=c_{22}=c$ and
+$c_{12}=0$, does it reduce exactly to $\varepsilon_y^{\mathrm{pred}}=e_y+c$.
+The general half-trace $e_y+(c_{11}+c_{22})/2$ is the mean vertical action,
+not necessarily the eigenemittance. No small-correction expansion is needed
+in Eq.~\eqref{eq:corrected-emittance}.
+
+For example, the closed-orbit excitation calibration gives, in normalized
+covariance units,
+\begin{equation}
+ e_y\simeq0.0198364\,\mathrm{pm},\qquad
+ \mathcal C_{yy}\simeq
+ \begin{pmatrix}0.0377239&0.00115556\\0.00115556&0.0370993\end{pmatrix}
+ \,\mathrm{pm}.
+\end{equation}
+Equation~\eqref{eq:corrected-emittance} gives about
+$0.0572355\,\mathrm{pm}$. Using the full covariance instead gives
+$0.0572371\,\mathrm{pm}$, reported as $0.0572\,\mathrm{pm}$. We use the
+full procedure because the saved baseline has small cross-mode
+correlations and the radiating $W$ is not exactly canonical.
+
+These predictions describe population moments, not the mean of nonlinear
+finite-bunch sample estimators.
+
+The complete algorithm is: read $W,\widehat R,Q,B_{yx},\bm d$; solve
+Eq.~\eqref{eq:baseline}; construct $F,K,V,D_q$; solve the scaled
+Eq.~\eqref{eq:balance}; reconstruct the physical covariance. There is one
+baseline solve and one additional solve per excitation model.
+
+\section{Why the result exceeds a static phase average}
+
+For one complex driving term, let
+\begin{equation}
+ a_{n+1}=\lambda_y a_n+f_n,\qquad
+ \avg{|f_n|^2}=P_f,\qquad
+ \avg{f_{n+k}f_n^*}=P_f\rho^k.
+\end{equation}
+Here $a=(\hat y+\ii \hat p_y)/\sqrt2$, $|\lambda_y|=e^{-\alpha_y}$ and
+$|\rho|=e^{-(\alpha_x+\alpha_\zeta)}$. The phase of $\rho$ identifies a sum
+or difference sideband. Summing the stationary solution
+$a_n=\sum_{k\geq0}\lambda_y^k f_{n-1-k}$ gives
+\begin{equation}
+ \boxed{\avg{|a|^2}=
+ \frac{P_f(1-|\lambda_y^*\rho|^2)}
+ {(1-|\lambda_y|^2)|1-\lambda_y^*\rho|^2}.}
+ \label{eq:scalar}
+\end{equation}
+The matrix solve includes all four product sidebands and both quadratures.
+
+A conservative free-plus-forced phase average instead holds each free
+amplitude fixed. With unit-modulus $\lambda_{y0}$ and $\rho_0$, its forced
+action is $P_f/|\rho_0-\lambda_{y0}|^2$. Away from resonance and for weak
+damping, radiation balance enhances this \emph{additional} action by
+approximately
+\begin{equation}
+ \frac{\alpha_y+\alpha_x+\alpha_\zeta}{\alpha_y}.
+\end{equation}
+The tested amplitude damping times are approximately 2570, 2572 and 1286
+turns, giving a factor near four. This is not a factor of four on total
+emittance: the linear baseline is unchanged. Photon excitation continually
+renews the driving oscillations, which a static phase average alone misses.
+Near resonance use Eq.~\eqref{eq:scalar}; a large response can also invalidate
+the weak-feedback approximation.
+
+For the static comparison below, solve
+$T(R_{\mathrm{rot},x}\otimes R_{\mathrm{rot},\zeta})-R_{\mathrm{rot},y}T=K/r_y$
+and add $e_xe_{\zeta}T T\T$ to the vertical baseline block. Dividing $K$
+by $r_y$ removes the vertical damping for this conservative comparison.
+This is a diagnostic with unchanged free vertical variance,
+not a complete radiation-equilibrium calculation.
+
+\section{Results and timing for seed 12348}
+
+The inputs describe the corrected FCC-ee machine at \code{septum.p}.
+All algebraic estimates below use fixed central tunes. The saved stochastic
+reduced-map and full-lattice tracking comparisons retain their nonlinear
+dynamics, including amplitude detuning.
+
+\begin{table}[htbp]
+ \centering\small
+ \setlength{\tabcolsep}{5pt}
+ \begin{tabular}{>{\raggedright\arraybackslash}p{57mm}rrp{27mm}}
+ \toprule
+ Method & \multicolumn{2}{c}{$\varepsilon_y$ [pm]} & Calculation time\\
+ & Closed-orbit $Q$ & Finite-bunch $Q$ & \\
+ \midrule
+ Linear radiation balance & 0.0198 & 0.0294 & Included below\\
+ Static free + forced phase average & 0.0292 & 0.0386 & Not timed separately\\
+ \textbf{Fixed-tune radiation balance}
+ & \textbf{0.0572} & \textbf{0.0663} & \textbf{$\simeq0.8$ ms total}\\
+ Saved stochastic reduced map (with detuning) & 0.0529 & 0.0622 & 11.6 s per $Q$\\
+ Full-lattice quantum tracking & \multicolumn{2}{c}{0.0581 (one common run)}
+ & $\simeq36$ min\\
+ \bottomrule
+ \end{tabular}
+ \caption{Vertical covariance eigenemittance. The fixed-tune timing
+ includes baseline and driven solves and conversion to observables for
+ both excitation models. Calibration and setup are excluded.}
+ \label{tab:results}
+\end{table}
+
+The new timing is the median of 100 repetitions with prepared inputs:
+$0.78\,\mathrm{ms}$ for both $Q$ cases together. It excludes imports,
+calibration, input loading, common matrix preparation, the static control,
+validation and plotting. The previous $0.30$ s timing included action
+quadrature and its checks and does not describe this simplified calculation.
+The saved reduced-map timing covers four conditions, each with eight
+200-particle replicas for 20000 turns. The full-lattice timing combines an
+initial run and continuation with different thread settings: 200 particles
+were followed to turn 8250. These are costs of different calculations, not
+an equal-accuracy hardware benchmark.
+
+The fixed-tune estimate gives $\sigma_y=3.0113$ and
+$3.2328\,\mu\mathrm m$, versus $2.9378$ and $3.1821\,\mu\mathrm m$ from
+the saved reduced map. The last complete full-lattice damping-time window,
+turns 5150--7724, gave $\varepsilon_y=0.05805\,\mathrm{pm}$ and
+$\sigma_y=3.0415\,\mu\mathrm m$. The following partial window,
+turns 7725--8249, gave $0.06575\,\mathrm{pm}$ and
+$3.2372\,\mu\mathrm m$. Full-lattice equilibrium was therefore not
+precisely established before stopping.
+
+\begin{figure}[htbp]
+ \centering
+ \includegraphics[width=\linewidth]{figures/phase_averaged_radiation_balance/comparison.pdf}
+ \caption{Fixed-tune covariance estimates and saved tracking comparisons.
+ The reduced-map points retain detuning. The dashed line is the last
+ complete full-lattice damping-time window, not an exact equilibrium target.
+ The curves compare excitation calibrations, not statistical bounds.}
+\end{figure}
+
+The new eigenemittances are about $8\%$ and $6\%$ above the saved
+reduced-map values. Different physical approximations and population versus
+finite-bunch estimators enter this comparison. The closer agreement after
+removing detuning could reflect cancellation of approximations; it does
+not establish that detuning is physically irrelevant. As a sensitivity
+check, the previous action-dependent calculation gave $0.0654$ and
+$0.0742\,\mathrm{pm}$. Omitting the fitted tune shifts lowers those
+predictions by $11$--$13\%$. No detuning fit is needed for the method
+presented here.
+
+\FloatBarrier
+\section{Validation and limits}
+
+The simplified implementation passes three checks: zero coupling returns
+the linear baseline; the scalar expression~\eqref{eq:scalar} agrees with
+the matrix result for the additional action to relative error below
+$4\times10^{-11}$; and the scaled Lyapunov residual is below $10^{-12}$.
+The predicted covariances are positive definite. No action integration or
+cutoff-convergence check is needed.
+
+Using the measured block directly instead of the earlier Hamiltonian
+projection changes the predictions by only $0.081\%$ and $0.069\%$
+for the two excitation models. This check supports removing that
+projection from the present covariance estimator; it does not establish
+that an arbitrary nonlinear particle map can dispense with symplecticity.
+
+The physical assumptions remain:
+\begin{itemize}
+ \item The tunes are the central linear tunes. Amplitude-dependent
+ changes in the distance to sideband resonances are omitted.
+ \item The horizontal and longitudinal modes are independent,
+ phase-isotropic sources with mean actions fixed by the linear baseline.
+ Their nonlinear redistribution and feedback from vertical motion are
+ not solved.
+ \item Only leading chromatic cross-plane coupling is retained. Other
+ nonlinearities, apertures and particle loss are absent.
+ \item $Q$ is constant. Its cross-mode correlations are kept in the
+ baseline but omitted from the extra product drive, as are additional
+ cross covariances with the baseline vertical component.
+ \item The saved radiating basis is not exactly canonical:
+ $\|W\T S W-S\|_F/\|S\|_F=6.21\times10^{-3}$.
+ Reusing it preserves comparability with the earlier reduced model;
+ this defect is not a bound on the emittance error. A precision treatment
+ must control the basis normalization and consistently re-express
+ transport, excitation and coupling. A canonical conservative basis
+ may require retaining a coupled radiating map rather than independent
+ damped mode blocks.
+\end{itemize}
+The method provides a quick estimate of the observed enhancement. Accuracy
+across machines and near strong resonances has not been established.
+
+\appendix
+\section{Reproducibility}
+
+The calculation and outputs are in the repository-relative folder
+\begin{quote}\small
+ \path{experiments/commissioning_12348/radiation_diagnostic/phase_averaged/}.
+\end{quote}
+\path{estimate_without_detuning.py} performs the two covariance solves,
+checks and timing measurement. Results and covariances are saved in
+\path{without_detuning_summary.json} and
+\path{without_detuning_covariances.npz}; the comparison figure is
+\path{without_detuning_comparison.pdf}. Saved calibration inputs are in
+the parent diagnostic directory and its \path{chromatic_modes/} subfolder.
+Experimental data are local artifacts and may not be present in a fresh
+checkout. The original action-dependent experiment is retained separately.
+The direct-versus-projected check is saved in
+\path{direct_coupling_check.json}; the former projected fixed-tune
+calculation is preserved under \path{with_hamiltonian_projection/}.
+
+The figure is copied into \path{doc/figures/phase_averaged_radiation_balance/},
+so the note compiles without the experiment directory. Build from the
+repository root with
+\begin{quote}\small
+ \code{make -C doc DOCUMENT=phase_averaged_radiation_balance}
+\end{quote}
+
+\begin{thebibliography}{9}
+\bibitem{xsuite}
+Xsuite collaboration, \emph{Xsuite physics manual},
+Secs.~4.1 and 4.3--4.5, consulted 9 December 2026.
+\url{https://xsuite.github.io/xsuite/docs/physics_manual/physics_man.pdf}.
+
+\bibitem{ohmi}
+K.~Ohmi, K.~Hirata and K.~Oide,
+``From the beam-envelope matrix to synchrotron-radiation integrals,''
+\emph{Phys. Rev. E} \textbf{49}, 751 (1994).
+\url{https://doi.org/10.1103/PhysRevE.49.751}.
+
+\bibitem{wolski}
+A.~Wolski, ``Low-emittance storage rings,''
+CERN-2014-009, pp.~245--294;
+\url{https://arxiv.org/abs/1507.02213} (2015).
+\end{thebibliography}
+\end{document}
