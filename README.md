@@ -75,6 +75,7 @@ Input and output paths are resolved relative to the scripts.
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
 | [`110_analyze_after_squeeze.py`](110_analyze_after_squeeze.py) | Compare clean/corrected optics and scan tunes and coupling versus momentum. |
 | [`111_da_ma.py`](111_da_ma.py) | Track dynamic aperture and momentum-offset survival. |
+| [`113_injection_efficiency.py`](113_injection_efficiency.py) | Track an off-energy booster bunch and measure injection survival. |
 
 The old `001`--`004` scripts have been retired. `101b` supplies the error-ramp
 use case with the same observables and correction engine as `101`. Both save
@@ -202,6 +203,47 @@ record so the viewer can follow it immediately. Every script run replaces that
 output directory's previous feed, and the viewer detects the new run automatically.
 Use separate `OUTPUT_DIR` values for concurrent runs. The progress file is a
 monitoring record, not a machine checkpoint or a reload mechanism.
+
+### Post-correction checks in 101
+
+After saving the retained machine, `101_correct.py` now runs three checks on
+independent analysis lines and saves them under `OUTPUT_DIR / 'checks'`.
+Set `RUN_CHECKS=False` to disable them. `check_settings = CheckSettings(...)`
+near the top controls the scan, particle count, turn counts and cooling target.
+The correction `report` and `line` retain their original meaning; `check_report`
+contains the separate check outcomes. Checks also run on a retained
+`partial_machine.json` when final polishing did not converge.
+
+- `momentum_scan/`: 31 points over −1.5% to +1.5%, with radiation and RF kicks
+  off. Saves Qx, Qy, C−, reached offsets and errors in NPZ/JSON and PNG/PDF plots.
+  Each branch follows its closed orbit independently; unresolved points remain
+  gaps, and an incomplete scan is explicitly reported.
+- `emittance_damping/`: 50 particles, 500 turns with quantum radiation, RF and
+  tapering. Horizontal/longitudinal emittances start at the radiation-Twiss
+  equilibrium values. A centered, covariance-matched Gaussian sample sets the
+  initial vertical covariance eigenemittance to 0.5 pm. The mean over the final
+  50 turns must be at least 15% smaller. Any particle loss invalidates this
+  check. Saves per-turn moments in HDF5/NPZ, final particles, result JSON and
+  PNG/PDF plots. This is a short cooling screen, not an equilibrium measurement.
+- `injection_efficiency/`: runs the same calculation as 113, with 50 particles
+  for 500 turns at −1.17%. Saves survival and loss details, plots and JSON.
+  No injection pass/fail threshold is imposed.
+
+`checks/summary.json` records all outcomes, configuration and input hash.
+A failed check does not undo correction or prevent the other checks from
+running; interrupts are recorded and propagated. The default eight-thread
+tracking requires the conda clang (`export CC="$CONDA_PREFIX/bin/clang"`);
+`CheckSettings(tracking_threads=0)` selects serial tracking.
+
+The existing progress viewer shows a **Post-correction checks** panel with
+pending/running/final states, point/turn progress and live numerical curves.
+Tune plots subtract each plane's on-momentum integer part for readability;
+saved tunes retain their full values. The cooling card shows the final-window
+mean and shrinkage; injection shows the surviving count and fraction. Overall
+completion waits for these checks, and correction convergence remains visible
+separately from incomplete scans, failed computations or a cooling target not
+met. Restart `progress_viewer.py` and reload the browser after updating it.
+Existing feeds without check events continue to display normally.
 
 ## High-beta commissioning
 
@@ -1093,6 +1135,46 @@ Eight-thread tracking requires an OpenMP-capable compiler. In the local `py313`
 environment, select it before starting Python/IPython with
 `export CC="$CONDA_PREFIX/bin/clang"`; Apple's system compiler does not accept
 `-fopenmp`. Setting `TRACKING_THREADS=0` uses serial tracking instead.
+
+### Injection efficiency
+
+Run `%run 113_injection_efficiency.py` after correction. Set `SEED`/`INPUT`
+at the top; the default is `experiments/commissioning_1977/final_machine.json`.
+The script tracks **50 particles for 500 turns** and reports the surviving
+fraction (2 percentage points per particle). These are screening settings,
+not ESRF's documented particle/turn counts.
+
+The Z-pole booster bunch has geometric emittances 0.12 nm horizontally and
+10 pm vertically, RMS momentum spread 0.038%, and RMS bunch length 2.43 mm.
+Its centroid momentum offset is -1.17% relative to the synchronous orbit at
+`septum.p`, following the ESRF v108 full off-energy injection study
+([December 2026 slides, pp. 15 and 21](https://indico.cern.ch/event/1756784/contributions/7384376/attachments/3392966/6096785/LCC_tuning03122026.pdf#page=15)).
+The offset is configurable; the script does not recalculate septum clearance.
+
+The saved errors and correction trims are retained. RF compensation and
+magnet tapering are performed in memory, then a mean-radiation 6D synchronous
+orbit is computed. Momentum continuation with Xtrack's `method='5d'` finds
+the off-energy launch orbit and optics: x, px, y, py and delta close, while
+zeta may slip. This requires the local Xtrack version supporting 5D Twiss.
+A Gaussian bunch is matched transversely using that W matrix, with independent
+physical zeta/delta spreads. Dispersion across the bunch is linearized about
+the nonlinear off-energy orbit. The samples are not truncated or recentered.
+Tracking uses quantum radiation and RF at the synchronous-machine settings;
+no longitudinal closure shift is applied to the tracking map.
+
+Efficiency means survival for the requested turns, not a demonstrated
+long-term capture probability. The input apertures and global tracking limit
+are retained; no septum interception, injection bump, added chamber model or
+beam-beam interaction is included. Preparation failures produce a failed
+summary with no efficiency, rather than a misleading zero-efficiency result.
+
+Outputs under `INPUT.parent / 'injection_efficiency'` include `summary.json`,
+`launch_optics.npz`, `injection_tracking.npz`, `final_particles.json`, and
+PNG/PDF survival plots. The tracking archive retains initial/final coordinates,
+particle IDs, loss states, turns and element names in launch order. The summary
+is updated every 25 turns. Set `SHOW_PLOTS=False` for batch use. As for 111/112,
+OpenMP tracking requires the conda clang compiler; set `TRACKING_THREADS=0`
+for serial tracking.
 
 For seed 12401, all 21 momentum-scan points succeeded. Noiseless BPM beta-beating
 RMS was 0.12% / 0.25% (x/y), with on-momentum `C_minus=1.55e-4`.

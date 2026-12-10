@@ -44,6 +44,10 @@ class RunFeed:
         self.iterations = deque(maxlen=2000)
         self.orbit_history = deque(maxlen=2000)
         self.logs = deque(maxlen=300)
+        self.correction_status = None
+        self.checks_status = None
+        self.checks_output = None
+        self.checks = {}
 
     def apply(self, record):
         if record['run_id'] != self.run_id:
@@ -106,14 +110,58 @@ class RunFeed:
                 self.accepted_metrics = self.metrics
             self.stage = 'Correction: ' + data['status'].replace('_', ' ')
         elif event == 'run_finished':
-            self.status = data['status']
-            self.phase, self.stage = 'Finished', None
+            self.correction_status = data['status']
+            self.status = 'in_progress' if self.checks_status == 'planned' else data['status']
+            self.phase, self.stage = ('Preparing post-correction checks' if self.checks_status == 'planned'
+                                      else 'Finished'), None
             self.metrics = data['metrics']
             if 'orbit' in self.metrics:
                 self.orbit_history.append(dict(time=timestamp, metrics=self.metrics))
             self.accepted = data.get('error_fraction', data.get('beta_factor'))
         elif event == 'run_failed':
             self.status, self.stage = 'failed', None
+            for check in self.checks.values():
+                if check['status'] == 'pending':
+                    check['status'] = 'not_run'
+        elif event == 'checks_planned':
+            self.checks_status = 'planned'
+            self.checks = {item['check']: dict(item, status='pending', completed=0,
+                points=[], samples=[]) for item in data['checks']}
+        elif event == 'checks_started':
+            self.checks_status = 'in_progress'
+            self.checks_output = data.get('output_dir')
+            self.correction_status = data.get('correction_status', self.correction_status)
+            self.status, self.phase, self.stage = 'in_progress', 'Post-correction checks', 'Preparing analysis'
+        elif event == 'check_started':
+            key = data['check']
+            self.checks[key] = dict(data, status='in_progress', completed=0,
+                                    started=timestamp, points=[], samples=[])
+            self.stage = data['title']
+        elif event == 'check_progress':
+            check = self.checks[data['check']]
+            check.update({key: value for key, value in data.items() if key not in ('point', 'sample')})
+            check['updated'] = timestamp
+            for field, collection in [('point', 'points'), ('sample', 'samples')]:
+                if field in data:
+                    check[collection].append(data[field])
+                    check[collection] = check[collection][-2000:]
+            self.stage = check.get('title', data['check']) + ': ' + data.get('message', '')
+        elif event == 'check_finished':
+            check = self.checks[data['check']]
+            check.update(status=data['result']['status'], result=data['result'], finished=timestamp)
+            check['message'] = data['result'].get('message', '')
+        elif event == 'checks_finished':
+            self.checks_status = data['status']
+            self.phase, self.stage = 'Finished', None
+            if data['status'] == 'interrupted':
+                self.status = 'interrupted'
+                for check in self.checks.values():
+                    if check['status'] == 'pending':
+                        check['status'] = 'not_run'
+            elif data['status'] != 'completed':
+                self.status = 'checks_need_attention'
+            else:
+                self.status = self.correction_status or 'completed'
         elif event == 'log':
             message = record.get('message', '')
             if message.startswith('Preparing machine with error seed'):
@@ -191,7 +239,9 @@ class RunFeed:
                 accepted_count=self.accepted_count, rejected_count=self.rejected_count,
                 iteration_count=self.iteration_count, invalid_lines=self.invalid_lines,
                 attempts=list(self.attempts), iterations=list(self.iterations),
-                orbit_history=list(self.orbit_history), logs=list(self.logs))
+                orbit_history=list(self.orbit_history), logs=list(self.logs),
+                correction_status=self.correction_status, checks_status=self.checks_status,
+                checks_output=self.checks_output, checks=self.checks)
 
 
 def make_handler(feeds):

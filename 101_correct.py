@@ -19,6 +19,7 @@ from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
+from post_correction_checks import CheckSettings, plan_checks, run_checks
 
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +29,8 @@ START = 'septum.p'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 RESPONSE_DIR = HERE / 'experiments' / 'response_cache'
 OUTPUT_DIR = HERE / 'experiments' / 'commissioning'
+RUN_CHECKS = True
+check_settings = CheckSettings()  # ±1.5% scan; two 50-particle, 500-turn checks.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
 logging.basicConfig(level=LOG_LEVEL, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)  # Avoid logging every knob assignment.
@@ -56,6 +59,9 @@ measurement_rngs = SimpleNamespace(
 print(f'Output folder (paste into the viewer):\n{OUTPUT_DIR.resolve()}\n', flush=True)
 progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
     workflow='squeeze', settings=settings, input_file=INPUT)
+if RUN_CHECKS:
+    check_settings.validate()
+    plan_checks()
 
 # Prepare the machine and start at the largest beta in the optics scan.
 started = perf_counter()
@@ -98,3 +104,9 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 output = OUTPUT_DIR / ('final_machine.json' if report['status'] == 'completed' else 'partial_machine.json')
 line.to_json(output)
 logger.info('Saved %s (%s)', output, report['status'])
+
+# Analyze independent reloads; retain correction status even if a check fails.
+if RUN_CHECKS:
+    check_report = run_checks(output, OUTPUT_DIR / 'checks', settings=check_settings,
+                              correction_status=report['status'], seed=SEED)
+    logger.info('101 including checks: %.1f s', perf_counter()-started)

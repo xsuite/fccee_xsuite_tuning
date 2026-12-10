@@ -13,7 +13,10 @@ const duration = seconds => {
     : seconds >= 60 ? `${Math.floor(seconds/60)}m ${seconds%60}s` : `${seconds}s`;
 };
 const statusNames = {in_progress:'In progress', completed:'Completed', converged:'Converged',
-  polishing_incomplete:'Polishing incomplete', failed:'Failed', interrupted:'Interrupted', stalled:'Stalled'};
+  polishing_incomplete:'Polishing incomplete', failed:'Failed', interrupted:'Interrupted', stalled:'Stalled',
+  checks_need_attention:'Checks need attention', needs_attention:'Needs attention', pending:'Pending',
+  planned:'After correction', passed:'Cooling target met', not_met:'Cooling target not met',
+  invalid:'Invalid check', incomplete:'Incomplete scan', complete:'Completed', not_run:'Not run'};
 function svg(parent, type, attrs = {}, text) {
   const element = document.createElementNS(ns, type);
   for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
@@ -80,12 +83,16 @@ function renderActivity(data, age) {
   const terminal=!['waiting','in_progress'].includes(data.status);
   let title=operations[data.stage]||data.stage||data.phase;
   let detail=data.phase==='Final polishing'?'Final polishing at nominal settings.'
+    : data.checks_status==='in_progress'?'Post-correction analysis; the saved corrected machine is retained.'
+    : data.checks_status==='planned'&&data.correction_status?'Saving the retained machine before analysis.'
     : data.trial?`Attempt ${data.trial.index}: ${position(data.trial.from_fraction??data.trial.from_factor,data.metadata.workflow)} → ${position(data.trial.to_fraction??data.trial.to_factor,data.metadata.workflow)}`
     : 'Initial machine preparation and correction.';
   let tone='';
   if(terminal){
     title=['completed','converged'].includes(data.status)?'Run completed':statusNames[data.status]||data.status;
-    detail=data.status==='polishing_incomplete'?'Nominal beta was reached. Final polishing stopped before all goals passed.':'The correction sequence has ended.';
+    detail=data.checks_status&&data.checks_status!=='planned'
+      ?`Correction: ${statusNames[data.correction_status]||data.correction_status||'—'}. Checks: ${statusNames[data.checks_status]||data.checks_status}.`
+      :data.status==='polishing_incomplete'?'Nominal beta was reached. Final polishing stopped before all goals passed.':'The correction sequence has ended.';
     tone=['completed','converged'].includes(data.status)?'finished':'warning';
   }else if(data.process_present===false){
     title='Simulation process ended';detail='No final result was recorded. Check the simulation terminal.';tone='warning';
@@ -97,6 +104,87 @@ function renderActivity(data, age) {
   if($('activity-title').textContent!==title)$('activity-title').textContent=title;
   $('activity-detail').textContent=detail;
 }
+
+function checkChart(id, rows, xKey, series, xLabel, yLabel, {target=null, percent=false}={}) {
+  const chart=$(id); chart.replaceChildren();
+  rows=[...rows].sort((a,b)=>a[xKey]-b[xKey]);
+  const valid=rows.filter(row=>finite(row[xKey]));
+  const ys=valid.flatMap(row=>series.map(key=>row[key]).filter(finite));
+  if(!ys.length){svg(chart,'text',{x:16,y:85},'No measurements yet');return;}
+  const xs=valid.map(row=>row[xKey]);
+  let xmin=Math.min(...xs), xmax=Math.max(...xs), ymin=Math.min(...ys), ymax=Math.max(...ys);
+  if(finite(target)){ymin=Math.min(ymin,target);ymax=Math.max(ymax,target);}
+  if(percent){ymin=0;ymax=100;}
+  if(xmin===xmax)xmax=xmin+1;
+  if(ymin===ymax){const pad=Math.max(Math.abs(ymin)*.01,1e-6);ymin-=pad;ymax+=pad;}
+  const padding=(ymax-ymin)*.08;ymin-=padding;ymax+=padding;
+  const x=v=>60+(v-xmin)/(xmax-xmin)*360, y=v=>145-(v-ymin)/(ymax-ymin)*120;
+  const label=v=>Math.abs(v)>=.01&&Math.abs(v)<1000?v.toFixed(3).replace(/\.?0+$/,''):fmt(v);
+  for(let i=0;i<=2;i++){
+    const v=ymin+(ymax-ymin)*i/2;
+    svg(chart,'line',{x1:60,x2:420,y1:y(v),y2:y(v),stroke:'#e2e9ef'});
+    svg(chart,'text',{x:55,y:y(v)+4,'text-anchor':'end'},label(v));
+  }
+  svg(chart,'text',{x:60,y:160},label(xmin));
+  svg(chart,'text',{x:420,y:160,'text-anchor':'end'},label(xmax));
+  svg(chart,'text',{x:240,y:177,'text-anchor':'middle'},xLabel);
+  svg(chart,'text',{x:60,y:14},yLabel);
+  if(finite(target))svg(chart,'line',{x1:60,x2:420,y1:y(target),y2:y(target),stroke:'#bb4051','stroke-dasharray':'4 4'});
+  series.forEach((key,i)=>{
+    let path='', connected=false;
+    for(const row of valid){
+      if(!finite(row[key])){connected=false;continue;}
+      path+=`${connected?'L':'M'}${x(row[xKey])},${y(row[key])} `;connected=true;
+      const dot=svg(chart,'circle',{cx:x(row[xKey]),cy:y(row[key]),r:2,fill:i?'#a265b1':'#087d6c'});
+      svg(dot,'title',{},`${key}: ${row[key]} at ${row[xKey]}`);
+    }
+    svg(chart,'path',{d:path,fill:'none',stroke:i?'#a265b1':'#087d6c','stroke-width':1.7});
+  });
+}
+
+function renderChecks(data) {
+  const checks=data.checks||{}, cards=$('check-cards'); cards.replaceChildren();
+  $('checks-panel').hidden=!data.checks_status;
+  if(!data.checks_status)return;
+  $('checks-context').textContent=`Correction: ${statusNames[data.correction_status]||data.correction_status||'in progress'}. Results below are independent checks.`;
+  badge('checks-status',statusNames[data.checks_status]||data.checks_status,
+    data.checks_status==='completed'?'good':['needs_attention','interrupted'].includes(data.checks_status)?'warn':'');
+  for(const [key,check] of Object.entries(checks)){
+    const card=document.createElement('article');card.className='check-card';
+    const title=document.createElement('h4');title.textContent=check.title;card.append(title);
+    const state=document.createElement('span');
+    state.className=`badge ${check.status==='passed'?'good':['failed','invalid'].includes(check.status)?'bad':['not_met','incomplete','interrupted'].includes(check.status)?'warn':''}`;
+    state.textContent=statusNames[check.status]||check.status;card.append(state);
+    const bar=document.createElement('progress');bar.max=check.total||1;
+    bar.value=Math.min(check.completed||0,bar.max);bar.setAttribute('aria-label',`${check.title} progress`);card.append(bar);
+    const count=document.createElement('small');
+    count.textContent=check.total?`${check.completed||0} / ${check.total} ${check.unit}`:'Waiting for correction';card.append(count);
+    const result=check.result||{}, summary=document.createElement('p');
+    summary.textContent=result.message||check.message||'Pending';card.append(summary);
+    const detail=document.createElement('small');
+    if(key==='emittance_damping'&&finite(result.final_emittance_pm)){
+      detail.textContent=`${result.initial_emittance_pm.toFixed(3)} → ${result.final_emittance_pm.toFixed(3)} pm; final ${result.final_average_turns}-turn mean.`;
+    }else if(key==='injection_efficiency'&&finite(result.efficiency)){
+      detail.textContent=`${result.surviving_particles}/${result.num_particles} particles after ${result.num_turns} turns. No pass threshold set.`;
+    }
+    if(finite(result.elapsed_seconds))detail.textContent+=` Elapsed: ${duration(result.elapsed_seconds)}.`;
+    card.append(detail);cards.append(card);
+  }
+  const points=(checks.momentum_scan?.points||[]).map(p=>({...p,delta_percent:100*p.delta}));
+  const central=points.find(p=>p.delta===0);
+  const tunes=points.map(p=>({...p,
+    qx:finite(p.qx)&&finite(central?.qx)?p.qx-Math.floor(central.qx):null,
+    qy:finite(p.qy)&&finite(central?.qy)?p.qy-Math.floor(central.qy):null}));
+  checkChart('check-tunes',tunes,'delta_percent',['qx','qy'],'Momentum offset [%]','Tune minus on-momentum integer');
+  checkChart('check-coupling',points,'delta_percent',['c_minus'],'Momentum offset [%]','C−');
+  const cooling=checks.emittance_damping, result=cooling?.result;
+  const initial=result?.initial_emittance_pm??cooling?.samples?.[0]?.emittance_pm;
+  const target=finite(initial)?initial*(1-(result?.minimum_shrinkage??cooling?.minimum_shrinkage??.15)):null;
+  checkChart('check-emittance',cooling?.samples||[],'turn',['emittance_pm'],'Turn','Emittance [pm]',{target});
+  const samples=(checks.injection_efficiency?.samples||[]).map(p=>({...p,survival_percent:100*p.efficiency}));
+  checkChart('check-injection',samples,'turn',['survival_percent'],'Turn','Survival [%]',{percent:true});
+  $('checks-output').textContent=data.checks_output?`Saved results: ${data.checks_output}`:'';
+}
 function render(data) {
   latest=data;
   $('empty').hidden=data.available; $('dashboard').hidden=!data.available;
@@ -104,13 +192,15 @@ function render(data) {
   const mode=data.metadata.workflow, terminal=!['waiting','in_progress'].includes(data.status);
   const now=Date.now()/1000, age=now-(data.updated||now);
   renderActivity(data,age);
+  renderChecks(data);
   badge('status',statusNames[data.status]||data.status, ['completed','converged'].includes(data.status)?'good':terminal?'warn':'');
   $('phase').textContent=data.phase;
   $('stage').textContent=data.stage|| (terminal?'Correction sequence ended':'Waiting for the next progress event');
   $('elapsed').textContent=duration((terminal?data.updated:now)-data.started);
   $('freshness').textContent=`Last record ${duration(age)} ago`;
   const notices=[];
-  if(data.status==='polishing_incomplete')notices.push('The final machine setting was reached, but final polishing did not satisfy every target.');
+  if(data.status==='polishing_incomplete'||data.correction_status==='polishing_incomplete')notices.push('The final machine setting was reached, but final polishing did not satisfy every target.');
+  if(data.checks_status==='needs_attention')notices.push('Post-correction checks need attention. Inspect each result; the saved corrected machine is retained.');
   if(!terminal&&data.process_present===false)notices.push('The simulation process has exited without a final result in this feed.');
   else if(!terminal&&age>30)notices.push('No recent progress. This may be a long calculation or a stopped IPython run; the feed alone cannot distinguish them.');
   if(data.invalid_lines)notices.push(`${data.invalid_lines} malformed or unsupported records skipped.`);

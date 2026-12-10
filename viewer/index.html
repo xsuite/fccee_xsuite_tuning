@@ -31,6 +31,19 @@
     <section class="run-heading"><div><span id="status" class="badge"></span><h2 id="phase"></h2>
       <p id="stage"></p></div><div class="run-clock"><strong id="elapsed"></strong><span id="freshness"></span></div></section>
     <div id="notice" class="notice" hidden></div>
+    <section id="checks-panel" class="panel" hidden>
+      <div class="panel-title"><div><h3>Post-correction checks</h3>
+        <p id="checks-context" class="hint"></p></div><span id="checks-status" class="badge"></span></div>
+      <div id="check-cards" class="check-cards"></div>
+      <div class="check-plots">
+        <article><h4>Tunes vs momentum · green Qx / purple Qy</h4><svg id="check-tunes" viewBox="0 0 440 180" role="img" aria-label="Tunes minus their on-momentum integer parts versus momentum offset"></svg></article>
+        <article><h4>C− vs momentum</h4><svg id="check-coupling" viewBox="0 0 440 180" role="img" aria-label="Coupling versus momentum offset"></svg></article>
+        <article><h4>Vertical emittance · cooling screen</h4><svg id="check-emittance" viewBox="0 0 440 180" role="img" aria-label="Vertical emittance versus turn"></svg></article>
+        <article><h4>Injection survival</h4><svg id="check-injection" viewBox="0 0 440 180" role="img" aria-label="Injected particle survival versus turn"></svg></article>
+      </div>
+      <p class="hint">Scan gaps indicate unresolved optics. Cooling requires all particles to survive and at least the configured shrinkage; it is not an equilibrium measurement. Injection reports finite-turn survival without a pass threshold.</p>
+      <p id="checks-output" class="path"></p>
+    </section>
     <section class="stats">
       <article class="panel"><span id="accepted-label">Accepted</span><strong id="accepted">—</strong><small>Last accepted machine</small></article>
       <article class="panel"><span>Current trial</span><strong id="proposed">—</strong><small id="step-size">No trial in progress</small></article>

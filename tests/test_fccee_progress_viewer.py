@@ -259,3 +259,79 @@ def test_preparation_activity_advances_after_svds(tmp_path,settings):
         handler.handle(record)
         assert feed.snapshot()['stage']==expected
     handler.close()
+
+
+def test_checks_keep_run_active_and_preserve_correction_result(tmp_path, settings):
+    path = tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input')) as log:
+        feed = RunFeed(path)
+        emit(log, 'checks_planned', dict(checks=[dict(check='emittance_damping', title='Cooling'),
+                                               dict(check='injection_efficiency', title='Injection')]))
+        emit(log, 'run_finished', dict(status='completed', beta_factor=1., metrics=dict(orbit={})))
+        state = feed.snapshot()
+        assert state['status'] == 'in_progress'
+        assert state['correction_status'] == 'completed'
+        assert state['checks']['emittance_damping']['status'] == 'pending'
+        emit(log, 'checks_started', dict(output_dir='/saved/checks', correction_status='completed'))
+        emit(log, 'check_started', dict(check='emittance_damping', title='Cooling', total=500, unit='turns'))
+        emit(log, 'check_progress', dict(check='emittance_damping', completed=25,
+                                       sample=dict(turn=24, emittance_pm=.48), message='Tracking'))
+        state = feed.snapshot()
+        assert state['phase'] == 'Post-correction checks'
+        assert state['checks']['emittance_damping']['completed'] == 25
+        assert state['checks']['emittance_damping']['samples'][0]['emittance_pm'] == .48
+        emit(log, 'check_finished', dict(check='emittance_damping', result=dict(status='not_met', shrinkage=.1)))
+        emit(log, 'check_started', dict(check='injection_efficiency', title='Injection', total=500, unit='turns'))
+        emit(log, 'check_finished', dict(check='injection_efficiency', result=dict(status='completed', efficiency=.84)))
+        emit(log, 'checks_finished', dict(status='needs_attention'))
+        state = feed.snapshot()
+        assert state['status'] == 'checks_need_attention'
+        assert state['correction_status'] == 'completed' and state['accepted'] == 1.
+        assert state['metrics'] == dict(orbit={})
+        assert state['checks']['injection_efficiency']['result']['efficiency'] == .84
+        assert state['checks_output'] == '/saved/checks'
+        assert state['invalid_lines'] == 0
+
+
+@pytest.mark.parametrize('correction_status', ['completed', 'polishing_incomplete'])
+def test_completed_checks_do_not_hide_incomplete_correction(tmp_path, settings, correction_status):
+    path = tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input')) as log:
+        feed = RunFeed(path)
+        emit(log, 'checks_planned', dict(checks=[]))
+        emit(log, 'run_finished', dict(status=correction_status, beta_factor=1., metrics={}))
+        emit(log, 'checks_started', dict(correction_status=correction_status))
+        emit(log, 'checks_finished', dict(status='completed'))
+        assert feed.snapshot()['status'] == correction_status
+
+
+def test_check_scan_gaps_bounded_history_and_restart(tmp_path, settings):
+    path = tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input')) as log:
+        feed = RunFeed(path)
+        emit(log, 'checks_planned', dict(checks=[dict(check='momentum_scan', title='Scan')]))
+        emit(log, 'check_started', dict(check='momentum_scan', title='Scan', total=31))
+        emit(log, 'check_progress', dict(check='momentum_scan', point=dict(delta=.01, qx=np.nan, error='Failed')))
+        point = feed.snapshot()['checks']['momentum_scan']['points'][0]
+        assert point['qx'] is None and point['error'] == 'Failed'
+        for i in range(2005):
+            emit(log, 'check_progress', dict(check='momentum_scan', sample=dict(turn=i)))
+        assert len(feed.snapshot()['checks']['momentum_scan']['samples']) == 2000
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='new')):
+        state = feed.snapshot()
+        assert state['checks'] == {} and state['checks_status'] is None
+        assert state['correction_status'] is None
+
+
+def test_interrupted_checks_mark_pending_checks_not_run(tmp_path, settings):
+    path = tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input')) as log:
+        feed = RunFeed(path)
+        emit(log, 'checks_planned', dict(checks=[dict(check='momentum_scan', title='Scan'),
+                                               dict(check='injection_efficiency', title='Injection')]))
+        emit(log, 'check_started', dict(check='momentum_scan', title='Scan'))
+        emit(log, 'check_finished', dict(check='momentum_scan', result=dict(status='interrupted')))
+        emit(log, 'checks_finished', dict(status='interrupted'))
+        state = feed.snapshot()
+        assert state['status'] == 'interrupted'
+        assert state['checks']['injection_efficiency']['status'] == 'not_run'
