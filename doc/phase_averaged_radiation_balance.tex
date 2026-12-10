@@ -32,10 +32,10 @@ turns. Radiation damping and photon excitation continually renew these
 driving oscillations. We neglect amplitude detuning and use the central
 linear tunes throughout. Consequently only the mean horizontal and
 longitudinal actions are needed: there is no action quadrature or many-turn
-tracking. For the tested FCC-ee seed, the predicted vertical covariance
-eigenemittance is $0.0572$ or $0.0663\,\mathrm{pm}$, depending on the
-photon-excitation calibration. The covariance calculations for both cases
-take about $0.8\,\mathrm{ms}$ with prepared inputs. The method is a
+tracking. Photon excitation is calibrated on the radiating closed orbit.
+For the tested FCC-ee seed, the predicted vertical covariance
+eigenemittance is $0.0572\,\mathrm{pm}$. The covariance calculations
+take about $0.4\,\mathrm{ms}$ with prepared inputs. The method is a
 leading-order estimate; it neglects feedback onto the driving modes and
 other nonlinear effects. We define the inputs, derive the stationary
 covariance equation, and compare with saved tracking results.
@@ -248,26 +248,37 @@ magnitude. We keep these rotations fixed, without amplitude detuning.
 Let $Q$ be the centered one-turn photon-kick covariance in the $\hat{\bm z}$
 basis. Mean energy loss and damping are already included in the reference
 and $\widehat R$; $Q$ represents fluctuations, not measurement noise.
-Two calibrations are compared:
-\begin{itemize}
- \item \textbf{Closed orbit:} track identical particles from the
- radiating closed orbit for one turn with independent photon emissions.
- Transform their endpoints by $W^{-1}$ and measure the covariance.
- \item \textbf{Finite bunch:} start with prescribed linear-Twiss
- emittances and, for each initial particle, subtract its deterministic
- mean-radiation endpoint from its quantum-radiation endpoint:
- \begin{equation}
+Track identical particles from the radiating closed orbit for one turn
+with independent photon emissions. Transform their endpoints to the fixed
+mode basis and subtract the ensemble mean:
+\begin{equation}
  \bm\eta^{(k)}=W^{-1}\left(\bm z^{(k)}_{\mathrm{quantum,out}}
-                         -\bm z^{(k)}_{\mathrm{mean,out}}\right),
+                         -\avg{\bm z_{\mathrm{quantum,out}}}\right),
  \qquad Q=\Cov_k(\bm\eta^{(k)}).
- \end{equation}
-\end{itemize}
-The saved calibrations used eight batches of 2048 particles and one bunch
-of 8192 particles, respectively. They include transport of distributed
-emissions to the observation point. Each $Q$ is held fixed in the estimate.
-The two results probe a modeling choice; they are not an uncertainty interval.
+\end{equation}
+All particles share the same deterministic endpoint, so centering removes
+it together with the mean photon kick; a separate deterministic bunch run
+is unnecessary. This includes transport of distributed emissions to the
+observation point. The saved seed-12348 calibration used eight batches of
+2048 particles. We hold this closed-orbit $Q$ fixed in the estimate;
+amplitude dependence of photon excitation is omitted.
 
-The ordinary linear equilibrium is
+Define the linear-equilibrium covariance in the fixed normalized coordinates by
+\begin{equation}
+ \boxed{E_{\mathrm{lin}}\equiv
+ \avg{(\hat{\bm z}-\avg{\hat{\bm z}})
+       (\hat{\bm z}-\avg{\hat{\bm z}})\T}_{\mathrm{lin,eq}}.}
+ \label{eq:baseline-definition}
+\end{equation}
+All averages here are ensemble averages in the stationary distribution of
+the linear radiating model: transport and damping are described by
+$\widehat R$, and photon excitation by $Q$. Thus $E_{\mathrm{lin}}$ is a
+$6\times6$ matrix whose diagonal entries are normalized-coordinate
+variances and whose off-diagonal entries are correlations. It is the
+baseline before adding the chromatic-coupling contribution derived below.
+
+Stationarity requires that one-turn transport and photon excitation
+reproduce this covariance:
 \begin{equation}
  \boxed{E_{\mathrm{lin}}=\widehat R E_{\mathrm{lin}}\widehat R\T+Q.}
  \label{eq:baseline}
@@ -333,63 +344,206 @@ balance equation.
 
 \section{Statistics of the driving products}
 
-Introduce four product coordinates
+The vertical source in Eq.~\eqref{eq:kick} is a horizontal oscillation
+multiplied by a momentum oscillation. Its mean can vanish while its
+fluctuations still drive a nonzero vertical beam size. We therefore need
+two pieces of information: how large these fluctuations are at one turn,
+and how they remain correlated from one turn to the next. This section
+constructs both, without following individual particles for many turns.
+
+\subsection{Why introduce four products?}
+
+Recall the two driving mode vectors and the momentum projection:
 \begin{equation}
- \bm q=\hat{\bm z}_x\otimes\hat{\bm z}_\zeta
- =(\hat x\hat\zeta,\hat x\hat p_\zeta,\hat p_x\hat\zeta,\hat p_x\hat p_\zeta)\T.
+ \hat{\bm z}_x=\begin{pmatrix}\hat x\\\hat p_x\end{pmatrix},\qquad
+ \hat{\bm z}_\zeta=\begin{pmatrix}\hat\zeta\\\hat p_\zeta\end{pmatrix},\qquad
+ \Delta\delta\simeq d_1\hat\zeta+d_2\hat p_\zeta.
 \end{equation}
-Here $\otimes$ is the Kronecker product. The bilinear source in
-Eq.~\eqref{eq:kick} can then be written as a matrix times $\bm q$:
+Write $B_{yx}=(b_{ij})$, with rows corresponding to the two vertical
+outputs and columns to the two horizontal inputs. For example, the first
+component of the source is
+\begin{align}
+ \big[B_{yx}\hat{\bm z}_x(\bm d\T\hat{\bm z}_\zeta)\big]_1
+ &= (b_{11}\hat x+b_{12}\hat p_x)
+       (d_1\hat\zeta+d_2\hat p_\zeta)\notag\\
+ &=b_{11}d_1\hat x\hat\zeta+b_{11}d_2\hat x\hat p_\zeta
+   +b_{12}d_1\hat p_x\hat\zeta+b_{12}d_2\hat p_x\hat p_\zeta.
+\end{align}
+There are four different coordinate products. Collect them in a vector:
 \begin{equation}
- \boxed{K=B_{yx}\otimes\bm d\T,}\qquad
+ \bm q=\begin{pmatrix}
+  \hat x\hat\zeta\\\hat x\hat p_\zeta\\
+  \hat p_x\hat\zeta\\\hat p_x\hat p_\zeta
+ \end{pmatrix}
+ \equiv\hat{\bm z}_x\otimes\hat{\bm z}_\zeta.
+\end{equation}
+Here $\otimes$ is the Kronecker product: for two vectors it lists all
+pairwise products in the order shown. Each product is formed from the
+coordinates of the \emph{same particle at the same turn}, before taking
+an ensemble average. These are auxiliary variables, not four additional
+physical degrees of freedom.
+
+Both components of the vertical source can now be written as $K\bm q$,
+where
+\begin{equation}
+ \boxed{K=B_{yx}\otimes\bm d\T
+ =\begin{pmatrix}
+ b_{11}d_1&b_{11}d_2&b_{12}d_1&b_{12}d_2\\
+ b_{21}d_1&b_{21}d_2&b_{22}d_1&b_{22}d_2
+ \end{pmatrix}.}
+\end{equation}
+Thus a source that is bilinear in the original coordinates is linear in
+$\bm q$. The vertical recurrence becomes
+\begin{equation}
  \hat{\bm z}_{y,n+1}=\widehat R_y\hat{\bm z}_{y,n}+K\bm q_n.
  \label{eq:vertical}
 \end{equation}
 From here onward, $\hat{\bm z}_y$ denotes only the \emph{additional driven}
-vertical component; direct vertical photon excitation is already in
-$E_{\mathrm{lin}}$.
+vertical component. Direct vertical photon excitation is already included
+in $E_{\mathrm{lin}}$; it must not be counted again in this equation.
 
-For the additional drive, assume independent horizontal and longitudinal
-modes with uniform phases. Then
+\subsection{How large are the product fluctuations?}
+
+For this additional drive, approximate the horizontal and longitudinal
+modes as independent, centered oscillations with uniformly distributed
+phases at each action. To see what this implies, write one horizontal
+mode as
+\begin{equation}
+ \hat x=\sqrt{2J_x}\cos\phi_x,\qquad
+ \hat p_x=\sqrt{2J_x}\sin\phi_x.
+\end{equation}
+A uniform phase has $\avg{\cos\phi_x}=\avg{\sin\phi_x}=0$,
+$\avg{\cos^2\phi_x}=\avg{\sin^2\phi_x}=1/2$ and
+$\avg{\sin\phi_x\cos\phi_x}=0$. Averaging also over the actions gives
+\begin{equation}
+ \avg{\hat x^2}=\avg{\hat p_x^2}=\avg{J_x}=e_x,\qquad
+ \avg{\hat x\hat p_x}=0.
+\end{equation}
+The same reasoning applies to the longitudinal mode. In matrix form,
 \begin{equation}
  \avg{\hat{\bm z}_x\hat{\bm z}_x\T}=e_xI_2,\qquad
- \avg{\hat{\bm z}_\zeta\hat{\bm z}_\zeta\T}=e_{\zeta}I_2,\qquad
- \boxed{V\equiv\avg{\bm q\bm q\T}=e_xe_{\zeta}I_4.}
+ \avg{\hat{\bm z}_\zeta\hat{\bm z}_\zeta\T}=e_\zeta I_2.
+\end{equation}
+Here $I_2$ is the $2\times2$ identity, and $e_x,e_\zeta$ are the mean
+baseline actions defined after Eq.~\eqref{eq:baseline}.
+
+Independence of the two modes lets us factor averages containing one
+horizontal factor and one longitudinal factor. For example,
+\begin{align}
+ \avg{q_1}&=\avg{\hat x\hat\zeta}
+              =\avg{\hat x}\avg{\hat\zeta}=0,\\
+ \avg{q_1^2}&=\avg{\hat x^2\hat\zeta^2}
+              =\avg{\hat x^2}\avg{\hat\zeta^2}=e_xe_\zeta,\\
+ \avg{q_1q_2}&=\avg{\hat x^2\hat\zeta\hat p_\zeta}
+              =\avg{\hat x^2}\avg{\hat\zeta\hat p_\zeta}=0.
+\end{align}
+All four products have zero mean and variance $e_xe_\zeta$; their
+pairwise cross covariances vanish. Consequently their covariance is
+\begin{equation}
+ \boxed{V\equiv\Cov(\bm q)=\avg{\bm q\bm q\T}=e_xe_\zeta I_4.}
  \label{eq:V}
 \end{equation}
-Since the rotations are independent of amplitude, these mean actions are
-sufficient. No specific action distribution or Gaussian assumption is
-needed for this factorization beyond the stated independence and isotropy.
+The products are uncorrelated at the same turn, but need not be
+statistically independent: $q_1$ and $q_2$, for instance, share $\hat x$.
+No Gaussian assumption or particular action distribution was used.
+Independence of the two driving modes and uniform phases suffice for this
+factorization. This is an approximation for the additional drive;
+cross-mode correlations remain in the full linear baseline.
 
-The product transport matrix is
+\subsection{How do the products move from one turn to the next?}
+
+First leave out new photon kicks and consider only rotation and damping:
 \begin{equation}
- F=\widehat R_x\otimes \widehat R_\zeta.
+ \hat{\bm z}_{x,n+1}=\widehat R_x\hat{\bm z}_{x,n},\qquad
+ \hat{\bm z}_{\zeta,n+1}=\widehat R_\zeta\hat{\bm z}_{\zeta,n}.
 \end{equation}
-Represent its second moments by
+The identity $(A\bm a)\otimes(B\bm b)=(A\otimes B)(\bm a\otimes\bm b)$
+then gives
 \begin{equation}
- \bm q_{n+1}=F\bm q_n+\bm\xi_n,\qquad
- D_q\equiv\avg{\bm\xi_n\bm\xi_n\T}=V-FVF\T
-      =(1-r_x^2r_\zeta^2)e_xe_{\zeta}I_4.
+ \bm q_{n+1}=F\bm q_n,\qquad
+ \boxed{F=\widehat R_x\otimes\widehat R_\zeta.}
+\end{equation}
+Thus $F$ is a $4\times4$ matrix that advances the four products. It
+contains both mode rotations and both damping factors. For intuition,
+if the rotations were absent, $\hat x$ would be multiplied by $r_x$ and
+$\hat\zeta$ by $r_\zeta$ each turn. Their product would be multiplied by
+$r_xr_\zeta$, and its variance by $r_x^2r_\zeta^2$.
+
+\subsection{How does photon excitation replenish the products?}
+
+Damping alone would make the product fluctuations disappear. At radiation
+equilibrium, fresh photon kicks maintain the horizontal and longitudinal
+oscillations, and hence maintain $V$. To see how they enter, write the
+independent linear driving modes as
+\begin{equation}
+ \hat{\bm z}_{x,n+1}=\widehat R_x\hat{\bm z}_{x,n}+\bm\eta_{x,n},\qquad
+ \hat{\bm z}_{\zeta,n+1}=\widehat R_\zeta\hat{\bm z}_{\zeta,n}+\bm\eta_{\zeta,n}.
+\end{equation}
+For this driving model the kicks are centered, independent between the
+two modes, and independent of earlier states and kicks. Expanding the
+product of the two equations gives
+\begin{align}
+ \bm q_{n+1}&=F\bm q_n+\bm\xi_n,\\
+ \bm\xi_n&=(\widehat R_x\hat{\bm z}_{x,n})\otimes\bm\eta_{\zeta,n}
+       +\bm\eta_{x,n}\otimes(\widehat R_\zeta\hat{\bm z}_{\zeta,n})
+       +\bm\eta_{x,n}\otimes\bm\eta_{\zeta,n}.
+\end{align}
+The first two terms combine an existing oscillation with a new kick;
+the last combines two new kicks. The vector $\bm\xi_n$ is therefore the
+new random contribution to the \emph{products}, not another physical
+photon kick added to the machine.
+
+Under these assumptions, $\avg{\bm\xi_n}=0$ and
+$\avg{\bm\xi_n\bm q_n\T}=0$. Expanding the next-turn covariance therefore
+gives
+\begin{equation}
+ \avg{\bm q_{n+1}\bm q_{n+1}\T}
+   =F\avg{\bm q_n\bm q_n\T}F\T
+     +\underbrace{\avg{\bm\xi_n\bm\xi_n\T}}_{D_q}.
+\end{equation}
+At equilibrium both product covariances in this equation equal $V$.
+Solving for the covariance of the new random contribution yields
+\begin{equation}
+ \boxed{D_q=V-FVF\T=(1-r_x^2r_\zeta^2)e_xe_\zeta I_4.}
  \label{eq:product-noise}
 \end{equation}
-The innovation $\bm\xi_n$ is zero mean and uncorrelated with prior states
-and innovations at other turns. Its covariance is fixed by the requirement
-that $V$ remain stationary under damping; it is not an extra fitted
-excitation strength.
+The last equality uses $V=e_xe_\zeta I_4$ and
+$FF\T=r_x^2r_\zeta^2I_4$, because each $\widehat R_j$ is a damping factor
+times an orthogonal rotation. In words, $D_q$ replaces exactly the
+product variance removed by damping in one turn. It is fixed by the
+baseline actions and damping; it is not an additional fitted parameter.
 
-For independent linear stochastic oscillators, expanding
-$(\widehat R_x\hat{\bm z}_x+\bm\eta_x)\otimes(\widehat R_\zeta\hat{\bm z}_\zeta+\bm\eta_\zeta)$ gives precisely this
-second-moment balance. The product innovation contains two single-noise
-terms and a noise-product term. The product need not itself be Gaussian.
-Its stationary temporal correlation is
+The random contribution $\bm\xi_n$ is uncorrelated with prior states and
+with contributions at other turns. It need not be Gaussian or independent
+of the current state: its explicit expression contains the current
+coordinates. The covariance calculation needs these second-moment
+relations, not a complete probability distribution for $\bm\xi_n$.
+
+\subsection{Uniform phases still retain memory between turns}
+
+A uniform phase describes the ensemble \emph{at a given turn}; it does
+not mean that each particle draws a fresh phase on the next turn. For
+example, without excitation an individual phase advances by its tune
+while the ensemble of phases remains uniform.
+
+Multiplying $\bm q_{n+1}=F\bm q_n+\bm\xi_n$ by $\bm q_n\T$ and averaging
+shows this memory explicitly:
 \begin{equation}
- \avg{\bm q_{n+k}\bm q_n\T}=F^kV,\qquad k\geq0.
+ \avg{\bm q_{n+1}\bm q_n\T}=FV,
+ \qquad
+ \boxed{\avg{\bm q_{n+k}\bm q_n\T}=F^kV,\quad k\geq0.}
  \label{eq:correlation}
 \end{equation}
-\textbf{Uniform phases do not mean new independent phases every turn.}
-The rotations and damping in $F$ retain the correlations that determine the
-response to a synchro-betatron sideband. Randomizing phases each turn would
-remove those correlations and change the prediction.
+The second relation follows by repeating the same step $k$ times. The
+rotations in $F$ change the orientation of these correlations, and its
+damping factors make them decay. Successive vertical drives $K\bm q_n$
+can therefore reinforce or partly cancel one another, depending on the
+mode tunes. This is the memory needed to describe a synchro-betatron
+sideband. Randomizing phases independently each turn would erase it and
+change the predicted emittance.
+
+The next section combines the vertical recurrence with this product
+recurrence in one covariance equation, retaining their mutual correlations.
 
 \section{One additional stationary covariance solve}
 
@@ -552,7 +706,7 @@ finite-bunch sample estimators.
 The complete algorithm is: read $W,\widehat R,Q,B_{yx},\bm d$; solve
 Eq.~\eqref{eq:baseline}; construct $F,K,V,D_q$; solve the scaled
 Eq.~\eqref{eq:balance}; reconstruct the physical covariance. There is one
-baseline solve and one additional solve per excitation model.
+baseline solve and one additional solve.
 
 \section{Why the result exceeds a static phase average}
 
@@ -598,7 +752,7 @@ not a complete radiation-equilibrium calculation.
 
 \section{Results and timing for seed 12348}
 
-The inputs describe the corrected FCC-ee machine at \code{septum.p}.
+The inputs describe the corrected FCC-ee machine, seed 12348, at \code{septum.p}.
 All algebraic estimates below use fixed central tunes. The saved stochastic
 reduced-map and full-lattice tracking comparisons retain their nonlinear
 dynamics, including amplitude detuning.
@@ -606,28 +760,27 @@ dynamics, including amplitude detuning.
 \begin{table}[htbp]
  \centering\small
  \setlength{\tabcolsep}{5pt}
- \begin{tabular}{>{\raggedright\arraybackslash}p{57mm}rrp{27mm}}
+ \begin{tabular}{>{\raggedright\arraybackslash}p{65mm}rp{30mm}}
  \toprule
- Method & \multicolumn{2}{c}{$\varepsilon_y$ [pm]} & Calculation time\\
- & Closed-orbit $Q$ & Finite-bunch $Q$ & \\
+ Method & $\varepsilon_y$ [pm] & Calculation time\\
  \midrule
- Linear radiation balance & 0.0198 & 0.0294 & Included below\\
- Static free + forced phase average & 0.0292 & 0.0386 & Not timed separately\\
+ Linear radiation balance & 0.0198 & Included below\\
+ Static free + forced phase average & 0.0292 & Not timed separately\\
  \textbf{Fixed-tune radiation balance}
- & \textbf{0.0572} & \textbf{0.0663} & \textbf{$\simeq0.8$ ms total}\\
- Saved stochastic reduced map (with detuning) & 0.0529 & 0.0622 & 11.6 s per $Q$\\
- Full-lattice quantum tracking & \multicolumn{2}{c}{0.0581 (one common run)}
+ & \textbf{0.0572} & \textbf{$\simeq0.4$ ms}\\
+ Saved stochastic reduced map (with detuning) & 0.0529 & 11.6 s\\
+ Full-lattice quantum tracking & 0.0581
  & $\simeq36$ min\\
  \bottomrule
  \end{tabular}
  \caption{Vertical covariance eigenemittance. The fixed-tune timing
  includes baseline and driven solves and conversion to observables for
- both excitation models. Calibration and setup are excluded.}
+ closed-orbit excitation. Calibration and setup are excluded.}
  \label{tab:results}
 \end{table}
 
 The new timing is the median of 100 repetitions with prepared inputs:
-$0.78\,\mathrm{ms}$ for both $Q$ cases together. It excludes imports,
+$0.40\,\mathrm{ms}$ using closed-orbit $Q$. It excludes imports,
 calibration, input loading, common matrix preparation, the static control,
 validation and plotting. The previous $0.30$ s timing included action
 quadrature and its checks and does not describe this simplified calculation.
@@ -637,8 +790,8 @@ initial run and continuation with different thread settings: 200 particles
 were followed to turn 8250. These are costs of different calculations, not
 an equal-accuracy hardware benchmark.
 
-The fixed-tune estimate gives $\sigma_y=3.0113$ and
-$3.2328\,\mu\mathrm m$, versus $2.9378$ and $3.1821\,\mu\mathrm m$ from
+The fixed-tune estimate gives $\sigma_y=3.0113\,\mu\mathrm m$,
+versus $2.9378\,\mu\mathrm m$ from
 the saved reduced map. The last complete full-lattice damping-time window,
 turns 5150--7724, gave $\varepsilon_y=0.05805\,\mathrm{pm}$ and
 $\sigma_y=3.0415\,\mu\mathrm m$. The following partial window,
@@ -652,17 +805,17 @@ precisely established before stopping.
  \caption{Fixed-tune covariance estimates and saved tracking comparisons.
  The reduced-map points retain detuning. The dashed line is the last
  complete full-lattice damping-time window, not an exact equilibrium target.
- The curves compare excitation calibrations, not statistical bounds.}
+ The covariance and reduced-map estimates use closed-orbit excitation.}
 \end{figure}
 
-The new eigenemittances are about $8\%$ and $6\%$ above the saved
-reduced-map values. Different physical approximations and population versus
+The new eigenemittance is about $8\%$ above the saved
+reduced-map value. Different physical approximations and population versus
 finite-bunch estimators enter this comparison. The closer agreement after
 removing detuning could reflect cancellation of approximations; it does
 not establish that detuning is physically irrelevant. As a sensitivity
-check, the previous action-dependent calculation gave $0.0654$ and
-$0.0742\,\mathrm{pm}$. Omitting the fitted tune shifts lowers those
-predictions by $11$--$13\%$. No detuning fit is needed for the method
+check, the previous action-dependent calculation gave
+$0.0654\,\mathrm{pm}$. Omitting the fitted tune shifts lowers that
+prediction by about $12\%$. No detuning fit is needed for the method
 presented here.
 
 \FloatBarrier
@@ -676,8 +829,8 @@ The predicted covariances are positive definite. No action integration or
 cutoff-convergence check is needed.
 
 Using the measured block directly instead of the earlier Hamiltonian
-projection changes the predictions by only $0.081\%$ and $0.069\%$
-for the two excitation models. This check supports removing that
+projection changes the prediction by only $0.081\%$.
+This check supports removing that
 projection from the present covariance estimator; it does not establish
 that an arbitrary nonlinear particle map can dispense with symplecticity.
 
@@ -691,7 +844,8 @@ The physical assumptions remain:
  not solved.
  \item Only leading chromatic cross-plane coupling is retained. Other
  nonlinearities, apertures and particle loss are absent.
- \item $Q$ is constant. Its cross-mode correlations are kept in the
+ \item $Q$ is calibrated on the closed orbit and held constant, neglecting
+ amplitude-dependent excitation. Its cross-mode correlations are kept in the
  baseline but omitted from the extra product drive, as are additional
  cross covariances with the baseline vertical component.
  \item The saved radiating basis is not exactly canonical:
