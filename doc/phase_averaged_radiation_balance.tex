@@ -18,7 +18,7 @@
 \title{Phase-averaged radiation balance\\
 A fixed-tune estimate of vertical emittance with chromatic coupling}
 \author{FCC-ee Xsuite tuning}
-\date{9 December 2026}
+\date{10 December 2026}
 
 \begin{document}
 \maketitle
@@ -49,8 +49,8 @@ At a fixed observation point in a storage ring:
  covariance and momentum derivative of the transverse coupling.
  \item Solve the linear radiation equilibrium. This supplies a baseline
  covariance and the mean actions of the horizontal and longitudinal modes.
- \item Solve one additional stationary covariance equation for the
- vertical motion driven by products of those two modes.
+ \item Solve stationary moment equations for the additional vertical
+ motion and its correlation with the chromatic drive.
  \item Add that contribution to the baseline and reconstruct physical
  beam sizes and covariance eigenemittances.
 \end{enumerate}
@@ -342,267 +342,236 @@ The auxiliary covariance dynamics below do not require a symplectic map.
 They still retain correlations over many turns through the stationary
 balance equation.
 
-\section{Statistics of the driving products}
+\section{Statistics of the vertical drive}
 
-The vertical source in Eq.~\eqref{eq:kick} is a horizontal oscillation
-multiplied by a momentum oscillation. Its mean can vanish while its
-fluctuations still drive a nonzero vertical beam size. We therefore need
-two pieces of information: how large these fluctuations are at one turn,
-and how they remain correlated from one turn to the next. This section
-constructs both, without following individual particles for many turns.
+\subsection{Start from the force that drives the vertical motion}
 
-\subsection{Why introduce four products?}
-
-Recall the two driving mode vectors and the momentum projection:
+The source in Eq.~\eqref{eq:kick} is a horizontal oscillation multiplied
+by a momentum oscillation. Give this two-component vertical drive a name:
 \begin{equation}
- \hat{\bm z}_x=\begin{pmatrix}\hat x\\\hat p_x\end{pmatrix},\qquad
- \hat{\bm z}_\zeta=\begin{pmatrix}\hat\zeta\\\hat p_\zeta\end{pmatrix},\qquad
- \Delta\delta\simeq d_1\hat\zeta+d_2\hat p_\zeta.
+ \bm f_n\equiv B_{yx}\hat{\bm z}_{x,n}\Delta\delta_n,
+ \qquad \Delta\delta_n=d_1\hat\zeta_n+d_2\hat p_{\zeta,n}.
+ \label{eq:force}
 \end{equation}
-Write $B_{yx}=(b_{ij})$, with rows corresponding to the two vertical
-outputs and columns to the two horizontal inputs. For example, the first
-component of the source is
+Its two entries contribute to $\hat y$ and $\hat p_y$ after one turn.
+Writing $B_{yx}=(b_{ij})$ makes the dependence explicit:
 \begin{align}
- \big[B_{yx}\hat{\bm z}_x(\bm d\T\hat{\bm z}_\zeta)\big]_1
- &= (b_{11}\hat x+b_{12}\hat p_x)
-       (d_1\hat\zeta+d_2\hat p_\zeta)\notag\\
- &=b_{11}d_1\hat x\hat\zeta+b_{11}d_2\hat x\hat p_\zeta
-   +b_{12}d_1\hat p_x\hat\zeta+b_{12}d_2\hat p_x\hat p_\zeta.
+ f_{1,n}&=(b_{11}\hat x_n+b_{12}\hat p_{x,n})
+                 (d_1\hat\zeta_n+d_2\hat p_{\zeta,n}),\\
+ f_{2,n}&=(b_{21}\hat x_n+b_{22}\hat p_{x,n})
+                 (d_1\hat\zeta_n+d_2\hat p_{\zeta,n}).
 \end{align}
-There are four different coordinate products. Collect them in a vector:
+There is no new physical degree of freedom here: these are expressions
+in the original horizontal and longitudinal coordinates of the same
+particle. The vertical recurrence is simply
 \begin{equation}
- \bm q=\begin{pmatrix}
-  \hat x\hat\zeta\\\hat x\hat p_\zeta\\
-  \hat p_x\hat\zeta\\\hat p_x\hat p_\zeta
- \end{pmatrix}
- \equiv\hat{\bm z}_x\otimes\hat{\bm z}_\zeta.
-\end{equation}
-Here $\otimes$ is the Kronecker product: for two vectors it lists all
-pairwise products in the order shown. Each product is formed from the
-coordinates of the \emph{same particle at the same turn}, before taking
-an ensemble average. These are auxiliary variables, not four additional
-physical degrees of freedom.
-
-Both components of the vertical source can now be written as $K\bm q$,
-where
-\begin{equation}
- \boxed{K=B_{yx}\otimes\bm d\T
- =\begin{pmatrix}
- b_{11}d_1&b_{11}d_2&b_{12}d_1&b_{12}d_2\\
- b_{21}d_1&b_{21}d_2&b_{22}d_1&b_{22}d_2
- \end{pmatrix}.}
-\end{equation}
-Thus a source that is bilinear in the original coordinates is linear in
-$\bm q$. The vertical recurrence becomes
-\begin{equation}
- \hat{\bm z}_{y,n+1}=\widehat R_y\hat{\bm z}_{y,n}+K\bm q_n.
+ \boxed{\hat{\bm z}_{y,n+1}=\widehat R_y\hat{\bm z}_{y,n}+\bm f_n.}
  \label{eq:vertical}
 \end{equation}
 From here onward, $\hat{\bm z}_y$ denotes only the \emph{additional driven}
 vertical component. Direct vertical photon excitation is already included
-in $E_{\mathrm{lin}}$; it must not be counted again in this equation.
+in $E_{\mathrm{lin}}$ and is not added again in this recurrence.
 
-\subsection{How large are the product fluctuations?}
+\subsection{A zero mean force can still increase the beam size}
 
 For this additional drive, approximate the horizontal and longitudinal
-modes as independent, centered oscillations with uniformly distributed
-phases at each action. To see what this implies, write one horizontal
-mode as
+modes as independent, centered oscillations with uniform phases at each
+action. For example,
 \begin{equation}
  \hat x=\sqrt{2J_x}\cos\phi_x,\qquad
  \hat p_x=\sqrt{2J_x}\sin\phi_x.
 \end{equation}
-A uniform phase has $\avg{\cos\phi_x}=\avg{\sin\phi_x}=0$,
-$\avg{\cos^2\phi_x}=\avg{\sin^2\phi_x}=1/2$ and
-$\avg{\sin\phi_x\cos\phi_x}=0$. Averaging also over the actions gives
+Averaging over the phase and then over the action gives
 \begin{equation}
+ \avg{\hat x}=\avg{\hat p_x}=0,\qquad
  \avg{\hat x^2}=\avg{\hat p_x^2}=\avg{J_x}=e_x,\qquad
  \avg{\hat x\hat p_x}=0.
 \end{equation}
-The same reasoning applies to the longitudinal mode. In matrix form,
+The longitudinal mode similarly has
+$\avg{\hat\zeta^2}=\avg{\hat p_\zeta^2}=e_\zeta$ and
+$\avg{\hat\zeta\hat p_\zeta}=0$. Therefore
 \begin{equation}
- \avg{\hat{\bm z}_x\hat{\bm z}_x\T}=e_xI_2,\qquad
- \avg{\hat{\bm z}_\zeta\hat{\bm z}_\zeta\T}=e_\zeta I_2.
+ \avg{(\Delta\delta)^2}=e_\zeta(d_1^2+d_2^2).
 \end{equation}
-Here $I_2$ is the $2\times2$ identity, and $e_x,e_\zeta$ are the mean
-baseline actions defined after Eq.~\eqref{eq:baseline}.
-
-Independence of the two modes lets us factor averages containing one
-horizontal factor and one longitudinal factor. For example,
-\begin{align}
- \avg{q_1}&=\avg{\hat x\hat\zeta}
-              =\avg{\hat x}\avg{\hat\zeta}=0,\\
- \avg{q_1^2}&=\avg{\hat x^2\hat\zeta^2}
-              =\avg{\hat x^2}\avg{\hat\zeta^2}=e_xe_\zeta,\\
- \avg{q_1q_2}&=\avg{\hat x^2\hat\zeta\hat p_\zeta}
-              =\avg{\hat x^2}\avg{\hat\zeta\hat p_\zeta}=0.
-\end{align}
-All four products have zero mean and variance $e_xe_\zeta$; their
-pairwise cross covariances vanish. Consequently their covariance is
+Independence lets us separate horizontal and longitudinal factors.
+For instance,
 \begin{equation}
- \boxed{V\equiv\Cov(\bm q)=\avg{\bm q\bm q\T}=e_xe_\zeta I_4.}
- \label{eq:V}
+ \avg{\hat x\Delta\delta}=0,\qquad
+ \avg{\hat x^2(\Delta\delta)^2}
+       =\avg{\hat x^2}\avg{(\Delta\delta)^2}
+       =e_xe_\zeta(d_1^2+d_2^2).
 \end{equation}
-The products are uncorrelated at the same turn, but need not be
-statistically independent: $q_1$ and $q_2$, for instance, share $\hat x$.
-No Gaussian assumption or particular action distribution was used.
-Independence of the two driving modes and uniform phases suffice for this
-factorization. This is an approximation for the additional drive;
-cross-mode correlations remain in the full linear baseline.
-
-\subsection{How do the products move from one turn to the next?}
-
-First leave out new photon kicks and consider only rotation and damping:
+Thus the force has zero mean, but nonzero variance. Its covariance is
 \begin{equation}
- \hat{\bm z}_{x,n+1}=\widehat R_x\hat{\bm z}_{x,n},\qquad
- \hat{\bm z}_{\zeta,n+1}=\widehat R_\zeta\hat{\bm z}_{\zeta,n}.
+ \boxed{G_0\equiv\avg{\bm f_n\bm f_n\T}
+      =e_xe_\zeta(d_1^2+d_2^2)B_{yx}B_{yx}\T.}
+ \label{eq:force-variance}
 \end{equation}
-The identity $(A\bm a)\otimes(B\bm b)=(A\otimes B)(\bm a\otimes\bm b)$
-then gives
+For example, its first diagonal entry is
+$\avg{f_{1,n}^2}=e_xe_\zeta(d_1^2+d_2^2)(b_{11}^2+b_{12}^2)$.
+No Gaussian assumption or particular action distribution is needed for
+this factorization. Independence of the driving modes and uniform phases
+are the approximations; cross-mode correlations remain in the full linear
+baseline.
+
+\subsection{Why the force variance is not enough}
+
+A uniform phase describes the ensemble at a given turn. It does not mean
+that each particle receives a fresh independent phase on the next turn.
+The same horizontal and synchrotron oscillations continue rotating, with
+damping and photon excitation. A force on one turn is therefore correlated
+with forces on later turns.
+
+In the independent linear driving model, centered photon kicks are
+independent of earlier states. The stationary mode correlations are
 \begin{equation}
- \bm q_{n+1}=F\bm q_n,\qquad
- \boxed{F=\widehat R_x\otimes\widehat R_\zeta.}
+ \avg{\hat{\bm z}_{x,n+k}\hat{\bm z}_{x,n}\T}
+       =e_x\widehat R_x^k,\qquad
+ \avg{\hat{\bm z}_{\zeta,n+k}\hat{\bm z}_{\zeta,n}\T}
+       =e_\zeta\widehat R_\zeta^k,\qquad k\geq0.
 \end{equation}
-Thus $F$ is a $4\times4$ matrix that advances the four products. It
-contains both mode rotations and both damping factors. For intuition,
-if the rotations were absent, $\hat x$ would be multiplied by $r_x$ and
-$\hat\zeta$ by $r_\zeta$ each turn. Their product would be multiplied by
-$r_xr_\zeta$, and its variance by $r_x^2r_\zeta^2$.
-
-\subsection{How does photon excitation replenish the products?}
-
-Damping alone would make the product fluctuations disappear. At radiation
-equilibrium, fresh photon kicks maintain the horizontal and longitudinal
-oscillations, and hence maintain $V$. To see how they enter, write the
-independent linear driving modes as
+For one turn, this follows by multiplying
+$\hat{\bm z}_{x,n+1}=\widehat R_x\hat{\bm z}_{x,n}+\bm\eta_{x,n}$
+by $\hat{\bm z}_{x,n}\T$ and averaging: the new kick has zero cross
+covariance with the earlier state. Repeating gives the $k$-turn relation.
+Projecting the longitudinal correlation onto momentum gives
 \begin{equation}
- \hat{\bm z}_{x,n+1}=\widehat R_x\hat{\bm z}_{x,n}+\bm\eta_{x,n},\qquad
- \hat{\bm z}_{\zeta,n+1}=\widehat R_\zeta\hat{\bm z}_{\zeta,n}+\bm\eta_{\zeta,n}.
+ \avg{\Delta\delta_{n+k}\Delta\delta_n}
+       =e_\zeta\bm d\T\widehat R_\zeta^k\bm d.
 \end{equation}
-For this driving model the kicks are centered, independent between the
-two modes, and independent of earlier states and kicks. Expanding the
-product of the two equations gives
-\begin{align}
- \bm q_{n+1}&=F\bm q_n+\bm\xi_n,\\
- \bm\xi_n&=(\widehat R_x\hat{\bm z}_{x,n})\otimes\bm\eta_{\zeta,n}
-       +\bm\eta_{x,n}\otimes(\widehat R_\zeta\hat{\bm z}_{\zeta,n})
-       +\bm\eta_{x,n}\otimes\bm\eta_{\zeta,n}.
-\end{align}
-The first two terms combine an existing oscillation with a new kick;
-the last combines two new kicks. The vector $\bm\xi_n$ is therefore the
-new random contribution to the \emph{products}, not another physical
-photon kick added to the machine.
-
-Under these assumptions, $\avg{\bm\xi_n}=0$ and
-$\avg{\bm\xi_n\bm q_n\T}=0$. Expanding the next-turn covariance therefore
-gives
+Combining the horizontal and momentum correlations now gives the
+correlation of the actual vertical drive:
 \begin{equation}
- \avg{\bm q_{n+1}\bm q_{n+1}\T}
-   =F\avg{\bm q_n\bm q_n\T}F\T
-     +\underbrace{\avg{\bm\xi_n\bm\xi_n\T}}_{D_q}.
-\end{equation}
-At equilibrium both product covariances in this equation equal $V$.
-Solving for the covariance of the new random contribution yields
-\begin{equation}
- \boxed{D_q=V-FVF\T=(1-r_x^2r_\zeta^2)e_xe_\zeta I_4.}
- \label{eq:product-noise}
-\end{equation}
-The last equality uses $V=e_xe_\zeta I_4$ and
-$FF\T=r_x^2r_\zeta^2I_4$, because each $\widehat R_j$ is a damping factor
-times an orthogonal rotation. In words, $D_q$ replaces exactly the
-product variance removed by damping in one turn. It is fixed by the
-baseline actions and damping; it is not an additional fitted parameter.
-
-The random contribution $\bm\xi_n$ is uncorrelated with prior states and
-with contributions at other turns. It need not be Gaussian or independent
-of the current state: its explicit expression contains the current
-coordinates. The covariance calculation needs these second-moment
-relations, not a complete probability distribution for $\bm\xi_n$.
-
-\subsection{Uniform phases still retain memory between turns}
-
-A uniform phase describes the ensemble \emph{at a given turn}; it does
-not mean that each particle draws a fresh phase on the next turn. For
-example, without excitation an individual phase advances by its tune
-while the ensemble of phases remains uniform.
-
-Multiplying $\bm q_{n+1}=F\bm q_n+\bm\xi_n$ by $\bm q_n\T$ and averaging
-shows this memory explicitly:
-\begin{equation}
- \avg{\bm q_{n+1}\bm q_n\T}=FV,
- \qquad
- \boxed{\avg{\bm q_{n+k}\bm q_n\T}=F^kV,\quad k\geq0.}
+ \boxed{G_k\equiv\avg{\bm f_{n+k}\bm f_n\T}
+  =e_xe_\zeta(\bm d\T\widehat R_\zeta^k\bm d)
+       B_{yx}\widehat R_x^kB_{yx}\T.}
  \label{eq:correlation}
 \end{equation}
-The second relation follows by repeating the same step $k$ times. The
-rotations in $F$ change the orientation of these correlations, and its
-damping factors make them decay. Successive vertical drives $K\bm q_n$
-can therefore reinforce or partly cancel one another, depending on the
-mode tunes. This is the memory needed to describe a synchro-betatron
-sideband. Randomizing phases independently each turn would erase it and
-change the predicted emittance.
+At $k=0$ this reduces to Eq.~\eqref{eq:force-variance}. At later turns,
+the two rotations change the force correlation and their damping makes
+it decay. Successive forces can reinforce or partly cancel the vertical
+response. Keeping this memory is essential near a synchro-betatron
+sideband; independently randomizing phases every turn would remove it.
 
-The next section combines the vertical recurrence with this product
-recurrence in one covariance equation, retaining their mutual correlations.
+\section{Computing the additional vertical covariance}
 
-\section{One additional stationary covariance solve}
+\subsection{Separate force variance from force--response correlation}
 
-Combine the driven vertical coordinates and product coordinates:
+Let
 \begin{equation}
- \bm u=\begin{pmatrix}\hat{\bm z}_y\\\bm q\end{pmatrix},\qquad
- L=\begin{pmatrix}\widehat R_y&K\\0&F\end{pmatrix},\qquad
- D=\begin{pmatrix}0&0\\0&D_q\end{pmatrix}.
+ \mathcal C_{yy}\equiv\avg{\hat{\bm z}_y\hat{\bm z}_y\T},\qquad
+ P\equiv\avg{\hat{\bm z}_y\bm f\T}.
 \end{equation}
-A notation reminder for this equation:
-\begin{itemize}
- \item $\hat{\bm z}_y=(\hat y,\hat p_y)\T$: two coordinates of the additional vertical motion.
- \item $\bm q=(\hat x\hat\zeta,\hat x\hat p_\zeta,\hat p_x\hat\zeta,\hat p_x\hat p_\zeta)\T$: four driving products.
- \item $\widehat R_y$ ($2\times2$): central vertical rotation and damping.
- \item $K$ ($2\times4$): converts products into the transported vertical drive.
- \item $F$ ($4\times4$): advances the products by one turn.
- \item $D_q$ ($4\times4$): replenishment covariance of the products per turn.
-\end{itemize}
-Thus $L$ transports six \emph{auxiliary} variables, not the six physical
-phase-space coordinates. $D$ is their random-increment covariance, and
-$\mathcal C=\Cov(\bm u)$ is the covariance to determine. The superscript
-$\mathsf T$ denotes transpose. The spectral radius $\rho(L)$ is the largest
-absolute value of its eigenvalues. For stable damping, $\rho(L)<1$ and
+Both are $2\times2$ matrices. The first is the additional vertical
+covariance that we want; the second tells us how the existing vertical
+motion is correlated with the force about to act on it. The means vanish
+in this driving model, so these second moments are centered covariances.
+
+Expand the outer product of the vertical recurrence:
+\begin{align}
+ \avg{\hat{\bm z}_{y,n+1}\hat{\bm z}_{y,n+1}\T}
+ &=\widehat R_y\avg{\hat{\bm z}_{y,n}\hat{\bm z}_{y,n}\T}\widehat R_y\T
+     +\avg{\bm f_n\bm f_n\T}\notag\\
+ &\quad+\widehat R_y\avg{\hat{\bm z}_{y,n}\bm f_n\T}
+       +\avg{\bm f_n\hat{\bm z}_{y,n}\T}\widehat R_y\T.
+\end{align}
+At equilibrium, the covariance at the next turn equals that at the
+current turn. Consequently
 \begin{equation}
- \boxed{\mathcal C=L\mathcal C L\T+D.}
+ \boxed{\mathcal C_{yy}=\widehat R_y\mathcal C_{yy}\widehat R_y\T
+                +G_0+\widehat R_yP+P\T\widehat R_y\T.}
  \label{eq:balance}
 \end{equation}
-The upper-left block $\mathcal C_{yy}$ is the additional stationary vertical
-covariance. Equivalently,
-$\mathcal C=\sum_{k=0}^{\infty}L^kD(L\T)^k$: each term is an older excitation
-transported to the observation turn. A linear-algebra solver evaluates the
-stationary result without summing turns explicitly.
+The four terms on the right are the transported existing covariance,
+the new force variance, and two force--response cross terms. Setting
+$P=0$ would treat the drive as uncorrelated from turn to turn and generally
+give the wrong answer.
 
-Writing $\mathcal C=\left(\begin{smallmatrix}\mathcal C_{yy}&P\\P\T&V\end{smallmatrix}\right)$
-shows why correlations matter:
-\begin{align}
- P&=\widehat R_yPF\T+KVF\T,\\
- \mathcal C_{yy}&=\widehat R_y\mathcal C_{yy}\widehat R_y\T+KVK\T+\widehat R_yPK\T+KP\T \widehat R_y\T.
-\end{align}
-Here $P=\avg{\hat{\bm z}_y\bm q\T}$ need not vanish even though the free phases
-are uniformly distributed. Dropping it would remove accumulation of the
-correlated drive across turns.
-
-The zero vertical block of $D$ avoids double-counting direct vertical
-photon excitation. We add $\mathcal C_{yy}$ to the baseline, neglecting their mutual
-cross covariance at the retained order. Cross-mode correlations in the
-measured $Q$ remain in the baseline but are omitted from the extra product
-source.
-
-\subsection{Scaling and reconstruction}
-
-For numerical conditioning solve with
+For interpretation, the stationary driven motion can be written
+$\hat{\bm z}_{y,n}=\sum_{j=0}^{\infty}\widehat R_y^j\bm f_{n-1-j}$.
+It follows that
 \begin{equation}
- \widetilde{\bm z}_y=\frac{\hat{\bm z}_y}{\sqrt{e_y}},\qquad
- \widetilde{\bm q}=\frac{\bm q}{\sqrt{e_xe_{\zeta}}},\qquad
- \widetilde L=\begin{pmatrix}\widehat R_y&K\sqrt{e_xe_{\zeta}/e_y}\\0&F\end{pmatrix},
- \quad \widetilde D=\begin{pmatrix}0&0\\0&I_4-FF\T\end{pmatrix}.
+ P=\sum_{j=0}^{\infty}\widehat R_y^jG_{j+1}\T.
 \end{equation}
-This rescaling is numerical conditioning, not a canonical transformation.
+This says that the present force is correlated with the accumulated
+response to earlier forces. We do not need to sum a long history
+numerically: the following small linear system computes the same result.
+
+\subsection{Calculate the correlation using two mixed-moment matrices}
+
+Insert the explicit force from Eq.~\eqref{eq:force} into $P$:
+\begin{equation}
+ P=\left(d_1\avg{\hat{\bm z}_y\hat{\bm z}_x\T\hat\zeta}
+       +d_2\avg{\hat{\bm z}_y\hat{\bm z}_x\T\hat p_\zeta}\right)B_{yx}\T.
+\end{equation}
+We therefore need just two $2\times2$ mixed-moment matrices, one for each
+longitudinal coordinate:
+\begin{align}
+ T_\zeta&\equiv\avg{\hat{\bm z}_y\hat{\bm z}_x\T\hat\zeta}
+  =\begin{pmatrix}
+   \avg{\hat y\hat x\hat\zeta}&\avg{\hat y\hat p_x\hat\zeta}\\
+   \avg{\hat p_y\hat x\hat\zeta}&\avg{\hat p_y\hat p_x\hat\zeta}
+   \end{pmatrix},\\
+ T_{p_\zeta}&\equiv\avg{\hat{\bm z}_y\hat{\bm z}_x\T\hat p_\zeta}.
+\end{align}
+The second matrix has the same four entries with $\hat\zeta$ replaced by
+$\hat p_\zeta$. These moments need not vanish: although the two driving
+modes are independent, the driven vertical motion depends on both.
+Once these matrices are known,
+\begin{equation}
+ \boxed{P=(d_1T_\zeta+d_2T_{p_\zeta})B_{yx}\T.}
+ \label{eq:force-response}
+\end{equation}
+
+To find their equilibrium values, advance each coordinate in their
+definitions by one turn. Write the entries of the longitudinal map as
+\begin{equation}
+ \widehat R_\zeta=\begin{pmatrix}r_{11}&r_{12}\\r_{21}&r_{22}\end{pmatrix}.
+\end{equation}
+These $r_{ab}$ are matrix entries, not the scalar damping factors $r_j$.
+For $T_\zeta$, the transported old vertical motion contributes
+$\widehat R_y(r_{11}T_\zeta+r_{12}T_{p_\zeta})\widehat R_x\T$.
+The new vertical force contributes
+\begin{align}
+ &\avg{(B_{yx}\hat{\bm z}_x\Delta\delta)
+          (\widehat R_x\hat{\bm z}_x)\T
+          (r_{11}\hat\zeta+r_{12}\hat p_\zeta)}\notag\\
+ &\qquad=e_xe_\zeta(r_{11}d_1+r_{12}d_2)B_{yx}\widehat R_x\T.
+\end{align}
+This uses the same independence and phase averages as the force variance.
+Terms with fresh driving-mode kicks vanish in these mixed moments under
+the stated centered, independent-kick approximation. Repeating for the
+second longitudinal coordinate yields
+\begin{align}
+ T_\zeta
+ &=\widehat R_y(r_{11}T_\zeta+r_{12}T_{p_\zeta})\widehat R_x\T
+    +e_xe_\zeta(r_{11}d_1+r_{12}d_2)B_{yx}\widehat R_x\T,\notag\\[2pt]
+ T_{p_\zeta}
+ &=\widehat R_y(r_{21}T_\zeta+r_{22}T_{p_\zeta})\widehat R_x\T
+    +e_xe_\zeta(r_{21}d_1+r_{22}d_2)B_{yx}\widehat R_x\T.
+ \label{eq:mixed-moments}
+\end{align}
+These are eight scalar linear equations for eight unknown entries.
+All coefficients are known from the central maps, $B_{yx}$, $\bm d$ and
+the baseline actions. Solve them, calculate $P$ using
+Eq.~\eqref{eq:force-response}, and solve the $2\times2$ covariance equation
+\eqref{eq:balance}. Alternatively, solve all these linear equations
+together as one system. No particles or turn-by-turn history are required.
+
+Direct vertical photon excitation remains solely in the baseline.
+We add $\mathcal C_{yy}$ to it, neglecting their mutual cross covariance at
+the retained order. Cross-mode correlations in measured $Q$ are retained
+in the baseline but omitted from this independent-driving-mode model.
+
+\subsection{Numerical scaling}
+
+The factor $e_xe_\zeta$ can be very small. For numerical conditioning,
+solve for $T_\zeta/(e_xe_\zeta)$, $T_{p_\zeta}/(e_xe_\zeta)$ and
+$\widetilde{\mathcal C}_{yy}=\mathcal C_{yy}/(e_xe_\zeta)$ instead.
+Use the same equations with the common factor $e_xe_\zeta$ replaced by
+one in the source terms. Multiply the resulting vertical covariance by
+$e_xe_\zeta$ at the end. This is numerical rescaling, not a canonical
+transformation.
 
 \subsection{Extracting the corrected vertical emittance}
 
@@ -611,17 +580,12 @@ chromatic-coupling contribution; it does not mean that any machine
 correction knobs have been changed. Starting from the scaled solve, the
 explicit steps are:
 \begin{enumerate}
- \item \textbf{Extract and unscale the driven vertical block.}
- Solve $\widetilde{\mathcal C}=\widetilde L\widetilde{\mathcal C}
- \widetilde L\T+\widetilde D$. Its first two coordinates describe the
- driven vertical motion, so take its upper-left block and set
+ \item \textbf{Unscale the additional vertical covariance.}
+ Solve the mixed-moment and covariance equations using the scaling above,
+ then set
  \begin{equation}
-  \mathcal C_{yy}=e_y
-  \begin{pmatrix}
-   \widetilde{\mathcal C}_{11}&\widetilde{\mathcal C}_{12}\\
-   \widetilde{\mathcal C}_{21}&\widetilde{\mathcal C}_{22}
-  \end{pmatrix}
-  \equiv\begin{pmatrix}c_{11}&c_{12}\\c_{12}&c_{22}\end{pmatrix}.
+  \mathcal C_{yy}=e_xe_\zeta\widetilde{\mathcal C}_{yy}
+    \equiv\begin{pmatrix}c_{11}&c_{12}\\c_{12}&c_{22}\end{pmatrix}.
  \end{equation}
  This is the \emph{additional} covariance, not yet the total covariance.
 
@@ -704,9 +668,9 @@ These predictions describe population moments, not the mean of nonlinear
 finite-bunch sample estimators.
 
 The complete algorithm is: read $W,\widehat R,Q,B_{yx},\bm d$; solve
-Eq.~\eqref{eq:baseline}; construct $F,K,V,D_q$; solve the scaled
-Eq.~\eqref{eq:balance}; reconstruct the physical covariance. There is one
-baseline solve and one additional solve.
+Eq.~\eqref{eq:baseline}; form $G_0$ and solve the mixed-moment equations
+\eqref{eq:mixed-moments} together with the covariance equation
+\eqref{eq:balance}; reconstruct the physical covariance.
 
 \section{Why the result exceeds a static phase average}
 
@@ -743,10 +707,12 @@ renews the driving oscillations, which a static phase average alone misses.
 Near resonance use Eq.~\eqref{eq:scalar}; a large response can also invalidate
 the weak-feedback approximation.
 
-For the static comparison below, solve
-$T(R_{\mathrm{rot},x}\otimes R_{\mathrm{rot},\zeta})-R_{\mathrm{rot},y}T=K/r_y$
-and add $e_xe_{\zeta}T T\T$ to the vertical baseline block. Dividing $K$
-by $r_y$ removes the vertical damping for this conservative comparison.
+For the static comparison below, use pure rotations instead of damped
+maps and solve the harmonic forced response at the sum and difference
+frequencies. Average its covariance over the independent phases and add
+it to the baseline vertical block. Use $B_{yx}/r_y$ in this conservative
+comparison to remove the vertical damping already included in the
+one-turn drive.
 This is a diagnostic with unchanged free vertical variance,
 not a complete radiation-equilibrium calculation.
 
@@ -760,7 +726,7 @@ dynamics, including amplitude detuning.
 \begin{table}[htbp]
  \centering\small
  \setlength{\tabcolsep}{5pt}
- \begin{tabular}{>{\raggedright\arraybackslash}p{65mm}rp{30mm}}
+ \begin{tabular}{>{\raggedright\arraybackslash}p{65mm}r>{\raggedright\arraybackslash}p{30mm}}
  \toprule
  Method & $\varepsilon_y$ [pm] & Calculation time\\
  \midrule
@@ -824,8 +790,10 @@ presented here.
 The simplified implementation passes three checks: zero coupling returns
 the linear baseline; the scalar expression~\eqref{eq:scalar} agrees with
 the matrix result for the additional action to relative error below
-$4\times10^{-11}$; and the scaled Lyapunov residual is below $10^{-12}$.
-The predicted covariances are positive definite. No action integration or
+$4\times10^{-11}$; and the original scaled covariance-equation residual is below $10^{-12}$.
+The explicit mixed-moment equations above reproduce the saved additional
+vertical covariances for seeds 12345--12348 to relative differences below
+$2\times10^{-13}$. The predicted covariances are positive definite. No action integration or
 cutoff-convergence check is needed.
 
 Using the measured block directly instead of the earlier Hamiltonian
@@ -867,8 +835,13 @@ The calculation and outputs are in the repository-relative folder
 \begin{quote}\small
  \path{experiments/commissioning_12348/radiation_diagnostic/phase_averaged/}.
 \end{quote}
-\path{estimate_without_detuning.py} performs the two covariance solves,
-checks and timing measurement. Results and covariances are saved in
+\path{estimate_without_detuning.py} uses an algebraically equivalent
+covariance formulation for the baseline and driven solves,
+checks and timing measurement. The timings quoted above belong to that
+implementation. The explicit mixed-moment equations in this note are
+independently implemented and checked against all four saved seeds in
+\path{experiments/explicit_radiation_balance_20261210/verify.py}.
+Results and covariances for the original implementation are saved in
 \path{without_detuning_summary.json} and
 \path{without_detuning_covariances.npz}; the comparison figure is
 \path{without_detuning_comparison.pdf}. Saved calibration inputs are in

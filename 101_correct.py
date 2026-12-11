@@ -26,15 +26,15 @@ from corr_off_momentum import (OffMomentumSettings, plan_off_momentum_correction
 
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
-SEED = 12345
+SEED = 33002
 START = 'septum.p'
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 RESPONSE_DIR = HERE / 'experiments' / 'response_cache'
-OUTPUT_DIR = HERE / 'experiments' / 'commissioning'
+OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
 RUN_CHECKS = True
 RUN_OFF_MOMENTUM_CORRECTION = True
 off_momentum_settings = OffMomentumSettings(start=START)
-check_settings = CheckSettings()  # ±1.3% scan; two 50-particle, 500-turn checks.
+check_settings = CheckSettings()  # ±1.3% scan; two 50-particle, 1000-turn checks.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
 logging.basicConfig(level=LOG_LEVEL, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)  # Avoid logging every knob assignment.
@@ -112,7 +112,7 @@ logger.info('101 total: %.1f s', perf_counter()-started)
 
 # Save the retained machine for the common 110/111 analysis scripts.
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-output = OUTPUT_DIR / ('final_machine.json' if report['status'] == 'completed' else 'partial_machine.json')
+output = OUTPUT_DIR / ('final_machine.json.gz' if report['status'] == 'completed' else 'partial_machine.json')
 line.to_json(output)
 logger.info('Saved %s (%s)', output, report['status'])
 

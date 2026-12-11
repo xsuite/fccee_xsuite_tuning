@@ -1,0 +1,677 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{placeins}
+
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\T}{^{\mathsf T}}
+\newcommand{\E}{\mathbb E}
+\newcommand{\Om}{\mathbb J}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\DeclareMathOperator{\Cov}{Cov}
+\DeclareMathOperator{\Var}{Var}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\spec}{spec}
+
+\title{Fast estimation of equilibrium beam sizes and emittances\\
+with chromatic coupling and amplitude detuning}
+\author{FCC-ee Xsuite tuning}
+\date{8 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+An inexpensive stochastic one-turn map can estimate the stationary beam
+distribution without tracking through every lattice element for many damping
+times. The map combines the linear radiating optics, a Hamiltonian model of
+chromatic horizontal--vertical coupling, amplitude detuning, and an effective
+one-turn photon-excitation covariance. Its coefficients are obtained from
+Twiss calculations and short tracking measurements. We define the observables,
+derive the nonlinear kicks, describe the calibration and sampling procedure,
+and summarize the seed-12348 diagnostic. The estimator predicts a vertical
+covariance eigenemittance of approximately $0.053$--$0.062\,\mathrm{pm}$ for two
+excitation models, compared with $0.0213\,\mathrm{pm}$ from linear radiation
+Twiss. This spread between models is a sensitivity study, not an uncertainty
+interval. The method remains approximate; in particular, the current
+experiment's radiating normal-mode basis is not exactly canonical.
+\end{abstract}
+
+\tableofcontents
+
+\section{Purpose and scope}
+
+The objective is to predict beam sizes and explicitly defined emittance
+measures after damping and quantum excitation have reached an approximately
+stationary balance. The proposal is \emph{not} to avoid all tracking: short
+lattice measurements determine a small set of coefficients, after which a
+cheap map replaces long element-by-element tracking. Full-lattice tracking
+remains the validation reference.
+
+The motivating diagnostic is a corrected FCC-ee machine with seed 12348,
+observed at \code{septum.p}. Linear radiation Twiss predicts a much smaller
+vertical emittance than the initial quantum-tracking measurement. Tests
+identify chromatic coupling and amplitude detuning as important ingredients.
+They also show why an oscillating or increasing covariance emittance alone
+does not establish irreversible heating.
+
+The standard linear envelope approach describes general coupled radiation
+equilibria through a six-dimensional covariance matrix~\cite{ohmi,wolski}.
+Nonlinear dependence of equilibrium beam properties has also been treated
+using normal forms, for example in a different machine with a crab cavity
+and chromaticity~\cite{tang}. The construction below is the specific reduced
+model tested here, not an implementation of that paper's particular lattice.
+
+\section{Coordinates and the quantities called emittance}
+\label{sec:definitions}
+
+\subsection{Physical coordinates and covariance}
+
+Use the six coordinates at a fixed observation point
+\begin{equation}
+ \bm z=(x,p_x,y,p_y,\zeta,p_\zeta)\T,
+ \qquad
+ p_\zeta=\frac{E-E_0}{\beta_0 p_0c},
+ \qquad \delta=\frac{p-p_0}{p_0}.
+\end{equation}
+Here $p_x$ and $p_y$ are normalized canonical momenta, and the Xtrack
+longitudinal convention is $\zeta=s-\beta_0ct$. At the energy of this example,
+$p_\zeta\simeq\delta$ to excellent accuracy. They are nevertheless distinct
+variables; covariance calculations use $p_\zeta$, not an assumed canonical
+$\delta$. The symplectic matrix is
+\begin{equation}
+ \Om_{2}=\begin{pmatrix}0&1\\-1&0\end{pmatrix},
+ \qquad \Om_{6}=\diag(\Om_2,\Om_2,\Om_2).
+\end{equation}
+
+For a distribution with finite second moments, define
+\begin{equation}
+ \bm\mu=\E[\bm z],\qquad
+ \Sigma=\E[(\bm z-\bm\mu)(\bm z-\bm\mu)\T],\qquad
+ \sigma_y=\sqrt{\Sigma_{yy}}.
+ \label{eq:covariance}
+\end{equation}
+The reported beam sizes include dispersion and coupling. The monitor uses
+the finite-bunch population covariance, with divisor $N$. This convention
+must be retained when comparing estimates from the same saved particles.
+
+\subsection{Projected emittance, covariance eigenemittance, and action}
+
+The projected vertical RMS emittance is
+\begin{equation}
+ \varepsilon_{y,\mathrm{proj}}
+ =\sqrt{\Sigma_{yy}\Sigma_{p_yp_y}-\Sigma_{yp_y}^{\,2}}.
+ \label{eq:projected}
+\end{equation}
+It is a property of the vertical projection, not an invariant under coupled
+transport. For a positive-definite six-dimensional covariance, the three
+covariance eigenemittances are defined by
+\begin{equation}
+ \spec(\Sigma\Om_6)
+ =\{\pm\ii\varepsilon_1,\ \pm\ii\varepsilon_2,\ \pm\ii\varepsilon_3\}.
+ \label{eq:eigenemittances}
+\end{equation}
+They are invariant under \emph{linear symplectic} transport. Nonlinear
+Hamiltonian transport can change them by distorting the distribution while
+preserving fine-grained phase-space volume. A label such as ``vertical''
+identifies the predominantly vertical mode; it is not a globally unique
+label near a mode degeneracy.
+
+Let $\bm z-\bm z_c=W\bm v$, where $\bm z_c$ is the reference closed orbit,
+and write
+\begin{equation}
+ \bm v=(X,P_X,Y,P_Y,Z,P_Z)\T,
+ \qquad J_x=\tfrac12(X^2+P_X^2),\quad
+ J_y=\tfrac12(Y^2+P_Y^2),\quad J_s=\tfrac12(Z^2+P_Z^2).
+ \label{eq:actions}
+\end{equation}
+These are actions in a \emph{chosen linear basis}. The centered bunch
+quantity used in the diagnostics is
+\begin{equation}
+ \overline J_y^{\,c}=\tfrac12\{\Var(Y)+\Var(P_Y)\}
+ =\E[J_y]-\tfrac12\{\E[Y]^2+\E[P_Y]^2\}.
+\end{equation}
+It equals the corresponding mode emittance for a phase-isotropic matched
+linear distribution in a properly normalized canonical basis. It need not
+equal a covariance eigenemittance, and it is not generally invariant under
+the nonlinear map. Detuning kicks use the individual actions around the
+reference orbit, not the centered ensemble action.
+
+All emittances in this note have units of metres in the stated normalized
+momentum convention: $1\,\mathrm{pm}=10^{-12}\,\mathrm{m}$. They are not
+relativistically normalized emittances multiplied by $\beta_0\gamma_0$.
+
+\subsection{What an equilibrium estimate means}
+
+A stationary distribution at the observation point has time-independent
+statistical properties, even though its particles continue to oscillate.
+The estimate should include $\Sigma$, physical sizes, and the emittance
+definition being reported. In general,
+\begin{equation}
+ \E[\varepsilon_j(\widehat\Sigma_n)]
+ \ne \varepsilon_j(\E[\widehat\Sigma_n]),\qquad
+ \E[\widehat\sigma_y]\ne\sqrt{\E[\widehat\sigma_y^2]}.
+\end{equation}
+The numerical table below reports the average of the per-snapshot
+covariance eigenemittances and RMS sizes. It does not report eigenemittances
+of the time-averaged covariance. The stationary distribution need not be
+Gaussian; second moments alone do not determine tails or luminosity.
+
+\section{Linear reference, radiation damping, and basis choice}
+\label{sec:linear}
+
+Prepare the same magnet settings, RF compensation, and tapering as the
+radiation-tracking machine. A six-dimensional mean-radiation Twiss
+calculation gives the closed orbit $\bm z_c$ and the Jacobian
+\begin{equation}
+ R_0=\left.\frac{\partial F_{\mathrm{mean}}}{\partial\bm z}\right|_{\bm z_c},
+ \qquad M=W^{-1}R_0W.
+ \label{eq:linear-map}
+\end{equation}
+Here $F_{\mathrm{mean}}$ is the deterministic one-turn map with radiation
+energy loss. In code this is an explicit 6D Twiss calculation with
+\code{radiation_method='full'}; a 4D Twiss calculation cannot supply the
+synchrotron mode and damping needed here.
+
+For an eigenvalue of magnitude $e^{-\alpha_j}$, the amplitude damping time
+is $\tau_j=1/\alpha_j$ turns. In the decoupled linear limit without
+excitation, the corresponding emittance decays as $e^{-2\alpha_j n}$.
+Thus an amplitude damping time is twice the emittance damping time.
+
+\paragraph{Canonical versus radiating normal coordinates.}
+To interpret the nonlinear kicks below as canonical transformations of
+physical coordinates, choose a basis obeying
+\begin{equation}
+ W\T\Om_6W=\Om_6.
+ \label{eq:canonical-W}
+\end{equation}
+A conservative normal-mode basis can be used for this purpose; the
+radiation matrix $M$ is then retained as a full, generally coupled and
+non-symplectic matrix. Diagonalizing the damped map does not automatically
+give a symplectic $W$.
+
+The numerical experiment reported here used the \emph{radiating} Twiss basis
+$W_r$. Its measured defect was
+\begin{equation}
+ \frac{\|W_r\T\Om_6W_r-\Om_6\|_F}{\|\Om_6\|_F}
+ =6.21\times10^{-3},
+ \qquad \max|W_r\T\Om_6W_r-\Om_6|=1.03\times10^{-2}.
+ \label{eq:basis-defect}
+\end{equation}
+The kicks are exactly Hamiltonian with respect to $\Om_6$ in their
+\emph{model coordinates}, but their conjugates through this $W_r$ are not
+exactly canonical in physical coordinates. This is a remaining
+approximation, not a bound on the emittance error. The radiation-free
+reference basis had a relative defect of $1.63\times10^{-5}$. Repeating the
+estimator with a controlled canonical basis, re-expressing all matrices and
+diffusion in that same basis, is needed before a precision claim.
+
+\section{Chromatic coupling from shifted 6D Twiss calculations}
+\label{sec:chromatic}
+
+\subsection{Measuring the momentum dependence}
+
+Use \code{zeta_shift} to compute off-momentum 6D reference solutions while
+retaining the RF focusing. In the local checkout the measured relation was
+\begin{equation}
+ \Delta\delta\simeq \frac{z_s}{S_\zeta},\qquad
+ S_\zeta=\code{tw.slip_factor_dzeta_ddelta},
+ \qquad z_s=\code{zeta_shift}.
+ \label{eq:zeta-shift}
+\end{equation}
+$S_\zeta\simeq-3.56\,\mathrm{m}$ in this example. The observed one-turn
+closure was $\zeta_{\mathrm{out}}-\zeta_{\mathrm{in}}=z_s$, while the other
+coordinates closed. The implementation was calibrated with a small probe;
+all derivatives used the \emph{actual returned closed-orbit momentum}, not
+the requested approximate offset. This avoids relying on an assumed sign
+convention for the shift.
+
+Let $R(\Delta\delta)$ be the Jacobian at each shifted reference. Express
+every matrix in the \emph{same central basis}:
+\begin{equation}
+ B=\left.\frac{\partial}{\partial\Delta\delta}
+       \bigl(W^{-1}R(\Delta\delta)W\bigr)\right|_0.
+ \label{eq:derivative}
+\end{equation}
+Using a different decoupling basis at every momentum would hide the
+cross-plane mixing that the reduced model needs. The experiment used 17
+offsets spanning approximately $\pm1.6\times10^{-3}$ and differentiated a
+cubic spline of $R$ versus actual momentum.
+
+Retain the transverse cross-plane blocks only:
+\begin{equation}
+ C_{xy}=B_{xy},\qquad C_{yx}=B_{yx},\qquad
+ \text{all other blocks of }C\text{ are zero}.
+\end{equation}
+Each transverse plane denotes a two-coordinate block. The initial
+diagnostic map was $\bm v'\simeq M\bm v+\Delta\delta\,C\bm v$. It identifies
+the leading coupling, but is not exactly symplectic. Ordinary chromatic
+focusing, higher momentum orders, and other nonlinear terms are omitted in
+the minimal model. The shift is used to identify coefficients; no artificial
+\code{zeta_shift} is subsequently imposed on the central-reference bunch.
+
+\subsection{A Hamiltonian completion of the coupling kick}
+
+Place a nonlinear kick before the linear map. With
+$\bm t=(X,P_X,Y,P_Y)\T$ and $\bm s=(Z,P_Z)\T$, define
+\begin{align}
+ G_{\mathrm{meas}}&=(M^{-1}C)_{tt}, &
+ A_0&=-\Om_4G_{\mathrm{meas}},\\
+ A&=\tfrac12(A_0+A_0\T), &G&=\Om_4A.
+ \label{eq:hamiltonian-projection}
+\end{align}
+Then $G\T\Om_4+\Om_4G=0$. In this diagnostic the relative Frobenius change
+from $G_{\mathrm{meas}}$ to $G$ was $6.39\times10^{-4}$. This is a different
+check from the basis defect in Eq.~\eqref{eq:basis-defect}.
+
+Approximate the momentum offset using the longitudinal coordinates alone:
+\begin{equation}
+ \Delta\delta\simeq d_ZZ+d_PP_Z\equiv\bm d\T\bm s,
+ \qquad \bm d=(W_{p_\zeta,Z},W_{p_\zeta,P_Z})\T.
+ \label{eq:momentum}
+\end{equation}
+The current implementation uses $\Delta p_\zeta\simeq\Delta\delta$ and
+neglects the small transverse-mode contributions to this row. Away from the
+ultrarelativistic limit, include the factor $\dd\delta/\dd p_\zeta$.
+
+Choose the cubic Hamiltonian
+\begin{equation}
+ H_{\mathrm{cc}}(\bm t,\bm s)
+  =(\bm d\T\bm s)\,H_2(\bm t),\qquad
+ H_2(\bm t)=\tfrac12\bm t\T A\bm t.
+ \label{eq:Hcc}
+\end{equation}
+For its unit-time flow, both $\Delta\delta=\bm d\T\bm s$ and $H_2$ are
+constant. Hamilton's equations therefore give the exact kick
+\begin{equation}
+ \boxed{\quad
+ \bm t'=e^{\Delta\delta G}\bm t,\qquad
+ \bm s'=\bm s+\Om_2\bm d\,H_2(\bm t).
+ \quad}
+ \label{eq:cc-kick}
+\end{equation}
+The longitudinal update is essential: a momentum-dependent transverse
+matrix alone is not a canonical six-dimensional map. The exponential can
+be evaluated cheaply by diagonalizing the fixed $4\times4$ matrix $G$ once.
+If that diagonalization is ill-conditioned, a different exponential
+evaluation is required. The adjective ``exact'' refers to the flow of
+Eq.~\eqref{eq:Hcc}, not to an exact representation of the lattice.
+
+\section{Amplitude detuning}
+
+Short radiation-free tracking of bunches with reduced longitudinal
+amplitudes measures transverse tunes with much less chromatic driving.
+The experiment used the first 200 turns of two 200-particle controls:
+longitudinal amplitudes multiplied by $0.1$, with horizontal emittance at
+its reference value or multiplied by $0.1$. A windowed spectral-line
+estimate and robust fit gave
+\begin{equation}
+ \Delta\nu_x\simeq b_x+a_xJ_x,\qquad
+ \Delta\nu_y\simeq b_y+a_{xy}J_x.
+\end{equation}
+The full-longitudinal-amplitude bunch was not used in this fit. The fitted
+coefficients were
+\begin{equation}
+ \begin{aligned}
+ b_x&=3.35\times10^{-6},&
+ a_x&=4.8336\times10^{-4}\,\mathrm{nm}^{-1},\\
+ b_y&=1.53\times10^{-5},&
+ a_{xy}&=1.6204\times10^{-3}\,\mathrm{nm}^{-1}.
+ \end{aligned}
+\end{equation}
+The units mean tune shift per nanometre of action; code using $J$ in metres
+must include the corresponding factor $10^9$.
+
+A Hamiltonian completion is
+\begin{equation}
+ H_{\mathrm{det}}=2\pi\left(b_xJ_x+b_yJ_y+
+                       \tfrac12a_xJ_x^2+a_{xy}J_xJ_y\right).
+\end{equation}
+It yields
+\begin{equation}
+ \Delta\nu_x=b_x+a_xJ_x+a_{xy}J_y,\qquad
+ \Delta\nu_y=b_y+a_{xy}J_x.
+ \label{eq:detuning}
+\end{equation}
+The reciprocal $a_{xy}J_y$ term is required by this Hamiltonian even though
+it is very small in the flat bunch. Terms proportional to $J_y^2$, higher
+actions, and longitudinal amplitude detuning are not included.
+Each plane receives the action-preserving rotation
+\begin{equation}
+ \begin{pmatrix}X_j'\\P_j'\end{pmatrix}
+ =\begin{pmatrix}\cos\theta_j&\sin\theta_j\\
+                  -\sin\theta_j&\cos\theta_j\end{pmatrix}
+   \begin{pmatrix}X_j\\P_j\end{pmatrix},\qquad
+ \theta_j=2\pi\Delta\nu_j.
+ \label{eq:rotation}
+\end{equation}
+Only the additional tune shifts are applied; the nominal tunes are already
+contained in $M$. Using detuning measured without radiation in the radiating
+model is another approximation of the present calibration.
+
+\section{Effective photon excitation}
+\label{sec:noise}
+
+Represent the random excitation accumulated over a turn by a Gaussian kick
+\begin{equation}
+ \bm\eta_n=L\bm\xi_n,\qquad
+ \bm\xi_n\sim\mathcal N(0,I),\qquad LL\T=Q.
+ \label{eq:noise}
+\end{equation}
+Kicks are independent between turns and particles. $Q$ is the one-turn
+covariance of \emph{physical photon excitation expressed in the chosen
+normal coordinates}; it is not BPM or measurement noise.
+
+Two calibrations were tested:
+\begin{enumerate}
+ \item \textbf{Closed-orbit diffusion.} Start identical particles on the
+ radiating closed orbit and track one turn with independent photon seeds.
+ Transform the final coordinates by $W^{-1}$ and compute their centered
+ covariance. Eight batches of 2048 particles were averaged in this example.
+ This measures excitation near the reference orbit.
+ \item \textbf{Finite-bunch diffusion.} For identical initial coordinates,
+ obtain a deterministic mean-radiation endpoint and a quantum-radiation
+ endpoint. For each particle form
+ \begin{equation}
+  \bm\eta^{(k)}=W^{-1}\bigl(\bm z_{\mathrm{quantum,out}}^{(k)}
+                             -\bm z_{\mathrm{mean,out}}^{(k)}\bigr),
+  \qquad Q_{\mathrm{finite}}=\Cov_k(\bm\eta^{(k)}).
+ \end{equation}
+ The test used 8192 initial particles at the linear Twiss emittances.
+ This includes some finite-amplitude effects on emission and on transport
+ of photon kicks to the observation point.
+\end{enumerate}
+The diffusion estimates use the sample-covariance divisor $N-1$; the beam
+observables use the population covariance described in
+Sec.~\ref{sec:definitions}. Both calibrations require only short tracking,
+not equilibration through the full lattice.
+
+The mean-radiation map approximates the conditional mean of quantum
+tracking. Residual means should be checked separately: centering $Q$ does
+not correct a missing systematic drift. Replacing the photon distribution
+by a Gaussian preserves only its covariance, not individual photon tails.
+The finite-bunch $Q$ is held fixed even as the distribution evolves, so it
+is not a self-consistent state-dependent diffusion model. In principle a
+local radiation-diffusion calculation can supply $Q$ instead of the
+one-turn sampling calibration.
+
+With all nonlinear kicks disabled, the stationary covariance in model
+coordinates solves the discrete Lyapunov equation
+\begin{equation}
+ \Sigma_v=M\Sigma_vM\T+Q.
+ \label{eq:lyapunov}
+\end{equation}
+For spectral radius $\rho(M)<1$ this provides a useful deterministic
+baseline. The measured closed-orbit diffusion did not reproduce the linear
+Twiss vertical result exactly: the earlier diffusion/action check differed
+by roughly $7\%$. That residual discrepancy remains separate from the much
+larger nonlinear enhancement; the fast estimator is not calibrated by
+forcing agreement with the long-tracking emittance.
+
+\section{Complete map and sampling procedure}
+
+The implemented order is coupling kick, detuning kick, linear radiation
+map, then random excitation:
+\begin{equation}
+ \boxed{\quad
+ \bm v_{n+1}=M\,\Phi_{\mathrm{det}}
+                  \bigl(\Phi_{\mathrm{cc}}(\bm v_n)\bigr)+L\bm\xi_n.
+ \quad}
+ \label{eq:complete-map}
+\end{equation}
+This is a split, effective one-turn description. It neglects the detailed
+ordering of radiation and nonlinear effects around the ring. Changing that
+ordering is a model change, not a purely numerical rearrangement.
+
+For conditioning, the code stores dimensionless coordinates
+\begin{equation}
+ \bm u=D^{-1}\bm v,\qquad
+ D=\diag(\sqrt{\varepsilon_{x0}},\sqrt{\varepsilon_{x0}},
+          \sqrt{\varepsilon_{y0}},\sqrt{\varepsilon_{y0}},
+          \sqrt{\varepsilon_{s0}},\sqrt{\varepsilon_{s0}}).
+\end{equation}
+Thus the linear matrix and noise covariance are $D^{-1}MD$ and
+$D^{-1}QD^{-\mathsf T}$. This rescaling is not itself a canonical
+normalization. The Hamiltonian kicks are evaluated after converting back
+to $\bm v=D\bm u$; observables are reconstructed with
+$\bm z=\bm z_c+WD\bm u$.
+
+The practical sequence is:
+\begin{enumerate}
+ \item Prepare one reference, basis, damping matrix, coupling generator,
+ detuning fit, and diffusion covariance, with consistent coordinates.
+ \item Initialize Gaussian model coordinates with both smaller and larger
+ emittances, here $0.5\varepsilon_{j0}$ and $2\varepsilon_{j0}$ in all modes.
+ These are not asserted to be nonlinearly matched distributions.
+ \item Iterate Eq.~\eqref{eq:complete-map}. Check stability and compute
+ physical covariances, sizes, and emittance measures at sampled turns.
+ \item Discard a transient and compare late windows and different
+ initializations. Assess fluctuations across replicas; do not treat
+ adjacent sampled turns as independent observations.
+\end{enumerate}
+The experiment used eight replicas of 200 particles for each of four
+conditions: linear/nonlinear dynamics and smaller/larger initialization.
+The same Gaussian noise was used across conditions for a given replica;
+replicas were independent. Consequently the four conditions are paired,
+not four independent statistical samples. Each condition was followed for
+20000 turns, sampled every 100 turns; turns 10000--19900 supplied the quoted
+averages. Propagation and statistics for all four conditions took about
+12 seconds on the test computer. This excludes coefficient preparation,
+full-lattice validation, and plot generation.
+
+\section{Why a linear-Twiss bunch can look mismatched}
+
+The leading chromatic coupling drives vertical motion with products of
+horizontal and synchrotron amplitudes. In complex normal coordinates,
+$a_j=(X_j+\ii P_j)/\sqrt2$, one representative term has the form
+\begin{equation}
+ a_{y,n+1}=\lambda_y a_{y,n}+K a_{x,n}a_{s,n},\qquad
+ a_{x,n+1}=\lambda_xa_{x,n},\quad a_{s,n+1}=\lambda_sa_{s,n}.
+\end{equation}
+Away from the corresponding sideband resonance, define
+\begin{equation}
+ b_y=a_y-h a_xa_s,\qquad
+ h=\frac{K}{\lambda_x\lambda_s-\lambda_y}.
+\end{equation}
+Then $b_y'=\lambda_yb_y$ at this order. Conjugate products generate the
+other sidebands. The denominator explains both resonance sensitivity and
+the role of amplitude-dependent tunes. This expression is explanatory;
+the stochastic estimator iterates Eq.~\eqref{eq:complete-map} directly.
+
+Writing $a_y=b_y+f$, with $f$ the sum of forced terms, gives
+\begin{equation}
+ \Var(a_y)=\Var(b_y)+\Var(f)
+       +2\operatorname{Re}\E[(b_y-\E b_y)(f-\E f)^*].
+\end{equation}
+For a linearly initialized bunch the free and forced parts need not be
+uncorrelated. Their interference produces envelope oscillations; a spread
+of tune shifts causes phase mixing. Thus an initially small projected
+spread can become larger without random excitation or irreversible heating.
+A leading-order subtraction is not a full nonlinear canonical normal form
+and does not define a unique conserved vertical emittance.
+
+\section{Numerical checks for seed 12348}
+
+The linear radiation reference gave
+\begin{equation}
+ (\varepsilon_{x0},\varepsilon_{y0},\varepsilon_{s0})
+ =(1.1627\times10^{-9},\ 2.1304\times10^{-14},\ 1.3259\times10^{-6})\,\mathrm m,
+ \qquad \sigma_{y0}=1.8736\,\mu\mathrm m.
+\end{equation}
+The longest amplitude damping time was approximately 2572 turns.
+
+\subsection{Definitions and deterministic dynamics}
+
+Feeding a bunch with the exact Twiss covariance to the beam-statistics
+monitor reproduced its vertical covariance eigenemittance within about
+$0.003\%$. Removing the nonlinear closed-orbit contribution changed the
+200-particle continuation's mean vertical eigenemittance by only
+$0.006\%$. These checks disfavor a covariance-definition mismatch and pure
+nonlinear dispersion as the main explanation in this case.
+
+Without radiation, a full-sized linearly initialized bunch showed large
+vertical oscillations. Reducing horizontal or longitudinal amplitudes
+strongly suppressed them. A reduced coupling map plus detuning from the
+small-longitudinal controls reproduced much of the full-bunch dynamics.
+Two new phase selections from the same 200 late-time trajectories then
+remained approximately stationary over another 500 turns, at about
+$\sigma_y=2.57\,\mu\mathrm m$ and covariance eigenemittance
+$\varepsilon_y=0.0407\,\mathrm{pm}$ (Fig.~\ref{fig:phase}). These were
+independent phase selections, not independent samples of the particle
+actions. They demonstrate removal of a coherent transient, not a radiation
+equilibrium.
+
+\begin{figure}[tbp]
+ \centering
+ \includegraphics[width=\linewidth]{figures/fast_equilibrium_emittance/phase_mixed.pdf}
+ \caption{Radiation-free tracking after resampling each particle's phase
+ from turns 200--499 of the original trajectory. Thick coloured curves
+ are 25-turn means; faint curves show individual turns. The large initial
+ envelope oscillation is removed while the larger covariance-based spread
+ remains.}
+ \label{fig:phase}
+\end{figure}
+
+\subsection{Stochastic predictions and full-lattice comparison}
+
+Table~\ref{tab:results} reports the fast-map results. The two diffusion
+choices are physically different approximations. Their difference is not
+a confidence interval or a proven bound on the full-lattice result.
+
+\begin{table}[tbp]
+ \centering
+ \small
+ \begin{tabular}{llrrrr}
+ \toprule
+ Diffusion & Map & \multicolumn{2}{c}{$\langle\widehat\varepsilon_y\rangle$ [pm]}
+                    & \multicolumn{2}{c}{$\langle\widehat\sigma_y\rangle$ [$\mu$m]}\\
+ & & Smaller & Larger & Smaller & Larger\\
+ \midrule
+ Closed orbit & Linear & 0.01917 & 0.01918 & 1.802 & 1.802\\
+ Closed orbit & Nonlinear & 0.05290 & 0.05281 & 2.938 & 2.941\\
+ Finite bunch & Linear & 0.02859 & 0.02859 & 2.174 & 2.174\\
+ Finite bunch & Nonlinear & 0.06221 & 0.06219 & 3.182 & 3.181\\
+ \bottomrule
+ \end{tabular}
+ \caption{Late-time averages from eight 200-particle replicas per condition.
+ ``Smaller'' and ``larger'' refer to initial emittances of $0.5$ and $2$
+ times the linear-Twiss values. Nonlinear rows use the Hamiltonian kicks
+ of Eqs.~\eqref{eq:cc-kick} and~\eqref{eq:rotation}.}
+ \label{tab:results}
+\end{table}
+
+\begin{figure}[tbp]
+ \centering
+ \includegraphics[width=\linewidth]{figures/fast_equilibrium_emittance/stochastic_canonical.pdf}
+ \caption{Fast stochastic model with closed-orbit diffusion. Smaller and
+ larger initial distributions approach the same late-time values for each
+ dynamical model. The vertical dashed line marks the start of the averaging
+ window. The dotted reference is the independent linear radiation-Twiss
+ prediction, not a fit target.}
+ \label{fig:stochastic}
+\end{figure}
+
+The full-lattice quantum run was stopped after 8250 turns, approximately
+3.2 amplitude damping times. All 200 particles survived. In the last complete
+damping-time window, turns 5150--7724, the mean size was
+$3.041\,\mu\mathrm m$ and the mean vertical covariance eigenemittance was
+$0.05805\,\mathrm{pm}$. The following partial window, turns 7725--8249,
+was higher: $3.237\,\mu\mathrm m$ and $0.06575\,\mathrm{pm}$.
+The full-lattice equilibrium is therefore \emph{not precisely established}.
+The comparison supports a persistent nonlinear enhancement and the scale
+of the reduced-model predictions, not percent-level accuracy.
+
+\FloatBarrier
+\section{Validity limits and checks before reuse}
+
+The present method is a fast, approximate estimator of a distribution and
+its moments. Its main limitations are:
+\begin{itemize}
+ \item The basis issue in Sec.~\ref{sec:linear}: a Hamiltonian kick in
+ approximate radiating normal coordinates is not automatically an exactly
+ canonical physical map.
+ \item Only leading chromatic cross-plane coupling and selected detuning
+ terms are retained. Strong resonances, large momentum excursions,
+ geometric aberrations, and higher-order chromatic terms may require a
+ richer map. Apertures and particle loss are not represented.
+ \item A constant Gaussian $Q$ omits the conditional state dependence,
+ non-Gaussian photon spectrum, and correlations between excitation and
+ particle coordinates. Finite-bunch calibration partly probes these
+ effects but does not solve their self-consistency.
+ \item The split ordering approximates distributed nonlinear transport,
+ damping, and excitation around the ring. The reduced model does not
+ reproduce all local radiation processes.
+ \item Agreement between different initializations in the reduced model
+ demonstrates loss of initial-condition memory \emph{in that model}; it
+ does not independently establish convergence of the full lattice.
+\end{itemize}
+
+Before applying the estimator to another machine, check the canonical
+basis normalization, reference-orbit closure, linear Lyapunov baseline,
+and stability of the extracted derivative and detuning fit against probe
+range and numerical step changes. Compare short deterministic trajectories
+at several amplitudes and validate selected stationary moments with a
+longer lattice calculation when accuracy matters. Preserve the observable
+definition in every comparison. There is no justified universal error bar
+for this approximation from the single seed studied here.
+
+\appendix
+\section{Implementation and data provenance}
+
+All diagnostic paths below are relative to
+\begin{center}
+ \path{experiments/commissioning_12348/radiation_diagnostic/}.
+\end{center}
+The following files identify the calculations underlying this note:
+\begin{itemize}
+ \item \path{linear_model.npz}: reference covariance, radiating basis,
+ one-turn matrices, and Twiss emittances.
+ \item \path{chromatic_modes/scan_modes.py}: shifted 6D Twiss scans;
+ \path{chromatic_modes/analyze_modes.py}: central-basis derivatives and the
+ initial reduced-map diagnostic.
+ \item \path{chromatic_modes/check_detuning.py}: spectral tune estimates
+ and fits from small-longitudinal controls.
+ \item \path{measured_diffusion.npz} and \path{finite_bunch_samples.npz}:
+ the two measured one-turn excitation covariances.
+ \item \path{chromatic_modes/stochastic_canonical.py} and
+ \path{chromatic_modes/stochastic_canonical_finite_noise.py}:
+ the two fast estimators in Table~\ref{tab:results}; companion JSON files
+ contain timing, assumptions, and replica averages.
+ \item \path{phase_mixed/}: phase-resampled radiation-free tracking.
+ \path{quantum_continuation/}: the stopped full-lattice continuation,
+ native monitor data, saved moments, and convergence windows.
+\end{itemize}
+Experimental data are local artifacts and may not be present in a fresh
+checkout. The two figure PDFs are copied into
+\path{doc/figures/fast_equilibrium_emittance/}, so this document itself
+does not require the experiment directory to compile.
+
+Build from the repository root with
+\begin{center}
+ \code{make -C doc DOCUMENT=fast_equilibrium_emittance}
+\end{center}
+
+\begin{thebibliography}{9}
+\bibitem{ohmi}
+K.~Ohmi, K.~Hirata, and K.~Oide,
+``From the beam-envelope matrix to synchrotron-radiation integrals,''
+\emph{Phys. Rev. E} \textbf{49}, 751 (1994).
+\href{https://doi.org/10.1103/PhysRevE.49.751}{doi:10.1103/PhysRevE.49.751}.
+
+\bibitem{wolski}
+A.~Wolski, ``Low-emittance storage rings,''
+CERN-2014-009, pp.~245--294;
+\href{https://arxiv.org/abs/1507.02213}{arXiv:1507.02213} (2015).
+
+\bibitem{tang}
+J.~Tang and X.~Huang,
+``Case of equilibrium beam distribution dependence on storage ring nonlinearity,''
+\emph{Phys. Rev. Accel. Beams} \textbf{25}, 074002 (2022).
+\url{https://doi.org/10.1103/PhysRevAccelBeams.25.074002}.
+\end{thebibliography}
+\end{document}

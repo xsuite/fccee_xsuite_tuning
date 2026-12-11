@@ -25,6 +25,44 @@ function svg(parent, type, attrs = {}, text) {
   parent.appendChild(element); return element;
 }
 function badge(id, text, tone='') { $(id).textContent=text; $(id).className=`badge ${tone}`; }
+function axisTicks(min, max, count, integer=false) {
+  const raw=(max-min)/Math.max(1,count-1), power=10**Math.floor(Math.log10(raw));
+  const factor=[1,2,2.5,5,10].reduce((best,value)=>Math.abs(value-raw/power)<Math.abs(best-raw/power)?value:best);
+  const step=integer?Math.max(1,Math.ceil(factor*power)):factor*power, ticks=[];
+  const first=Math.ceil(min/step-1e-10), last=Math.floor(max/step+1e-10);
+  for(let i=first;i<=last;i++)ticks.push(Number((i*step).toPrecision(14)));
+  return {ticks,step};
+}
+function tickLabel(value, step) {
+  if(value===0)return '0';
+  if(Math.abs(value)<.001||Math.abs(value)>=1e5){
+    const digits=Math.min(12,Math.max(0,Math.ceil(Math.log10(Math.abs(value)/step))+1));
+    return value.toExponential(digits).replace(/\.?0+e/,'e').replace('e+','e');
+  }
+  const digits=Math.min(12,Math.max(0,Math.ceil(-Math.log10(step))+1));
+  return value.toFixed(digits).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
+}
+function chartAxes(chart, {xmin,xmax,ymin,ymax,left=60,right=420,top=25,bottom=145,
+                          xLabel,yLabel,integerX=false,xCount=7,yCount=6}) {
+  const x=v=>left+(v-xmin)/(xmax-xmin)*(right-left);
+  const y=v=>bottom-(v-ymin)/(ymax-ymin)*(bottom-top);
+  const xt=axisTicks(xmin,xmax,xCount,integerX), yt=axisTicks(ymin,ymax,yCount);
+  for(const v of yt.ticks){
+    svg(chart,'line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'#e2e9ef'});
+    svg(chart,'line',{x1:left-4,x2:left,y1:y(v),y2:y(v),stroke:'#9baab6'});
+    svg(chart,'text',{x:left-7,y:y(v)+4,'text-anchor':'end',class:'axis-tick-y'},tickLabel(v,yt.step));
+  }
+  for(const v of xt.ticks){
+    svg(chart,'line',{x1:x(v),x2:x(v),y1:top,y2:bottom,stroke:'#edf1f4'});
+    svg(chart,'line',{x1:x(v),x2:x(v),y1:bottom,y2:bottom+4,stroke:'#9baab6'});
+    svg(chart,'text',{x:x(v),y:bottom+16,'text-anchor':'middle',class:'axis-tick-x'},tickLabel(v,xt.step));
+  }
+  svg(chart,'line',{x1:left,x2:right,y1:bottom,y2:bottom,stroke:'#9baab6'});
+  svg(chart,'line',{x1:left,x2:left,y1:top,y2:bottom,stroke:'#9baab6'});
+  svg(chart,'text',{x:(left+right)/2,y:bottom+32,'text-anchor':'middle'},xLabel);
+  svg(chart,'text',{x:left,y:top-11},yLabel);
+  return {x,y};
+}
 function position(value, mode) {
   return finite(value) ? mode === 'error_ramp' ? `${(100*value).toFixed(3)}%` : `${value.toFixed(4)} × nominal β*` : '—';
 }
@@ -44,7 +82,7 @@ for (const spec of metricSpecs) {
   for (const [tag, suffix, cls] of [['div','value','value'],['small','target',''],['svg','chart','']]) {
     const element=tag==='svg'?document.createElementNS(ns,tag):document.createElement(tag);
     element.id=`${spec.key}-${suffix}`; if(tag!=='svg')element.className=cls;
-    if (tag==='svg') {element.setAttribute('viewBox','0 0 360 80');element.setAttribute('role','img');element.setAttribute('aria-label',`${spec.name} ${spec.target?'relative to target':`in ${spec.unit}`}`);}
+    if (tag==='svg') {element.setAttribute('viewBox','0 0 360 140');element.setAttribute('role','img');element.setAttribute('aria-label',`${spec.name} ${spec.target?'relative to target':`in ${spec.unit}`}`);}
     card.append(element);
   }
   $('metric-grid').append(card);
@@ -54,16 +92,17 @@ function chartMetric(spec, rows, targets) {
   const chart=$(spec.key+'-chart'); chart.replaceChildren();
   const series=[0,1].map(plane=>rows.map((row,i)=>{
     const v=spec.get(row.metrics)[plane];
-    if(!spec.target)return finite(v)?[i,v]:null;
+    if(!spec.target)return finite(v)?[i+1,v]:null;
     const target=spec.key==='cminus' ? (row.metrics.c_minus_tol || targets.c_minus) : metricTarget(spec,targets,plane);
-    return finite(v)&&finite(target)&&target>0 ? [i,Math.abs(v)/target] : null;
+    return finite(v)&&finite(target)&&target>0 ? [i+1,Math.abs(v)/target] : null;
   }));
   const values=series.flat().filter(Boolean).map(p=>p[1]);
   if (!values.length) {svg(chart,'text',{x:8,y:44},'No recorded measurements');return;}
   const max=spec.target?Math.max(1.2,...values):Math.max(1e-12,...values)*1.1;
-  const x=i=>8+i/Math.max(1,rows.length-1)*344, y=v=>67-v/max*55;
-  if(spec.target)svg(chart,'line',{x1:8,x2:352,y1:y(1),y2:y(1),stroke:'#b2bfc8','stroke-dasharray':'4 4'});
-  svg(chart,'text',{x:8,y:10},spec.target?'1 = target':`Full scale: ${fmt(max)} ${spec.unit}`);
+  const {x,y}=chartAxes(chart,{xmin:1,xmax:Math.max(2,rows.length),ymin:0,ymax:max,
+    left:55,right:340,top:23,bottom:100,xCount:6,yCount:5,integerX:true,
+    xLabel:'Readout in selected window',yLabel:spec.target?'Error / target (1 = target)':spec.unit});
+  if(spec.target)svg(chart,'line',{x1:55,x2:340,y1:y(1),y2:y(1),stroke:'#b2bfc8','stroke-dasharray':'4 4'});
   for (const [i, points] of series.entries()) {
     let path='', connected=false;
     points.forEach(p=>{if(!p){connected=false;return;}path+=`${connected?'L':'M'}${x(p[0])},${y(p[1])} `;connected=true;});
@@ -121,17 +160,8 @@ function checkChart(id, rows, xKey, series, xLabel, yLabel, {target=null, percen
   if(xmin===xmax)xmax=xmin+1;
   if(ymin===ymax){const pad=Math.max(Math.abs(ymin)*.01,1e-6);ymin-=pad;ymax+=pad;}
   const padding=percent?0:(ymax-ymin)*.08;ymin-=padding;ymax+=padding;
-  const x=v=>60+(v-xmin)/(xmax-xmin)*360, y=v=>145-(v-ymin)/(ymax-ymin)*120;
-  const label=v=>Math.abs(v)>=.01&&Math.abs(v)<1000?v.toFixed(3).replace(/\.?0+$/,''):fmt(v);
-  for(let i=0;i<=2;i++){
-    const v=ymin+(ymax-ymin)*i/2;
-    svg(chart,'line',{x1:60,x2:420,y1:y(v),y2:y(v),stroke:'#e2e9ef'});
-    svg(chart,'text',{x:55,y:y(v)+4,'text-anchor':'end'},label(v));
-  }
-  svg(chart,'text',{x:60,y:160},label(xmin));
-  svg(chart,'text',{x:420,y:160,'text-anchor':'end'},label(xmax));
-  svg(chart,'text',{x:240,y:177,'text-anchor':'middle'},xLabel);
-  svg(chart,'text',{x:60,y:14},yLabel);
+  const {x,y}=chartAxes(chart,{xmin,xmax,ymin,ymax,xLabel,yLabel,
+    integerX:xKey==='turn'||xKey==='trial'});
   if(finite(target))svg(chart,'line',{x1:60,x2:420,y1:y(target),y2:y(target),stroke:'#bb4051','stroke-dasharray':'4 4'});
   series.forEach((key,i)=>{
     let path='', connected=false;
@@ -210,6 +240,7 @@ function renderOffMomentum(data) {
   $('off-momentum-value').textContent=`Objective: ${fmt(stage.initial_objective)} → ${fmt(current)} · ${accepted} accepted steps`;
   const last=history.at(-1), elapsed=stage.elapsed_seconds??((stage.finished||Date.now()/1000)-(stage.started||Date.now()/1000));
   $('off-momentum-detail').textContent=[duration(elapsed),
+    stage.off_momentum_objective==='bpm_phase_dispersion_tunes'?'Off-momentum targets: BPM phases, Dx and tunes':'',
     active&&finite(stage.total)?`${stage.completed||0}/${stage.total} ${stage.unit||''}`:'',
     last?`Last trial: ${last.accepted?'accepted':'rejected'} · gain ${last.gain} · objective ${fmt(last.objective)}`:'',
     last&&!last.accepted?(last.error||last.failed_guards?.join(', ')||'Insufficient objective improvement'):'',
@@ -224,11 +255,18 @@ function renderOffMomentum(data) {
   for(const d of Object.keys(baseline).sort((a,b)=>Number(a)-Number(b))){
     const row=document.createElement('tr'), cell=document.createElement('td');
     cell.textContent=(Number(d)*100).toFixed(2);row.append(cell);
-    for(const key of ['beta_beating_rms_x','beta_beating_rms_y','c_minus','qx','qy']){
-      const format=value=>!finite(value)?'—':key.startsWith('beta')?(value*100).toFixed(2):key.startsWith('q')?value.toFixed(5):fmt(value);
+    for(const key of ['phase_error_rms_x','phase_error_rms_y','dispersion_error_rms_x','beta_beating_rms_x','beta_beating_rms_y','c_minus','tune_error_x','tune_error_y']){
+      const format=value=>!finite(value)?'—':key.startsWith('beta')?(value*100).toFixed(2):fmt(value);
       const td=document.createElement('td');td.textContent=`${format(baseline[d]?.[key])} → ${format(retained[d]?.[key])}`;row.append(td);
     }
     tbody.append(row);
+  }
+  for(const plane of ['x','y']){
+    const key='tune_error_'+plane;
+    const rows=Object.keys(baseline).map(d=>({delta_percent:100*Number(d),
+      before:baseline[d]?.[key], retained:retained[d]?.[key]}));
+    checkChart('off-momentum-tune-'+plane,rows,'delta_percent',['before','retained'],
+      'Momentum offset [%]',`ΔQ${plane} = Q${plane} − Q${plane},clean`,{target:0});
   }
   $('off-momentum-output').textContent=stage.output_dir?`Saved response, baseline machine and summary: ${stage.output_dir}`:'';
 }

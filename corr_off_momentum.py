@@ -1,4 +1,4 @@
-"""Guarded, model-based off-momentum normal-optics correction.
+"""Guarded, model-based off-momentum phase/dispersion/tune correction.
 
 Work on an independent line and transfer only accepted existing trim values.
 The hybrid response checks analytical off-momentum quadrupole blocks against
@@ -84,7 +84,17 @@ def twiss_at(line, delta, seed=None):
     kwargs = dict(delta0=float(delta), chrom=(delta == 0.), delta_chrom=2e-4,
                   steps_R_matrix=STEPS_R_MATRIX)
     kwargs.update(co_search_at='ipd') if seed is None else kwargs.update(co_guess=seed.particle_on_co)
-    twiss = line.twiss4d(**kwargs)
+    try:
+        twiss = line.twiss4d(**kwargs)
+    except xt.twiss.ClosedOrbitSearchError:
+        if seed is not None:
+            raise
+        # An IP-based zero guess can fail even when a closed orbit exists.
+        # Retry at the analysis start, as in the post-correction momentum scan.
+        publish('off_momentum_progress', phase='reference',
+                message=f'Retrying closed-orbit search at the analysis start (delta={delta:+.4%})')
+        kwargs['co_search_at'] = None
+        twiss = line.twiss4d(**kwargs)
     keys = ['qx', 'qy', 'c_minus'] + (['dqx', 'dqy', 'ddqx', 'ddqy'] if delta == 0 else [])
     if not np.isfinite([twiss[key] for key in keys]).all():
         raise ValueError(f'Nonfinite optics at delta={delta}')
@@ -167,16 +177,25 @@ class OffMomentumProblem:
 
     def core(self, t, delta):
         r = self.refs[delta]
-        ii = self.all_idx if delta == 0 else self.idx
+        if delta != 0.:
+            # Same observable types as the on-momentum phase-optics correction.
+            ii, n = self.idx, len(self.idx)
+            blocks = [(phase_advances(t, ii, p)-phase_advances(r, ii, p))
+                      / (.002*np.sqrt(n)) for p in 'xy']
+            blocks.extend([(t.dx[ii]-r.dx[ii])/(.01*np.sqrt(n)),
+                           np.array([t.qx-r.qx, t.qy-r.qy])/.005])
+            return np.concatenate(blocks)
+
+        # Keep the nominal optics constraints unchanged.
+        ii = self.all_idx
         n = len(ii)
-        beta_tol, phase_tol, dx_tol, tune_tol, weight = (
-            (.005, 1e-4, .0002, 1e-5, 10.) if delta == 0 else (.05, .002, .01, .005, 1.))
+        beta_tol, phase_tol, dx_tol, tune_tol, weight = .005, 1e-4, .0002, 1e-5, 10.
         blocks = []
         for p in 'xy':
             blocks.extend([weight*(t['bet'+p][ii]/r['bet'+p][ii]-1)/(beta_tol*np.sqrt(n)),
                 weight*(phase_advances(t, ii, p)-phase_advances(r, ii, p))/(phase_tol*np.sqrt(n)),
                 (t['bet'+p][self.ip_idx]/r['bet'+p][self.ip_idx]-1)/
-                    ((.01 if delta == 0 else .05)*np.sqrt(len(self.ip_idx)))])
+                    (.01*np.sqrt(len(self.ip_idx)))])
         blocks.extend([weight*(t.dx[ii]-r.dx[ii])/(dx_tol*np.sqrt(n)),
                        weight*np.array([t.qx-r.qx, t.qy-r.qy])/tune_tol])
         return np.concatenate(blocks)
@@ -208,6 +227,7 @@ class OffMomentumProblem:
                 m.update({key: float(t[key]) for key in ('dqx', 'dqy', 'ddqx', 'ddqy')})
             for p in 'xy':
                 rms = lambda value: float(np.sqrt(np.mean(value**2)))
+                m['tune_error_'+p] = float(t['q'+p]-r['q'+p])
                 m['beta_beating_rms_'+p] = rms(t['bet'+p][ii]/r['bet'+p][ii]-1)
                 m['beta_change_rms_'+p] = rms(t['bet'+p][ii]/b['bet'+p][ii]-1)
                 m['phase_error_rms_'+p] = rms(phase_advances(t, ii, p)-phase_advances(r, ii, p))
@@ -241,22 +261,15 @@ class OffMomentumProblem:
         return failed
 
     def analytic_core(self, delta):
-        t, r = self.base[delta], self.refs[delta]
-        ii = self.idx
-        names = list(t.name[ii])
+        t = self.base[delta]
+        names = list(t.name[self.idx])
         matrix, _ = normal_quadrupole_response(self.line, t, self.quads,
-            names+list(self.settings.ips), [], names, phase_at=names)
-        n, nb = len(ii), len(ii)+len(self.ip_idx)
-        bx, by = matrix[:nb], matrix[nb:2*nb]
-        px, py = matrix[2*nb:2*nb+n], matrix[2*nb+n:2*nb+2*n]
-        dx = matrix[2*nb+2*n:-2]
-        blocks = []
-        for p, beta, phase in [('x', bx, px), ('y', by, py)]:
-            blocks.extend([beta[:n]/r['bet'+p][ii, None]/(.05*np.sqrt(n)),
-                           phase/(.002*np.sqrt(n)),
-                           beta[n:]/r['bet'+p][self.ip_idx, None]/(.05*np.sqrt(len(self.ip_idx)))])
-        blocks.extend([dx/(.01*np.sqrt(n)), matrix[-2:]/.005])
-        return np.vstack(blocks)*self.scales[:self.nq]
+            [], [], names, phase_at=names)
+        # Builder order: phase x/y, horizontal dispersion, then the two tunes.
+        n = len(names)
+        weights = np.r_[np.full(2*n, 1/(.002*np.sqrt(n))),
+                        np.full(n, 1/(.01*np.sqrt(n))), np.full(2, 1/.005)]
+        return matrix*weights[:, None]*self.scales[:self.nq]
 
     def calibrate(self):
         J = np.zeros((len(self.v0), len(self.knobs)))
@@ -419,7 +432,8 @@ def run_off_momentum_correction(line, output_dir, *, settings=None, correction_s
     folder = Path(output_dir)
     folder.mkdir(parents=True, exist_ok=True)
     started = perf_counter()
-    report = dict(status='in_progress', applied=False, settings=asdict(settings), iterations=[], response_checks=[])
+    report = dict(status='in_progress', applied=False, settings=asdict(settings),
+                  off_momentum_objective='bpm_phase_dispersion_tunes', iterations=[], response_checks=[])
     transfer = None
     def restore_input():
         if transfer is not None:
@@ -433,7 +447,9 @@ def run_off_momentum_correction(line, output_dir, *, settings=None, correction_s
     def save():
         report['elapsed_seconds'] = perf_counter()-started
         save_report(folder/'summary.json', report)
-    publish('off_momentum_started', output_dir=str(folder), message='Starting off-momentum optics correction')
+    publish('off_momentum_started', output_dir=str(folder),
+            off_momentum_objective=report['off_momentum_objective'],
+            message='Starting off-momentum phase, dispersion and tune correction')
     try:
         if correction_status != 'completed':
             report.update(status='skipped', stop_reason='nominal_correction_incomplete',
@@ -477,7 +493,7 @@ def run_off_momentum_correction(line, output_dir, *, settings=None, correction_s
             logger.exception('Could not save off-momentum summary')
         result = {key: report[key] for key in ('status', 'applied', 'stop_reason', 'message',
             'error', 'elapsed_seconds', 'accepted_iterations', 'response_modes',
-            'initial_objective', 'final_objective', 'final') if key in report}
+            'initial_objective', 'final_objective', 'final', 'off_momentum_objective') if key in report}
         if 'initial' in report:
             result['baseline'] = report['initial']
         publish('off_momentum_finished', result=result, message=report.get('message', report['status']))

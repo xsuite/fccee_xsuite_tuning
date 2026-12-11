@@ -75,6 +75,7 @@ Input and output paths are resolved relative to the scripts.
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
 | [`110_analyze_after_squeeze.py`](110_analyze_after_squeeze.py) | Compare clean/corrected optics and scan tunes and coupling versus momentum. |
 | [`111_da_ma.py`](111_da_ma.py) | Track dynamic aperture and momentum-offset survival. |
+| [`112_equilibrium_emittance.py`](112_equilibrium_emittance.py) | Estimate equilibrium emittances with quantum-radiation tracking. |
 | [`113_injection_efficiency.py`](113_injection_efficiency.py) | Track an off-energy booster bunch and measure injection survival. |
 
 The old `001`--`004` scripts have been retired. `101b` supplies the error-ramp
@@ -214,10 +215,14 @@ the tracking checks. Set it to `False` to keep the previous correction sequence;
 `off_momentum_settings = OffMomentumSettings(...)` controls the fit. Defaults
 use δ = −1%, −0.5%, 0, +0.5%, +1%, up to 14 iterations, and existing normal
 quadrupole trims within 500 m of the four IPs, together with the two tune and
-four arc-chromaticity knobs. No new lattice knobs are installed. Beta beating,
-phase advances, horizontal dispersion, IP beta functions and tunes are fitted
-to the clean lattice at each momentum. This is a model-based correction using
-noiseless Twiss observables; it does not simulate additional BPM measurements.
+four arc-chromaticity knobs. No new lattice knobs are installed. At nonzero
+momentum offsets, BPM-to-BPM phase advances in both planes, horizontal dispersion
+and both tunes are fitted to the clean lattice at the same momentum. Explicit
+off-momentum beta-beating and IP-beta targets are omitted. The on-momentum
+constraints, including beta beating and IP beta functions, remain unchanged.
+The off-momentum BPM selection and observable weights are retained. This is a
+model-based correction using noiseless Twiss observables; it does not simulate
+additional BPM measurements.
 
 The default `response_mode='hybrid'` uses analytical thick-quadrupole responses
 for the off-momentum optics blocks. On-momentum constraints and global knob
@@ -247,11 +252,15 @@ contains the retained final machine.
 The progress viewer follows reference scans, response calibration and fallback,
 and optimization trials. It shows the instantaneous retained objective,
 accepted steps, rejection reasons and before/after optics at every fitted
-momentum. This panel precedes the log; post-correction checks remain at the
+momentum. The tune columns and tune-error plots show signed differences from
+the clean lattice at the same momentum, with zero as the target. Older logs
+without these reference differences show missing values rather than absolute
+tunes. This panel precedes the log; post-correction checks remain at the
 bottom. Restart the viewer server and reload the browser after updating it.
 
-Validation on the saved seed-321 machine: the hybrid stage took 337 s and used
-numerical fallback at the two negative offsets. Vertical beta beating at −1%
+Historical validation with the former objective (including off-momentum beta
+and IP-beta targets) on the saved seed-321 machine: the hybrid stage took 337 s
+and used numerical fallback at the two negative offsets. Vertical beta beating at −1%
 fell from 66.4% to 13.7%. With the former machine-dependent launch, the subsequent
 50-particle, 500-turn injection screen retained 40/50 particles (80%, versus
 4% before this stage); cooling reached
@@ -272,7 +281,7 @@ contains the separate check outcomes. Checks also run on a retained
 `partial_machine.json` when final polishing did not converge.
 
 - `injection_efficiency/`: runs the same calculation as 113, with 50 particles
-  for 500 turns at −1.17%. Saves survival and loss details, plots and JSON.
+  for 1000 turns at −1.17%. Saves survival and loss details, plots and JSON.
   Uses fixed clean nominal off-momentum launch optics, centered on the actual
   machine's off-energy orbit. `CheckSettings(injection_nominal_input=...)`
   overrides the nominal reference file; by default it uses the clean Z lattice.
@@ -281,7 +290,7 @@ contains the separate check outcomes. Checks also run on a retained
   off. Saves Qx, Qy, C−, reached offsets and errors in NPZ/JSON and PNG/PDF plots.
   Each branch follows its closed orbit independently; unresolved points remain
   gaps, and an incomplete scan is explicitly reported.
-- `emittance_damping/`: 50 particles, 500 turns with quantum radiation, RF and
+- `emittance_damping/`: 50 particles, 1000 turns with quantum radiation, RF and
   tapering. Horizontal/longitudinal emittances start at the radiation-Twiss
   equilibrium values. A centered, covariance-matched Gaussian sample sets the
   initial vertical covariance eigenemittance to 0.5 pm. The mean over the final
@@ -1200,7 +1209,7 @@ environment, select it before starting Python/IPython with
 
 Run `%run 113_injection_efficiency.py` after correction. Set `SEED`/`INPUT`
 at the top; the default is `experiments/commissioning_1977/final_machine.json`.
-The script tracks **50 particles for 500 turns** and reports the surviving
+The script tracks **50 particles for 1000 turns** and reports the surviving
 fraction (2 percentage points per particle). These are screening settings,
 not ESRF's documented particle/turn counts.
 
@@ -1251,6 +1260,49 @@ launch recipe were identical. The summary is updated every 25 turns.
 Set `SHOW_PLOTS=False` for batch use. As for 111/112,
 OpenMP tracking requires the conda clang compiler; set `TRACKING_THREADS=0`
 for serial tracking.
+
+### Equilibrium emittance from tracking
+
+Run `%run 112_equilibrium_emittance.py` to analyze
+`experiments/commissioning_12348/final_machine.json` (change `SEED` or `INPUT`
+at the top). This analysis enables RF and synchrotron radiation, compensates
+RF energy loss and tapers the magnets in memory. It retains the saved errors
+and correction trims, without rerunning correction or modifying the input.
+Unlike the 4D scans, it explicitly computes **6D radiation optics**.
+
+A Gaussian bunch of 50 particles starts at half the three linear equilibrium
+emittances, using the radiation Twiss W matrix to include dispersion and coupling.
+One of the slowest amplitude damping times is discarded, then another one is
+sampled: two damping times total. The controls are at the top of the script.
+The monitor stores bunch moments every turn, without individual particle
+histories. Every 25 turns, the script prints the mean of the per-turn emittances
+in that block, with the Twiss estimates in parentheses. Saved data and the final
+estimate use all recorded turns.
+After each 25-turn block, `monitor.save_to_file()` appends the newly recorded
+statistics to `emittance_progress.h5` using Xtrack's native HDF5 output
+(requires `h5py`). Read `turns` and `stats/beam/gemitt_y` to plot vertical
+emittance in metres while tracking is still running. Each new run initializes
+the file afresh.
+
+Xtrack's `BeamStatsMonitor` records the bunch moments and computes the three
+normal-mode emittances from the symplectic eigenvalues of the 6D covariance.
+No custom emittance estimator is used. The script also saves projected rms
+emittances, which include coupling and dispersion,
+energy spread, and bunch length. Particle loss stops the analysis rather than
+silently reporting an emittance for the surviving subset. Collective effects
+(including beam-beam and IBS) are not included.
+
+Results are saved under `experiments/commissioning_12348/equilibrium_emittance/`:
+`summary.json`, `emittance_tracking.npz`, `final_particles.json`, and PNG/PDF
+evolution plots. The summary includes the linear radiation prediction and
+separate estimates from the two sampling halves. Inspect the plateau and their
+agreement; the script does not declare statistical convergence automatically,
+and adjacent snapshots are correlated. Increase the sampling duration or bunch
+size for better statistics. These defaults give a quick estimate: in the linear
+model, starting at half equilibrium leaves a 0.9% deficit after two amplitude
+damping times and about a 2.9% deficit averaged over the second damping time
+for the slowest mode, before finite-particle fluctuations. The radiation setup follows the
+[Xsuite synchrotron-radiation interface](https://xsuite.readthedocs.io/en/latest/synchrotron_radiation.html).
 
 For seed 12401, all 21 momentum-scan points succeeded. Noiseless BPM beta-beating
 RMS was 0.12% / 0.25% (x/y), with on-momentum `C_minus=1.55e-4`.

@@ -28,7 +28,7 @@ class CheckSettings:
     delta_max: float = .013
     momentum_points: int = 27
     num_particles: int = 50
-    num_turns: int = 500
+    num_turns: int = 1000
     block_turns: int = 25
     final_average_turns: int = 50
     initial_vertical_emittance: float = .5e-12

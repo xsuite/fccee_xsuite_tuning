@@ -16,11 +16,10 @@ import xtrack as xt
 import xobjects as xo
 
 HERE = Path(__file__).resolve().parent
-SEED = 12401
-INPUT = HERE / 'experiments' / 'robustness_final_chromaticity_20261205' / f'seed_{SEED}' / 'final_machine.json'
+SEED = 12345
+INPUT = HERE / 'experiments' / f'commissioning_{SEED}/final_machine.json'
 CLEAN_INPUT = INPUT  # Independent reload, with errors/trims removed at the same squeeze position.
-SUPPRESS_ARC_DIPOLE_B4 = False       # Installed systematic + random b4 errors only.
-OUTPUT_DIR = HERE / 'analysis' / f'commissioning_seed_{SEED}' / ('da_ma_b4_off' if SUPPRESS_ARC_DIPOLE_B4 else 'da_ma')
+OUTPUT_DIR = HERE / 'experiments' / f'commissioning_seed_{SEED}' / ('da_ma')
 LAUNCH_AT = 'septum.p'
 NUM_TURNS = 300                    # Preliminary comparison; team benchmark: 2500.
 TRACKING_THREADS = 8               # BLAS can stay single-threaded.
@@ -115,10 +114,6 @@ def prepare_machine(clean):
     line.twiss_default.clear()
     line.configure_radiation(model=None)
     b4_before = float(line['on_error_arc_dipole_b4'])
-    if SUPPRESS_ARC_DIPOLE_B4:
-        # Keep the saved correction settings and nominal octupole strengths.
-        # This switch multiplies both systematic and random arc-dipole b4 errors.
-        line['on_error_arc_dipole_b4'] = 0.
     line.cycle(name_first_element=LAUNCH_AT, inplace=True)
     if clean:
         circuits = line.metadata['correction_knobs']
@@ -214,8 +209,6 @@ def plot_results(results):
             ax = axes[col]
             key = f'{machine}_{scan}'
             label = machine.capitalize()
-            if machine == 'corrected' and SUPPRESS_ARC_DIPOLE_B4:
-                label += ' (arc-dipole b₄ off)'
             ax.set_title(f'{label} — radiation and RF kicks off')
             if key not in results:
                 ax.text(.5, .5, 'Not yet tracked', ha='center', transform=ax.transAxes)
@@ -282,7 +275,6 @@ count = len(da['x_norm']) + len(ma['x_norm'])
 summary = dict(seed=SEED, input=str(INPUT), clean_input=str(CLEAN_INPUT), input_sha256=hashlib.sha256(INPUT.read_bytes()).hexdigest(),
     launch_at=LAUNCH_AT, turns=NUM_TURNS, tracking_threads=TRACKING_THREADS,
     gemitt_x=GEMITT_X, gemitt_y=GEMITT_Y,
-    suppress_arc_dipole_b4=SUPPRESS_ARC_DIPOLE_B4,
     amplitude_detuning_settings=dict(enabled=CHECK_AMPLITUDE_DETUNING,
         turns=DETUNING_TURNS, amplitudes=DETUNING_AMPLITUDES.tolist(),
         radiation=False, tapering=False, rf='XS_FLAG_KILL_CAVITY_KICK',

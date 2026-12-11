@@ -273,15 +273,16 @@ def test_checks_keep_run_active_and_preserve_correction_result(tmp_path, setting
         assert state['correction_status'] == 'completed'
         assert state['checks']['emittance_damping']['status'] == 'pending'
         emit(log, 'checks_started', dict(output_dir='/saved/checks', correction_status='completed'))
-        emit(log, 'check_started', dict(check='emittance_damping', title='Cooling', total=500, unit='turns'))
+        emit(log, 'check_started', dict(check='emittance_damping', title='Cooling', total=1000, unit='turns'))
         emit(log, 'check_progress', dict(check='emittance_damping', completed=25,
                                        sample=dict(turn=24, emittance_pm=.48), message='Tracking'))
         state = feed.snapshot()
         assert state['phase'] == 'Post-correction checks'
         assert state['checks']['emittance_damping']['completed'] == 25
+        assert state['checks']['emittance_damping']['total'] == 1000
         assert state['checks']['emittance_damping']['samples'][0]['emittance_pm'] == .48
         emit(log, 'check_finished', dict(check='emittance_damping', result=dict(status='not_met', shrinkage=.1)))
-        emit(log, 'check_started', dict(check='injection_efficiency', title='Injection', total=500, unit='turns'))
+        emit(log, 'check_started', dict(check='injection_efficiency', title='Injection', total=1000, unit='turns'))
         emit(log, 'check_finished', dict(check='injection_efficiency', result=dict(status='completed', efficiency=.84)))
         emit(log, 'checks_finished', dict(status='needs_attention'))
         state = feed.snapshot()

@@ -3,12 +3,126 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import corr_off_momentum as om
+from test_fccee_optics_response import optics_problem
+
+
+def test_initial_closed_orbit_search_retries_at_analysis_start():
+    calls = []
+    expected = dict(qx=.17, qy=.20, c_minus=.0002, dqx=4., dqy=5., ddqx=0., ddqy=0.)
+    def twiss4d(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get('co_search_at') == 'ipd':
+            raise om.xt.twiss.ClosedOrbitSearchError()
+        return expected
+    result = om.twiss_at(SimpleNamespace(twiss4d=twiss4d), 0.)
+    assert result is expected
+    assert [kw['co_search_at'] for kw in calls] == ['ipd', None]
+    assert {k:v for k,v in calls[0].items() if k != 'co_search_at'} == {
+        k:v for k,v in calls[1].items() if k != 'co_search_at'}
+
+
+def test_seeded_closed_orbit_failure_does_not_restart_the_branch():
+    calls = []
+    def twiss4d(**kwargs):
+        calls.append(kwargs)
+        raise om.xt.twiss.ClosedOrbitSearchError()
+    orbit = object()
+    with pytest.raises(om.xt.twiss.ClosedOrbitSearchError):
+        om.twiss_at(SimpleNamespace(twiss4d=twiss4d), .01,
+                    SimpleNamespace(particle_on_co=orbit))
+    assert len(calls) == 1
+    assert calls[0]['co_guess'] is orbit
+
+
+def test_tune_metrics_use_clean_reference_at_each_momentum():
+    class Twiss(dict):
+        __getattr__ = dict.__getitem__
+
+    def twiss(qx, qy):
+        t = Twiss(qx=qx, qy=qy, c_minus=.001, dqx=0., dqy=0., ddqx=0., ddqy=0.)
+        for p in 'xy':
+            t.update({p: np.zeros(2), 'd'+p: np.zeros(2),
+                      'bet'+p: np.ones(2), 'mu'+p: np.array([0., .1])})
+        return t
+
+    problem = object.__new__(om.OffMomentumProblem)
+    problem.all_idx = np.array([0, 1])
+    problem.settings = replace(om.OffMomentumSettings(), ips=())
+    problem.refs = {0.: twiss(170.16, 138.20), .01: twiss(170.19, 138.23)}
+    problem.base = {0.: twiss(170.16, 138.20), .01: twiss(170.192, 138.227)}
+    metrics = problem.metrics(problem.base)
+    assert metrics['0.0']['tune_error_x'] == 0.
+    assert metrics['0.0']['tune_error_y'] == 0.
+    assert metrics['0.01']['tune_error_x'] == pytest.approx(.002)
+    assert metrics['0.01']['tune_error_y'] == pytest.approx(-.003)
+    # Keep absolute tunes for the existing protection checks and saved reports.
+    assert metrics['0.01']['qx'] == 170.192
+    assert metrics['0.01']['qy'] == 138.227
+
+
+def test_off_momentum_targets_exclude_beta_but_nominal_constraints_retain_it():
+    class Twiss(dict):
+        __getattr__ = dict.__getitem__
+
+    reference = Twiss(mux=np.array([0., .1, .2]), muy=np.array([0., .2, .4]),
+                      qx=.3, qy=.6, dx=np.ones(3), betx=np.ones(3), bety=np.ones(3))
+    changed = Twiss({key: np.copy(value) for key, value in reference.items()})
+    problem = object.__new__(om.OffMomentumProblem)
+    problem.idx = problem.all_idx = np.array([0, 2])
+    problem.ip_idx = np.array([1])
+    problem.refs = {0.: reference, .01: reference}
+    changed.betx[:] *= 2
+    changed.bety[:] *= 3
+    np.testing.assert_array_equal(problem.core(changed, .01), np.zeros(8))
+    assert np.linalg.norm(problem.core(changed, 0.)) > 0
+    changed.mux += 7  # Absolute phase origin must not enter the objective.
+    changed.muy -= 3
+    np.testing.assert_allclose(problem.core(changed, .01), 0., atol=1e-12)
+    changed['qx'] += .005
+    changed['qy'] -= .01
+    changed.dx[:] += .01
+    # A tune change also changes the last-to-first BPM phase advance.
+    expected = [0., .005/(.002*np.sqrt(2)), 0., -.01/(.002*np.sqrt(2)),
+                1/np.sqrt(2), 1/np.sqrt(2), 1., -2.]
+    np.testing.assert_allclose(problem.core(changed, .01), expected, atol=1e-12)
+
+
+@pytest.mark.parametrize('delta', [-.01, .01])
+def test_off_momentum_weighted_response_matches_twiss(optics_problem, delta):
+    module, line, _ = optics_problem
+    module.install_optics_knobs(line)
+    reference = line.twiss4d(delta0=delta)
+    problem = object.__new__(om.OffMomentumProblem)
+    problem.line = line
+    problem.refs = problem.base = {delta: reference}
+    problem.idx = reference.rows.indices[['qf0', 'driftf1', 'qf3', 'qd5']]
+    problem.quads = ['qf0', 'qd3', 'qd7']
+    problem.nq = len(problem.quads)
+    problem.scales = np.array([.2, .3, .4, 1.])  # Extra global knob is not in this block.
+    matrix = problem.analytic_core(delta)
+    assert matrix.shape == (3*len(problem.idx)+2, problem.nq)
+    for col, magnet in enumerate(problem.quads):
+        knob = 'dk1_corr_optimics_' + magnet
+        step = 1e-6
+        try:
+            line[knob] = step*problem.scales[col]
+            plus = problem.core(line.twiss4d(delta0=delta), delta)
+            line[knob] = -step*problem.scales[col]
+            minus = problem.core(line.twiss4d(delta0=delta), delta)
+        finally:
+            line[knob] = 0.
+        numerical = (plus-minus)/(2*step)
+        # The uncoupled analytical model is approximate off momentum.
+        for rows in (slice(0, 4), slice(4, 8), slice(8, 12), slice(12, 14)):
+            error = np.linalg.norm(matrix[rows, col]-numerical[rows])
+            assert error/np.linalg.norm(numerical[rows]) < .03
 
 
 class Line:

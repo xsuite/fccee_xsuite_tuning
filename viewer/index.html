@@ -61,8 +61,13 @@
         <svg id="off-momentum-objective" viewBox="0 0 440 180" role="img" aria-label="Retained correction objective after each trial"></svg></article>
         <article><h4>Response calculation</h4><p id="off-momentum-response" class="hint"></p>
         <p class="hint">Analytical quadrupole blocks are checked against numerical directions at each momentum. Numerical fallback is used when needed. Every trial is evaluated with Twiss and on-momentum limits.</p></article></div>
-      <div class="table-wrap"><table><thead><tr><th>δ [%]</th><th>βx RMS [%]</th><th>βy RMS [%]</th><th>|C−|</th><th>Qx</th><th>Qy</th></tr></thead><tbody id="off-momentum-metrics"></tbody></table></div>
-      <p class="hint">Before → latest accepted optics. Beta beating is relative to the clean lattice. Injection and cooling results are measured below after this stage.</p>
+      <div class="table-wrap"><table><thead><tr><th>δ [%]</th><th>Δμx RMS [turns]</th><th>Δμy RMS [turns]</th><th>Dx error RMS [m]</th><th>βx RMS [%]</th><th>βy RMS [%]</th><th>|C−|</th><th>ΔQx</th><th>ΔQy</th></tr></thead><tbody id="off-momentum-metrics"></tbody></table></div>
+      <p class="hint">Before → latest accepted optics. Errors are relative to the clean lattice at the same δ; ΔQ = Q − Qclean. Phase-advance errors, dispersion errors and beta beating are evaluated over all BPMs. Tune errors are unavailable in older logs (—). Injection and cooling results are measured below after this stage.</p>
+      <div class="check-plots"><article><h4>Horizontal tune error</h4>
+        <svg id="off-momentum-tune-x" viewBox="0 0 440 180" role="img" aria-label="Horizontal tune difference from the clean lattice at the same momentum"></svg></article>
+        <article><h4>Vertical tune error</h4>
+        <svg id="off-momentum-tune-y" viewBox="0 0 440 180" role="img" aria-label="Vertical tune difference from the clean lattice at the same momentum"></svg></article></div>
+      <p class="hint">Green: before correction · purple: latest accepted setting · dashed line: clean-lattice target (zero).</p>
       <p id="off-momentum-output" class="path"></p>
     </section>
     <section class="panel"><div class="panel-title"><h3>Live log</h3><small>Latest 300 Python log messages</small></div><pre id="log" tabindex="0"></pre></section>
