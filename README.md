@@ -204,16 +204,79 @@ output directory's previous feed, and the viewer detects the new run automatical
 Use separate `OUTPUT_DIR` values for concurrent runs. The progress file is a
 monitoring record, not a machine checkpoint or a reload mechanism.
 
+### Off-momentum correction in 101
+
+`RUN_OFF_MOMENTUM_CORRECTION = True` enables an additional optics correction
+after successful nominal polishing, before saving the final machine and running
+the tracking checks. Set it to `False` to keep the previous correction sequence;
+`RUN_CHECKS` is independent. Incomplete nominal corrections skip this stage.
+
+`off_momentum_settings = OffMomentumSettings(...)` controls the fit. Defaults
+use δ = −1%, −0.5%, 0, +0.5%, +1%, up to 14 iterations, and existing normal
+quadrupole trims within 500 m of the four IPs, together with the two tune and
+four arc-chromaticity knobs. No new lattice knobs are installed. Beta beating,
+phase advances, horizontal dispersion, IP beta functions and tunes are fitted
+to the clean lattice at each momentum. This is a model-based correction using
+noiseless Twiss observables; it does not simulate additional BPM measurements.
+
+The default `response_mode='hybrid'` uses analytical thick-quadrupole responses
+for the off-momentum optics blocks. On-momentum constraints and global knob
+columns use finite differences. Analytical blocks are checked with numerical
+probes along two leading response directions, a fixed random direction and
+the proposed correction direction. A block falls back to finite differences
+when its relative discrepancy exceeds `analytical_tolerance` (20% by default).
+Use `response_mode='numerical'` for a fully numerical calibration. Analytical
+responses neglect some coupled-orbit and sextupole feed-down effects; agreement
+along these probes is a screening criterion, not a bound on every matrix entry.
+
+Every trial uses actual Twiss calculations and must decrease the weighted
+objective while preserving on-momentum tune/chromaticity limits, coupling,
+orbit, beta/phase optics and dispersion bounds. Rejected steps are rolled back;
+the response is updated from accepted steps. The calculation runs on a separate
+line and transfers only accepted trim values. A failed or interrupted stage
+retains its input machine. Injection and cooling are subsequent independent
+checks; they do not select the correction or trigger a tracking-based rollback.
+
+`OUTPUT_DIR / 'off_momentum_correction'` contains the input machine snapshot,
+initial calibrated response in `response.npz`, and `summary.json` with settings,
+input hash, response validation, trial decisions, timing, initial/final optics
+and knob values. The original nominal-correction `report` and `twiss` describe
+the pre-stage result; `off_momentum_report` describes this stage and `line`
+contains the retained final machine.
+
+The progress viewer follows reference scans, response calibration and fallback,
+and optimization trials. It shows the instantaneous retained objective,
+accepted steps, rejection reasons and before/after optics at every fitted
+momentum. This panel precedes the log; post-correction checks remain at the
+bottom. Restart the viewer server and reload the browser after updating it.
+
+Validation on the saved seed-321 machine: the hybrid stage took 337 s and used
+numerical fallback at the two negative offsets. Vertical beta beating at −1%
+fell from 66.4% to 13.7%. With the former machine-dependent launch, the subsequent
+50-particle, 500-turn injection screen retained 40/50 particles (80%, versus
+4% before this stage); cooling reached
+0.355 pm with 28.9% shrinkage. The wider ±1.5% scan resolved 27/31 points,
+leaving gaps at −1.3%, −1.4%, −1.5% and +1.5%, so its overall check status is
+`needs_attention`. These are single-seed validation results, not acceptance
+thresholds or a guarantee for other corrected machines.
+
 ### Post-correction checks in 101
 
 After saving the retained machine, `101_correct.py` now runs three checks on
 independent analysis lines and saves them under `OUTPUT_DIR / 'checks'`.
+Execution order is injection survival, momentum scan, then emittance damping.
 Set `RUN_CHECKS=False` to disable them. `check_settings = CheckSettings(...)`
 near the top controls the scan, particle count, turn counts and cooling target.
 The correction `report` and `line` retain their original meaning; `check_report`
 contains the separate check outcomes. Checks also run on a retained
 `partial_machine.json` when final polishing did not converge.
 
+- `injection_efficiency/`: runs the same calculation as 113, with 50 particles
+  for 500 turns at −1.17%. Saves survival and loss details, plots and JSON.
+  Uses fixed clean nominal off-momentum launch optics, centered on the actual
+  machine's off-energy orbit. `CheckSettings(injection_nominal_input=...)`
+  overrides the nominal reference file; by default it uses the clean Z lattice.
+  No injection pass/fail threshold is imposed.
 - `momentum_scan/`: 31 points over −1.5% to +1.5%, with radiation and RF kicks
   off. Saves Qx, Qy, C−, reached offsets and errors in NPZ/JSON and PNG/PDF plots.
   Each branch follows its closed orbit independently; unresolved points remain
@@ -225,9 +288,6 @@ contains the separate check outcomes. Checks also run on a retained
   50 turns must be at least 15% smaller. Any particle loss invalidates this
   check. Saves per-turn moments in HDF5/NPZ, final particles, result JSON and
   PNG/PDF plots. This is a short cooling screen, not an equilibrium measurement.
-- `injection_efficiency/`: runs the same calculation as 113, with 50 particles
-  for 500 turns at −1.17%. Saves survival and loss details, plots and JSON.
-  No injection pass/fail threshold is imposed.
 
 `checks/summary.json` records all outcomes, configuration and input hash.
 A failed check does not undo correction or prevent the other checks from
@@ -1156,9 +1216,17 @@ magnet tapering are performed in memory, then a mean-radiation 6D synchronous
 orbit is computed. Momentum continuation with Xtrack's `method='5d'` finds
 the off-energy launch orbit and optics: x, px, y, py and delta close, while
 zeta may slip. This requires the local Xtrack version supporting 5D Twiss.
-A Gaussian bunch is matched transversely using that W matrix, with independent
-physical zeta/delta spreads. Dispersion across the bunch is linearized about
-the nonlinear off-energy orbit. The samples are not truncated or recentered.
+A separate clean lattice supplies the **fixed nominal off-momentum optics**.
+`NOMINAL_INPUT` defaults to `large_beta_optics/optics/fccee_z_lcc_nominal.json`.
+It is independently compensated/tapered and continued to −1.17% relative to
+its synchronous orbit. Its W matrix defines the Gaussian transverse modes
+and transverse–longitudinal correlations, with independent physical zeta/delta
+spreads. The resulting physical coordinate offsets are translated onto the
+tracked machine's off-energy orbit. The tracked machine's W matrix does not
+rematch the injected beam. The samples are not truncated or recentered.
+With the same nominal file and random seeds, both sides of a correction
+comparison therefore receive the same distribution relative to their orbits.
+The reference particle energy, mass and charge must agree between lattices.
 Tracking uses quantum radiation and RF at the synchronous-machine settings;
 no longitudinal closure shift is applied to the tracking map.
 
@@ -1172,7 +1240,15 @@ Outputs under `INPUT.parent / 'injection_efficiency'` include `summary.json`,
 `launch_optics.npz`, `injection_tracking.npz`, `final_particles.json`, and
 PNG/PDF survival plots. The tracking archive retains initial/final coordinates,
 particle IDs, loss states, turns and element names in launch order. The summary
-is updated every 25 turns. Set `SHOW_PLOTS=False` for batch use. As for 111/112,
+records `launch_version=2`, `launch_optics_source='nominal'`, the nominal file
+and hash, and initial RMS beam sizes. In `launch_optics.npz`, `W_matrix` and
+`tunes` describe the nominal launch; `closed_orbit` describes the tracked
+machine's injection orbit. Separate `machine_W_matrix`, `machine_tunes`,
+`nominal_closed_orbit` and continuation arrays preserve both references.
+The viewer labels nominal launches and legacy machine-dependent launches.
+Older saved results are unchanged and should not be compared as if their
+launch recipe were identical. The summary is updated every 25 turns.
+Set `SHOW_PLOTS=False` for batch use. As for 111/112,
 OpenMP tracking requires the conda clang compiler; set `TRACKING_THREADS=0`
 for serial tracking.
 

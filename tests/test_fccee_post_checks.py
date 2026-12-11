@@ -98,10 +98,46 @@ def test_interrupt_is_published_and_propagates(tmp_path, monkeypatch):
     source.write_text('{}')
     events = []
     monkeypatch.setattr(checks, 'publish', lambda event, data: events.append((event, data)))
-    def interrupt(*args):
+    def interrupt(*args, **kwargs):
         raise KeyboardInterrupt()
-    monkeypatch.setattr(checks, 'momentum_check', interrupt)
+    monkeypatch.setattr(checks, 'injection_check', interrupt)
     with pytest.raises(KeyboardInterrupt):
         checks.run_checks(source, tmp_path/'checks')
     assert events[-1] == ('checks_finished', dict(status='interrupted', correction_status='completed'))
     assert json.loads((tmp_path/'checks/summary.json').read_text())['status'] == 'interrupted'
+
+
+def test_momentum_initial_orbit_retries_at_analysis_start(tmp_path, monkeypatch):
+    starts = []
+    def twiss4d(delta0, **kwargs):
+        if 'co_search_at' in kwargs:
+            starts.append(kwargs['co_search_at'])
+        if kwargs.get('co_search_at') == 'ipd':
+            raise xt.twiss.ClosedOrbitSearchError()
+        return SimpleNamespace(delta=[delta0], particle_on_co=delta0,
+                               qx=1.1+delta0, qy=2.2+delta0, c_minus=.001)
+    line = SimpleNamespace(twiss_default={}, cycle=lambda **kw: None,
+        configure_radiation=lambda **kw: None, build_tracker=lambda: None,
+        tracker=SimpleNamespace(track_flags=SimpleNamespace()), twiss4d=twiss4d)
+    monkeypatch.setattr(xt, 'load', lambda *a, **kw: line)
+    monkeypatch.setattr(checks, 'save_figure', lambda fig, *args: plt.close(fig))
+    result = checks.momentum_check('unused', tmp_path,
+        checks.CheckSettings(delta_max=.001, momentum_points=3), lambda data: None)
+    assert result['status'] == 'completed'
+    assert starts == ['ipd', None]
+
+
+def test_injection_runner_forwards_nominal_reference(tmp_path, monkeypatch):
+    captured = {}
+    def run_path(path, init_globals):
+        captured.update(init_globals['CHECK_CONFIG'])
+        return {'summary': dict(surviving_particles=49, efficiency=.98,
+                                launch_optics_source='nominal')}
+    monkeypatch.setattr(checks.runpy, 'run_path', run_path)
+    settings = checks.CheckSettings(injection_nominal_input=str(tmp_path/'nominal.json'))
+    result = checks.injection_check(tmp_path/'machine.json', tmp_path/'output', settings,
+                                    lambda data: None, seed=42)
+    assert captured['nominal_input'] == str(tmp_path/'nominal.json')
+    assert captured['num_particles'] == 50 and captured['num_turns'] == 500
+    assert captured['seed'] == 42
+    assert result['launch_optics_source'] == 'nominal' and result['status'] == 'completed'

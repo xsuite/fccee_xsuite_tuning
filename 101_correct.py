@@ -20,6 +20,8 @@ from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
 from post_correction_checks import CheckSettings, plan_checks, run_checks
+from corr_off_momentum import (OffMomentumSettings, plan_off_momentum_correction,
+                               run_off_momentum_correction)
 
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +32,8 @@ OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 RESPONSE_DIR = HERE / 'experiments' / 'response_cache'
 OUTPUT_DIR = HERE / 'experiments' / 'commissioning'
 RUN_CHECKS = True
+RUN_OFF_MOMENTUM_CORRECTION = True
+off_momentum_settings = OffMomentumSettings(start=START)
 check_settings = CheckSettings()  # ±1.5% scan; two 50-particle, 500-turn checks.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
 logging.basicConfig(level=LOG_LEVEL, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
@@ -59,6 +63,9 @@ measurement_rngs = SimpleNamespace(
 print(f'Output folder (paste into the viewer):\n{OUTPUT_DIR.resolve()}\n', flush=True)
 progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
     workflow='squeeze', settings=settings, input_file=INPUT)
+if RUN_OFF_MOMENTUM_CORRECTION:
+    off_momentum_settings.validate()
+    plan_off_momentum_correction()
 if RUN_CHECKS:
     check_settings.validate()
     plan_checks()
@@ -97,6 +104,10 @@ workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
 result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)
 twiss, report = result.twiss, result.report
 combined_correction = workflow.combined_correction
+if RUN_OFF_MOMENTUM_CORRECTION:
+    off_momentum_report = run_off_momentum_correction(
+        line, OUTPUT_DIR / 'off_momentum_correction',
+        settings=off_momentum_settings, correction_status=report['status'])
 logger.info('101 total: %.1f s', perf_counter()-started)
 
 # Save the retained machine for the common 110/111 analysis scripts.

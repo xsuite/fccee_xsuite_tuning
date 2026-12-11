@@ -15,6 +15,7 @@ const duration = seconds => {
 const statusNames = {in_progress:'In progress', completed:'Completed', converged:'Converged',
   polishing_incomplete:'Polishing incomplete', failed:'Failed', interrupted:'Interrupted', stalled:'Stalled',
   checks_need_attention:'Checks need attention', needs_attention:'Needs attention', pending:'Pending',
+  off_momentum_needs_attention:'Off-momentum correction needs attention', skipped:'Skipped', not_improved:'Input retained',
   planned:'After correction', passed:'Cooling target met', not_met:'Cooling target not met',
   invalid:'Invalid check', incomplete:'Incomplete scan', complete:'Completed', not_run:'Not run'};
 function svg(parent, type, attrs = {}, text) {
@@ -82,7 +83,9 @@ function renderActivity(data, age) {
     'Finding stable optics':'Finding stable optics; scanning tunes if needed'};
   const terminal=!['waiting','in_progress'].includes(data.status);
   let title=operations[data.stage]||data.stage||data.phase;
-  let detail=data.phase==='Final polishing'?'Final polishing at nominal settings.'
+  let detail=data.off_momentum?.status==='in_progress'?'Improving off-momentum optics with existing trims; each trial checks the on-momentum limits.'
+    : data.off_momentum?.status==='planned'&&data.correction_status?'Preparing the off-momentum response.'
+    : data.phase==='Final polishing'?'Final polishing at nominal settings.'
     : data.checks_status==='in_progress'?'Post-correction analysis; the saved corrected machine is retained.'
     : data.checks_status==='planned'&&data.correction_status?'Saving the retained machine before analysis.'
     : data.trial?`Attempt ${data.trial.index}: ${position(data.trial.from_fraction??data.trial.from_factor,data.metadata.workflow)} → ${position(data.trial.to_fraction??data.trial.to_factor,data.metadata.workflow)}`
@@ -117,7 +120,7 @@ function checkChart(id, rows, xKey, series, xLabel, yLabel, {target=null, percen
   if(percent){ymin=0;ymax=100;}
   if(xmin===xmax)xmax=xmin+1;
   if(ymin===ymax){const pad=Math.max(Math.abs(ymin)*.01,1e-6);ymin-=pad;ymax+=pad;}
-  const padding=(ymax-ymin)*.08;ymin-=padding;ymax+=padding;
+  const padding=percent?0:(ymax-ymin)*.08;ymin-=padding;ymax+=padding;
   const x=v=>60+(v-xmin)/(xmax-xmin)*360, y=v=>145-(v-ymin)/(ymax-ymin)*120;
   const label=v=>Math.abs(v)>=.01&&Math.abs(v)<1000?v.toFixed(3).replace(/\.?0+$/,''):fmt(v);
   for(let i=0;i<=2;i++){
@@ -166,6 +169,7 @@ function renderChecks(data) {
       detail.textContent=`${result.initial_emittance_pm.toFixed(3)} → ${result.final_emittance_pm.toFixed(3)} pm; final ${result.final_average_turns}-turn mean.`;
     }else if(key==='injection_efficiency'&&finite(result.efficiency)){
       detail.textContent=`${result.surviving_particles}/${result.num_particles} particles after ${result.num_turns} turns. No pass threshold set.`;
+      detail.textContent+=result.launch_optics_source==='nominal'?' Fixed nominal off-momentum launch.':' Machine-optics launch (legacy).';
     }
     if(finite(result.elapsed_seconds))detail.textContent+=` Elapsed: ${duration(result.elapsed_seconds)}.`;
     card.append(detail);cards.append(card);
@@ -182,8 +186,51 @@ function renderChecks(data) {
   const target=finite(initial)?initial*(1-(result?.minimum_shrinkage??cooling?.minimum_shrinkage??.15)):null;
   checkChart('check-emittance',cooling?.samples||[],'turn',['emittance_pm'],'Turn','Emittance [pm]',{target});
   const samples=(checks.injection_efficiency?.samples||[]).map(p=>({...p,survival_percent:100*p.efficiency}));
+  const current=samples.filter(p=>finite(p.efficiency)&&finite(p.turn)).at(-1);
+  $('check-injection-value').textContent=current
+    ?`${current.survival_percent.toFixed(1)}% survival${finite(current.surviving_particles)?` · ${current.surviving_particles} particles surviving`:''} · turn ${current.turn}`
+    :'No measurements yet';
   checkChart('check-injection',samples,'turn',['survival_percent'],'Turn','Survival [%]',{percent:true});
   $('checks-output').textContent=data.checks_output?`Saved results: ${data.checks_output}`:'';
+}
+function renderOffMomentum(data) {
+  const stage=data.off_momentum;
+  $('off-momentum-panel').hidden=!stage;
+  if(!stage)return;
+  const active=stage.status==='in_progress', history=stage.history||[];
+  badge('off-momentum-status',statusNames[stage.status]||stage.status,
+    stage.status==='completed'?'good':['failed','interrupted'].includes(stage.status)?'bad':'');
+  $('off-momentum-message').textContent=stage.message||'Scheduled after nominal correction';
+  const progress=$('off-momentum-progress');
+  progress.hidden=!active;
+  if(finite(stage.total)&&stage.total>0){progress.max=stage.total;progress.value=stage.completed||0;}
+  else progress.removeAttribute('value');
+  const accepted=stage.accepted_iterations??history.filter(row=>row.accepted).length;
+  const current=stage.retained_objective??stage.initial_objective;
+  $('off-momentum-value').textContent=`Objective: ${fmt(stage.initial_objective)} → ${fmt(current)} · ${accepted} accepted steps`;
+  const last=history.at(-1), elapsed=stage.elapsed_seconds??((stage.finished||Date.now()/1000)-(stage.started||Date.now()/1000));
+  $('off-momentum-detail').textContent=[duration(elapsed),
+    active&&finite(stage.total)?`${stage.completed||0}/${stage.total} ${stage.unit||''}`:'',
+    last?`Last trial: ${last.accepted?'accepted':'rejected'} · gain ${last.gain} · objective ${fmt(last.objective)}`:'',
+    last&&!last.accepted?(last.error||last.failed_guards?.join(', ')||'Insufficient objective improvement'):'',
+    stage.error||'',stage.stop_reason?.replaceAll('_',' ')||''].filter(Boolean).join(' · ');
+  const points=[{trial:0,objective:stage.initial_objective},
+    ...history.map((row,i)=>({trial:i+1,objective:row.retained_objective}))];
+  checkChart('off-momentum-objective',points,'trial',['objective'],'Trial','Objective');
+  $('off-momentum-response').textContent=Object.entries(stage.response_modes||{}).map(([d,mode])=>
+    `${(Number(d)*100).toFixed(2)}%: ${mode.replaceAll('_',' ')}`).join(' · ')||'Response calibration pending';
+  const tbody=$('off-momentum-metrics');tbody.replaceChildren();
+  const baseline=stage.baseline||{}, retained=stage.metrics||baseline;
+  for(const d of Object.keys(baseline).sort((a,b)=>Number(a)-Number(b))){
+    const row=document.createElement('tr'), cell=document.createElement('td');
+    cell.textContent=(Number(d)*100).toFixed(2);row.append(cell);
+    for(const key of ['beta_beating_rms_x','beta_beating_rms_y','c_minus','qx','qy']){
+      const format=value=>!finite(value)?'—':key.startsWith('beta')?(value*100).toFixed(2):key.startsWith('q')?value.toFixed(5):fmt(value);
+      const td=document.createElement('td');td.textContent=`${format(baseline[d]?.[key])} → ${format(retained[d]?.[key])}`;row.append(td);
+    }
+    tbody.append(row);
+  }
+  $('off-momentum-output').textContent=stage.output_dir?`Saved response, baseline machine and summary: ${stage.output_dir}`:'';
 }
 function render(data) {
   latest=data;
@@ -193,6 +240,7 @@ function render(data) {
   const now=Date.now()/1000, age=now-(data.updated||now);
   renderActivity(data,age);
   renderChecks(data);
+  renderOffMomentum(data);
   badge('status',statusNames[data.status]||data.status, ['completed','converged'].includes(data.status)?'good':terminal?'warn':'');
   $('phase').textContent=data.phase;
   $('stage').textContent=data.stage|| (terminal?'Correction sequence ended':'Waiting for the next progress event');
@@ -201,6 +249,7 @@ function render(data) {
   const notices=[];
   if(data.status==='polishing_incomplete'||data.correction_status==='polishing_incomplete')notices.push('The final machine setting was reached, but final polishing did not satisfy every target.');
   if(data.checks_status==='needs_attention')notices.push('Post-correction checks need attention. Inspect each result; the saved corrected machine is retained.');
+  if(data.off_momentum?.status==='failed')notices.push('Off-momentum correction failed; its input machine was retained. See the stage result below.');
   if(!terminal&&data.process_present===false)notices.push('The simulation process has exited without a final result in this feed.');
   else if(!terminal&&age>30)notices.push('No recent progress. This may be a long calculation or a stopped IPython run; the feed alone cannot distinguish them.');
   if(data.invalid_lines)notices.push(`${data.invalid_lines} malformed or unsupported records skipped.`);
@@ -218,6 +267,7 @@ function render(data) {
   $('noise').title=`Orbit: ${fmt(noise.orbit)} m; RDT: ${fmt(noise.coupling)}; phase: ${fmt(noise.phase)} turns`;
   const rows=data.iterations.slice(-Number($('window').value)), targets=data.metadata.targets||{};
   $('metric-context').textContent=data.metrics ? `Latest readout · ${data.metrics_attempt?`attempt ${data.metrics_attempt}`:data.phase.toLowerCase()} · green x / purple y`:'No measurements yet';
+  if(data.off_momentum&&data.correction_status)$('metric-context').textContent='End of nominal correction · off-momentum results are shown separately below';
   for(const spec of metricSpecs){
     const history=spec.orbitHistory?(data.orbit_history||[]).slice(-Number($('window').value)):rows;
     const measured=spec.orbitHistory?history.at(-1)?.metrics:data.metrics;

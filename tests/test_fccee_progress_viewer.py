@@ -335,3 +335,48 @@ def test_interrupted_checks_mark_pending_checks_not_run(tmp_path, settings):
         state = feed.snapshot()
         assert state['status'] == 'interrupted'
         assert state['checks']['injection_efficiency']['status'] == 'not_run'
+
+
+@pytest.mark.parametrize('checks', [False, True])
+@pytest.mark.parametrize('outcome', ['completed', 'failed', 'not_improved', 'skipped', 'interrupted'])
+def test_off_momentum_lifecycle_and_independent_results(tmp_path, settings, checks, outcome):
+    path = tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input')) as log:
+        feed = RunFeed(path)
+        emit(log, 'off_momentum_planned')
+        if checks:
+            emit(log, 'checks_planned', dict(checks=[dict(check='momentum_scan', title='Scan')]))
+        emit(log, 'run_finished', dict(status='completed', beta_factor=1., metrics={'nominal': 1.}))
+        assert feed.snapshot()['phase'] == 'Preparing off-momentum correction'
+        assert feed.snapshot()['status'] == 'in_progress'
+        emit(log, 'off_momentum_started', dict(output_dir='/output/off_momentum'))
+        baseline = {'-0.01': {'beta_beating_rms_y': .66}}
+        emit(log, 'off_momentum_progress', dict(baseline=baseline, initial_objective=100.,
+            phase='response', completed=10, total=134, message='Calibrating response'))
+        emit(log, 'off_momentum_iteration', dict(iteration=1, accepted=True, objective=70.,
+            retained_objective=70., metrics={'retained': 1.}))
+        emit(log, 'off_momentum_iteration', dict(iteration=2, accepted=False, objective=60.,
+            retained_objective=70., failed_guards=['coupling'], metrics={'retained': 1.}))
+        state = feed.snapshot()
+        assert state['off_momentum']['retained_objective'] == 70.
+        assert state['off_momentum']['baseline'] == baseline
+        assert state['metrics'] == {'nominal': 1.}
+        emit(log, 'off_momentum_finished', dict(result=dict(status=outcome, final={'retained': 1.},
+            final_objective=70., applied=outcome == 'completed')))
+        state = feed.snapshot()
+        if outcome == 'interrupted':
+            assert state['status'] == 'interrupted'
+            if checks:
+                assert state['checks']['momentum_scan']['status'] == 'not_run'
+        else:
+            if checks:
+                assert state['status'] == 'in_progress'
+                assert state['phase'] == 'Preparing post-correction checks'
+                emit(log, 'checks_started')
+                emit(log, 'checks_finished', dict(status='completed'))
+            assert feed.snapshot()['status'] == ('off_momentum_needs_attention' if outcome == 'failed' else 'completed')
+        assert state['correction_status'] == 'completed'
+        assert state['off_momentum']['status'] == outcome
+        assert state['invalid_lines'] == 0
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='new')):
+        assert feed.snapshot()['off_momentum'] is None

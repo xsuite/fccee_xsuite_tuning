@@ -48,6 +48,7 @@ class RunFeed:
         self.checks_status = None
         self.checks_output = None
         self.checks = {}
+        self.off_momentum = None
 
     def apply(self, record):
         if record['run_id'] != self.run_id:
@@ -114,15 +115,50 @@ class RunFeed:
             self.status = 'in_progress' if self.checks_status == 'planned' else data['status']
             self.phase, self.stage = ('Preparing post-correction checks' if self.checks_status == 'planned'
                                       else 'Finished'), None
+            if self.off_momentum and self.off_momentum['status'] == 'planned':
+                self.status, self.phase = 'in_progress', 'Preparing off-momentum correction'
             self.metrics = data['metrics']
             if 'orbit' in self.metrics:
                 self.orbit_history.append(dict(time=timestamp, metrics=self.metrics))
             self.accepted = data.get('error_fraction', data.get('beta_factor'))
         elif event == 'run_failed':
             self.status, self.stage = 'failed', None
+            if self.off_momentum and self.off_momentum['status'] == 'planned':
+                self.off_momentum['status'] = 'not_run'
             for check in self.checks.values():
                 if check['status'] == 'pending':
                     check['status'] = 'not_run'
+        elif event == 'off_momentum_planned':
+            self.off_momentum = dict(status='planned', history=[])
+        elif event == 'off_momentum_started':
+            self.off_momentum = dict(data, status='in_progress', started=timestamp, history=[])
+            self.status, self.phase = 'in_progress', 'Off-momentum optics correction'
+            self.stage = data.get('message')
+        elif event == 'off_momentum_progress':
+            self.off_momentum.update(data, updated=timestamp)
+            self.stage = data.get('message')
+        elif event == 'off_momentum_iteration':
+            self.off_momentum['history'].append(dict(data, time=timestamp))
+            self.off_momentum['history'] = self.off_momentum['history'][-200:]
+            self.off_momentum.update(metrics=data.get('metrics'),
+                retained_objective=data.get('retained_objective'), updated=timestamp)
+            self.stage = data.get('message')
+        elif event == 'off_momentum_finished':
+            result = data['result']
+            self.off_momentum.update(result, finished=timestamp)
+            self.off_momentum['metrics'] = result.get('final', self.off_momentum.get('metrics'))
+            self.off_momentum['retained_objective'] = result.get('final_objective')
+            self.stage = None
+            if result['status'] == 'interrupted':
+                self.status, self.phase = 'interrupted', 'Finished'
+                if self.checks_status == 'planned':
+                    self.checks_status = 'not_run'
+                    for check in self.checks.values():
+                        check['status'] = 'not_run'
+            elif self.checks_status == 'planned':
+                self.status, self.phase = 'in_progress', 'Preparing post-correction checks'
+            else:
+                self.status, self.phase = self.completed_status(), 'Finished'
         elif event == 'checks_planned':
             self.checks_status = 'planned'
             self.checks = {item['check']: dict(item, status='pending', completed=0,
@@ -161,7 +197,7 @@ class RunFeed:
             elif data['status'] != 'completed':
                 self.status = 'checks_need_attention'
             else:
-                self.status = self.correction_status or 'completed'
+                self.status = self.completed_status()
         elif event == 'log':
             message = record.get('message', '')
             if message.startswith('Preparing machine with error seed'):
@@ -186,6 +222,11 @@ class RunFeed:
                 self.phase, self.stage = 'Turn boundary', None
             elif message.startswith('Finding full optics'):
                 self.stage = 'Finding stable optics'
+
+    def completed_status(self):
+        if self.off_momentum and self.off_momentum['status'] == 'failed':
+            return 'off_momentum_needs_attention'
+        return self.correction_status or 'completed'
 
     def snapshot(self):
         with self.lock:
@@ -241,7 +282,7 @@ class RunFeed:
                 attempts=list(self.attempts), iterations=list(self.iterations),
                 orbit_history=list(self.orbit_history), logs=list(self.logs),
                 correction_status=self.correction_status, checks_status=self.checks_status,
-                checks_output=self.checks_output, checks=self.checks)
+                checks_output=self.checks_output, checks=self.checks, off_momentum=self.off_momentum)
 
 
 def make_handler(feeds):

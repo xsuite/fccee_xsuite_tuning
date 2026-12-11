@@ -16,9 +16,9 @@ from xtrack.monitors.beam_stats_monitor.covariance import covariance_optics_from
 from progress_log import json_value
 
 logger = logging.getLogger(__name__)
-CHECKS = [('momentum_scan', 'Tunes and coupling vs momentum'),
-          ('emittance_damping', 'Vertical-emittance cooling'),
-          ('injection_efficiency', 'Injection survival')]
+CHECKS = [('injection_efficiency', 'Injection survival'),
+          ('momentum_scan', 'Tunes and coupling vs momentum'),
+          ('emittance_damping', 'Vertical-emittance cooling')]
 STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9,
                       dzeta=1e-7, ddelta=1e-8)
 
@@ -37,6 +37,7 @@ class CheckSettings:
     bunch_seed: int = 1121977
     radiation_seed: int = 1151977
     start: str = 'septum.p'
+    injection_nominal_input: str | None = None  # Default: clean nominal Z lattice in 113.
 
     def validate(self):
         if not np.isfinite(self.delta_max) or self.delta_max <= 0:
@@ -83,8 +84,15 @@ def momentum_check(input_file, folder, settings, progress):
     line.configure_radiation(model=None)
     line.build_tracker()
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = True
-    tw0 = line.twiss4d(delta0=0., co_search_at='ipd', chrom=False,
-                      steps_R_matrix=STEPS_R_MATRIX)
+    try:
+        tw0 = line.twiss4d(delta0=0., co_search_at='ipd', chrom=False,
+                          steps_R_matrix=STEPS_R_MATRIX)
+    except xt.twiss.ClosedOrbitSearchError:
+        # Changed IR trims can move the zero-guess search outside its basin at
+        # the IP. Retry the same momentum at the analysis start; no branch jump.
+        progress(dict(message='Retrying on-momentum closed orbit at the analysis start'))
+        tw0 = line.twiss4d(delta0=0., co_search_at=None, chrom=False,
+                          steps_R_matrix=STEPS_R_MATRIX)
     deltas = np.linspace(-settings.delta_max, settings.delta_max, settings.momentum_points)
     zero = len(deltas) // 2
     deltas[zero] = 0.
@@ -272,7 +280,8 @@ def injection_check(input_file, folder, settings, progress, seed=None):
     namespace = runpy.run_path(str(Path(__file__).with_name('113_injection_efficiency.py')),
         init_globals=dict(CHECK_CONFIG=dict(input=input_file, output_dir=folder, seed=seed,
             start=settings.start, num_particles=settings.num_particles, num_turns=settings.num_turns,
-            tracking_threads=settings.tracking_threads, show_plots=False), CHECK_PROGRESS=progress))
+            tracking_threads=settings.tracking_threads, nominal_input=settings.injection_nominal_input,
+            show_plots=False), CHECK_PROGRESS=progress))
     result = namespace['summary']
     result['status'] = 'completed'
     result['message'] = (f'{result["surviving_particles"]}/{settings.num_particles} survive '
@@ -294,7 +303,10 @@ def run_checks(input_file, output_dir, *, settings=None, correction_status='comp
     save_summary(output_dir / 'summary.json', summary)
     publish('checks_started', dict(output_dir=str(output_dir.resolve()),
                                   correction_status=correction_status))
-    for (key, title), function in zip(CHECKS, (momentum_check, emittance_check, injection_check)):
+    functions = dict(injection_efficiency=injection_check,
+                     momentum_scan=momentum_check, emittance_damping=emittance_check)
+    for key, title in CHECKS:
+        function = functions[key]
         folder = output_dir / key
         folder.mkdir(exist_ok=True)
         total = settings.momentum_points if key == 'momentum_scan' else settings.num_turns

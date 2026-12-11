@@ -31,19 +31,6 @@
     <section class="run-heading"><div><span id="status" class="badge"></span><h2 id="phase"></h2>
       <p id="stage"></p></div><div class="run-clock"><strong id="elapsed"></strong><span id="freshness"></span></div></section>
     <div id="notice" class="notice" hidden></div>
-    <section id="checks-panel" class="panel" hidden>
-      <div class="panel-title"><div><h3>Post-correction checks</h3>
-        <p id="checks-context" class="hint"></p></div><span id="checks-status" class="badge"></span></div>
-      <div id="check-cards" class="check-cards"></div>
-      <div class="check-plots">
-        <article><h4>Tunes vs momentum · green Qx / purple Qy</h4><svg id="check-tunes" viewBox="0 0 440 180" role="img" aria-label="Tunes minus their on-momentum integer parts versus momentum offset"></svg></article>
-        <article><h4>C− vs momentum</h4><svg id="check-coupling" viewBox="0 0 440 180" role="img" aria-label="Coupling versus momentum offset"></svg></article>
-        <article><h4>Vertical emittance · cooling screen</h4><svg id="check-emittance" viewBox="0 0 440 180" role="img" aria-label="Vertical emittance versus turn"></svg></article>
-        <article><h4>Injection survival</h4><svg id="check-injection" viewBox="0 0 440 180" role="img" aria-label="Injected particle survival versus turn"></svg></article>
-      </div>
-      <p class="hint">Scan gaps indicate unresolved optics. Cooling requires all particles to survive and at least the configured shrinkage; it is not an equilibrium measurement. Injection reports finite-turn survival without a pass threshold.</p>
-      <p id="checks-output" class="path"></p>
-    </section>
     <section class="stats">
       <article class="panel"><span id="accepted-label">Accepted</span><strong id="accepted">—</strong><small>Last accepted machine</small></article>
       <article class="panel"><span>Current trial</span><strong id="proposed">—</strong><small id="step-size">No trial in progress</small></article>
@@ -64,7 +51,34 @@
       <div class="table-wrap"><table><thead><tr><th>Gain</th><th>Objective improvement</th><th>Noise margin</th><th>Decision</th></tr></thead><tbody id="gain-trials"></tbody></table></div>
       <p class="hint">Positive improvement means a lower objective. Coupling accepts RDT/Dy improvement; C− is a stopping goal.</p></section>
 
+    <section id="off-momentum-panel" class="panel" hidden>
+      <div class="panel-title"><h3>Off-momentum optics correction</h3><span id="off-momentum-status" class="badge"></span></div>
+      <p id="off-momentum-message"></p>
+      <progress id="off-momentum-progress" aria-label="Current off-momentum correction operation"></progress>
+      <p id="off-momentum-value" class="check-readout"></p>
+      <p id="off-momentum-detail" class="hint"></p>
+      <div class="check-plots"><article><h4>Weighted objective · retained machine</h4>
+        <svg id="off-momentum-objective" viewBox="0 0 440 180" role="img" aria-label="Retained correction objective after each trial"></svg></article>
+        <article><h4>Response calculation</h4><p id="off-momentum-response" class="hint"></p>
+        <p class="hint">Analytical quadrupole blocks are checked against numerical directions at each momentum. Numerical fallback is used when needed. Every trial is evaluated with Twiss and on-momentum limits.</p></article></div>
+      <div class="table-wrap"><table><thead><tr><th>δ [%]</th><th>βx RMS [%]</th><th>βy RMS [%]</th><th>|C−|</th><th>Qx</th><th>Qy</th></tr></thead><tbody id="off-momentum-metrics"></tbody></table></div>
+      <p class="hint">Before → latest accepted optics. Beta beating is relative to the clean lattice. Injection and cooling results are measured below after this stage.</p>
+      <p id="off-momentum-output" class="path"></p>
+    </section>
     <section class="panel"><div class="panel-title"><h3>Live log</h3><small>Latest 300 Python log messages</small></div><pre id="log" tabindex="0"></pre></section>
+    <section id="checks-panel" class="panel" hidden>
+      <div class="panel-title"><div><h3>Post-correction checks</h3>
+        <p id="checks-context" class="hint"></p></div><span id="checks-status" class="badge"></span></div>
+      <div id="check-cards" class="check-cards"></div>
+      <div class="check-plots">
+        <article><h4>Injection survival</h4><p id="check-injection-value" class="check-readout">No measurements yet</p><svg id="check-injection" viewBox="0 0 440 180" role="img" aria-label="Injected particle survival versus turn"></svg></article>
+        <article><h4>Tunes vs momentum · green Qx / purple Qy</h4><svg id="check-tunes" viewBox="0 0 440 180" role="img" aria-label="Tunes minus their on-momentum integer parts versus momentum offset"></svg></article>
+        <article><h4>C− vs momentum</h4><svg id="check-coupling" viewBox="0 0 440 180" role="img" aria-label="Coupling versus momentum offset"></svg></article>
+        <article><h4>Vertical emittance · cooling screen</h4><svg id="check-emittance" viewBox="0 0 440 180" role="img" aria-label="Vertical emittance versus turn"></svg></article>
+      </div>
+      <p class="hint">Scan gaps indicate unresolved optics. Cooling requires all particles to survive and at least the configured shrinkage; it is not an equilibrium measurement. Injection reports finite-turn survival without a pass threshold.</p>
+      <p id="checks-output" class="path"></p>
+    </section>
     <footer><p id="source" class="path"></p><p>Read-only viewer. Freezing or closing this page does not affect the simulation.</p></footer>
   </div>
 </main>

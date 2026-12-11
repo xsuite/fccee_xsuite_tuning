@@ -1,7 +1,9 @@
 """Track an off-energy injected bunch and measure finite-turn survival.
 
 Edit constants and run with Python or IPython's %run. The launch uses the
-ESRF Z-pole booster parameters and an off-energy orbit/optics calculation.
+ESRF Z-pole booster parameters and the clean nominal off-energy optics.
+The nominal beam distribution is centered on the tracked machine's off-energy
+orbit; its optics are not rematched to that machine.
 RF compensation and tapering are applied only to the in-memory analysis line.
 No injection bump, septum interception model or beam-beam interaction is added.
 """
@@ -20,6 +22,8 @@ CHECK_CONFIG = globals().get('CHECK_CONFIG', {})  # Overrides supplied by 101's 
 CHECK_PROGRESS = globals().get('CHECK_PROGRESS')
 SEED = CHECK_CONFIG.get('seed', 1977)
 INPUT = Path(CHECK_CONFIG.get('input', HERE / 'experiments' / f'commissioning_{SEED}' / 'final_machine.json'))
+NOMINAL_INPUT = Path(CHECK_CONFIG.get('nominal_input') or
+                     HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json')
 OUTPUT_DIR = Path(CHECK_CONFIG.get('output_dir', INPUT.parent / 'injection_efficiency'))
 START = CHECK_CONFIG.get('start', 'septum.p')
 NUM_PARTICLES = CHECK_CONFIG.get('num_particles', 50)
@@ -50,7 +54,7 @@ def notify_progress(message, **values):
         CHECK_PROGRESS(dict(message=message, **values))
 
 
-def injection_optics(line, synchronous_twiss, offset):
+def injection_optics(line, synchronous_twiss, offset, *, label='Machine'):
     """Continue the radiating orbit to the requested momentum without retuning RF.
 
     5D optics closes x, px, y, py and delta, allowing zeta to slip per turn.
@@ -78,7 +82,7 @@ def injection_optics(line, synchronous_twiss, offset):
             continue
         tw, current = candidate, trial
         reached.append(current)
-        notify_progress(f'Finding injection optics: delta={current:+.6f}',
+        notify_progress(f'{label} injection optics: delta={current:+.6f}',
                         injection_delta=current)
         print(f'Injection optics: delta={current:+.6f}, '
               f'Qx={tw.qx:.6f}, Qy={tw.qy:.6f}', flush=True)
@@ -86,19 +90,48 @@ def injection_optics(line, synchronous_twiss, offset):
     return tw, np.asarray(reached)
 
 
-def make_injected_bunch(line, tw):
-    """Match transverse modes; impose independent booster zeta/delta spreads.
+def prepare_radiating_line(path, label):
+    """Prepare a private reload, accepting a saved Line or the nominal Environment."""
+    notify_progress(f'Loading {label} lattice')
+    loaded = xt.load(path, with_progress=False)
+    line = loaded if isinstance(loaded, xt.Line) else loaded.z_p
+    line.twiss_default.clear()
+    line.cycle(name_first_element=START, inplace=True)
+    line.build_tracker()
+    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
+    line.configure_radiation(model=None)
+    orbit = line.twiss4d(chrom=False)
+    line.configure_radiation(model='mean')
+    notify_progress(f'{label}: compensating radiation energy loss and tapering')
+    line.compensate_radiation_energy_loss(co_guess=orbit.particle_on_co)
+    notify_progress(f'{label}: computing synchronous radiation optics')
+    tw = line.twiss(method='6d', radiation_method='full', chrom=False,
+                    steps_R_matrix=STEPS_R_MATRIX)
+    return line, tw
 
-    The off-energy W matrix supplies coupling and linear dispersion across the
-    bunch's momentum spread. The centroid orbit itself is found nonlinearly.
+
+def make_injected_bunch(line, tw, nominal_twiss):
+    """Use nominal optics for the distribution and machine optics only for its center.
+
+    Build around the nominal orbit first, then translate physical coordinates.
+    This preserves identical coordinate offsets even when the machine's energy
+    offset or transverse-longitudinal normal-form mixing changes.
     Samples are Gaussian, without truncation or forced sample recentering.
     """
+    for key in ('p0c', 'mass0', 'q0'):
+        np.testing.assert_allclose(getattr(nominal_twiss.particle_on_co, key),
+            getattr(line.particle_ref, key), rtol=1e-12, atol=0,
+            err_msg=f'Nominal and tracked reference particles differ in {key}')
     normal = np.random.default_rng(BUNCH_SEED).standard_normal((6, NUM_PARTICLES))
-    particles = line.build_particles(particle_on_co=tw.particle_on_co,
-        W_matrix=tw.W_matrix[0], gemitt_x=GEMITT_X, gemitt_y=GEMITT_Y,
+    particles = line.build_particles(particle_on_co=nominal_twiss.particle_on_co,
+        W_matrix=nominal_twiss.W_matrix[0], gemitt_x=GEMITT_X, gemitt_y=GEMITT_Y,
         **dict(zip(('x_norm', 'px_norm', 'y_norm', 'py_norm'), normal[:4])),
-        zeta=tw.zeta[0] + SIGMA_ZETA * normal[4],
-        delta=tw.delta[0] + SIGMA_DELTA * normal[5])
+        zeta=nominal_twiss.zeta[0] + SIGMA_ZETA * normal[4],
+        delta=nominal_twiss.delta[0] + SIGMA_DELTA * normal[5])
+    for key in COORDINATES:
+        shift = (getattr(tw.particle_on_co, key)[0]
+                 - getattr(nominal_twiss.particle_on_co, key)[0])
+        getattr(particles, key)[:] += shift
     rng = np.random.default_rng(RADIATION_SEED)
     particles._init_random_number_generator(
         seeds=rng.integers(1, 2**32, size=NUM_PARTICLES, dtype=np.uint32))
@@ -126,27 +159,18 @@ summary = dict(input=str(INPUT.resolve()), input_sha256=hashlib.sha256(INPUT.rea
     tracking_threads=TRACKING_THREADS, radiation='quantum', rf_kicks=True,
     magnet_tapering=True, beam_beam=False, injection_bump=False,
     septum_interception=False, source=SOURCE,
-    launch_optics='5d with mean radiation; longitudinal phase slip allowed',
+    launch_version=2, launch_optics_source='nominal',
+    nominal_input=str(NOMINAL_INPUT.resolve()),
+    launch_optics='clean nominal 5d with mean radiation; longitudinal phase slip allowed',
+    launch_centroid='tracked-machine off-energy orbit',
     longitudinal_launch='independent Gaussian zeta/delta about the off-energy orbit',
     efficiency_definition='fraction of injected particles surviving all requested turns',
     aperture_policy='retain input apertures and global tracking limit; no added chamber or septum',
     efficiency=None, status='preparing')
 (OUTPUT_DIR / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
 try:
-    notify_progress('Loading injection machine')
-    line = xt.load(INPUT, with_progress=False)
-    line.twiss_default.clear()
-    line.cycle(name_first_element=START, inplace=True)
-    line.build_tracker()
-    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
-    line.configure_radiation(model=None)
-    orbit_twiss = line.twiss4d(chrom=False)
-    line.configure_radiation(model='mean')
-    notify_progress('Compensating radiation energy loss and tapering')
-    line.compensate_radiation_energy_loss(co_guess=orbit_twiss.particle_on_co)
-    notify_progress('Computing synchronous radiation optics')
-    synchronous_twiss = line.twiss(method='6d', radiation_method='full', chrom=False,
-                                  steps_R_matrix=STEPS_R_MATRIX)
+    summary['nominal_input_sha256'] = hashlib.sha256(NOMINAL_INPUT.read_bytes()).hexdigest()
+    line, synchronous_twiss = prepare_radiating_line(INPUT, 'tracked machine')
     twiss, reached_delta = injection_optics(line, synchronous_twiss, DELTA_OFFSET)
     # Check physical closure before allowing longitudinal motion during tracking.
     co = twiss.particle_on_co.copy()
@@ -163,16 +187,27 @@ try:
         aperture_elements=table.name[np.char.startswith(
             np.asarray(table.element_type, dtype=str), 'Limit')].tolist(),
         global_xy_limit=float(line.config.XTRACK_GLOBAL_XY_LIMIT))
+    nominal_line, nominal_sync = prepare_radiating_line(NOMINAL_INPUT, 'nominal reference')
+    nominal_twiss, nominal_reached = injection_optics(
+        nominal_line, nominal_sync, DELTA_OFFSET, label='Nominal')
+    summary.update(nominal_synchronous_delta=float(nominal_sync.delta[0]),
+                   nominal_injection_delta=float(nominal_twiss.delta[0]))
     np.savez_compressed(OUTPUT_DIR / 'launch_optics.npz',
-        closed_orbit=before, W_matrix=twiss.W_matrix[0], reached_delta=reached_delta,
-        tunes=[twiss.qx, twiss.qy, twiss.qs], reference_one_turn_change=closure)
+        launch_version=2, launch_optics_source='nominal', closed_orbit=before,
+        W_matrix=nominal_twiss.W_matrix[0], reached_delta=reached_delta,
+        tunes=[nominal_twiss.qx, nominal_twiss.qy, nominal_twiss.qs],
+        nominal_closed_orbit=[getattr(nominal_twiss.particle_on_co, k)[0] for k in COORDINATES],
+        nominal_reached_delta=nominal_reached,
+        machine_W_matrix=twiss.W_matrix[0], machine_tunes=[twiss.qx, twiss.qy, twiss.qs],
+        reference_one_turn_change=closure)
 
     # Keep RF/tapering at their synchronous-machine settings during injection.
     line.discard_tracker()
     line.build_tracker(_context=xo.ContextCpu(omp_num_threads=TRACKING_THREADS))
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
-    particles = make_injected_bunch(line, twiss)
+    particles = make_injected_bunch(line, twiss, nominal_twiss)
     initial = snapshot(particles)
+    summary['initial_rms'] = {key: float(np.std(initial[key])) for key in COORDINATES}
     line.configure_radiation(model='quantum')
     turns, alive = [0], [NUM_PARTICLES]
     notify_progress('Tracking injected bunch', completed=0, total=NUM_TURNS,
@@ -228,7 +263,7 @@ if alive[-1] == 0 and turns[-1] < NUM_TURNS:
 ax.set(xlabel='Turn', ylabel='Surviving injected particles [%]',
        xlim=(0, NUM_TURNS), ylim=(-2, 102),
        title=f'Seed {SEED}: injection Δδ={100 * DELTA_OFFSET:.2f}%, '
-             f'{NUM_PARTICLES} particles; RF and quantum radiation on')
+             f'{NUM_PARTICLES} particles; nominal-optics launch; RF and quantum radiation on')
 ax.grid(alpha=.25)
 for suffix in ('png', 'pdf'):
     fig.savefig(OUTPUT_DIR / f'injection_survival.{suffix}', dpi=160)
