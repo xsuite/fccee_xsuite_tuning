@@ -34,7 +34,7 @@ OUTPUT_DIR = HERE / 'experiments' / 'commissioning'
 RUN_CHECKS = True
 RUN_OFF_MOMENTUM_CORRECTION = True
 off_momentum_settings = OffMomentumSettings(start=START)
-check_settings = CheckSettings()  # ±1.5% scan; two 50-particle, 500-turn checks.
+check_settings = CheckSettings()  # ±1.3% scan; two 50-particle, 500-turn checks.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
 logging.basicConfig(level=LOG_LEVEL, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)  # Avoid logging every knob assignment.

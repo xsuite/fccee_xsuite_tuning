@@ -277,7 +277,7 @@ contains the separate check outcomes. Checks also run on a retained
   machine's off-energy orbit. `CheckSettings(injection_nominal_input=...)`
   overrides the nominal reference file; by default it uses the clean Z lattice.
   No injection pass/fail threshold is imposed.
-- `momentum_scan/`: 31 points over −1.5% to +1.5%, with radiation and RF kicks
+- `momentum_scan/`: 27 points over −1.3% to +1.3%, with radiation and RF kicks
   off. Saves Qx, Qy, C−, reached offsets and errors in NPZ/JSON and PNG/PDF plots.
   Each branch follows its closed orbit independently; unresolved points remain
   gaps, and an incomplete scan is explicitly reported.
