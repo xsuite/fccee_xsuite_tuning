@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xtrack as xt
 import xobjects as xo
+from tracking_aperture import DEFAULT_APERTURE_RADIUS, install_start_aperture
 
 HERE = Path(__file__).resolve().parent
 SEED = 12345
@@ -21,6 +22,7 @@ INPUT = HERE / 'experiments' / f'commissioning_{SEED}/final_machine.json'
 CLEAN_INPUT = INPUT  # Independent reload, with errors/trims removed at the same squeeze position.
 OUTPUT_DIR = HERE / 'experiments' / f'commissioning_seed_{SEED}' / ('da_ma')
 LAUNCH_AT = 'septum.p'
+APERTURE_RADIUS = DEFAULT_APERTURE_RADIUS
 NUM_TURNS = 300                    # Preliminary comparison; team benchmark: 2500.
 TRACKING_THREADS = 8               # BLAS can stay single-threaded.
 GEMITT_X = 0.71e-9                 # Geometric emittances [m].
@@ -115,6 +117,7 @@ def prepare_machine(clean):
     line.configure_radiation(model=None)
     b4_before = float(line['on_error_arc_dipole_b4'])
     line.cycle(name_first_element=LAUNCH_AT, inplace=True)
+    aperture = install_start_aperture(line, APERTURE_RADIUS, start=LAUNCH_AT)
     if clean:
         circuits = line.metadata['correction_knobs']
         line.set({name: 0. for key, name in circuits['switches'].items() if key != 'nonlinear'})
@@ -148,6 +151,7 @@ def prepare_machine(clean):
         raise ValueError(f'4D orbit does not close: {after-before}')
     tt = line.get_table()
     info = dict(on_errors=float(line['on_errors']), on_nonlinear=float(line['on_nonlinear']),
+                start_aperture=aperture,
                 method='4d', periodic_coordinates=['x', 'px', 'y', 'py', 'delta'],
                 amplitude_detuning=detuning, tunes=[float(tw.qx), float(tw.qy), float(tw.qs)],
                 arc_dipole_b4_switch_before=b4_before,
@@ -289,7 +293,8 @@ summary = dict(seed=SEED, input=str(INPUT), clean_input=str(CLEAN_INPUT), input_
     ma_deltas=MA_DELTAS.tolist(), ma_amplitudes=MA_AMPLITUDES.tolist(),
     ma_phases=MA_PHASES.tolist(),
     beam_beam=False, beamstrahlung=False, seed_count=1,
-    aperture_policy='retain input apertures and global tracking limit; no added chamber model',
+    aperture_radius=APERTURE_RADIUS,
+    aperture_policy='circular limit at tracking start; retain input apertures and global tracking limit',
     machines={}, pilots=[], cases={}, status='running')
 # Prepare and track each machine separately to limit memory use.
 results = {}

@@ -139,5 +139,6 @@ def test_injection_runner_forwards_nominal_reference(tmp_path, monkeypatch):
                                     lambda data: None, seed=42)
     assert captured['nominal_input'] == str(tmp_path/'nominal.json')
     assert captured['num_particles'] == 50 and captured['num_turns'] == 1000
+    assert captured['aperture_radius'] == .025
     assert captured['seed'] == 42
     assert result['launch_optics_source'] == 'nominal' and result['status'] == 'completed'

@@ -17,12 +17,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xobjects as xo
 import xtrack as xt
+from tracking_aperture import DEFAULT_APERTURE_RADIUS, install_start_aperture
 
 HERE = Path(__file__).resolve().parent
 SEED = 12348
 INPUT = HERE / 'experiments' / f'commissioning_{SEED}' / 'final_machine.json'
 OUTPUT_DIR = INPUT.parent / 'equilibrium_emittance'
 START = 'septum.p'
+APERTURE_RADIUS = DEFAULT_APERTURE_RADIUS
 NUM_PARTICLES = 50
 INITIAL_EMITTANCE_FRACTION = 0.5
 RADIATION_SEED = 11212348
@@ -79,6 +81,7 @@ monitor = xt.BeamStatsMonitor(start_at_turn=0, stop_at_turn=total_turns,
            'gemitt_x_projected', 'gemitt_y_projected', 'gemitt_zeta_projected',
            'sigma_delta', 'sigma_zeta', 'sigma_x', 'sigma_y', 'mean_x', 'mean_y'])
 line.insert('emittance_monitor', monitor, at=0)
+aperture = install_start_aperture(line, APERTURE_RADIUS, start=START)
 line.build_tracker(_context=xo.ContextCpu(omp_num_threads=TRACKING_THREADS))
 monitor = line.get('emittance_monitor')
 
@@ -135,6 +138,7 @@ if not np.all(np.isfinite(sample_emittances)):
 equilibrium_emittances = sample_emittances.mean(axis=0)
 half_emittances = np.array([half.mean(axis=0) for half in np.array_split(sample_emittances, 2)])
 summary = dict(input=str(INPUT.resolve()), seed=SEED, radiation_seed=RADIATION_SEED,
+    start_aperture=aperture,
     start=START, num_particles=NUM_PARTICLES, tracking_threads=TRACKING_THREADS,
     radiation='quantum', rf_kicks=True, magnet_tapering=True,
     collective_effects=False, burn_in_turns=burn_in_turns, sampling_turns=sampling_turns,

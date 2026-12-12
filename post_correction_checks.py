@@ -14,6 +14,7 @@ import xtrack as xt
 from xtrack.monitors.beam_stats_monitor.covariance import covariance_optics_from_sigma
 
 from progress_log import json_value
+from tracking_aperture import DEFAULT_APERTURE_RADIUS, install_start_aperture
 
 logger = logging.getLogger(__name__)
 CHECKS = [('injection_efficiency', 'Injection survival'),
@@ -37,9 +38,12 @@ class CheckSettings:
     bunch_seed: int = 1121977
     radiation_seed: int = 1151977
     start: str = 'septum.p'
+    aperture_radius: float = DEFAULT_APERTURE_RADIUS
     injection_nominal_input: str | None = None  # Default: clean nominal Z lattice in 113.
 
     def validate(self):
+        if not np.isfinite(self.aperture_radius) or self.aperture_radius <= 0:
+            raise ValueError('aperture_radius must be finite and positive')
         if not np.isfinite(self.delta_max) or self.delta_max <= 0:
             raise ValueError('delta_max must be finite and positive')
         if self.momentum_points < 3 or self.momentum_points % 2 != 1:
@@ -227,6 +231,7 @@ def emittance_check(input_file, folder, settings, progress):
         every_n_turns=1, output_file=folder / 'emittance_progress.h5',
         stats=['num_particles', 'gemitt_x', 'gemitt_y', 'gemitt_zeta'])
     line.insert('cooling_monitor', monitor, at=0)
+    aperture = install_start_aperture(line, settings.aperture_radius, start=settings.start)
     line.build_tracker(_context=xo.ContextCpu(omp_num_threads=settings.tracking_threads))
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
     monitor = line.get('cooling_monitor')
@@ -254,6 +259,7 @@ def emittance_check(input_file, folder, settings, progress):
     history = {stat: np.asarray(monitor.get(stat))[recorded] for stat in monitor.stats}
     result = cooling_result(turns, history['gemitt_y'], history['num_particles'], initial[1], settings)
     result.update(radiation='quantum', rf_kicks=True, tapering=True, beam_beam=False,
+        start_aperture=aperture,
         initial_emittances=initial.tolist(), twiss_emittances=[tw.eq_gemitt_x, tw.eq_gemitt_y, tw.eq_gemitt_zeta],
         amplitude_damping_turns=(1 / np.asarray(tw.damping_constants_turns)).tolist(),
         num_particles=settings.num_particles, num_turns=settings.num_turns,
@@ -281,6 +287,7 @@ def injection_check(input_file, folder, settings, progress, seed=None):
         init_globals=dict(CHECK_CONFIG=dict(input=input_file, output_dir=folder, seed=seed,
             start=settings.start, num_particles=settings.num_particles, num_turns=settings.num_turns,
             tracking_threads=settings.tracking_threads, nominal_input=settings.injection_nominal_input,
+            aperture_radius=settings.aperture_radius,
             show_plots=False), CHECK_PROGRESS=progress))
     result = namespace['summary']
     result['status'] = 'completed'

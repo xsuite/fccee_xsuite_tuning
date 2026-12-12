@@ -276,6 +276,10 @@ independent analysis lines and saves them under `OUTPUT_DIR / 'checks'`.
 Execution order is injection survival, momentum scan, then emittance damping.
 Set `RUN_CHECKS=False` to disable them. `check_settings = CheckSettings(...)`
 near the top controls the scan, particle count, turn counts and cooling target.
+Both tracking checks add a circular aperture of radius 0.025 m at the tracking
+start (`septum.p`), centred on the design orbit x = y = 0. It is checked on the
+first passage and every turn; existing apertures are retained. Configure it with
+`CheckSettings(aperture_radius=...)`. Each tracking result records `start_aperture`.
 The correction `report` and `line` retain their original meaning; `check_report`
 contains the separate check outcomes. Checks also run on a retained
 `partial_machine.json` when final polishing did not converge.
@@ -1193,7 +1197,10 @@ script scope, so their measurements and results remain available in IPython.
   preparation and pilot. This is a survival map, not a local Touschek momentum
   acceptance or lifetime calculation.
 
-Both use explicit `twiss4d()` calls, radiation and RF kicks off. Each clean
+Particle-tracking scripts 111, 112 and 113 use the same 2.5 cm radius circular
+aperture at the tracking start. `APERTURE_RADIUS` controls its radius in metres.
+
+Scripts 110 and 111 use explicit `twiss4d()` calls, radiation and RF kicks off. Each clean
 comparison starts from the same saved machine, retaining nominal optics and
 nonlinear strengths while disabling errors and every installed correction
 switch. The corrected copy retains its saved strengths; no correction or
@@ -1240,9 +1247,12 @@ Tracking uses quantum radiation and RF at the synchronous-machine settings;
 no longitudinal closure shift is applied to the tracking map.
 
 Efficiency means survival for the requested turns, not a demonstrated
-long-term capture probability. The input apertures and global tracking limit
-are retained; no septum interception, injection bump, added chamber model or
-beam-beam interaction is included. Preparation failures produce a failed
+long-term capture probability. A circle of radius 2.5 cm centred on x = y = 0
+is added at `septum.p` for tracking; particles outside it are lost. The input
+apertures and global tracking limit are retained. This single aperture does not
+model the chamber around the ring or septum interception; no injection bump or
+beam-beam interaction is included. Older results without `start_aperture` did
+not include this additional limit. Preparation failures produce a failed
 summary with no efficiency, rather than a misleading zero-efficiency result.
 
 Outputs under `INPUT.parent / 'injection_efficiency'` include `summary.json`,

@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xobjects as xo
 import xtrack as xt
+from tracking_aperture import DEFAULT_APERTURE_RADIUS, install_start_aperture
 
 HERE = Path(__file__).resolve().parent
 CHECK_CONFIG = globals().get('CHECK_CONFIG', {})  # Overrides supplied by 101's check runner.
@@ -28,6 +29,7 @@ OUTPUT_DIR = Path(CHECK_CONFIG.get('output_dir', INPUT.parent / 'injection_effic
 START = CHECK_CONFIG.get('start', 'septum.p')
 NUM_PARTICLES = CHECK_CONFIG.get('num_particles', 50)
 NUM_TURNS = CHECK_CONFIG.get('num_turns', 1000)
+APERTURE_RADIUS = CHECK_CONFIG.get('aperture_radius', DEFAULT_APERTURE_RADIUS)
 DELTA_OFFSET = -0.0117             # Relative to synchronous orbit at the septum.
 GEMITT_X = 0.12e-9                # Booster geometric emittances [m].
 GEMITT_Y = 10e-12
@@ -165,7 +167,8 @@ summary = dict(input=str(INPUT.resolve()), input_sha256=hashlib.sha256(INPUT.rea
     launch_centroid='tracked-machine off-energy orbit',
     longitudinal_launch='independent Gaussian zeta/delta about the off-energy orbit',
     efficiency_definition='fraction of injected particles surviving all requested turns',
-    aperture_policy='retain input apertures and global tracking limit; no added chamber or septum',
+    aperture_radius=APERTURE_RADIUS,
+    aperture_policy='circular limit at tracking start; retain input apertures and global tracking limit; no septum model',
     efficiency=None, status='preparing')
 (OUTPUT_DIR / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
 try:
@@ -203,6 +206,10 @@ try:
 
     # Keep RF/tapering at their synchronous-machine settings during injection.
     line.discard_tracker()
+    summary['start_aperture'] = install_start_aperture(line, APERTURE_RADIUS, start=START)
+    table = line.get_table()
+    summary['aperture_elements'] = table.name[np.char.startswith(
+        np.asarray(table.element_type, dtype=str), 'Limit')].tolist()
     line.build_tracker(_context=xo.ContextCpu(omp_num_threads=TRACKING_THREADS))
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
     particles = make_injected_bunch(line, twiss, nominal_twiss)
