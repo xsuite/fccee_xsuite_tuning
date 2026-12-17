@@ -3,7 +3,7 @@
 Installation of misalignments and multipolar imperfection followed by correction
 for the FCC-ee lattice using Xsuite. The workflow starts from a clean lattice,
 installs reproducible errors and correction knobs, then corrects through a
-beta squeeze or an error-strength ramp. On-momentum IP correction follows the global correction. A separate transmission
+beta squeeze or an error-strength ramp. IP waist and joint dispersion/coupling correction follow the on-momentum global correction. A separate transmission
 script tracks a selected injection configuration with optional beam-beam and beamstrahlung.
 
 The correction covers horizontal and vertical orbit, phase advances,
@@ -71,8 +71,9 @@ Input and output paths are resolved relative to the scripts.
 | Script | Result |
 | --- | --- |
 | [`100a_prepare_reference.py`](100a_prepare_reference.py) | Set the desired bare tune in the reference machine and squeeze optics. |
-| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare reusable global and on-momentum IP response matrices/SVDs. |
-| [`101_correct.py`](101_correct.py) | Global correction, then on-momentum IP waist and coupling/dispersion correction. |
+| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare reusable global and IP response matrices/SVDs. |
+| [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Prepare only the shared IP responses; no global response rebuild. |
+| [`101_correct.py`](101_correct.py) | On-momentum global correction and IP waist, then on-momentum IP coupling/dispersion and off-momentum improvement. |
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
 | [`110_transmission.py`](110_transmission.py) | Track pure-energy, pure-betatron or hybrid injection with configurable optics, clearances and strong bunch. |
 
@@ -264,29 +265,56 @@ python -u 101_correct.py
 ```
 
 The minimal workflow first sets the desired tune in the clean reference with
-`100a`, then prepares global and on-momentum IP response caches with `100b`.
-`101` applies the global correction followed by IP waist and IP
-coupling/dispersion correction when `RUN_IP_CORRECTION` is enabled. There is no
-multi-momentum IP correction. The reference and response caches are generated
-under `experiments/minimal_reference/` and reused across seeds.
+`100a`, then prepares global and IP response caches with `100b`.
+Use `100c_prepare_ip_responses.py` to prepare only the shared IP matrices.
+`101` strictly loads those caches: a missing or incompatible cache stops the
+run with instructions to prepare it separately, without building a response
+on the fly.
 
-The IP response probes and correction trials restore the baseline BPM orbit
-and tunes with the saved global responses. Three numerical directions check
-each nominal IP matrix against the actual machine before correction. Waist
-correction stops once the maximum IP absolute alpha is at most 0.01 and the
-maximum relative IP beta error is at most 0.005 (0.5%); these tolerances are
-editable in `IPSettings`. The weighted objective contains preservation terms
-and need not reach zero. A plateau after reaching these waist targets does not
-trigger a new matrix measurement.
+The IP sequence is waist → on-momentum coupling/dispersion → off-momentum
+improvement. The last stage runs only after on-momentum acceptance passes.
+It fits vertical dispersion, IP orbit shifts and complex coupling at ±0.3%
+and ±0.6%, relative to the local synchronous momentum including the radiation
+sawtooth. Set `IPSettings(momentum_offsets=())` to omit that stage.
+The global correction stays on momentum; no correction stage uses beam–beam.
 
-A failed response check, or a stalled correction before reaching its physical
-targets, can trigger one response measurement on the actual seed. That response
-receives its own `max_iterations` budget, including when the cached response
-stalled on its last attempt. The viewer reports the response source and stage
-stop reason; `iteration_limit`, `small_improvement`, and `stalled` do not by
-themselves certify that physical targets have been met. Coupling/dispersion
-currently retains objective-based stopping rather than a separate physical
-target gate.
+All IP stages reuse nominal matrices. Routine defaults are
+`check_directions=0` and `allow_measured_fallback=False`: there are no directional
+probes and no automatic seed-specific response builds. A stall retains the
+best candidate and records the unmet targets. Optional diagnostics require an
+explicit settings change. Orbit and tune restoration use their cached global
+responses on every trial. Accepted trial optics are reused without a duplicate
+Twiss evaluation.
+
+Content-addressed caches under `experiments/minimal_reference/ip_responses/`
+preserve previous matrices. Metadata covers reference lattice, knobs, weights,
+observation layout and numerical response implementation; changes to solver
+iteration budgets do not invalidate the physics response. Preparation uses
+three isolated response workers by default. Its one-time cost is reported
+separately from per-seed correction time.
+
+Physical acceptance remains: maximum IP alpha magnitude ≤0.01, relative IP
+beta error ≤0.005, global C− ≤3×10⁻⁴, IP coupling RDT magnitudes ≤3×10⁻⁴ and
+IP Dy ≤1 µm. The off-momentum stage uses a constrained response fit and actual
+Twiss verification. Relative to its starting machine, off-momentum beta changes
+are limited to 1% RMS and C− to 120% of its starting value (with a 3×10⁻⁴ floor).
+The off-momentum residuals are soft objectives, not guaranteed zero residuals.
+The original six-seed cohort keeps those fixed limits. The current `101`
+configuration explicitly uses a relaxed IP alpha limit of 0.03 and a post-IP
+global C− ceiling of 5×10⁻⁴; its beta limit remains 0.005. These are acceptance
+settings and do not require rebuilding the cached responses.
+
+The saved candidate is reloaded for final acceptance. An incomplete result
+stays inside `ip_correction/`; `101` retains the global machine and does not
+publish the candidate as `final_machine.json.gz`. The viewer shows all three
+stages, cache use, skipped stages, stopping reasons and acceptance failures.
+
+`cached_ip_cohort.py` runs a fixed-settings, optics-only cohort on saved global
+results for 132504 and 132601–132603, plus fresh global corrections for 132604
+and 132605. It preserves the originals, allows one global correction and one
+cached IP correction concurrently, and writes a live `summary.md`/`summary.json`
+with stage outcomes and elapsed time. No transmission is launched by this
+cohort; that remains a separate validation of the optics results.
 
 `100b` computes the six clean responses (horizontal/vertical orbit, coupling,
 phase optics, tunes and Q') and their weighted SVDs. It does no threading or
@@ -1179,7 +1207,7 @@ transmission workflow and the optional post-correction diagnostics above.
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
-| [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | On-momentum IP correction, bounded fallback and reusable numerical responses. |
+| [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | IP correction, constrained chromatic stage, bounded fallback and reusable responses. |
 | [`transmission.py`](transmission.py), [`transmission_tracking.py`](transmission_tracking.py), [`transmission_plots.py`](transmission_plots.py) | Injection geometry, tracking, checkpoints and plots. |
 | [`commissioning_settings.py`](commissioning_settings.py) | Shared 100b/101 response weights and correction settings. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |

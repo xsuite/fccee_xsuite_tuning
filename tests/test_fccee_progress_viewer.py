@@ -397,3 +397,61 @@ def test_interrupted_checks_mark_pending_checks_not_run(tmp_path, settings):
         state = feed.snapshot()
         assert state['status'] == 'interrupted'
         assert state['checks']['injection_efficiency']['status'] == 'not_run'
+
+
+def test_live_ip_report_supplies_targets_and_true_stage_baselines(tmp_path,settings):
+    path=tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path,workflow='Cached IP cohort',settings=settings,input_file='global.json')) as log:
+        emit(log,'ip_planned',dict(stage_names=['waist','coupling_dispersion']))
+        directory=tmp_path/'correction';directory.mkdir()
+        report=directory/'progress.json'
+        report.write_text(json.dumps(dict(input='global.json',settings={'c_minus_tolerance':5e-4},
+            before={'max_ip_alpha':.16},history=[
+                dict(stage='waist',metrics={'max_ip_alpha':.006}),
+                dict(stage='coupling_dispersion',iterations=[{'metrics':{'c_minus':.000327}}])])) )
+        feed=RunFeed(path)
+        context=feed.snapshot()['ip_context']
+        assert context['settings']['c_minus_tolerance']==5e-4
+        assert context['stage_before']['waist']=={'max_ip_alpha':.16}
+        assert context['stage_before']['coupling_dispersion']=={'max_ip_alpha':.006}
+        # Never relabel the first accepted trial as the starting machine.
+        assert context['stage_before']['waist']!={'max_ip_alpha':.006}
+        started=feed.started
+        os.utime(report,(started-10,started-10))
+        assert feed.snapshot()['ip_context']=={}
+        report.write_text(json.dumps(dict(input='other_machine.json',settings={'c_minus_tolerance':.1})))
+        assert feed.snapshot()['ip_context']=={}
+
+
+def test_ip_report_accepts_new_global_snapshot_in_same_run(tmp_path,settings):
+    path=tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path,workflow='squeeze',settings=settings,input_file='reference.json')) as log:
+        emit(log,'ip_planned',dict(stage_names=['waist']))
+        global_input=tmp_path/'global_machine.json.gz';global_input.write_text('test fixture')
+        directory=tmp_path/'ip_correction';directory.mkdir()
+        (directory/'progress.json').write_text(json.dumps(dict(input=str(global_input),before={'max_ip_alpha':.2})))
+        assert RunFeed(path).snapshot()['ip_context']['before']=={'max_ip_alpha':.2}
+
+
+@pytest.mark.parametrize('target_met,stage_status,expected',[
+    (True,'completed','Accepted — no further improvement'),
+    (False,'incomplete','IP stage finished: stalled'),
+    (True,'failed','IP stage finished: stalled'),
+])
+def test_accepted_optional_stage_keeps_solver_reason_in_diagnostics(tmp_path,settings,target_met,stage_status,expected):
+    path=tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path,workflow='Cached IP cohort',settings=settings,input_file='global.json')) as log:
+        emit(log,'ip_planned',dict(stage_names=['chromatic_coupling_dispersion']))
+        record=logging.LogRecord('corr_ip',logging.INFO,'',0,'IP stage finished: stalled',(),None)
+        record.event='ip_progress'
+        record.progress=dict(stage='chromatic_coupling_dispersion',status=stage_status,
+            message='IP stage finished: stalled',stop_reason='stalled',target_met=target_met,
+            accepted_steps=0,acceptance_failures=[] if target_met else ['C− above limit'])
+        log.emit(record)
+        snapshot=RunFeed(path).snapshot()
+        assert snapshot['logs'][-1]['message']==expected
+        assert snapshot['logs'][-1]['raw_message']=='IP stage finished: stalled'
+        stage=snapshot['ip_stages']['chromatic_coupling_dispersion']
+        assert stage['stop_reason']=='stalled'
+        assert stage['status']==stage_status
+        assert stage['message']==expected

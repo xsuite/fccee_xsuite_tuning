@@ -29,7 +29,7 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             break
         step = ip_response.solve(response, residual, u)
         step *= min(1., 20 / max(1e-20, max(abs(step))))
-        before = float(residual @ residual)
+        before = float(residual @ residual + .03**2*(u @ u))
         accepted = False
         for gain in [1., .5, .25, .125, .0625]:
             evaluation.set(values + (u + gain * step) * scales)
@@ -37,15 +37,18 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
                 trial = evaluation.evaluate() - target
             except (ValueError, RuntimeError):
                 continue
-            if float(trial @ trial) < before:
+            if float(trial @ trial + .03**2*np.sum((u+gain*step)**2)) < before:
                 u += gain * step
+                residual = trial
+                metrics = evaluation.model.metrics(evaluation.last_twiss)
                 accepted = True
                 accepted_steps += 1
                 break
         # Discard rejected trials, including their inner orbit/tune corrections.
-        residual, metrics = retained_state()
+        if not accepted:
+            residual, metrics = retained_state()
         report(dict(iteration=attempt, accepted=accepted,
-                    objective=float(residual @ residual), metrics=metrics,
+                    objective=float(residual @ residual + .03**2*(u @ u)), metrics=metrics,
                     target_met=bool(target_met(metrics)),
                     inner_feedback=evaluation.last_feedback))
         attempt += 1
@@ -54,7 +57,7 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             stop_reason = 'targets_met'
             break
         if not accepted:
-            if measured:
+            if measured or not settings.allow_measured_fallback:
                 stop_reason = 'stalled'
                 break
             response = fallback(values + u * scales,
@@ -65,9 +68,9 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             response_attempt = 0
             residual, metrics = retained_state()
             continue
-        if before - float(residual @ residual) < settings.minimum_relative_improvement * max(before, 1.):
+        if before - float(residual @ residual + .03**2*(u @ u)) < settings.minimum_relative_improvement * max(before, 1.):
             stop_reason = 'small_improvement'
             break
-    return dict(u=u, metrics=metrics, objective=float(residual @ residual),
+    return dict(u=u, metrics=metrics, objective=float(residual @ residual + .03**2*(u @ u)),
                 stop_reason=stop_reason, target_met=bool(target_met(metrics)),
                 accepted_steps=accepted_steps, attempts=attempt, measured=measured)

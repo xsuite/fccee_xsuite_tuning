@@ -105,7 +105,7 @@ def test_waist_targets_stop_without_calibrating_residual_floor():
 
 def test_fallback_on_last_iteration_gets_used():
     evaluation = ToyEvaluation()
-    settings = IPSettings(max_iterations=1)
+    settings = IPSettings(max_iterations=1, allow_measured_fallback=True)
     calls, rows = [], []
     def fallback(values, reason):
         calls.append(values.copy())
@@ -124,7 +124,7 @@ def test_fallback_on_last_iteration_gets_used():
 
 def test_unsuccessful_fallback_is_bounded_and_restores_retained_state():
     evaluation = ToyEvaluation()
-    settings = IPSettings(max_iterations=1)
+    settings = IPSettings(max_iterations=1, allow_measured_fallback=True)
     calls = []
     def fallback(values, reason):
         calls.append(values.copy())
@@ -148,3 +148,102 @@ def test_waist_targets_require_both_alpha_and_beta():
                                                 max_ip_beta_relative_error=.00398))
     assert not settings.targets_met('waist', dict(max_ip_alpha=.00995,
                                                 max_ip_beta_relative_error=.006))
+
+
+def test_joint_step_preserves_coupling_boundary_instead_of_rejecting_descent():
+    from ip_joint_correction import constrained_step
+    # Unconstrained descent would increase the first coordinate above the
+    # coupling bound. A useful improvement is still available in coordinate 2.
+    matrix=np.eye(3)
+    vector=np.array([1.,0.,4.]);target=np.array([3.,0.,0.])
+    groups=[dict(indices=np.array([0,1]),center=np.zeros(2),radius=1.,name='coupling')]
+    step,result=constrained_step(matrix,vector-target,np.zeros(3),vector,groups)
+    assert result['success']
+    assert np.linalg.norm((vector+step)[:2]) <= 1.+1e-6
+    assert abs((vector+step)[2]) < .01
+    assert step[0] <= 1e-6
+
+
+def test_joint_step_repairs_initial_violation_without_relaxing_limit():
+    from ip_joint_correction import constrained_step
+    vector=np.array([1.5,0.,4.]);target=np.array([3.,0.,0.])
+    groups=[dict(indices=np.array([0,1]),center=np.zeros(2),radius=1.,name='coupling')]
+    step,result=constrained_step(np.eye(3),vector-target,np.zeros(3),vector,groups)
+    assert result['success']
+    assert np.linalg.norm((vector+step)[:2]) <= 1.+1e-6
+
+
+def test_joint_impossible_constraints_report_failure():
+    from ip_joint_correction import constrained_step
+    groups=[dict(indices=np.array([0]),center=np.zeros(1),radius=1.,name='coupling')]
+    _,result=constrained_step(np.zeros((1,2)),np.array([2.]),np.zeros(2),np.array([2.]),groups)
+    assert not result['success']
+
+
+def test_off_momentum_offsets_follow_local_synchronous_momentum():
+    from ip_joint_correction import JointEvaluation
+    calls=[]
+    def twiss(**kwargs):
+        calls.append(kwargs)
+        return kwargs['delta0']
+    evaluation=JointEvaluation.__new__(JointEvaluation)
+    evaluation.model=SimpleNamespace(line=SimpleNamespace(twiss=twiss),kw={'steps_R_matrix':{'dx':1e-6}})
+    evaluation.settings=IPSettings()
+    sync=SimpleNamespace(delta=np.array([.0017]),particle_on_co=object())
+    result=evaluation.off_twiss(sync)
+    np.testing.assert_allclose(list(result.values()),np.array(evaluation.settings.momentum_offsets)+.0017)
+    assert all(call['method']=='5d' and call['co_guess'] is sync.particle_on_co for call in calls)
+
+
+def test_ip_acceptance_does_not_relax_global_coupling():
+    metrics=dict(max_ip_alpha=.005,max_ip_beta_relative_error=.002,c_minus=3.4e-4,
+                 max_ip_f1001=1e-5,max_ip_f1010=1e-5,max_ip_dy_m=1e-8)
+    assert any('c_minus' in failure for failure in IPSettings().acceptance_failures(metrics))
+    metrics['c_minus']=2.9e-4
+    assert IPSettings().acceptance_failures(metrics)==[]
+    metrics['c_minus']=float('nan')
+    assert IPSettings().acceptance_failures(metrics)
+
+
+def test_cached_only_stall_never_requests_measurement():
+    evaluation=ToyEvaluation()
+    def forbidden(*args):
+        pytest.fail('Cached-only mode must never build a seed response')
+    result=correct_stage(evaluation,toy_response(-1.),np.zeros(1),np.ones(1),np.zeros(2),
+        settings=IPSettings(),measured=False,fallback=forbidden,target_met=lambda m:False,report=lambda row:None)
+    assert result['stop_reason']=='stalled'
+    assert not result['measured']
+    assert evaluation.value==0.
+    assert IPSettings().check_directions==0
+
+
+def test_missing_cache_does_not_build_during_correction(tmp_path,monkeypatch):
+    import corr_ip
+    model=SimpleNamespace(twiss=lambda:None)
+    monkeypatch.setattr(corr_ip,'nominal_model',lambda *args:model)
+    monkeypatch.setattr(corr_ip,'orbit_response_data',lambda *args:{})
+    monkeypatch.setattr(corr_ip,'Feedback',lambda *args:None)
+    monkeypatch.setattr(corr_ip,'make_evaluation',lambda *args:SimpleNamespace(spec={'reference':'test'}))
+    def forbidden(*args,**kwargs):pytest.fail('Missing caches must not cause on-the-fly preparation')
+    monkeypatch.setattr(corr_ip,'measure_response',forbidden)
+    with pytest.raises(FileNotFoundError,match='100c_prepare_ip_responses'):
+        corr_ip.prepare_ip_responses(tmp_path,allow_build=False)
+
+
+def test_chromatic_restoration_is_a_separate_stage():
+    from corr_ip import stage_names
+    assert stage_names(IPSettings())==['waist','coupling_dispersion','chromatic_coupling_dispersion']
+    assert stage_names(IPSettings(momentum_offsets=()))==['waist','coupling_dispersion']
+
+
+def test_cached_joint_stall_never_requests_measurement(monkeypatch):
+    import ip_joint_correction as joint
+    evaluation=SimpleNamespace(set=lambda values:None,evaluate=lambda:np.array([1.]),
+        target=np.zeros(1),violations=lambda vector:np.zeros(1),constraints=[],
+        metrics=lambda:{'example':1.},acceptance=lambda:['unmet'],last_feedback={})
+    monkeypatch.setattr(joint,'constrained_step',lambda *args:(np.zeros(1),dict(success=False)))
+    def forbidden(*args):pytest.fail('Joint cached fit must not build a seed response')
+    result=joint.correct_joint_stage(evaluation,{'matrix':np.ones((1,1))},np.zeros(1),np.ones(1),
+        settings=IPSettings(),measured=False,fallback=forbidden,report=lambda row:None)
+    assert result['stop_reason']=='stalled' and result['attempts']==1
+    assert not result['measured'] and not result['target_met']

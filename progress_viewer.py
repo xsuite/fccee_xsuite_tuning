@@ -58,9 +58,18 @@ class RunFeed:
             self.run_id = record['run_id']
         event, data, timestamp = record['event'], record.get('data', {}), record['time']
         self.updated = timestamp
+        display_message = record.get('message')
+        if (event == 'ip_progress' and data.get('stage') == 'chromatic_coupling_dispersion'
+                and data.get('status') == 'completed' and data.get('target_met') is True
+                and not data.get('acceptance_failures')
+                and data.get('stop_reason') in ('stalled', 'iteration_limit', 'small_improvement')):
+            display_message = ('Accepted — no further improvement' if data.get('accepted_steps') == 0
+                               else 'Accepted — improvement retained')
+            data = dict(data, message=display_message)
         if record.get('message'):
             self.logs.append(dict(time=timestamp, level=record.get('level', 'INFO'),
-                                  logger=record.get('logger', ''), message=record['message']))
+                                  logger=record.get('logger', ''), message=display_message,
+                                  raw_message=record['message']))
         if event == 'run_started':
             self.metadata = data
             self.started = timestamp
@@ -136,7 +145,7 @@ class RunFeed:
             self.ip_stages = {name: dict(status='pending') for name in data.get('stage_names', data.get('stages', []))}
         elif event == 'ip_progress':
             self.ip_status = 'in_progress'
-            self.status, self.phase = 'in_progress', 'On-momentum IP correction'
+            self.status, self.phase = 'in_progress', 'IP correction'
             name = data['stage']
             stage = self.ip_stages.setdefault(name, {})
             stage.update(data)
@@ -149,7 +158,7 @@ class RunFeed:
         elif event == 'ip_finished':
             self.ip_status = data['status']
             self.ip_result = data
-            self.status = ('in_progress' if self.checks_status == 'planned' else 'completed') if data['status'] == 'completed' else 'failed'
+            self.status = ('in_progress' if self.checks_status == 'planned' else 'completed') if data['status'] == 'completed' else data['status'] if data['status'] == 'incomplete' else 'failed'
             self.phase = 'Preparing post-correction checks' if self.status == 'in_progress' else 'Finished'
             self.stage = None
         elif event == 'checks_planned':
@@ -216,6 +225,39 @@ class RunFeed:
             elif message.startswith('Finding full optics'):
                 self.stage = 'Finding stable optics'
 
+    def ip_context(self):
+        """Read published IP targets/baselines, including for already-running jobs.
+
+        No lattice work: this is the small atomic report written by correction.
+        Reject reports from a previous run or a different input machine.
+        """
+        if not self.ip_status or self.started is None:
+            return {}
+        for directory in ('correction', 'ip_correction'):
+            path = self.path.parent / directory / 'progress.json'
+            try:
+                if path.stat().st_mtime < self.started:
+                    continue
+                report = json.loads(path.read_text())
+                same_input = report.get('input') == self.metadata.get('input')
+                local_input = self.path.parent / 'global_machine.json.gz'
+                if not same_input:
+                    same_input = (Path(report.get('input', '')).resolve() == local_input.resolve()
+                                  and local_input.stat().st_mtime >= self.started)
+                if not same_input:
+                    continue
+                before = report.get('before')
+                previous = before
+                baselines = {}
+                for row in report.get('history', []):
+                    baselines[row['stage']] = row.get('before', previous)
+                    iterations = row.get('iterations', [])
+                    previous = row.get('metrics') or (iterations[-1].get('metrics') if iterations else None) or previous
+                return dict(before=before, settings=report.get('settings', {}), stage_before=baselines)
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+        return {}
+
     def snapshot(self):
         with self.lock:
             try:
@@ -271,7 +313,8 @@ class RunFeed:
                 orbit_history=list(self.orbit_history), logs=list(self.logs),
                 correction_status=self.correction_status, checks_status=self.checks_status,
                 checks_output=self.checks_output, checks=self.checks,
-                ip_status=self.ip_status, ip_stages=self.ip_stages, ip_result=self.ip_result)
+                ip_status=self.ip_status, ip_stages=self.ip_stages, ip_result=self.ip_result,
+                ip_context=self.ip_context())
 
 
 def make_handler(feeds):

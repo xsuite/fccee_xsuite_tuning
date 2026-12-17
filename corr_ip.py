@@ -1,7 +1,8 @@
-"""On-momentum IP waist/coupling correction with reusable responses and orbit feedback."""
+"""IP waist and joint dispersion/coupling correction with reusable responses."""
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -16,33 +17,53 @@ import ip_response_cache as ip_response
 from ip_correction_steps import correct_stage
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
-STAGES = ['waist', 'coupling_dispersion']
+STAGES = ['waist', 'coupling_dispersion', 'chromatic_coupling_dispersion']
 logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class IPSettings:
     start: str = 'inj_kick1.1.p'
-    max_iterations: int = 6
-    check_directions: int = 3
+    max_iterations: int = 12
+    check_directions: int = 0  # Optional diagnostic; routine correction makes no probes.
+    allow_measured_fallback: bool = False
     response_tolerance: float = .2
     minimum_relative_improvement: float = 1e-4
     waist_alpha_tolerance: float = .01
     waist_beta_relative_tolerance: float = .005
 
+    c_minus_tolerance: float = 3e-4
+    ip_rdt_tolerance: float = 3e-4
+    ip_dy_tolerance: float = 1e-6
+    momentum_offsets: tuple = (-.003, .003, -.006, .006)
+    vertical_reference_emittance: float = 2.842828e-12
+    off_coupling_growth: float = 1.2
+    off_beta_rms_tolerance: float = .01
+    response_workers: int = 3
+
     def targets_met(self, stage, metrics):
-        # These are the waist residual scales used by Model.blocks. Coupling
-        # keeps its existing objective-based stopping rule.
-        return (stage == 'waist'
-                and metrics['max_ip_alpha'] <= self.waist_alpha_tolerance
-                and metrics['max_ip_beta_relative_error'] <= self.waist_beta_relative_tolerance)
+        waist = (metrics['max_ip_alpha'] <= self.waist_alpha_tolerance
+                 and metrics['max_ip_beta_relative_error'] <= self.waist_beta_relative_tolerance)
+        return waist if stage == 'waist' else not self.acceptance_failures(metrics)
+
+    def acceptance_failures(self, metrics):
+        limits = dict(max_ip_alpha=self.waist_alpha_tolerance,
+            max_ip_beta_relative_error=self.waist_beta_relative_tolerance,
+            c_minus=self.c_minus_tolerance, max_ip_f1001=self.ip_rdt_tolerance,
+            max_ip_f1010=self.ip_rdt_tolerance, max_ip_dy_m=self.ip_dy_tolerance)
+        return [f'{key}={metrics[key]:.6g} exceeds {limit:.6g}'
+                for key,limit in limits.items() if not np.isfinite(metrics[key]) or metrics[key] > limit*(1+1e-7)]
 
 
 def event(stage, status, message, **data):
     logger.info(message, extra={'event':'ip_progress', 'progress':dict(stage=stage,status=status,message=message,**data)})
 
 
-def plan_ip_correction():
-    logger.info('On-momentum IP correction planned', extra={'event':'ip_planned','progress':dict(stage_names=STAGES)})
+def stage_names(settings):
+    return STAGES if settings.momentum_offsets else STAGES[:2]
+
+
+def plan_ip_correction(settings=None):
+    logger.info('IP correction planned', extra={'event':'ip_planned','progress':dict(stage_names=stage_names(settings or IPSettings()))})
 
 
 class Model:
@@ -85,7 +106,8 @@ class Model:
                     out.append((f'bpm_{k}_{part}', getattr(tw[k][self.obs], part), 2e-3*self.norm))
             out.extend([('ip_dy', tw.dy[self.ii], 1e-6),
                         ('ip_dpy', tw.dpy[self.ii], 1e-4),
-                        ('bpm_dy', tw.dy[self.obs], 1e-4*self.norm)])
+                        ('bpm_dy', tw.dy[self.obs], 1e-4*self.norm),
+                        ('global_cminus', np.array([tw.c_minus_re_0, tw.c_minus_im_0]), 3e-4)])
         return out
 
     def vector(self, tw, stage):
@@ -99,7 +121,7 @@ class Model:
             # use zero IP waist/dispersion/coupling and zero global complex RDTs.
             if name.startswith('ip_log_'):
                 values = nominal[name]
-            elif name.startswith('ip_') or 'f1001' in name or 'f1010' in name:
+            elif name.startswith('ip_') or 'f1001' in name or 'f1010' in name or name == 'global_cminus':
                 values = np.zeros_like(values)
             result.extend(values/scale)
         return np.asarray(result)
@@ -116,7 +138,9 @@ class Model:
             scales = [1e-3/np.sqrt(self.ref['betx',n]*self.ref['bety',n]) for k,n in pairs]
         reference = json.loads((self.reference_dir / 'reference.json').read_text())
         definitions = dict(version=2, inner_feedback='restore baseline BPM orbit and tunes', stage=stage, reference_sha256=reference['reference_sha256'],
-            implementation_sha256=hashlib.sha256(Path(__file__).read_bytes()+Path(ip_response.__file__).read_bytes()).hexdigest(),
+            implementation_sha256=hashlib.sha256(('\n'.join(inspect.getsource(item) for item in
+                (Model, Feedback, Evaluation, nominal_model, make_evaluation, ip_response.measure))).encode()
+                +Path(__file__).with_name('ip_response_workers.py').read_bytes()).hexdigest(),
             xtrack_version=xt.__version__, radiation='mean', method='6d', delta='synchronous only',
             reference_tunes=[float(self.ref.qx), float(self.ref.qy), float(self.ref.qs)],
             knobs=[k for k,n in pairs], magnets=[n for k,n in pairs], scales=list(map(float,scales)),
@@ -250,28 +274,45 @@ class Evaluation:
         return self.model.vector(tw,self.stage)
 
 
-def prepare_ip_responses(reference_dir, *, settings=None):
+def make_evaluation(model, stage, feedback, settings):
+    if stage == 'chromatic_coupling_dispersion':
+        from ip_joint_correction import JointEvaluation
+        return JointEvaluation(model, feedback, settings)
+    return Evaluation(model, stage, feedback)
+
+
+def measure_response(evaluation, values, scales, directory, settings, report):
+    if settings.response_workers == 1:
+        return ip_response.measure(evaluation.set, evaluation.evaluate, values, scales, report=report)
+    from ip_response_workers import measure_parallel
+    return measure_parallel(evaluation, values, scales, directory, settings, report)
+
+
+def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True):
     settings = settings or IPSettings()
     nominal = nominal_model(reference_dir,settings)
     orbit_data = orbit_response_data(reference_dir)
     responses, definitions = {}, {}
-    for stage in STAGES:
-        spec = nominal.definitions(stage)
-        path = Path(reference_dir)/'ip_responses'/f'{stage}.npz'
+    for stage in stage_names(settings):
+        feedback = Feedback(nominal, nominal.twiss(), orbit_data)
+        evaluator = make_evaluation(nominal, stage, feedback, settings)
+        spec = evaluator.spec
+        # Content-addressed caches preserve old definitions and matrices.
+        path = Path(reference_dir)/'ip_responses'/ip_response.fingerprint(spec)/f'{stage}.npz'
         definitions[stage] = spec
         if path.exists():
             responses[stage] = ip_response.load(path,spec)
             event(stage,'cached','Loaded nominal IP response',response_source='nominal cache')
             continue
-        feedback = Feedback(nominal,nominal.twiss(),orbit_data)
-        evaluator = Evaluation(nominal,stage,feedback)
+        if not allow_build:
+            raise FileNotFoundError(f'Missing compatible IP cache: {path}. Run 100c_prepare_ip_responses.py first; correction never builds nominal responses.')
         values = np.array(nominal.line.get(spec['knobs']),float)
         event(stage,'calibrating','Preparing nominal IP response',completed=0,total=len(values))
         count = [0]
         def progress(message):
             count[0] += 1
             event(stage,'calibrating',message,completed=count[0],total=len(values))
-        matrix = ip_response.measure(evaluator.set,evaluator.evaluate,values,np.array(spec['scales']),report=progress)
+        matrix = measure_response(evaluator,values,np.array(spec['scales']),path.parent/'workers',settings,progress)
         responses[stage] = ip_response.save(path,spec,matrix)
         save_json(path.with_suffix('.json'),spec)
     return nominal,responses,definitions
@@ -282,32 +323,44 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
     output = Path(output_dir)
     output.mkdir(parents=True,exist_ok=True)
     started = time.perf_counter()
-    progress = dict(status='running',input=str(input_file),history=[],scope='On momentum, no beam-beam; inner orbit/tune restoration')
+    progress = dict(status='running',input=str(input_file),history=[],settings=asdict(settings),
+        scope='Cached responses: on-momentum waist, on-momentum IP coupling/dispersion, then chromatic improvement; no beam-beam')
     save_json(output/'progress.json',progress)
     try:
-        nominal,responses,definitions = prepare_ip_responses(reference_dir,settings=settings)
+        nominal,responses,definitions = prepare_ip_responses(reference_dir,settings=settings,allow_build=False)
         line,_ = prepare_radiating_line(input_file,'Global-corrected machine',start=settings.start)
         model = Model(line,nominal.ref,nominal.kw,reference_dir)
         initial = model.twiss()
         progress['before'] = model.metrics(initial)
         orbit_data = orbit_response_data(reference_dir)
-        for stage in STAGES:
+        for stage in stage_names(settings):
+            stage_started = time.perf_counter()
+            if stage == 'chromatic_coupling_dispersion' and settings.acceptance_failures(model.metrics(model.twiss())):
+                row = dict(stage=stage, status='not_run', stop_reason='on_momentum_targets_unmet',
+                    target_met=False, accepted_steps=0, response_source='nominal cache', iterations=[],
+                    elapsed_s=0., metrics=model.metrics(model.twiss()))
+                progress['history'].append(row)
+                event(stage,'incomplete','Chromatic stage skipped: on-momentum restoration is incomplete',**{k:v for k,v in row.items() if k not in ('stage','status')})
+                break
             spec = definitions[stage]
-            if model.definitions(stage) != spec:
-                raise ValueError(f'Actual machine and cache definitions differ: {stage}')
             feedback = Feedback(model,model.twiss(),orbit_data)
-            evaluation = Evaluation(model,stage,feedback)
+            evaluation = make_evaluation(model,stage,feedback,settings)
+            if evaluation.spec != spec:
+                raise ValueError(f'Actual machine and cache definitions differ: {stage}')
             knobs,scales = spec['knobs'],np.asarray(spec['scales'])
             values = np.array(line.get(knobs),float)
-            target = model.target(initial,stage)
+            target = evaluation.target if hasattr(evaluation,'target') else model.target(initial,stage)
             response = responses[stage]
-            check = ip_response.check(response['matrix'],evaluation.set,evaluation.evaluate,values,scales,
+            check = (ip_response.check(response['matrix'],evaluation.set,evaluation.evaluate,values,scales,
                 directions=settings.check_directions,tolerance=settings.response_tolerance)
+                if settings.check_directions else dict(skipped=True, reason='Cached-only mode: no directional probes', passed=None))
             row = dict(stage=stage,nominal_response_check=check,response_source='nominal cache',iterations=[])
             progress['history'].append(row)
             event(stage,'correcting','IP response check complete',response_check=check,response_source=row['response_source'])
             measured = False
             def fallback(current,reason):
+                if not settings.allow_measured_fallback:
+                    raise RuntimeError('Seed-specific response measurement is disabled')
                 row['fallback_reason'] = reason
                 row['response_source'] = 'measured on seed'
                 save_json(output/'progress.json',progress)
@@ -317,27 +370,33 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
                 def notify(message):
                     count[0]+=1
                     event(stage,'calibrating',message,completed=count[0],total=len(knobs),response_source='measured on seed')
-                matrix=ip_response.measure(evaluation.set,evaluation.evaluate,current,scales,report=notify)
+                matrix=measure_response(evaluation,current,scales,output/f'{stage}_workers',settings,notify)
                 metadata=dict(spec,provenance=dict(reason=reason,values=current.tolist(),
                     input_sha256=hashlib.sha256(Path(input_file).read_bytes()).hexdigest()))
                 return ip_response.save(output/f'{stage}_measured_response.npz',metadata,matrix)
-            if not check['passed']:
+            if check.get('passed') is False and settings.allow_measured_fallback:
                 response=fallback(values,'Nominal directional check failed');measured=True
             def report_iteration(item):
                 row['iterations'].append(item)
                 save_json(output/'progress.json',progress)
                 event(stage,'correcting','IP correction trial evaluated',response_source=row['response_source'],**item)
-            outcome = correct_stage(evaluation,response,values,scales,target,
-                settings=settings,measured=measured,fallback=fallback,
-                target_met=lambda metrics: settings.targets_met(stage,metrics),
-                report=report_iteration)
+            if stage == 'chromatic_coupling_dispersion':
+                from ip_joint_correction import correct_joint_stage
+                outcome = correct_joint_stage(evaluation,response,values,scales,
+                    settings=settings,measured=measured,fallback=fallback,report=report_iteration)
+            else:
+                outcome = correct_stage(evaluation,response,values,scales,target,
+                    settings=settings,measured=measured,fallback=fallback,
+                    target_met=lambda metrics: settings.targets_met(stage,metrics),
+                    report=report_iteration)
             u = outcome.pop('u')
             metrics = outcome['metrics']
             row.update(outcome)
+            row['elapsed_s'] = time.perf_counter()-stage_started
             line.to_json(output/f'after_{stage}.json.gz')
             save_json(output/f'{stage}_trims.json',{k:dict(before=float(a),after=float(b)) for k,a,b in zip(knobs,values,values+u*scales)})
             save_json(output/'progress.json',progress)
-            event(stage,'completed',f"IP stage finished: {outcome['stop_reason']}",
+            event(stage,'completed' if outcome['target_met'] else 'incomplete',f"IP stage finished: {outcome['stop_reason']}",
                   response_source=row['response_source'],**outcome)
         result=output/'corrected_machine.json.gz'
         line.to_json(result)
@@ -345,7 +404,18 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
         check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False
         check.configure_radiation(model='mean')
         final=check.twiss(**model.kw)
-        progress.update(status='completed',after=model.metrics(final),output=str(result),elapsed_s=time.perf_counter()-started,
+        final_metrics = model.metrics(final)
+        failures = settings.acceptance_failures(final_metrics)
+        if hasattr(evaluation,'acceptance'):
+            # Check the saved machine, including its off-energy optics.
+            model.line = check
+            evaluation.last_twiss = final
+            evaluation.last_off = evaluation.off_twiss(final)
+            failures += [f for f in evaluation.acceptance() if f.startswith('Off-')]
+            final_metrics['off_momentum'] = evaluation.metrics()['off_momentum']
+        accepted = not failures and all(row['target_met'] for row in progress['history'])
+        progress.update(status='completed' if accepted else 'incomplete', accepted=accepted,
+            acceptance_failures=failures, after=final_metrics,output=str(result),elapsed_s=time.perf_counter()-started,
             synchrobetatron_tune_residual=float(final.qx-int(nominal.ref.qx)-2.2*abs(final.qs)))
         save_json(output/'progress.json',progress)
         logger.info('IP correction completed',extra={'event':'ip_finished','progress':progress})
