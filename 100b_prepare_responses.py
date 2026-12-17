@@ -20,11 +20,12 @@ from response_cache import save_responses
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
+REFERENCE_DIR = HERE / 'experiments' / 'minimal_reference'
+INPUT = REFERENCE_DIR / 'optics' / 'fccee_z_lcc_nominal.json'
 SEED = 12345
 START = 'septum.p'
-OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
-OUTPUT_DIR = HERE / 'experiments' / 'response_cache'
+OPTICS_DIR = REFERENCE_DIR / 'optics'
+OUTPUT_DIR = REFERENCE_DIR / 'global_responses'
 OPTICS_INDICES = (49, 44, 39, 34, 29, 24, 19, 14, 9, 4, 0)  # Descending beta*, including both endpoints.
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)
@@ -58,3 +59,7 @@ for index in OPTICS_INDICES:
 # 101 uses this index to snap adaptive beta proposals and load their responses.
 (OUTPUT_DIR / 'points.json').write_text(json.dumps(points, indent=2) + '\n')
 logger.info('Saved %d response points in %.1f s: %s', len(points), perf_counter()-started, OUTPUT_DIR)
+
+# Both local IP responses use the same reference and global inner responses.
+from corr_ip import prepare_ip_responses
+prepare_ip_responses(REFERENCE_DIR)

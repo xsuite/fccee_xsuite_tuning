@@ -78,16 +78,12 @@ def test_runner_saves_failures_and_continues_other_checks(tmp_path, monkeypatch)
         raise ValueError('Optics failed')
     monkeypatch.setattr(checks, 'momentum_check', fail)
     monkeypatch.setattr(checks, 'emittance_check', lambda *args: dict(status='not_met', shrinkage=.1))
-    def injection(*args, **kwargs):
-        calls.append(kwargs['seed'])
-        return dict(status='completed', efficiency=.84)
-    monkeypatch.setattr(checks, 'injection_check', injection)
     report = checks.run_checks(source, tmp_path/'checks', seed=1977, correction_status='polishing_incomplete')
-    assert source.read_text() == 'original machine' and calls == [1977]
+    assert source.read_text() == 'original machine'
     assert report['status'] == 'needs_attention'
     assert report['correction_status'] == 'polishing_incomplete'
     assert report['checks']['momentum_scan']['status'] == 'failed'
-    assert report['checks']['injection_efficiency']['efficiency'] == .84
+    assert report['checks']['emittance_damping']['shrinkage'] == .1
     saved = json.loads((tmp_path/'checks/summary.json').read_text())
     assert saved == report
     assert events[-1][0] == 'checks_finished'

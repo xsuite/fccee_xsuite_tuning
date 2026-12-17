@@ -48,6 +48,9 @@ class RunFeed:
         self.checks_status = None
         self.checks_output = None
         self.checks = {}
+        self.ip_status = None
+        self.ip_stages = {}
+        self.ip_result = None
 
     def apply(self, record):
         if record['run_id'] != self.run_id:
@@ -111,8 +114,9 @@ class RunFeed:
             self.stage = 'Correction: ' + data['status'].replace('_', ' ')
         elif event == 'run_finished':
             self.correction_status = data['status']
-            self.status = 'in_progress' if self.checks_status == 'planned' else data['status']
-            self.phase, self.stage = ('Preparing post-correction checks' if self.checks_status == 'planned'
+            pending_ip = self.ip_status == 'planned' and data['status'] == 'completed'
+            self.status = 'in_progress' if pending_ip or self.checks_status == 'planned' else data['status']
+            self.phase, self.stage = ('Preparing IP correction' if pending_ip else 'Preparing post-correction checks' if self.checks_status == 'planned'
                                       else 'Finished'), None
             self.metrics = data['metrics']
             if 'orbit' in self.metrics:
@@ -123,6 +127,31 @@ class RunFeed:
             for check in self.checks.values():
                 if check['status'] == 'pending':
                     check['status'] = 'not_run'
+        elif event == 'run_resumed':
+            self.metadata['pid'] = data['pid']
+            self.status, self.phase, self.stage = 'in_progress', 'Resuming correction', None
+        elif event == 'ip_planned':
+            self.ip_status = 'planned'
+            self.ip_result = None
+            self.ip_stages = {name: dict(status='pending') for name in data.get('stage_names', data.get('stages', []))}
+        elif event == 'ip_progress':
+            self.ip_status = 'in_progress'
+            self.status, self.phase = 'in_progress', 'On-momentum IP correction'
+            name = data['stage']
+            stage = self.ip_stages.setdefault(name, {})
+            stage.update(data)
+            if 'iteration' in data:
+                stage.setdefault('history', []).append(dict(iteration=data['iteration'],
+                    objective=data['objective'], accepted=data.get('accepted'),
+                    metrics=data.get('metrics'), response_source=data.get('response_source')))
+                stage['history'] = stage['history'][-200:]
+            self.stage = name.replace('_', ' ') + ': ' + data['message']
+        elif event == 'ip_finished':
+            self.ip_status = data['status']
+            self.ip_result = data
+            self.status = ('in_progress' if self.checks_status == 'planned' else 'completed') if data['status'] == 'completed' else 'failed'
+            self.phase = 'Preparing post-correction checks' if self.status == 'in_progress' else 'Finished'
+            self.stage = None
         elif event == 'checks_planned':
             self.checks_status = 'planned'
             self.checks = {item['check']: dict(item, status='pending', completed=0,
@@ -241,7 +270,8 @@ class RunFeed:
                 attempts=list(self.attempts), iterations=list(self.iterations),
                 orbit_history=list(self.orbit_history), logs=list(self.logs),
                 correction_status=self.correction_status, checks_status=self.checks_status,
-                checks_output=self.checks_output, checks=self.checks)
+                checks_output=self.checks_output, checks=self.checks,
+                ip_status=self.ip_status, ip_stages=self.ip_stages, ip_result=self.ip_result)
 
 
 def make_handler(feeds):

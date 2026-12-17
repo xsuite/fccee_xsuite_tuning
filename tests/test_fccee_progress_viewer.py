@@ -112,6 +112,68 @@ def emit(handler, event, data=None, **extra):
     handler.handle(record)
 
 
+def test_ip_plan_survives_progress_serialization(tmp_path, settings):
+    path = tmp_path / 'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings,
+                             input_file='input.json')) as log:
+        emit(log, 'ip_planned', dict(stage_names=['waist', 'coupling_dispersion']))
+        snapshot = RunFeed(path).snapshot()
+        assert snapshot['ip_status'] == 'planned'
+        assert snapshot['ip_stages'] == {
+            'waist': {'status': 'pending'},
+            'coupling_dispersion': {'status': 'pending'},
+        }
+
+
+def test_resume_keeps_global_history_and_updates_pid(tmp_path, settings, monkeypatch):
+    path = tmp_path / 'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings,
+                             input_file='input.json')) as log:
+        original_run_id = log.run_id
+        emit(log, 'run_finished', dict(status='completed', metrics={}, beta_factor=1.))
+    original = path.read_bytes()
+    monkeypatch.setattr(os, 'getpid', lambda: 123456789)
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings,
+                             input_file='input.json', resume=True)) as log:
+        emit(log, 'ip_planned', dict(stage_names=['waist']))
+        state = RunFeed(path).snapshot()
+        assert state['run_id'] == original_run_id
+        assert state['correction_status'] == 'completed'
+        assert state['status'] == 'in_progress'
+        assert state['metadata']['pid'] == 123456789
+        assert state['ip_status'] == 'planned'
+    assert path.read_bytes().startswith(original)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match='Cannot resume'):
+        ProgressLog(path, workflow='squeeze', settings=settings,
+                    input_file='other.json', resume=True)
+    assert path.read_bytes() == before
+
+
+def test_ip_plot_history_keeps_trial_decisions_and_restarts_cleanly(tmp_path, settings):
+    path = tmp_path / 'progress.jsonl'
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings,
+                             input_file='input.json')) as log:
+        emit(log, 'ip_planned', dict(stage_names=['waist', 'coupling_dispersion']))
+        for index, accepted in enumerate([True, False]):
+            emit(log, 'ip_progress', dict(stage='waist', status='correcting',
+                message='Trial evaluated', iteration=index, objective=3.,
+                accepted=accepted, metrics={'max_ip_alpha': .01},
+                response_source='nominal cache'))
+        emit(log, 'ip_finished', dict(status='completed', before={'max_ip_alpha': .2},
+                                      after={'max_ip_alpha': .01}))
+        feed = RunFeed(path)
+        state = feed.snapshot()
+        history = state['ip_stages']['waist']['history']
+        assert [item['accepted'] for item in history] == [True, False]
+        assert history[1]['metrics'] == {'max_ip_alpha': .01}
+        assert state['ip_result']['before'] == {'max_ip_alpha': .2}
+        emit(log, 'ip_planned', dict(stage_names=['waist', 'coupling_dispersion']))
+        state = feed.snapshot()
+        assert state['ip_result'] is None
+        assert state['ip_stages']['waist'] == {'status': 'pending'}
+
+
 def test_flush_compact_trials_and_nonfinite_readouts(tmp_path, settings):
     path=tmp_path/'progress.jsonl'
     with_handler=ProgressLog(path, workflow='error_ramp', settings=settings, input_file='input.json')

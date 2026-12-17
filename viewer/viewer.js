@@ -181,11 +181,121 @@ function renderChecks(data) {
   const initial=result?.initial_emittance_pm??cooling?.samples?.[0]?.emittance_pm;
   const target=finite(initial)?initial*(1-(result?.minimum_shrinkage??cooling?.minimum_shrinkage??.15)):null;
   checkChart('check-emittance',cooling?.samples||[],'turn',['emittance_pm'],'Turn','Emittance [pm]',{target});
-  const samples=(checks.injection_efficiency?.samples||[]).map(p=>({...p,survival_percent:100*p.efficiency}));
-  checkChart('check-injection',samples,'turn',['survival_percent'],'Turn','Survival [%]',{percent:true});
   $('checks-output').textContent=data.checks_output?`Saved results: ${data.checks_output}`:'';
 }
+const ipStages = [
+  {key:'waist', title:'IP waist', chart:'ip-waist-chart', value:'ip-waist-objective'},
+  {key:'coupling_dispersion', title:'IP coupling / dispersion', chart:'ip-coupling-chart', value:'ip-coupling-objective'}
+];
+const ipMetrics = [
+  {key:'max_ip_alpha', name:'Max |α|', unit:'—', format:v=>v.toFixed(5)},
+  {key:'max_ip_beta_relative_error', name:'Max |Δβ / β|', unit:'%', format:v=>(100*v).toFixed(3)},
+  {key:'max_ip_f1001', name:'Max |f₁₀₀₁|', unit:'—', format:fmt},
+  {key:'max_ip_f1010', name:'Max |f₁₀₁₀|', unit:'—', format:fmt},
+  {key:'max_ip_dy_m', name:'Max |Dy|', unit:'µm', format:v=>(1e6*v).toFixed(3)},
+  {key:'c_minus', name:'Global |C−|', unit:'—', format:fmt}
+];
+const ipStateNames = {pending:'Waiting', planned:'Waiting', cached:'Response ready',
+  calibrating:'Measuring response', correcting:'Correcting', completed:'Finished', failed:'Failed'};
+const ipStopNames = {targets_met:'Waist targets met', small_improvement:'Improvement below stopping threshold',
+  iteration_limit:'Iteration limit reached', stalled:'No improving step found', model_converged:'Model converged'};
+function ipNode(parent, tag, text, className='') {
+  const node=document.createElement(tag);node.textContent=text;node.className=className;parent.append(node);return node;
+}
+function ipObjectiveChart(id, history) {
+  const chart=$(id);chart.replaceChildren();
+  const rows=(history||[]).filter(row=>finite(row.objective));
+  if(!rows.length){svg(chart,'text',{x:60,y:90},'Waiting for correction trials');return;}
+  const log=rows.every(row=>row.objective>0);
+  const transform=v=>log?Math.log10(v):v;
+  const values=rows.map(row=>transform(row.objective));
+  let low=Math.min(...values), high=Math.max(...values);
+  const pad=Math.max((high-low)*.1, log?.08:Math.max(Math.abs(high)*.02,1e-6));low-=pad;high+=pad;
+  const x=i=>62+(rows.length===1?0:i/(rows.length-1))*354;
+  const y=v=>142-(transform(v)-low)/(high-low)*116;
+  svg(chart,'text',{x:62,y:14},`Weighted objective${log?' · log scale':''}`);
+  for(let i=0;i<=4;i++){
+    const position=low+(high-low)*i/4, value=log?10**position:position;
+    const yy=142-i*116/4;
+    svg(chart,'line',{x1:62,x2:416,y1:yy,y2:yy,stroke:'#e2e9ef'});
+    const label=Math.abs(value)>=.01&&Math.abs(value)<1e4?Number(value.toPrecision(3)).toString():fmt(value);
+    svg(chart,'text',{x:55,y:yy+4,'text-anchor':'end'},label);
+  }
+  const ticks=rows.length<=7?rows.map((_,i)=>i):Array.from(new Set(Array.from({length:6},(_,i)=>Math.round(i*(rows.length-1)/5))));
+  for(const i of ticks){
+    svg(chart,'line',{x1:x(i),x2:x(i),y1:26,y2:142,stroke:'#edf1f4'});
+    svg(chart,'text',{x:x(i),y:158,'text-anchor':'middle'},String((rows[i].iteration??i)+1));
+  }
+  svg(chart,'text',{x:240,y:177,'text-anchor':'middle'},'Correction trial');
+  svg(chart,'path',{d:rows.map((row,i)=>`${i?'L':'M'}${x(i)},${y(row.objective)}`).join(' '),fill:'none',stroke:'#087d6c','stroke-width':2});
+  rows.forEach((row,i)=>{
+    const rejected=row.accepted===false;
+    const dot=svg(chart,'circle',{cx:x(i),cy:y(row.objective),r:3.5,fill:rejected?'white':'#087d6c',stroke:rejected?'#b57a15':'#087d6c','stroke-width':1.8});
+    svg(dot,'title',{},`Trial ${(row.iteration??i)+1}: ${row.objective.toPrecision(6)}${rejected?' · rejected':row.accepted===true?' · accepted':''}`);
+  });
+}
+let ipDisplayedRun=null;
+function renderIP(data) {
+  $('ip-panel').hidden=!data.ip_status;
+  if(!data.ip_status)return;
+  if(ipDisplayedRun!==data.run_id){$('ip-response-details').open=false;ipDisplayedRun=data.run_id;}
+  badge('ip-status',statusNames[data.ip_status]||data.ip_status.replaceAll('_',' '),data.ip_status==='completed'?'good':data.ip_status==='failed'?'bad':'');
+  const stages=data.ip_stages||{}, result=data.ip_result;
+  const finished=ipStages.filter(spec=>stages[spec.key]?.status==='completed').length;
+  $('ip-summary').textContent=`${finished} of 2 stages finished${finite(result?.elapsed_s)?` · ${duration(result.elapsed_s)}`:''}. Waist, followed by coupling and vertical dispersion.`;
+  const container=$('ip-stages');container.replaceChildren();
+  const responses=$('ip-responses');responses.replaceChildren();
+  for(const [index,spec] of ipStages.entries()){
+    const stage=stages[spec.key]||{status:'pending'}, history=stage.history||[];
+    const done=stage.status==='completed', active=['correcting','calibrating'].includes(stage.status);
+    const article=ipNode(container,'article','',`ip-stage${done?' done':active?' active':''}`);
+    const heading=ipNode(article,'div','','ip-stage-heading');
+    ipNode(heading,'span',String(index+1),'ip-stage-number');ipNode(heading,'h4',spec.title);
+    ipNode(heading,'span',ipStateNames[stage.status]||stage.status.replaceAll('_',' '),`badge ${done?'good':stage.status==='failed'?'bad':''}`);
+    const source=stage.response_source==='nominal cache'?'Cached nominal response':stage.response_source==='measured on seed'?'Response measured on this machine':'Response pending';
+    ipNode(article,'p',source);
+    if(stage.status==='calibrating'&&stage.total){
+      const bar=document.createElement('progress');bar.max=stage.total;bar.value=stage.completed||0;bar.setAttribute('aria-label',`${spec.title} response columns`);article.append(bar);
+      ipNode(article,'small',`${stage.completed||0} / ${stage.total} columns measured`);
+    }else{
+      const accepted=stage.accepted_steps??history.filter(row=>row.accepted===true).length;
+      const unknown=history.length>0&&history.every(row=>row.accepted===undefined||row.accepted===null);
+      ipNode(article,'small',history.length?`${unknown?history.length:accepted} ${unknown?'recorded trials':'accepted steps'}${!unknown?` · ${history.length} trials`:''}`:done?'Stage finished':stage.status==='cached'?'Ready for validation':'Waiting for measurements');
+    }
+    if(stage.stop_reason)ipNode(article,'small',ipStopNames[stage.stop_reason]||stage.stop_reason.replaceAll('_',' '));
+    const first=history.find(row=>finite(row.objective))?.objective, last=history.filter(row=>finite(row.objective)).at(-1)?.objective;
+    $(spec.value).textContent=finite(last)?`${fmt(first)} → ${fmt(last)}`:'';
+    ipObjectiveChart(spec.chart,history);
+    const detail=ipNode(responses,'div','','ip-response-row');ipNode(detail,'strong',spec.title);
+    ipNode(detail,'p',source);
+    const check=stage.response_check;
+    if(check){
+      const errors=(check.relative_errors||[]).map(v=>finite(v)?`${(100*v).toFixed(1)}%`:'—').join(', ');
+      ipNode(detail,'p',`${check.passed?'Validation passed':'Validation failed'} · direction discrepancies: ${errors}${finite(check.tolerance)?` · limit ${(100*check.tolerance).toFixed(0)}%`:''}`);
+    }else ipNode(detail,'p','Directional validation has not been recorded.');
+  }
+  const before=result?.before, waist=stages.waist?.metrics;
+  const current=result?.after||stages.coupling_dispersion?.metrics||waist;
+  $('ip-current-heading').textContent=result?.status==='completed'?'Final':'Current';
+  $('ip-values-context').textContent=before?'Comparison with the globally corrected input':'Before values become available with the final IP result.';
+  const body=$('ip-metrics');body.replaceChildren();
+  for(const spec of ipMetrics){
+    const tr=ipNode(body,'tr',''), name=ipNode(tr,'th',spec.name);name.scope='row';
+    if(spec.unit!=='—')ipNode(name,'span',` [${spec.unit}]`,'ip-mobile-unit');
+    ipNode(tr,'td',spec.unit,'hint');
+    for(const metrics of [before,waist,current]){
+      const value=metrics?.[spec.key];
+      const td=ipNode(tr,'td',finite(value)?spec.format(value):'—');
+      if(metrics===current&&finite(value)&&finite(before?.[spec.key])){
+        td.className=value<before[spec.key]?'improved':value>before[spec.key]?'increased':'';
+      }
+    }
+  }
+  $('ip-result').textContent=result?(result.status==='completed'?`Saved machine: ${result.output}`:`IP correction failed: ${result.error}. Global-corrected input retained.`):finished===2?'Both stages finished; saving and verifying the corrected machine.':data.ip_status==='planned'?'IP correction will follow the global correction.':'Live values update as correction trials finish.';
+}
+
 function render(data) {
+  renderIP(data);
   latest=data;
   $('empty').hidden=data.available; $('dashboard').hidden=!data.available;
   if(!data.available){$('empty-detail').textContent=data.path;return;}

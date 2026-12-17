@@ -91,7 +91,7 @@ twiss, report = result.twiss, result.report
 combined_correction = workflow.combined_correction
 logger.info('101b total: %.1f s', perf_counter()-started)
 
-# Save the retained machine for the common 110/111 analysis scripts.
+# Save the retained machine for independent diagnostics and transmission.
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 output = OUTPUT_DIR / ('final_machine.json' if report['status'] == 'completed' else 'partial_machine.json')
 line.to_json(output)

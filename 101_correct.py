@@ -19,18 +19,22 @@ from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
+from corr_ip import IPSettings, plan_ip_correction, run_ip_correction
 from post_correction_checks import CheckSettings, plan_checks, run_checks
 
 
 HERE = Path(__file__).resolve().parent
-INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
-SEED = 12345
+REFERENCE_DIR = HERE / 'experiments' / 'minimal_reference'
+INPUT = REFERENCE_DIR / 'optics' / 'fccee_z_lcc_nominal.json'
+SEED = 132504
 START = 'septum.p'
-OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
-RESPONSE_DIR = HERE / 'experiments' / 'response_cache'
-OUTPUT_DIR = HERE / 'experiments' / 'commissioning'
-RUN_CHECKS = True
-check_settings = CheckSettings()  # ±1.5% scan; two 50-particle, 500-turn checks.
+OPTICS_DIR = REFERENCE_DIR / 'optics'
+RESPONSE_DIR = REFERENCE_DIR / 'global_responses'
+OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
+RUN_IP_CORRECTION = True
+ip_settings = IPSettings()
+RUN_CHECKS = False  # Optional independent post-checks; transmission has its own script.
+check_settings = CheckSettings()  # ±1.5% scan and a 50-particle, 500-turn cooling check.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
 logging.basicConfig(level=LOG_LEVEL, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)  # Avoid logging every knob assignment.
@@ -59,6 +63,8 @@ measurement_rngs = SimpleNamespace(
 print(f'Output folder (paste into the viewer):\n{OUTPUT_DIR.resolve()}\n', flush=True)
 progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
     workflow='squeeze', settings=settings, input_file=INPUT)
+if RUN_IP_CORRECTION:
+    plan_ip_correction()
 if RUN_CHECKS:
     check_settings.validate()
     plan_checks()
@@ -99,11 +105,24 @@ twiss, report = result.twiss, result.report
 combined_correction = workflow.combined_correction
 logger.info('101 total: %.1f s', perf_counter()-started)
 
-# Save the retained machine for the common 110/111 analysis scripts.
+# Save the retained machine for independent diagnostics and transmission.
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-output = OUTPUT_DIR / ('final_machine.json' if report['status'] == 'completed' else 'partial_machine.json')
+output = OUTPUT_DIR / ('global_machine.json.gz' if report['status'] == 'completed' else 'partial_machine.json.gz')
 line.to_json(output)
 logger.info('Saved %s (%s)', output, report['status'])
+
+# Local stages use only on-momentum observables and inner orbit/tune restoration.
+if RUN_IP_CORRECTION and report['status'] == 'completed':
+    ip_output, ip_report = run_ip_correction(output, OUTPUT_DIR / 'ip_correction',
+                                            REFERENCE_DIR, settings=ip_settings)
+    import shutil
+    output = OUTPUT_DIR / 'final_machine.json.gz'
+    shutil.copy2(ip_output, output)
+elif report['status'] == 'completed':
+    import shutil
+    final_output = OUTPUT_DIR / 'final_machine.json.gz'
+    shutil.copy2(output, final_output)
+    output = final_output
 
 # Analyze independent reloads; retain correction status even if a check fails.
 if RUN_CHECKS:

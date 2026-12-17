@@ -1,4 +1,4 @@
-"""Off-energy bunch matching, continuation, and loss identity for script 113."""
+"""Off-energy bunch matching, continuation, and loss identity for transmission."""
 import ast
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,41 +10,21 @@ import xtrack as xt
 
 @pytest.fixture
 def analysis():
-    path = Path(__file__).resolve().parents[1] / '113_injection_efficiency.py'
-    tree = ast.parse(path.read_text())
-    for i, node in enumerate(tree.body):
-        if (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == 'started'):
-            tree.body = tree.body[:i]
-            break
-    namespace = {'__file__': str(path)}
-    exec(compile(tree, str(path), 'exec'), namespace)
-    return SimpleNamespace(**namespace)
+    import radiation_tools
+    return radiation_tools
 
 
-def test_launch_uses_off_energy_modes_and_booster_spreads(analysis):
+def test_nominal_gaussian_map_preserves_uncoupled_coordinates(analysis):
     line = xt.Line(elements=[xt.LineSegmentMap(length=100, qx=.31, qy=.32,
-        qs=.02, bets=10, betx=3, bety=5, dx=.7, dy=.2,
-        x_ref=1e-3, y_ref=-2e-3, dqx=2, dqy=3)],
+        qs=.02, bets=10, betx=3, bety=5, dx=.7, dy=.2)],
         particle_ref=xt.Particles(p0c=45.6e9, mass0=xt.ELECTRON_MASS_EV))
-    tw = line.twiss(method='5d', delta0=-.0117, chrom=False)
-    p = analysis.make_injected_bunch(line, tw)
-    draws = np.random.default_rng(analysis.BUNCH_SEED).standard_normal((6, 50))
-    np.testing.assert_allclose(p.delta, tw.delta[0] + analysis.SIGMA_DELTA * draws[5],
-                               atol=1e-14, rtol=0)
-    np.testing.assert_allclose(p.zeta, tw.zeta[0] + analysis.SIGMA_ZETA * draws[4],
-                               atol=1e-14, rtol=0)
-    keys = ('x', 'px', 'y', 'py', 'zeta', 'pzeta')
-    relative = np.array([np.asarray(getattr(p, k)) - getattr(tw.particle_on_co, k)[0]
-                         for k in keys])
-    normal = np.linalg.solve(tw.W_matrix[0], relative)
-    expected = draws[:4] * np.sqrt([analysis.GEMITT_X] * 2 + [analysis.GEMITT_Y] * 2)[:, None]
-    np.testing.assert_allclose(normal[:4], expected, atol=1e-14, rtol=1e-9)
-    # Repeating a launch is deterministic without changing the reference orbit.
-    other = analysis.make_injected_bunch(line, tw)
-    for key in keys:
-        np.testing.assert_array_equal(getattr(p, key), getattr(other, key))
-    assert tw.delta[0] == pytest.approx(-.0117)
+    tw = line.twiss(chrom=False)
+    settings=dict(gemitt_x=.12e-9,gemitt_y=10e-12,sigma_delta=.00038,sigma_zeta=.00243)
+    matrix=analysis.gaussian_launch_map(line,tw,settings)
+    zero=analysis.replace_horizontal_dispersion(matrix,np.zeros(2),settings['sigma_delta'])
+    np.testing.assert_array_equal(zero[:2,5],0.)
+    np.testing.assert_array_equal(zero[2:],matrix[2:])
+    np.testing.assert_array_equal(zero[:2,:5],matrix[:2,:5])
 
 
 @pytest.mark.parametrize('fail', [False, True])

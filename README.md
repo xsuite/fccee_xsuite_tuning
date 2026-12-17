@@ -3,8 +3,8 @@
 Installation of misalignments and multipolar imperfection followed by correction
 for the FCC-ee lattice using Xsuite. The workflow starts from a clean lattice,
 installs reproducible errors and correction knobs, then corrects through a
-beta squeeze or an error-strength ramp. Separate analysis scripts compare clean
-and corrected optics, dynamic aperture (DA), and momentum-dependent survival (MA).
+beta squeeze or an error-strength ramp. On-momentum IP correction follows the global correction. A separate transmission
+script tracks a selected injection configuration with optional beam-beam and beamstrahlung.
 
 The correction covers horizontal and vertical orbit, phase advances,
 dispersion, transverse coupling, tunes, and first-order chromaticity.
@@ -70,16 +70,16 @@ Input and output paths are resolved relative to the scripts.
 
 | Script | Result |
 | --- | --- |
-| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare shared response matrices/SVDs once for the beta squeeze. |
-| [`101_correct.py`](101_correct.py) | Install errors and knobs, thread, clean the orbit, squeeze beta*, and polish. |
+| [`100a_prepare_reference.py`](100a_prepare_reference.py) | Set the desired bare tune in the reference machine and squeeze optics. |
+| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare reusable global and on-momentum IP response matrices/SVDs. |
+| [`101_correct.py`](101_correct.py) | Global correction, then on-momentum IP waist and coupling/dispersion correction. |
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
-| [`110_analyze_after_squeeze.py`](110_analyze_after_squeeze.py) | Compare clean/corrected optics and scan tunes and coupling versus momentum. |
-| [`111_da_ma.py`](111_da_ma.py) | Track dynamic aperture and momentum-offset survival. |
-| [`113_injection_efficiency.py`](113_injection_efficiency.py) | Track an off-energy booster bunch and measure injection survival. |
+| [`110_transmission.py`](110_transmission.py) | Track pure-energy, pure-betatron or hybrid injection with configurable optics, clearances and strong bunch. |
 
 The old `001`--`004` scripts have been retired. `101b` supplies the error-ramp
-use case with the same observables and correction engine as `101`. Both save
-`final_machine.json` on success; use that file as the input to `110`/`111`.
+use case with the same observables and correction engine as `101`. `101` saves `experiments/commissioning_<seed>/final_machine.json.gz`;
+`101b` saves `experiments/error_ramp/final_machine.json`. Set `MACHINE` in
+`110_transmission.py` to the desired output.
 
 ## Error ramp with the commissioning correction engine
 
@@ -121,12 +121,10 @@ trial before propagating. Polishing retains its endpoint and reports
 `polishing_incomplete` if it does not converge, as in the beta-squeeze workflow.
 
 Both scripts expose `line`, `workflow`, `combined_correction`, `twiss` and `report`
-at module scope. They save `final_machine.json` on completion, or
-`partial_machine.json` for incomplete polishing, under separate directories:
-`experiments/commissioning/` for `101`, `experiments/error_ramp/` for `101b`.
-The report remains in memory; there are no intermediate checkpoints or reloads.
-Set `INPUT` in the common `110_analyze_after_squeeze.py` and `111_da_ma.py` to
-either output to compare their chromatic properties and tracked acceptance.
+at module scope. `101` additionally writes the global-corrected machine and IP
+stage results under `experiments/commissioning_<seed>/`. The alternative `101b`
+workflow saves its retained machine under `experiments/error_ramp/` and does not
+run the new IP stages. Set `MACHINE` in `110_transmission.py` to the chosen result.
 
 ```sh
 python -u 101b_correct_error_ramp.py
@@ -206,9 +204,9 @@ monitoring record, not a machine checkpoint or a reload mechanism.
 
 ### Post-correction checks in 101
 
-After saving the retained machine, `101_correct.py` now runs three checks on
-independent analysis lines and saves them under `OUTPUT_DIR / 'checks'`.
-Set `RUN_CHECKS=False` to disable them. `check_settings = CheckSettings(...)`
+After saving the retained machine, `101_correct.py` can run two checks on
+independent analysis lines and save them under `OUTPUT_DIR / 'checks'`.
+Set `RUN_CHECKS=True` to enable them; they are disabled by default. `check_settings = CheckSettings(...)`
 near the top controls the scan, particle count, turn counts and cooling target.
 The correction `report` and `line` retain their original meaning; `check_report`
 contains the separate check outcomes. Checks also run on a retained
@@ -225,9 +223,8 @@ contains the separate check outcomes. Checks also run on a retained
   50 turns must be at least 15% smaller. Any particle loss invalidates this
   check. Saves per-turn moments in HDF5/NPZ, final particles, result JSON and
   PNG/PDF plots. This is a short cooling screen, not an equilibrium measurement.
-- `injection_efficiency/`: runs the same calculation as 113, with 50 particles
-  for 500 turns at −1.17%. Saves survival and loss details, plots and JSON.
-  No injection pass/fail threshold is imposed.
+
+Injection transmission is configured and run separately with `110_transmission.py`.
 
 `checks/summary.json` records all outcomes, configuration and input hash.
 A failed check does not undo correction or prevent the other checks from
@@ -239,7 +236,7 @@ The existing progress viewer shows a **Post-correction checks** panel with
 pending/running/final states, point/turn progress and live numerical curves.
 Tune plots subtract each plane's on-momentum integer part for readability;
 saved tunes retain their full values. The cooling card shows the final-window
-mean and shrinkage; injection shows the surviving count and fraction. Overall
+mean and shrinkage. Overall
 completion waits for these checks, and correction convergence remains visible
 separately from incomplete scans, failed computations or a cooling target not
 met. Restart `progress_viewer.py` and reload the browser after updating it.
@@ -261,9 +258,35 @@ computes the response cache once, before `101`. The cache is independent of the
 machine-error seed and can be reused for subsequent runs:
 
 ```sh
+python -u 100a_prepare_reference.py
 python -u 100b_prepare_responses.py
 python -u 101_correct.py
 ```
+
+The minimal workflow first sets the desired tune in the clean reference with
+`100a`, then prepares global and on-momentum IP response caches with `100b`.
+`101` applies the global correction followed by IP waist and IP
+coupling/dispersion correction when `RUN_IP_CORRECTION` is enabled. There is no
+multi-momentum IP correction. The reference and response caches are generated
+under `experiments/minimal_reference/` and reused across seeds.
+
+The IP response probes and correction trials restore the baseline BPM orbit
+and tunes with the saved global responses. Three numerical directions check
+each nominal IP matrix against the actual machine before correction. Waist
+correction stops once the maximum IP absolute alpha is at most 0.01 and the
+maximum relative IP beta error is at most 0.005 (0.5%); these tolerances are
+editable in `IPSettings`. The weighted objective contains preservation terms
+and need not reach zero. A plateau after reaching these waist targets does not
+trigger a new matrix measurement.
+
+A failed response check, or a stalled correction before reaching its physical
+targets, can trigger one response measurement on the actual seed. That response
+receives its own `max_iterations` budget, including when the cached response
+stalled on its last attempt. The viewer reports the response source and stage
+stop reason; `iteration_limit`, `small_improvement`, and `stalled` do not by
+themselves certify that physical targets have been met. Coupling/dispersion
+currently retains objective-based stopping rather than a separate physical
+target gate.
 
 `100b` computes the six clean responses (horizontal/vertical orbit, coupling,
 phase optics, tunes and Q') and their weighted SVDs. It does no threading or
@@ -272,7 +295,7 @@ correction and draws no measurement noise. `OPTICS_INDICES` selects scan points
 plus the nominal endpoint. The eleven points have about 15.1% reductions
 in beta* (12.3% for the last interval). Raw matrices and SVD factors occupy
 about **12.5 GiB**
-in `experiments/response_cache/`; only the current point is loaded by `101`.
+in `experiments/minimal_reference/global_responses/`; only the current point is loaded by `101`.
 The factors are read-only memory maps. The cache contains numerical arrays and
 JSON, not machine snapshots or pickled optimizers, and is shared across seeds.
 
@@ -1091,101 +1114,59 @@ bounds remain on the cleanup settings, separately from optimizer stopping goals.
 
 ## Experiments
 
-Ad-hoc experiments, their runners, logs and result files belong under
-`experiments/`, which is excluded from Git. Keep each experiment in a subfolder
-with its input/settings provenance and a result summary.
+`experiments/` is excluded from Git and contains only generated outputs of the
+workflow scripts: prepared references, response caches, corrected machines,
+logs, plots and tracking results. Keep reusable source and runners outside that
+directory. Record input/settings provenance with each result.
 
-## Analyze a commissioned machine
+## Transmission of a corrected machine
 
-`110_analyze_after_squeeze.py` and `111_da_ma.py` mirror the prototype analysis
-scripts for the current commissioning output. Both default to the successful
-seed 12401 from `experiments/robustness_final_chromaticity_20261205/`; change
-`SEED` or `INPUT` near the top to select another saved machine. They run at
-script scope, so their measurements and results remain available in IPython.
+Edit the constants in [`110_transmission.py`](110_transmission.py), then run:
 
-```python
-%matplotlib
-%run 110_analyze_after_squeeze.py
-# or
-%run 111_da_ma.py
+```sh
+python -u 110_transmission.py
 ```
 
-- **110:** on-momentum phase, beta, dispersion, tune, chromaticity and IP
-  diagnostics; clean/corrected tunes and **C-minus versus momentum offset**
-  over ±1%. Failed or unreached Twiss points remain NaN, with errors recorded.
-  Results are in `analysis/commissioning_seed_12401/momentum_scan/`, including
-  `momentum_scan.npz`, `summary.json` and PNG/PDF plots. The NPZ includes
-  `c_minus` and `clean_c_minus` on the saved `delta` grid.
-- **111:** a preliminary 300-turn dynamic-aperture map and an initial-momentum
-  offset versus transverse-amplitude survival map at `septum.p`. The pilot
-  reports an approximate runtime before the full scans. Results are in
-  `analysis/commissioning_seed_12401/da_ma/`, with particle losses, launch
-  coordinates and PNG/PDF comparison plots. `RUN_SCANS=False` runs only the
-  preparation and pilot. This is a survival map, not a local Touschek momentum
-  acceptance or lifetime calculation.
+There is no argument parser. `MACHINE` selects the corrected result;
+`NOMINAL_REFERENCE` selects the clean launch reference. Choose an existing
+`INJECTION_ELEMENT` and one of three schemes:
 
-Both use explicit `twiss4d()` calls, radiation and RF kicks off. Each clean
-comparison starts from the same saved machine, retaining nominal optics and
-nonlinear strengths while disabling errors and every installed correction
-switch. The corrected copy retains its saved strengths; no correction or
-radiation tapering is applied. Physical orbit and noiseless optics diagnostics
-are independent of the simulated correction readout noise. The input machine
-is not overwritten.
-Eight-thread tracking requires an OpenMP-capable compiler. In the local `py313`
-environment, select it before starting Python/IPython with
-`export CC="$CONDA_PREFIX/bin/clang"`; Apple's system compiler does not accept
-`-fopenmp`. Setting `TRACKING_THREADS=0` uses serial tracking instead.
+- `off_momentum`: zero betatron amplitude; solve the energy offset for clearance.
+- `betatron`: zero energy offset; solve the betatron displacement for clearance.
+- `hybrid`: fix `HYBRID_BETATRON_SIGMAS` and solve the remaining energy offset.
 
-### Injection efficiency
+The clearance is the sum of the selected circulating and injected full RMS
+beam envelopes plus `SEPTUM_GAP_M`. Circulating size includes the prescribed
+total SR+BS momentum spread. Energy offsets are relative to the local synchronous
+momentum, including the radiation sawtooth. The launch retains the synchronous
+zeta and independent injected longitudinal spreads. `INJECTED_DISPERSION` selects
+zero transfer-line D/D′ or matching to the off-energy ring. Changing the injection
+element uses its existing optics; it does not rematch the ring.
 
-Run `%run 113_injection_efficiency.py` after correction. Set `SEED`/`INPUT`
-at the top; the default is `experiments/commissioning_1977/final_machine.json`.
-The script tracks **50 particles for 500 turns** and reports the surviving
-fraction (2 percentage points per particle). These are screening settings,
-not ESRF's documented particle/turn counts.
+Defaults are 50 particles, 6000 turns, a 500-turn final-profile window, hybrid
+3-sigma injection at `septum.p`, and 4 circulating sigmas + 2.5 injected sigmas
++ a 2.8 mm envelope gap. The injected geometric emittances are 0.12 nm / 10 pm,
+with 0.038% RMS momentum spread and 2.43 mm RMS bunch length. The sample is
+reproducible and centered, without Gaussian truncation. A 25 mm circular aperture
+is installed at the selected start; septum interception is not simulated.
 
-The Z-pole booster bunch has geometric emittances 0.12 nm horizontally and
-10 pm vertically, RMS momentum spread 0.038%, and RMS bunch length 2.43 mm.
-Its centroid momentum offset is -1.17% relative to the synchronous orbit at
-`septum.p`, following the ESRF v108 full off-energy injection study
-([December 2026 slides, pp. 15 and 21](https://indico.cern.ch/event/1756784/contributions/7384376/attachments/3392966/6096785/LCC_tuning03122026.pdf#page=15)).
-The offset is configurable; the script does not recalculate septum clearance.
+Beam-beam lenses at all four IPs are centered on the tracked machine's synchronous
+orbit. Quantum beamstrahlung is enabled by default. The explicit strong-bunch
+constants describe the retained 50%-intensity comparison: population 1.069006e11,
+total RMS momentum spread 0.1173%, RMS length 7.584 mm. These longitudinal values
+are prescribed interpolations, not a self-consistent equilibrium solution of the
+present ring/RF. Changing population does not automatically rescale other inputs.
 
-The saved errors and correction trims are retained. RF compensation and
-magnet tapering are performed in memory, then a mean-radiation 6D synchronous
-orbit is computed. Momentum continuation with Xtrack's `method='5d'` finds
-the off-energy launch orbit and optics: x, px, y, py and delta close, while
-zeta may slip. This requires the local Xtrack version supporting 5D Twiss.
-A Gaussian bunch is matched transversely using that W matrix, with independent
-physical zeta/delta spreads. Dispersion across the bunch is linearized about
-the nonlinear off-energy orbit. The samples are not truncated or recentered.
-Tracking uses quantum radiation and RF at the synchronous-machine settings;
-no longitudinal closure shift is applied to the tracking map.
+Use a new `OUTPUT_DIR` for each configuration. The script saves the launch sketch,
+configuration and input hashes, periodic particle/checkpoint data, live IP
+survival/centroid/size plots, and final transverse profiles. IP transverse plots
+use nominal betatron sigma units. `RESUME=True` with a larger `NUM_TURNS` continues
+from a compatible checkpoint; launch and physics settings must stay unchanged.
+`TRACKING_THREADS` must be positive; use 1 for one tracking thread. OpenMP tracking
+requires an OpenMP-capable compiler, e.g. `export CC="$CONDA_PREFIX/bin/clang"`.
 
-Efficiency means survival for the requested turns, not a demonstrated
-long-term capture probability. The input apertures and global tracking limit
-are retained; no septum interception, injection bump, added chamber model or
-beam-beam interaction is included. Preparation failures produce a failed
-summary with no efficiency, rather than a misleading zero-efficiency result.
-
-Outputs under `INPUT.parent / 'injection_efficiency'` include `summary.json`,
-`launch_optics.npz`, `injection_tracking.npz`, `final_particles.json`, and
-PNG/PDF survival plots. The tracking archive retains initial/final coordinates,
-particle IDs, loss states, turns and element names in launch order. The summary
-is updated every 25 turns. Set `SHOW_PLOTS=False` for batch use. As for 111/112,
-OpenMP tracking requires the conda clang compiler; set `TRACKING_THREADS=0`
-for serial tracking.
-
-For seed 12401, all 21 momentum-scan points succeeded. Noiseless BPM beta-beating
-RMS was 0.12% / 0.25% (x/y), with on-momentum `C_minus=1.55e-4`.
-`C_minus` grew to 0.0835 / 0.0758 at −1% / +1% momentum offset. In the 300-turn
-DA scan, all clean launches survived through the tested 20σ radius; all corrected
-sampled angles survived through 12σ, with first losses at 14σ. DA survivors were
-176/176 clean and 155/176 corrected. Momentum-offset/amplitude survivors were
-390/572 clean and 252/572 corrected. These are preliminary grid results with
-radiation/RF off, no aperture elements and the input's 1 m global tracking limit.
-Logs and a compact result summary are under
-`experiments/commissioning_analysis_20261205/seed_12401/`.
+The obsolete analysis/injection entry scripts have been replaced by this
+transmission workflow and the optional post-correction diagnostics above.
 
 ## Code and documentation
 
@@ -1198,6 +1179,8 @@ Logs and a compact result summary are under
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
+| [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | On-momentum IP correction, bounded fallback and reusable numerical responses. |
+| [`transmission.py`](transmission.py), [`transmission_tracking.py`](transmission_tracking.py), [`transmission_plots.py`](transmission_plots.py) | Injection geometry, tracking, checkpoints and plots. |
 | [`commissioning_settings.py`](commissioning_settings.py) | Shared 100b/101 response weights and correction settings. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
 | [`machine_preparation.py`](machine_preparation.py) | Shared lattice loading, seeded errors and correction-knob installation for `100b`, `101` and `101b`. |

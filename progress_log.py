@@ -28,10 +28,24 @@ def json_value(value):
 class ProgressLog(logging.Handler):
     """Mirror Python logs and compact progress events to a flushed JSONL file."""
 
-    def __init__(self, path, *, workflow, settings, input_file):
+    def __init__(self, path, *, workflow, settings, input_file, resume=False):
         super().__init__(level=logging.INFO)
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if resume:
+            with self.path.open('rb') as existing:
+                header = json.loads(existing.readline())
+                existing.seek(-1, os.SEEK_END)
+                complete = existing.read(1) == b'\n'
+            if (not complete or header.get('event') != 'run_started'
+                    or header.get('version') != 1
+                    or header['data']['workflow'] != workflow
+                    or header['data']['input'] != str(input_file)):
+                raise ValueError('Cannot resume an incompatible or incomplete progress log')
+            self.run_id = header['run_id']
+            self.stream = self.path.open('a', encoding='utf-8')
+            self.write(dict(event='run_resumed', time=time.time(), data=dict(pid=os.getpid())))
+            return
         self.stream = self.path.open('w', encoding='utf-8')
         self.run_id = uuid.uuid4().hex
         self.write(dict(event='run_started', time=time.time(), data=dict(
@@ -66,21 +80,21 @@ class ProgressLog(logging.Handler):
     def close(self):
         self.acquire()
         try:
-            if not self.stream.closed:
+            if hasattr(self, 'stream') and not self.stream.closed:
                 self.stream.close()
             super().close()
         finally:
             self.release()
 
 
-def start_progress_log(path, *, workflow, settings, input_file):
+def start_progress_log(path, *, workflow, settings, input_file, resume=False):
     """Start a fresh feed, replacing the previous handler when rerunning in IPython."""
     root = logging.getLogger()
     for handler in root.handlers[:]:
         if isinstance(handler, ProgressLog):
             root.removeHandler(handler)
             handler.close()
-    handler = ProgressLog(path, workflow=workflow, settings=settings, input_file=input_file)
+    handler = ProgressLog(path, workflow=workflow, settings=settings, input_file=input_file, resume=resume)
     root.addHandler(handler)
     root.setLevel(min(root.level, logging.INFO))
     return handler

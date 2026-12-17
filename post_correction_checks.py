@@ -4,7 +4,6 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-import runpy
 from time import perf_counter
 
 import matplotlib.pyplot as plt
@@ -17,8 +16,7 @@ from progress_log import json_value
 
 logger = logging.getLogger(__name__)
 CHECKS = [('momentum_scan', 'Tunes and coupling vs momentum'),
-          ('emittance_damping', 'Vertical-emittance cooling'),
-          ('injection_efficiency', 'Injection survival')]
+          ('emittance_damping', 'Vertical-emittance cooling')]
 STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9,
                       dzeta=1e-7, ddelta=1e-8)
 
@@ -267,19 +265,6 @@ def emittance_check(input_file, folder, settings, progress):
     return result
 
 
-def injection_check(input_file, folder, settings, progress, seed=None):
-    # Execute the same script used interactively, with explicit batch settings.
-    namespace = runpy.run_path(str(Path(__file__).with_name('113_injection_efficiency.py')),
-        init_globals=dict(CHECK_CONFIG=dict(input=input_file, output_dir=folder, seed=seed,
-            start=settings.start, num_particles=settings.num_particles, num_turns=settings.num_turns,
-            tracking_threads=settings.tracking_threads, show_plots=False), CHECK_PROGRESS=progress))
-    result = namespace['summary']
-    result['status'] = 'completed'
-    result['message'] = (f'{result["surviving_particles"]}/{settings.num_particles} survive '
-                         f'({100 * result["efficiency"]:.1f}%)')
-    return result
-
-
 def run_checks(input_file, output_dir, *, settings=None, correction_status='completed', seed=None):
     """Save each result independently and keep correction and check status separate."""
     settings = settings or CheckSettings()
@@ -294,7 +279,7 @@ def run_checks(input_file, output_dir, *, settings=None, correction_status='comp
     save_summary(output_dir / 'summary.json', summary)
     publish('checks_started', dict(output_dir=str(output_dir.resolve()),
                                   correction_status=correction_status))
-    for (key, title), function in zip(CHECKS, (momentum_check, emittance_check, injection_check)):
+    for (key, title), function in zip(CHECKS, (momentum_check, emittance_check)):
         folder = output_dir / key
         folder.mkdir(exist_ok=True)
         total = settings.momentum_points if key == 'momentum_scan' else settings.num_turns
@@ -306,10 +291,7 @@ def run_checks(input_file, output_dir, *, settings=None, correction_status='comp
             publish('check_progress', dict(data, check=key))
         t0 = perf_counter()
         try:
-            if key == 'injection_efficiency':
-                result = function(input_file, folder, settings, progress, seed=seed)
-            else:
-                result = function(input_file, folder, settings, progress)
+            result = function(input_file, folder, settings, progress)
         except (KeyboardInterrupt, SystemExit):
             result = dict(status='interrupted', message='Check interrupted')
             summary['checks'][key] = result
