@@ -26,6 +26,13 @@ class IPSettings:
     max_iterations: int = 12
     check_directions: int = 0  # Optional diagnostic; routine correction makes no probes.
     allow_measured_fallback: bool = False
+    cached_restart: bool = True
+    restart_max_iterations: int = 3
+    restart_beta_change_rms: float = .005
+    restart_dx_change_rms_m: float = .0002
+    restart_phase_change_rms: float = 1e-4
+    restart_orbit_change_rms_m: float = 2e-6
+    restart_tune_change: float = 2e-6
     response_tolerance: float = .2
     minimum_relative_improvement: float = 1e-4
     waist_alpha_tolerance: float = .01
@@ -288,7 +295,8 @@ def measure_response(evaluation, values, scales, directory, settings, report):
     return measure_parallel(evaluation, values, scales, directory, settings, report)
 
 
-def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True):
+def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, progress_callback=None):
+    event = progress_callback or globals()['event']
     settings = settings or IPSettings()
     nominal = nominal_model(reference_dir,settings)
     orbit_data = orbit_response_data(reference_dir)
@@ -318,7 +326,8 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True):
     return nominal,responses,definitions
 
 
-def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
+def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, progress_callback=None):
+    event = progress_callback or globals()['event']
     settings = settings or IPSettings()
     output = Path(output_dir)
     output.mkdir(parents=True,exist_ok=True)
@@ -327,7 +336,7 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
         scope='Cached responses: on-momentum waist, on-momentum IP coupling/dispersion, then chromatic improvement; no beam-beam')
     save_json(output/'progress.json',progress)
     try:
-        nominal,responses,definitions = prepare_ip_responses(reference_dir,settings=settings,allow_build=False)
+        nominal,responses,definitions = prepare_ip_responses(reference_dir,settings=settings,allow_build=False,progress_callback=event)
         line,_ = prepare_radiating_line(input_file,'Global-corrected machine',start=settings.start)
         model = Model(line,nominal.ref,nominal.kw,reference_dir)
         initial = model.twiss()
@@ -343,7 +352,8 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
                 event(stage,'incomplete','Chromatic stage skipped: on-momentum restoration is incomplete',**{k:v for k,v in row.items() if k not in ('stage','status')})
                 break
             spec = definitions[stage]
-            feedback = Feedback(model,model.twiss(),orbit_data)
+            stage_baseline = model.twiss()
+            feedback = Feedback(model,stage_baseline,orbit_data)
             evaluation = make_evaluation(model,stage,feedback,settings)
             if evaluation.spec != spec:
                 raise ValueError(f'Actual machine and cache definitions differ: {stage}')
@@ -377,6 +387,7 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
             if check.get('passed') is False and settings.allow_measured_fallback:
                 response=fallback(values,'Nominal directional check failed');measured=True
             def report_iteration(item):
+                item.setdefault('fit_method', 'standard')
                 row['iterations'].append(item)
                 save_json(output/'progress.json',progress)
                 event(stage,'correcting','IP correction trial evaluated',response_source=row['response_source'],**item)
@@ -389,6 +400,14 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
                     settings=settings,measured=measured,fallback=fallback,
                     target_met=lambda metrics: settings.targets_met(stage,metrics),
                     report=report_iteration)
+                if (stage == 'coupling_dispersion' and settings.cached_restart
+                        and not outcome['target_met'] and not outcome['measured']):
+                    from ip_cached_restart import restart_stage
+                    event(stage,'correcting','Restarting cached IP fit from best candidate',
+                          response_source=row['response_source'],fit_method='cached_restart')
+                    outcome = restart_stage(evaluation,response,values,scales,outcome,
+                        baseline=stage_baseline,settings=settings,output=output,
+                        report=report_iteration)
             u = outcome.pop('u')
             metrics = outcome['metrics']
             row.update(outcome)
@@ -418,10 +437,16 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None):
             acceptance_failures=failures, after=final_metrics,output=str(result),elapsed_s=time.perf_counter()-started,
             synchrobetatron_tune_residual=float(final.qx-int(nominal.ref.qx)-2.2*abs(final.qs)))
         save_json(output/'progress.json',progress)
-        logger.info('IP correction completed',extra={'event':'ip_finished','progress':progress})
+        if progress_callback:
+            event('validation',progress['status'],'IP restoration validated',metrics=final_metrics)
+        else:
+            logger.info('IP correction completed',extra={'event':'ip_finished','progress':progress})
         return result,progress
     except Exception as exc:
         progress.update(status='failed',error=repr(exc),elapsed_s=time.perf_counter()-started)
         save_json(output/'progress.json',progress)
-        logger.exception('IP correction failed; global-corrected input retained',extra={'event':'ip_finished','progress':progress})
+        if progress_callback:
+            event('validation','failed','IP restoration failed',error=repr(exc))
+        else:
+            logger.exception('IP correction failed; global-corrected input retained',extra={'event':'ip_finished','progress':progress})
         raise

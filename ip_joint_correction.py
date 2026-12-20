@@ -152,27 +152,38 @@ class JointEvaluation(Evaluation):
         return failures
 
 
-def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=20.):
+def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=20., *, fit=None):
     """Solve the linear-response problem with norm bounds, not penalty weights.
 
     All expensive quantities come from the response matrix; SLSQP does not
     call Twiss. The nonlinear machine is checked by the caller's line search.
     """
-    hessian=matrix.T@matrix+ridge**2*np.eye(matrix.shape[1])
-    gradient=matrix.T@residual+ridge**2*total
+    objective_matrix=matrix if fit is None else matrix[fit]
+    objective_residual=residual if fit is None else residual[fit]
+    hessian=objective_matrix.T@objective_matrix+ridge**2*np.eye(matrix.shape[1])
+    gradient=objective_matrix.T@objective_residual+ridge**2*total
     scale=max(1.,float(np.linalg.norm(gradient)))
     constraints=[]
     for group in groups:
         indices=group['indices'];radius=group['radius']
+        if not np.isfinite(radius) or radius <= 0:
+            raise ValueError('Constraint radii must be finite and positive')
         a=matrix[indices]/radius
         b=(vector[indices]-group['center'])/radius
-        constraints.append(dict(type='ineq',fun=lambda x,a=a,b=b: 1.-np.linalg.norm(b+a@x),
-            jac=lambda x,a=a,b=b: -((b+a@x)@a)/max(np.linalg.norm(b+a@x),1e-20)))
-    result=minimize(lambda x:(.5*x@hessian@x+gradient@x)/scale,np.zeros(matrix.shape[1]),
-        jac=lambda x:(hessian@x+gradient)/scale,method='SLSQP',constraints=constraints,
-        bounds=[(-bound,bound)]*matrix.shape[1],options=dict(maxiter=200,ftol=1e-10))
-    feasible=min((float(c['fun'](result.x)) for c in constraints),default=0.) >= -1e-6
-    return result.x,dict(success=bool(result.success and feasible),message=str(result.message),iterations=int(result.nit))
+        q=a.T@a;c=a.T@b;b2=float(b@b)
+        # Smooth at zero residual; small Gram matrices avoid large repeated products.
+        constraints.append(dict(type='ineq',fun=lambda x,q=q,c=c,b2=b2:1-b2-2*c@x-x@q@x,
+            jac=lambda x,q=q,c=c:-2*(q@x+c)))
+    def solve(start):
+        return minimize(lambda x:(.5*x@hessian@x+gradient@x)/scale,start,
+            jac=lambda x:(hessian@x+gradient)/scale,method='SLSQP',constraints=constraints,
+            bounds=[(-bound,bound)]*matrix.shape[1],options=dict(maxiter=1000,ftol=1e-10))
+    def feasible(x):
+        return (np.all(np.isfinite(x)) and np.all(abs(x)<=bound+1e-7)
+            and min((float(c['fun'](x)) for c in constraints),default=0.)>=-1e-6)
+    result=solve(np.zeros(matrix.shape[1]))
+    return result.x,dict(success=bool(result.success and feasible(result.x)),
+        message=str(result.message),iterations=int(result.nit))
 
 
 def correct_joint_stage(evaluation,response,values,scales,*,settings,measured,fallback,report):
@@ -219,7 +230,7 @@ def correct_joint_stage(evaluation,response,values,scales,*,settings,measured,fa
                 measured=True;response_attempt=0
                 vector,residual,cost=retained()
                 continue
-            stop='stalled';break
+            stop='stalled' if solver['success'] else 'solver_failed';break
         if not failures and 0 <= before-cost < settings.minimum_relative_improvement*max(before,1.):
             stop='small_improvement';break
     return dict(u=u,metrics=evaluation.metrics(),objective=cost,stop_reason=stop,

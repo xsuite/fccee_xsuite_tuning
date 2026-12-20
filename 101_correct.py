@@ -33,7 +33,13 @@ OPTICS_DIR = REFERENCE_DIR / 'optics'
 RESPONSE_DIR = REFERENCE_DIR / 'global_responses'
 OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
 RUN_IP_CORRECTION = True
-ip_settings = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4)
+# Optional normal-quadrupole stage after IP/chromatic correction. Prepare with 100d.
+# Keep opt-in until validation across more error seeds is complete.
+RUN_OFF_MOMENTUM_OPTICS = False
+from corr_off_momentum_optics import NormalOpticsSettings
+normal_optics_settings = NormalOpticsSettings(response_workers=3)
+ip_settings = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
+                         cached_restart=True, restart_max_iterations=3)
 RUN_CHECKS = False  # Optional independent post-checks; transmission has its own script.
 check_settings = CheckSettings()  # ±1.5% scan and a 50-particle, 500-turn cooling check.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
@@ -59,11 +65,13 @@ state = run_commissioning(CommissioningRunConfig(
     seed=SEED, reference_dir=REFERENCE_DIR, output_dir=OUTPUT_DIR, start=START,
     input_file=INPUT, optics_dir=OPTICS_DIR, response_dir=RESPONSE_DIR,
     run_ip_correction=RUN_IP_CORRECTION, run_checks=RUN_CHECKS,
+    run_off_momentum_optics=RUN_OFF_MOMENTUM_OPTICS,
     section_length=SECTION_LENGTH, bpm_tol=BPM_TOL,
     threading_max_iterations=THREADING_MAX_ITERATIONS,
     threading_max_backtracks=THREADING_MAX_BACKTRACKS,
     boundary_window=BOUNDARY_WINDOW, boundary_max_iterations=BOUNDARY_MAX_ITERATIONS,
     boundary_max_backtracks=BOUNDARY_MAX_BACKTRACKS, boundary_rcond=BOUNDARY_RCOND),
-    settings=settings, ip_settings=ip_settings, check_settings=check_settings)
+    settings=settings, ip_settings=ip_settings, check_settings=check_settings,
+    normal_optics_settings=normal_optics_settings)
 # Keep line, workflow, report and the other intermediate objects available in IPython.
 globals().update(vars(state))

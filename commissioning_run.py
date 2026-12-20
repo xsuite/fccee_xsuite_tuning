@@ -15,6 +15,8 @@ from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
 from corr_ip import IPSettings, plan_ip_correction, run_ip_correction
+from corr_off_momentum_optics import (NormalOpticsSettings, plan_normal_optics,
+    prepare_normal_responses, run_normal_optics)
 from post_correction_checks import CheckSettings, plan_checks, run_checks
 
 
@@ -31,6 +33,7 @@ class CommissioningRunConfig:
     response_dir: Path | None = None
     run_ip_correction: bool = True
     run_checks: bool = False
+    run_off_momentum_optics: bool = False
     section_length: float = 2000.
     bpm_tol: float = 50e-6
     threading_max_iterations: int = 5
@@ -41,11 +44,14 @@ class CommissioningRunConfig:
     boundary_rcond: float = 1e-10
 
 
-def run_commissioning(config, *, settings=None, ip_settings=None, check_settings=None):
+def run_commissioning(config, *, settings=None, ip_settings=None, check_settings=None, normal_optics_settings=None):
     """Run the same correction as 101, exposing retained intermediate objects."""
+    if config.run_off_momentum_optics and not config.run_ip_correction:
+        raise ValueError('Normal off-momentum optics requires IP correction')
     settings = settings or make_commissioning_settings()
     ip_settings = ip_settings or IPSettings()
     check_settings = check_settings or CheckSettings()
+    normal_optics_settings = normal_optics_settings or NormalOpticsSettings()
     REFERENCE_DIR = Path(config.reference_dir)
     INPUT = Path(config.input_file) if config.input_file is not None else REFERENCE_DIR / 'optics/fccee_z_lcc_nominal.json'
     OPTICS_DIR = Path(config.optics_dir) if config.optics_dir is not None else REFERENCE_DIR / 'optics'
@@ -72,6 +78,17 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
         workflow='squeeze', settings=settings, input_file=INPUT)
     if RUN_IP_CORRECTION:
         plan_ip_correction(ip_settings)
+    if config.run_off_momentum_optics:
+        plan_normal_optics()
+        # Fail early on missing/incompatible caches, before the global correction.
+        try:
+            normal_prepared = prepare_normal_responses(REFERENCE_DIR,settings=normal_optics_settings,
+                ip_settings=ip_settings,allow_build=False)
+        except Exception as error:
+            logger.exception('Normal optics preparation check failed',extra={
+                'event':'normal_optics_finished','progress':dict(status='failed',
+                    message='Required normal optics preparation is unavailable',error=repr(error))})
+            raise
     if RUN_CHECKS:
         check_settings.validate()
         plan_checks()
@@ -135,6 +152,17 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
         shutil.copy2(output, final_output)
         output = final_output
 
+    if config.run_off_momentum_optics:
+        if report['status'] == 'completed' and ip_report['status'] == 'completed':
+            improved, normal_report = run_normal_optics(ip_output,OUTPUT_DIR/'normal_optics',
+                REFERENCE_DIR,settings=normal_optics_settings,ip_settings=ip_settings,prepared=normal_prepared)
+            if not normal_report['retained_input']:
+                shutil.copy2(improved,output)
+        else:
+            logger.info('Normal optics skipped: earlier correction incomplete',extra={
+                'event':'normal_optics_finished','progress':dict(status='not_run',
+                    message='Skipped: preceding correction incomplete',retained_input=True)})
+
     # Analyze independent reloads; retain correction status even if a check fails.
     if RUN_CHECKS:
         check_report = run_checks(output, OUTPUT_DIR / 'checks', settings=check_settings,
@@ -145,4 +173,4 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
         result=result, combined_correction=combined_correction, output=output,
         reference_twiss=reference_twiss, threading_result=threading_result,
         closure_result=closure_result, measurement_rngs=measurement_rngs,
-        ip_report=locals().get('ip_report'), check_report=locals().get('check_report'))
+        ip_report=locals().get('ip_report'), normal_optics_report=locals().get('normal_report'), check_report=locals().get('check_report'))

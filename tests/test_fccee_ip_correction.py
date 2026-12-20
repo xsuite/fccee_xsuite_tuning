@@ -245,5 +245,5 @@ def test_cached_joint_stall_never_requests_measurement(monkeypatch):
     def forbidden(*args):pytest.fail('Joint cached fit must not build a seed response')
     result=joint.correct_joint_stage(evaluation,{'matrix':np.ones((1,1))},np.zeros(1),np.ones(1),
         settings=IPSettings(),measured=False,fallback=forbidden,report=lambda row:None)
-    assert result['stop_reason']=='stalled' and result['attempts']==1
+    assert result['stop_reason']=='solver_failed' and result['attempts']==1
     assert not result['measured'] and not result['target_met']

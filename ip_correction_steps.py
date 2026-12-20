@@ -5,7 +5,7 @@ import ip_response_cache as ip_response
 
 
 def correct_stage(evaluation, response, values, scales, target, *, settings,
-                  measured, fallback, target_met, report):
+                  measured, fallback, target_met, report, trial_guard=None):
     """Give each response its own iteration budget; retain the best machine.
 
     ``target_met`` tests physical stage tolerances. The weighted least-squares
@@ -31,11 +31,17 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
         step *= min(1., 20 / max(1e-20, max(abs(step))))
         before = float(residual @ residual + .03**2*(u @ u))
         accepted = False
+        guard_failures = []
+        trial_errors = []
         for gain in [1., .5, .25, .125, .0625]:
             evaluation.set(values + (u + gain * step) * scales)
             try:
                 trial = evaluation.evaluate() - target
-            except (ValueError, RuntimeError):
+                guard_failures = trial_guard(evaluation.last_twiss) if trial_guard else []
+                if guard_failures:
+                    continue
+            except (ValueError, RuntimeError) as exc:
+                trial_errors.append(dict(gain=gain, error=str(exc)))
                 continue
             if float(trial @ trial + .03**2*np.sum((u+gain*step)**2)) < before:
                 u += gain * step
@@ -50,6 +56,8 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
         report(dict(iteration=attempt, accepted=accepted,
                     objective=float(residual @ residual + .03**2*(u @ u)), metrics=metrics,
                     target_met=bool(target_met(metrics)),
+                    guard_failures=guard_failures,
+                    trial_errors=trial_errors,
                     inner_feedback=evaluation.last_feedback))
         attempt += 1
         response_attempt += 1

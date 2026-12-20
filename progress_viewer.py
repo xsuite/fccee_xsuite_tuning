@@ -51,6 +51,7 @@ class RunFeed:
         self.ip_status = None
         self.ip_stages = {}
         self.ip_result = None
+        self.normal_optics = None
 
     def apply(self, record):
         if record['run_id'] != self.run_id:
@@ -62,7 +63,7 @@ class RunFeed:
         if (event == 'ip_progress' and data.get('stage') == 'chromatic_coupling_dispersion'
                 and data.get('status') == 'completed' and data.get('target_met') is True
                 and not data.get('acceptance_failures')
-                and data.get('stop_reason') in ('stalled', 'iteration_limit', 'small_improvement')):
+                and data.get('stop_reason') in ('stalled', 'solver_failed', 'iteration_limit', 'small_improvement')):
             display_message = ('Accepted — no further improvement' if data.get('accepted_steps') == 0
                                else 'Accepted — improvement retained')
             data = dict(data, message=display_message)
@@ -152,15 +153,35 @@ class RunFeed:
             if 'iteration' in data:
                 stage.setdefault('history', []).append(dict(iteration=data['iteration'],
                     objective=data['objective'], accepted=data.get('accepted'),
-                    metrics=data.get('metrics'), response_source=data.get('response_source')))
+                    metrics=data.get('metrics'), response_source=data.get('response_source'),
+                    fit_method=data.get('fit_method', 'standard')))
                 stage['history'] = stage['history'][-200:]
             self.stage = name.replace('_', ' ') + ': ' + data['message']
         elif event == 'ip_finished':
             self.ip_status = data['status']
             self.ip_result = data
-            self.status = ('in_progress' if self.checks_status == 'planned' else 'completed') if data['status'] == 'completed' else data['status'] if data['status'] == 'incomplete' else 'failed'
-            self.phase = 'Preparing post-correction checks' if self.status == 'in_progress' else 'Finished'
+            pending_normal = self.normal_optics and self.normal_optics.get('status') in ('planned','cached')
+            self.status = ('in_progress' if self.checks_status == 'planned' or pending_normal else 'completed') if data['status'] == 'completed' else data['status'] if data['status'] == 'incomplete' else 'failed'
+            self.phase = 'Preparing off-momentum optics' if pending_normal and self.status == 'in_progress' else 'Preparing post-correction checks' if self.status == 'in_progress' else 'Finished'
             self.stage = None
+        elif event == 'normal_optics_planned':
+            self.normal_optics = dict(status='planned',history=[])
+        elif event in ('normal_optics_progress','normal_optics_finished'):
+            if self.normal_optics is None:self.normal_optics = dict(history=[])
+            self.normal_optics.update(data)
+            if event == 'normal_optics_progress' and 'iteration' in data:
+                self.normal_optics['history'].append({k:data.get(k) for k in
+                    ('iteration','objective','accepted','metrics','accepted_steps')})
+                self.normal_optics['history'] = self.normal_optics['history'][-200:]
+            if event == 'normal_optics_progress':
+                self.status,self.phase,self.stage = 'in_progress','Off-momentum optics',data.get('message')
+            else:
+                self.stage=None
+                accepted=data.get('status') in ('completed','retained')
+                if accepted:
+                    self.status='in_progress' if self.checks_status=='planned' else 'completed'
+                elif data.get('status')!='not_run':self.status='failed'
+                self.phase='Preparing post-correction checks' if accepted and self.checks_status=='planned' else 'Finished'
         elif event == 'checks_planned':
             self.checks_status = 'planned'
             self.checks = {item['check']: dict(item, status='pending', completed=0,
@@ -314,7 +335,7 @@ class RunFeed:
                 correction_status=self.correction_status, checks_status=self.checks_status,
                 checks_output=self.checks_output, checks=self.checks,
                 ip_status=self.ip_status, ip_stages=self.ip_stages, ip_result=self.ip_result,
-                ip_context=self.ip_context())
+                ip_context=self.ip_context(),normal_optics=self.normal_optics)
 
 
 def make_handler(feeds):

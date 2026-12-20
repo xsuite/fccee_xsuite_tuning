@@ -198,8 +198,8 @@ const ipMetrics = [
 ];
 const ipStateNames = {pending:'Waiting', planned:'Waiting', cached:'Response ready',
   calibrating:'Measuring response', correcting:'Correcting', completed:'Finished', failed:'Failed'};
-const ipStopNames = {targets_met:'Physical targets met', small_improvement:'Improvement below stopping threshold',
-  iteration_limit:'Iteration limit reached', stalled:'No improving step found', model_converged:'Model converged', on_momentum_targets_unmet:'Skipped: on-momentum targets unmet'};
+const ipStopNames = {targets_met:'Physical targets met', targets_met_after_cached_restart:'Physical targets met after cached restart', small_improvement:'Improvement below stopping threshold',
+  iteration_limit:'Iteration limit reached', solver_failed:'Cached-model solver did not converge', stalled:'No improving step found', model_converged:'Model converged', on_momentum_targets_unmet:'Skipped: on-momentum targets unmet'};
 function ipNode(parent, tag, text, className='') {
   const node=document.createElement(tag);node.textContent=text;node.className=className;parent.append(node);return node;
 }
@@ -260,18 +260,18 @@ function ipObjectiveChart(id, history) {
     svg(chart,'text',{x:x(i),y:158,'text-anchor':'middle'},String((rows[i].iteration??i)+1));
   }
   svg(chart,'text',{x:240,y:177,'text-anchor':'middle'},'Correction trial');
-  svg(chart,'path',{d:rows.map((row,i)=>`${i?'L':'M'}${x(i)},${y(row.objective)}`).join(' '),fill:'none',stroke:'#087d6c','stroke-width':2});
+  svg(chart,'path',{d:rows.map((row,i)=>`${i&&row.fit_method===rows[i-1].fit_method?'L':'M'}${x(i)},${y(row.objective)}`).join(' '),fill:'none',stroke:'#087d6c','stroke-width':2});
   rows.forEach((row,i)=>{
     const rejected=row.accepted===false;
     const dot=svg(chart,'circle',{cx:x(i),cy:y(row.objective),r:3.5,fill:rejected?'white':'#087d6c',stroke:rejected?'#b57a15':'#087d6c','stroke-width':1.8});
-    svg(dot,'title',{},`Trial ${(row.iteration??i)+1}: ${row.objective.toPrecision(6)}${rejected?' · rejected':row.accepted===true?' · accepted':''}`);
+    svg(dot,'title',{},`Trial ${(row.iteration??i)+1}: ${row.objective.toPrecision(6)} · ${row.fit_method==='cached_restart'?'cached restart':'standard fit'}${rejected?' · rejected':row.accepted===true?' · accepted':''}`);
   });
 }
 let ipDisplayedRun=null;
 function acceptedOptionalIPStage(key, stage) {
   return key==='chromatic_coupling_dispersion' && stage.status==='completed'
     && stage.target_met===true && !(stage.acceptance_failures||[]).length
-    && ['stalled','iteration_limit','small_improvement'].includes(stage.stop_reason);
+    && ['stalled','solver_failed','iteration_limit','small_improvement'].includes(stage.stop_reason);
 }
 function renderIP(data) {
   $('ip-panel').hidden=!data.ip_status;
@@ -300,6 +300,12 @@ function renderIP(data) {
     ipNode(heading,'span',acceptedOptional?'Accepted':wasSkipped?'Skipped':stage.status==='incomplete'?'Targets not met':ipStateNames[stage.status]||stage.status.replaceAll('_',' '),`badge ${done?'good':['failed','incomplete'].includes(stage.status)?'bad':''}`);
     const source=stage.response_source==='nominal cache'?'Cached nominal response':stage.response_source==='measured on seed'?'Response measured on this machine':'Response pending';
     ipNode(article,'p',source);
+    if(stage.fit_method==='cached_restart'){
+      const recovery=stage.recovery;
+      ipNode(article,'small',recovery
+        ? recovery.retained?'Cached restart accepted · independent reload passed':'Cached restart rejected · previous candidate retained'
+        :'Cached restart in progress · preservation limits fixed at stage entrance');
+    }
     if(stage.status==='calibrating'&&stage.total){
       const bar=document.createElement('progress');bar.max=stage.total;bar.value=stage.completed||0;bar.setAttribute('aria-label',`${spec.title} response columns`);article.append(bar);
       ipNode(article,'small',`${stage.completed||0} / ${stage.total} columns measured`);
@@ -319,7 +325,7 @@ function renderIP(data) {
     if(!wasSkipped)renderIPTargets(article,spec.key,stageBaseline,stageMetrics,ipSettings);
 
     const first=history.find(row=>finite(row.objective))?.objective, last=history.filter(row=>finite(row.objective)).at(-1)?.objective;
-    $(spec.value).textContent=finite(last)?`${fmt(first)} → ${fmt(last)}`:'';
+    $(spec.value).textContent=finite(last)?stage.fit_method==='cached_restart'?`${fmt(last)} · objective reset at restart`:`${fmt(first)} → ${fmt(last)}`:'';
     ipObjectiveChart(spec.chart,history);
     const detail=ipNode(responses,'div','','ip-response-row');ipNode(detail,'strong',spec.title);
     ipNode(detail,'p',source);
@@ -335,7 +341,7 @@ function renderIP(data) {
   }
   const before=context.before||result?.before, waist=stages.waist?.metrics;
   const current=result?.after||stages.chromatic_coupling_dispersion?.metrics||stages.coupling_dispersion?.metrics||waist;
-  $('ip-current-heading').textContent=result?.status==='completed'?'Final':'Current';
+  $('ip-current-heading').textContent=result?.status==='completed'?(data.normal_optics?'After IP stages':'Final'):'Current';
   $('ip-values-context').textContent=before?'Comparison with the globally corrected input':'Starting values have not been published yet.';
   const body=$('ip-metrics');body.replaceChildren();
   for(const spec of ipMetrics){
@@ -372,8 +378,55 @@ function renderIP(data) {
 
 }
 
+function renderNormalOptics(data) {
+  const state=data.normal_optics;
+  $('normal-panel').hidden=!state;
+  if(!state)return;
+  const done=state.status==='completed', retained=state.status==='retained';
+  const names={planned:'Waiting',preparing:'Preparing',cached:'Cache ready',preparing_response:'Preparing response',
+    correcting:'Correcting',restoring:'Restoring IPs',validating:'Validating',completed:'Accepted',retained:'Input retained',not_run:'Skipped',failed:'Failed'};
+  badge('normal-status',names[state.status]||state.status,done||retained?'good':state.status==='failed'?'bad':'');
+  $('normal-summary').textContent=`${state.message||'Scheduled after IP correction'} · ${state.accepted_steps||0} accepted steps${finite(state.elapsed_s)?` · ${duration(state.elapsed_s)}`:''}`;
+  const current=retained?state.before:state.after|| (state.metrics?{...state.metrics,...(state.status==='restoring'?state.restoration_metrics:{})}:null);
+  const cost=retained?state.initial_objective:state.objective;
+  $('normal-objective').textContent=finite(cost)?`Objective: ${fmt(state.initial_objective)} → ${fmt(cost)}`:'';
+  const points=(state.history||[]).slice();
+  if((done||retained)&&finite(cost))points.push({iteration:points.length,objective:cost,accepted:done});
+  if(finite(state.initial_objective))points.unshift({iteration:-1,objective:state.initial_objective});
+  ipObjectiveChart('normal-chart',points);
+  const limits=$('normal-limits');limits.replaceChildren();
+  renderIPTargets(limits,'coupling_dispersion',state.before,current,state.ip_limits||{});
+  const tbody=$('normal-metrics');tbody.replaceChildren();
+  const cfg=state.limits||{};
+  const before=state.before?.off_momentum||{}, after=current?.off_momentum||{};
+  const pair=(a,b,k=1)=>`${fmt(finite(a)?a*k:null)} → ${fmt(finite(b)?b*k:null)}`;
+  for(const delta of Object.keys(after).sort((a,b)=>Number(a)-Number(b))){
+    const a=before[delta]||{},b=after[delta],tr=ipNode(tbody,'tr','');
+    ipNode(tr,'td',(100*Number(delta)).toFixed(2));
+    for(const p of ['x','y'])ipNode(tr,'td',pair(a.phase_error_rms?.[p],b.phase_error_rms?.[p]));
+    ipNode(tr,'td',pair(a.dx_error_rms_m,b.dx_error_rms_m));
+    for(const i of [0,1])ipNode(tr,'td',pair(a.tune_errors?.[i],b.tune_errors?.[i]));
+    const guarded=(start,value,limit,scale=1)=>{
+      const td=ipNode(tr,'td',`${fmt(finite(start)?start*scale:null)} → `);
+      const known=finite(value)&&finite(limit);
+      const span=ipNode(td,'span',fmt(finite(value)?value*scale:null),known?(value<=limit?'ip-value-pass':'ip-value-fail'):'');
+      span.title=finite(limit)?`Limit: ${fmt(limit*scale)}`:'Limit unavailable';
+    };
+    guarded(a.c_minus,b.c_minus,Math.max(state.ip_limits?.c_minus_tolerance,cfg.off_coupling_growth*a.c_minus));
+    guarded(a.dy_rms_m,b.dy_rms_m,Math.max(cfg.off_dy_floor_m,cfg.off_dy_growth*a.dy_rms_m),1000);
+    for(const p of ['betx','bety'])guarded(a.beta_error_rms?.[p],b.beta_error_rms?.[p],Math.max(cfg.off_beta_error_floor,cfg.off_beta_error_growth*a.beta_error_rms?.[p]),100);
+  }
+  $('normal-guards').textContent=finite(cfg.off_coupling_growth)?`Off-momentum guards: C− ≤ max(${fmt(state.ip_limits?.c_minus_tolerance)}, ${cfg.off_coupling_growth} × input); Dy RMS ≤ max(${1000*cfg.off_dy_floor_m} mm, ${cfg.off_dy_growth} × input); β error RMS ≤ max(${100*cfg.off_beta_error_floor}%, ${cfg.off_beta_error_growth} × input). On-momentum changes are also checked.`:'';
+  $('normal-diagnostics').textContent=[state.stop_reason?.replaceAll('_',' '),state.solver?.message,
+    finite(state.solver?.iterations)?`${state.solver.iterations} matrix-solver iterations`:'',
+    ...(state.acceptance_failures||[]),state.error,
+    state.validation?`${state.validation.filter(v=>v.status==='ok').length}/${state.validation.length} validation momenta stable`:'',
+    state.cache?`Response: ${state.cache}`:'',state.output?`Retained machine: ${state.output}`:''].filter(Boolean).join(' · ');
+}
+
 function render(data) {
   renderIP(data);
+  renderNormalOptics(data);
   latest=data;
   $('empty').hidden=data.available; $('dashboard').hidden=!data.available;
   if(!data.available){$('empty-detail').textContent=data.path;return;}

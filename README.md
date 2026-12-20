@@ -73,6 +73,7 @@ Input and output paths are resolved relative to the scripts.
 | [`100a_prepare_reference.py`](100a_prepare_reference.py) | Set the desired bare tune in the reference machine and squeeze optics. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare reusable global and IP response matrices/SVDs. |
 | [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Prepare only the shared IP responses; no global response rebuild. |
+| [`100d_prepare_off_momentum_responses.py`](100d_prepare_off_momentum_responses.py) | Prepare the optional normal-quadrupole off-momentum response once, with three workers. |
 | [`101_correct.py`](101_correct.py) | On-momentum global correction and IP waist, then on-momentum IP coupling/dispersion and off-momentum improvement. |
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
 | [`110_transmission.py`](110_transmission.py) | Track pure-energy, pure-betatron or hybrid injection with configurable optics, clearances and strong bunch. |
@@ -203,6 +204,43 @@ output directory's previous feed, and the viewer detects the new run automatical
 Use separate `OUTPUT_DIR` values for concurrent runs. The progress file is a
 monitoring record, not a machine checkpoint or a reload mechanism.
 
+### Optional cached normal optics correction
+
+`RUN_OFF_MOMENTUM_OPTICS = False` in `101_correct.py` is opt-in while the
+extended sequence is being validated across seeds. To enable it, run
+`100d_prepare_off_momentum_responses.py` once and set the flag to `True`.
+All settings are Python constants; no command-line arguments are needed.
+Missing or incompatible normal-response caches stop before global correction.
+
+The sequence is global correction → on-momentum IP waist → on-momentum IP
+coupling/dispersion → chromatic skew improvement → optional normal off-momentum
+optics → on-momentum IP restoration and independent reload validation.
+The desired tune is already in the reference. No beam-beam is used in these
+correction stages.
+
+The normal stage uses 200 existing IR quadrupole trims and targets consecutive
+BPM phase advances (including the ring boundary), horizontal dispersion and
+tunes at ±0.3% and ±0.6%, relative to the clean reference at the same local
+momentum. The radiation sawtooth is included. Every actual trial restores the
+BPM orbit and tunes using cached feedback. Coupling, Dy, beta beating and the
+on-momentum IP limits are independently checked before accepting a trial.
+`NormalOpticsSettings` exposes the preservation limits. The default validation
+also checks stable optics out to ±0.9%.
+
+The chromatic and normal constrained solvers use smooth quadratic norm bounds
+and up to 1000 **matrix-only optimizer iterations**. These iterations do not
+call Twiss. Actual lattice evaluations occur only for proposed steps and their
+backtracking. A solver failure is recorded separately from an unsuccessful
+lattice trial. Neither triggers response measurement on the error seed.
+
+The optional normal fit and subsequent IP restoration form one transaction:
+if the final reload fails its guards or loses the objective improvement, the
+input from the completed IP/chromatic stages is retained. Diagnostics and
+candidate files stay in `normal_optics/`; `final_machine.json.gz` always holds
+the retained machine. The viewer displays this stage separately, with objective
+history, before/current off-momentum observables, physical limits and solver
+status. Transmission is a separate `110_transmission.py` run with beam-beam.
+
 ### Post-correction checks in 101
 
 After saving the retained machine, `101_correct.py` can run two checks on
@@ -280,8 +318,19 @@ The global correction stays on momentum; no correction stage uses beam–beam.
 
 All IP stages reuse nominal matrices. Routine defaults are
 `check_directions=0` and `allow_measured_fallback=False`: there are no directional
-probes and no automatic seed-specific response builds. A stall retains the
-best candidate and records the unmet targets. Optional diagnostics require an
+probes and no automatic seed-specific response builds. If the on-momentum
+coupling/dispersion fit stops short, `cached_restart=True` permits one restart
+from its best candidate, with at most `restart_max_iterations=3` trials using
+the same nominal matrix. It resets the accumulated-step penalty and anchors
+soft preservation targets and inner orbit/tune feedback to that candidate.
+Hard preservation checks remain anchored to the original stage entrance: beta RMS
+change ≤0.5%, Dx RMS change ≤0.2 mm, consecutive-BPM phase-advance RMS change
+≤1e-4 turns, orbit RMS change ≤2 µm and tune change ≤2e-6. Waist and global
+coupling limits also remain enforced. The saved restart must pass all physical
+targets and preservation checks after independent reload; otherwise the
+pre-restart candidate is restored exactly. The viewer labels cached recovery
+separately. Set `cached_restart=False` to disable it; no cache rebuild is needed.
+An unsuccessful stage records the unmet targets. Optional diagnostics require an
 explicit settings change. Orbit and tune restoration use their cached global
 responses on every trial. Accepted trial optics are reused without a duplicate
 Twiss evaluation.

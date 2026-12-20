@@ -81,6 +81,17 @@
       </details>
       <p id="ip-result" class="hint"></p>
     </section>
+    <section id="normal-panel" class="panel" hidden>
+      <div class="panel-title"><h3>Off-momentum optics · normal quadrupoles</h3><span id="normal-status" class="badge"></span></div>
+      <p id="normal-summary"></p><p id="normal-objective" class="value"></p>
+      <p class="hint">Targets: BPM phase advances, Dx and tunes relative to the clean machine at the same momentum. Nominal response reused; every trial restores the BPM orbit and tunes. IP restoration and an independent reload follow the fit.</p>
+      <svg id="normal-chart" viewBox="0 0 440 180" role="img" aria-label="Normal optics objective after each trial"></svg>
+      <div id="normal-limits"></div>
+      <h4>Off-momentum optics: input → retained</h4>
+      <div class="table-wrap"><table><thead><tr><th>Δδ [%]</th><th>Δμx RMS [turns]</th><th>Δμy RMS [turns]</th><th>Dx error RMS [m]</th><th>ΔQx</th><th>ΔQy</th><th>C−</th><th>Dy RMS [mm]</th><th>βx error RMS [%]</th><th>βy error RMS [%]</th></tr></thead><tbody id="normal-metrics"></tbody></table></div>
+      <p id="normal-guards" class="hint"></p>
+      <details><summary>Solver and validation</summary><p id="normal-diagnostics"></p></details>
+    </section>
     <section id="checks-panel" class="panel" hidden>
       <div class="panel-title"><div><h3>Post-correction checks</h3>
         <p id="checks-context" class="hint"></p></div><span id="checks-status" class="badge"></span></div>

@@ -159,13 +159,15 @@ def test_ip_plot_history_keeps_trial_decisions_and_restarts_cleanly(tmp_path, se
             emit(log, 'ip_progress', dict(stage='waist', status='correcting',
                 message='Trial evaluated', iteration=index, objective=3.,
                 accepted=accepted, metrics={'max_ip_alpha': .01},
-                response_source='nominal cache'))
+                response_source='nominal cache',
+                fit_method='standard' if index==0 else 'cached_restart'))
         emit(log, 'ip_finished', dict(status='completed', before={'max_ip_alpha': .2},
                                       after={'max_ip_alpha': .01}))
         feed = RunFeed(path)
         state = feed.snapshot()
         history = state['ip_stages']['waist']['history']
         assert [item['accepted'] for item in history] == [True, False]
+        assert [item['fit_method'] for item in history] == ['standard', 'cached_restart']
         assert history[1]['metrics'] == {'max_ip_alpha': .01}
         assert state['ip_result']['before'] == {'max_ip_alpha': .2}
         emit(log, 'ip_planned', dict(stage_names=['waist', 'coupling_dispersion']))
@@ -455,3 +457,24 @@ def test_accepted_optional_stage_keeps_solver_reason_in_diagnostics(tmp_path,set
         assert stage['stop_reason']=='stalled'
         assert stage['status']==stage_status
         assert stage['message']==expected
+
+
+def test_normal_optics_does_not_overwrite_ip_and_retention_is_accepted(tmp_path,settings):
+    path=tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path,workflow='squeeze',settings=settings,input_file='ref')) as log:
+        feed=RunFeed(path)
+        emit(log,'ip_planned',dict(stage_names=['waist']))
+        emit(log,'normal_optics_planned',{})
+        emit(log,'normal_optics_progress',dict(status='cached',message='Loaded cache'))
+        emit(log,'ip_finished',dict(status='completed',after={'c_minus':.0002}))
+        state=feed.snapshot()
+        assert state['status']=='in_progress'
+        emit(log,'normal_optics_progress',dict(status='correcting',iteration=0,objective=1.,accepted=True))
+        emit(log,'normal_optics_progress',dict(status='restoring',message='Restore waist'))
+        state=feed.snapshot()
+        assert state['ip_result']['after']=={'c_minus':.0002}
+        assert len(state['normal_optics']['history'])==1
+        emit(log,'normal_optics_finished',dict(status='retained',retained_input=True))
+        state=feed.snapshot()
+        assert state['status']=='completed'
+        assert state['normal_optics']['retained_input']
