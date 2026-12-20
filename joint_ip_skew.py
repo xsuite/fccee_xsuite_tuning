@@ -8,6 +8,7 @@ from time import perf_counter
 
 import numpy as np
 
+from corr_ip import Feedback
 from ip_joint_correction import JointEvaluation, constrained_step
 from ip_response_cache import solve
 
@@ -19,15 +20,30 @@ class JointFitSettings:
     step_limit: float = 20.
     # Leave room for model errors at the active IP skew constraints.
     skew_margin: float = .15
+    off_coupling_margin: float = 0.
     minimum_relative_improvement: float = .001
     dy_limit_m: float = .003
+    retry_tunes: bool = False
+    joint_repair: bool = False
 
     def __post_init__(self):
         if (self.max_iterations < 1 or not self.gains
                 or not all(0 < g <= 1 for g in self.gains)
                 or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
+                or not 0 <= self.off_coupling_margin < 1
                 or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
             raise ValueError('Invalid joint fit settings')
+
+
+class RetryTuneFeedback(Feedback):
+    """One continuation from the last tune trims, with unchanged tolerances."""
+
+    def both(self):
+        tw, rows = super().both()
+        if max(abs(x) for x in rows[-1]['tune_error']) > 1e-7:
+            tw, extra = super().both()
+            rows.extend(extra)
+        return tw, rows
 
 
 def rms(values):
@@ -102,13 +118,30 @@ class JointSkewEvaluation(JointEvaluation):
 
 def propose(response, vector, target, total, groups, fit):
     """Solve for the endpoint, scaling long repairs to a bounded step."""
-    guarded = [dict(g, radius=g['radius'] * (1 - fit.skew_margin))
-               if g['name'] in ('ip_dy', 'f1001', 'f1010', 'global_cminus') else g
-               for g in groups]
+    guarded = []
+    for group in groups:
+        name = group['name']
+        margin = 0.
+        if name in ('ip_dy', 'f1001', 'f1010', 'global_cminus'):
+            margin = fit.skew_margin
+        elif name.startswith('off_') and name.endswith('_cminus'):
+            margin = fit.off_coupling_margin
+        guarded.append(dict(group, radius=group['radius'] * (1 - margin)))
     residual = vector - target
     step, info = constrained_step(response['matrix'], residual, total, vector,
                                   guarded, bound=fit.step_limit)
     if not info['success']:
+        # SLSQP sometimes stops on a boundary with a line-search warning.
+        # Retain a verified feasible descent direction as a trial only.
+        delta = response['matrix'] @ step
+        endpoint = vector + delta
+        feasible = (np.all(np.isfinite(endpoint)) and max(abs(step)) <= fit.step_limit
+                    and all(np.linalg.norm(endpoint[g['indices']] - g['center'])
+                            <= g['radius'] * (1 + 1e-7) for g in guarded))
+        change = (delta @ (2 * residual + delta) + .03**2 * step @ (2 * total + step))
+        if feasible and change < 0:
+            info['fallback'] = 'feasible descent'
+            return step, info
         # The initial machine may be too far from the feasible set for
         # a single bounded step. Keep all momentum rows in the repair.
         step = solve(response, residual, total)
@@ -117,7 +150,8 @@ def propose(response, vector, target, total, groups, fit):
     return step, info
 
 
-def improves(old_failures, failures, old_violation, violation, cost, trial_cost):
+def improves(old_failures, failures, old_violation, violation, cost, trial_cost,
+             *, joint_repair=False):
     """Never leave feasibility. Until then require progress in physical limits."""
     if not np.isfinite(trial_cost):
         return False
@@ -126,7 +160,13 @@ def improves(old_failures, failures, old_violation, violation, cost, trial_cost)
     def names(items):
         return {s.split('=')[0] for s in items}
 
-    return (bool(old_failures) and names(failures) <= names(old_failures)
+    # During repair, treat the skew requirements as a single feasibility
+    # problem. A provisional trial may redistribute their violations. Orbit,
+    # waist and off-momentum guards stay active. Final limits never change.
+    allowed = names(old_failures)
+    if joint_repair and old_failures:
+        allowed.update(('c_minus', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
+    return (bool(old_failures) and names(failures) <= allowed
             and violation < .999 * old_violation and trial_cost < cost)
 
 
@@ -179,7 +219,8 @@ def correct_skew(ev, response, report):
                 errors = ev.acceptance()
                 distance = np.linalg.norm(ev.violations(v))
                 row.update(objective=value, failures=errors, violation=distance)
-                if improves(failures, errors, violation, distance, cost, value):
+                if improves(failures, errors, violation, distance, cost, value,
+                            joint_repair=fit.joint_repair):
                     saved = np.array(line.get(names), float)
                     state = (ev.last_twiss, ev.last_off, ev.last_feedback)
                     total, vector, cost = u, v, value

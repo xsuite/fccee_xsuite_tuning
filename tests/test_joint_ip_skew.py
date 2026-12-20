@@ -158,3 +158,42 @@ def test_joint_cache_shape_checked_before_changing_line():
         correct_skew(ev, cached([[1.]]), lambda row: None)
     assert ev.calls == 0
     assert ev.values == dict(skew=1., orbit=2., tune=3.)
+
+
+def test_joint_repair_only_trades_skew_violations_before_feasibility():
+    old = ['max_ip_f1001=0.001 exceeds 0.0003']
+    trial = ['c_minus=0.0006 exceeds 0.0005']
+    assert improves(old, trial, 5., 2., 10., 7., joint_repair=True)
+    assert not improves(old, trial, 5., 6., 10., 7., joint_repair=True)
+    assert not improves([], trial, 0., 2., 10., 7., joint_repair=True)
+    for failure in ('max_ip_beta_relative_error=0.006 exceeds 0.005',
+                    'On-momentum BPM Dy', 'Off-momentum C- -0.0060'):
+        assert not improves(old, [failure], 5., 2., 10., 7., joint_repair=True)
+
+
+@pytest.mark.parametrize('first_error, calls', [(1e-9, 1), (2e-7, 2)])
+def test_tune_retry_is_bounded_and_does_not_reset(monkeypatch, first_error, calls):
+    from corr_ip import Feedback
+    from joint_ip_skew import RetryTuneFeedback
+
+    ev = object.__new__(RetryTuneFeedback)
+    ev.count = 0
+
+    def both(self):
+        self.count += 1
+        return self.count, [dict(tune_error=[first_error, 0.])]
+
+    monkeypatch.setattr(Feedback, 'both', both)
+    tw, history = ev.both()
+    assert ev.count == tw == len(history) == calls
+    assert history[-1]['tune_error'][0] == first_error
+
+
+def test_predictive_margin_does_not_change_actual_off_momentum_guard():
+    group = dict(name='off_+0.0030_cminus', center=np.zeros(2), radius=1.,
+                 indices=np.arange(2))
+    step, info = propose(cached(np.eye(2)), np.zeros(2), np.array([2., 0.]),
+                         np.zeros(2), [group], JointFitSettings(off_coupling_margin=.2))
+    assert info['success'] or info['fallback'] == 'feasible descent'
+    assert np.linalg.norm(step) == pytest.approx(.8, abs=1e-6)
+    assert group['radius'] == 1.

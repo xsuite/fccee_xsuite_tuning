@@ -20,7 +20,7 @@ from corr_ip import Feedback, IPSettings, Model, nominal_model, orbit_response_d
 from corr_off_momentum_optics import report_json
 from ip_joint_correction import JointEvaluation
 import ip_response_cache as cache
-from joint_ip_skew import JointFitSettings, JointSkewEvaluation, correct_skew
+from joint_ip_skew import JointFitSettings, JointSkewEvaluation, RetryTuneFeedback, correct_skew
 from radiation_tools import save_json
 
 ROOT = Path(__file__).resolve().parent
@@ -68,7 +68,8 @@ def run(seed, clean, orbit, ref, response):
         model = load_model(waist, clean)
         fit_start = perf_counter()
         baseline = model.twiss()
-        ev = JointSkewEvaluation(model, Feedback(model, baseline, orbit), IP, ref.base_off, FIT)
+        feedback = RetryTuneFeedback if FIT.retry_tunes else Feedback
+        ev = JointSkewEvaluation(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
         if ev.spec != ref.spec:
             raise ValueError('Joint response metadata mismatch')
         record['before'] = ev.metrics()
