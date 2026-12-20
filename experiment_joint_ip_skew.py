@@ -1,0 +1,112 @@
+"""Replay the joint fit from saved waist checkpoints, outside commissioning."""
+from dataclasses import asdict
+import hashlib
+import json
+import os
+from pathlib import Path
+from time import perf_counter
+
+if __name__ == '__main__':
+    os.environ.update(OPENBLAS_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1',
+        OMP_NUM_THREADS='1', MPLCONFIGDIR='/tmp/fccee-matplotlib',
+        XSUITE_ALLOW_KERNEL_COMPILATION='0', XSUITE_FORCE_KERNEL_COMPILATION='0',
+        XSUITE_CFFI_FORBID_COMPILE='1')
+
+import numpy as np
+import xtrack as xt
+
+from commissioning_settings import make_commissioning_settings
+from corr_ip import Feedback, IPSettings, Model, nominal_model, orbit_response_data
+from corr_off_momentum_optics import report_json
+from ip_joint_correction import JointEvaluation
+import ip_response_cache as cache
+from joint_ip_skew import JointFitSettings, JointSkewEvaluation, correct_skew
+from radiation_tools import save_json
+
+ROOT = Path(__file__).resolve().parent
+REF = ROOT / 'experiments/minimal_reference'
+OUTPUT = ROOT / 'experiments/joint_ip_skew_v1'
+SEEDS = (132620, 132613, 132615, 132612, 132614)
+IP = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
+                cached_restart=False, allow_measured_fallback=False)
+FIT = JointFitSettings(dy_limit_m=make_commissioning_settings().coupling.dispersion_rms_tol)
+
+
+def load_model(path, clean):
+    line = xt.load(path, with_progress=False)
+    line.build_tracker()
+    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
+    line.configure_radiation(model='mean')
+    return Model(line, clean.ref, clean.kw, REF)
+
+
+def run(seed, clean, orbit, ref, response):
+    folder = OUTPUT / str(seed)
+    folder.mkdir()
+    source = ROOT / f'experiments/commissioning_{seed}/ip_correction'
+    waist = source / 'after_waist.json.gz'
+    original = json.loads((source / 'progress.json').read_text())
+    record = dict(seed=seed, source=str(waist), source_sha256=hashlib.sha256(waist.read_bytes()).hexdigest(),
+        ip=asdict(IP), settings=asdict(FIT), response=cache.fingerprint(ref.spec),
+        status='running', iterations=[], original_status=original['status'],
+        original_skew_s=sum(r['elapsed_s'] for r in original['history'][1:]),
+        original_after=original['after'])
+    start = perf_counter()
+
+    def save():
+        record['elapsed_s'] = perf_counter() - start
+        save_json(folder / 'progress.json', report_json(record))
+
+    def report(row):
+        record['iterations'].append(row)
+        save()
+        print(seed, row['iteration'], row['accepted_steps'], row['objective'], row['failures'],
+              [round(r['dy_rms_m'] * 1e3, 2) for r in row['metrics']['off_momentum'].values()])
+
+    save()
+    try:
+        model = load_model(waist, clean)
+        fit_start = perf_counter()
+        baseline = model.twiss()
+        ev = JointSkewEvaluation(model, Feedback(model, baseline, orbit), IP, ref.base_off, FIT)
+        if ev.spec != ref.spec:
+            raise ValueError('Joint response metadata mismatch')
+        record['before'] = ev.metrics()
+        save()
+        outcome = correct_skew(ev, response, report)
+        record.update(fit=outcome, skew_s=perf_counter() - fit_start)
+        candidate = folder / 'candidate.json.gz'
+        model.line.to_json(candidate)
+        check = load_model(candidate, clean)
+        ev.model = check
+        ev.last_twiss = check.twiss()
+        ev.last_off = ev.off_twiss(ev.last_twiss)
+        ev.last_vector = np.concatenate([v/s for _, v, s in ev.blocks(ev.last_twiss, ev.last_off)])
+        ev.validate()
+        failures = ev.acceptance()
+        record.update(status='incomplete' if failures or outcome['failures'] else 'completed',
+                      after=ev.metrics(), failures=failures, reload_checked=True)
+    except Exception as error:
+        record.update(status='failed', error=repr(error))
+        raise
+    finally:
+        save()
+        print(seed, record['status'], round(record['elapsed_s'], 1))
+
+
+def main():
+    start = perf_counter()
+    OUTPUT.mkdir(parents=True, exist_ok=False)
+    clean = nominal_model(REF, IP)
+    orbit = orbit_response_data(REF)
+    ref = JointEvaluation(clean, Feedback(clean, clean.ref, orbit), IP)
+    path = REF / 'ip_responses' / cache.fingerprint(ref.spec) / f'{ref.stage}.npz'
+    response = cache.load(path, ref.spec)
+    save_json(OUTPUT/'setup.json', dict(seeds=SEEDS, cache=str(path), setup_s=perf_counter()-start))
+    for seed in SEEDS:
+        print('Starting', seed)
+        run(seed, clean, orbit, ref, response)
+
+
+if __name__ == '__main__':
+    main()

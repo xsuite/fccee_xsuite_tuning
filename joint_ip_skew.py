@@ -1,0 +1,206 @@
+"""Experimental joint IP skew correction starting at the waist checkpoint.
+
+The nominal chromatic cache already contains the on-momentum rows. Changing
+targets or constraints here does not change the observables or their derivatives.
+"""
+from dataclasses import dataclass
+from time import perf_counter
+
+import numpy as np
+
+from ip_joint_correction import JointEvaluation, constrained_step
+from ip_response_cache import solve
+
+
+@dataclass(frozen=True)
+class JointFitSettings:
+    max_iterations: int = 6
+    gains: tuple = (1., .5, .25)
+    step_limit: float = 20.
+    # Leave room for model errors at the active IP skew constraints.
+    skew_margin: float = .15
+    minimum_relative_improvement: float = .001
+    dy_limit_m: float = .003
+
+    def __post_init__(self):
+        if (self.max_iterations < 1 or not self.gains
+                or not all(0 < g <= 1 for g in self.gains)
+                or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
+                or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
+            raise ValueError('Invalid joint fit settings')
+
+
+def rms(values):
+    return float(np.sqrt(np.mean(np.square(values))))
+
+
+class JointSkewEvaluation(JointEvaluation):
+    """Use identical cached rows for the first IP fit and later refinement."""
+
+    def __init__(self, model, feedback, settings, clean_off, fit):
+        super().__init__(model, feedback, settings)
+        self.fit = fit
+        self.clean_off = clean_off
+        obs = model.obs
+        # The nominal skew derivative of beta is nearly zero. Check actual
+        # beta error against the reference at every trial instead of limiting
+        # the distance travelled from potentially poor entrance optics.
+        self.beta_limits = {}
+        for d, tw in self.base_off.items():
+            for key in ('betx', 'bety'):
+                clean = clean_off[d][key][obs]
+                sl, scale = self.slices[f'off_{d:+.4f}_log_{key}']
+                self.target[sl] = np.log(clean) / scale
+                self.beta_limits[d, key] = (rms(tw[key][obs] / clean - 1.)
+                                            + settings.off_beta_rms_tolerance)
+        self.constraints = [g for g in self.constraints if not (
+            g['name'].startswith('off_') and '_log_bet' in g['name'])]
+        sl, scale = self.slices['bpm_dy']
+        self.constraints.append(dict(name='bpm_dy', indices=np.arange(sl.start, sl.stop),
+            center=np.zeros(len(obs)), radius=fit.dy_limit_m * model.norm / scale))
+        self.last_twiss = self.baseline
+        self.last_off = self.base_off
+        self.last_vector = np.concatenate([v / scale for _, v, scale in self.layout])
+
+    def metrics(self):
+        result = super().metrics()
+        m = self.model
+        result['dy_rms_m'] = rms(self.last_twiss.dy[m.obs])
+        for d, tw in self.last_off.items():
+            row = result['off_momentum'][f'{d:+.4f}']
+            row.update(qx=float(tw.qx), qy=float(tw.qy),
+                       max_ip_f1010=float(max(abs(tw.f1010[m.ii]))),
+                       beta_error_rms={k: rms(tw[k][m.obs] / self.clean_off[d][k][m.obs] - 1.)
+                                       for k in ('betx', 'bety')})
+        return result
+
+    def acceptance(self):
+        metrics = self.metrics()
+        failures = self.settings.acceptance_failures(metrics)
+        if not metrics['dy_rms_m'] <= self.fit.dy_limit_m:
+            failures.append('On-momentum BPM Dy')
+        for d, base in self.base_off.items():
+            row = metrics['off_momentum'][f'{d:+.4f}']
+            if not row['c_minus'] <= max(self.settings.c_minus_tolerance,
+                                         self.settings.off_coupling_growth * base.c_minus):
+                failures.append(f'Off-momentum C- {d:+.4f}')
+            for k, err in row['beta_error_rms'].items():
+                if not err <= self.beta_limits[d, k]:
+                    failures.append(f'Off-momentum {k} error {d:+.4f}')
+        return failures
+
+    def validate(self):
+        if not np.isfinite(self.last_vector).all():
+            raise ValueError('Nonfinite optics or coupling')
+        # Discontinuous mode assignment has produced implausible tunes on
+        # some full-radiation maps. Never score such a trial as an improvement.
+        for d, tw in self.last_off.items():
+            ref = self.clean_off[d]
+            if not all(abs(tw[k] - ref[k]) < .5 for k in ('qx', 'qy')):
+                raise ValueError(f'Inconsistent off-momentum modes at {d:+.4f}')
+
+
+def propose(response, vector, target, total, groups, fit):
+    """Solve for the endpoint, scaling long repairs to a bounded step."""
+    guarded = [dict(g, radius=g['radius'] * (1 - fit.skew_margin))
+               if g['name'] in ('ip_dy', 'f1001', 'f1010', 'global_cminus') else g
+               for g in groups]
+    residual = vector - target
+    step, info = constrained_step(response['matrix'], residual, total, vector,
+                                  guarded, bound=fit.step_limit)
+    if not info['success']:
+        # The initial machine may be too far from the feasible set for
+        # a single bounded step. Keep all momentum rows in the repair.
+        step = solve(response, residual, total)
+        step *= min(1., fit.step_limit / max(1e-20, max(abs(step))))
+        info['fallback'] = 'cached ridge'
+    return step, info
+
+
+def improves(old_failures, failures, old_violation, violation, cost, trial_cost):
+    """Never leave feasibility. Until then require progress in physical limits."""
+    if not np.isfinite(trial_cost):
+        return False
+    if not failures:
+        return bool(old_failures) or trial_cost < cost
+    def names(items):
+        return {s.split('=')[0] for s in items}
+
+    return (bool(old_failures) and names(failures) <= names(old_failures)
+            and violation < .999 * old_violation and trial_cost < cost)
+
+
+def correct_skew(ev, response, report):
+    """Fit a private model. Always restore the last accepted knobs and feedback."""
+    model = ev.model
+    line = model.line
+    fit = ev.fit
+    names = ev.knobs + ev.feedback.names
+    saved = np.array(line.get(names), float)
+    base = saved[:len(ev.knobs)].copy()
+    scales = np.asarray(ev.spec['scales'])
+    total = np.zeros(len(base))
+    matrix = response['matrix']
+    if matrix.shape != (len(ev.target), len(base)):
+        raise ValueError('Incompatible joint response shape')
+
+    def objective(vector, u):
+        r = vector - ev.target
+        return float(r @ r + .03**2 * (u @ u))
+
+    ev.validate()
+    vector = ev.last_vector
+    cost = initial = objective(vector, total)
+    failures = ev.acceptance()
+    violation = np.linalg.norm(ev.violations(vector))
+    state = (ev.last_twiss, ev.last_off, ev.last_feedback)
+    stop = 'iteration_limit'
+    accepted = 0
+    started = perf_counter()
+    try:
+        for i in range(fit.max_iterations):
+            step, info = propose(response, vector, ev.target, total, ev.constraints, fit)
+            prediction = matrix @ step
+            trials = []
+            old_cost = cost
+            was_feasible = not failures
+            for gain in fit.gains:
+                u = total + gain * step
+                row = dict(gain=gain, predicted=objective(vector + gain * prediction, u))
+                trials.append(row)
+                ev.set(base + scales * u)
+                try:
+                    v = ev.evaluate()
+                    ev.validate()
+                except (ValueError, RuntimeError) as error:
+                    row['error'] = repr(error)
+                    continue
+                value = objective(v, u)
+                errors = ev.acceptance()
+                distance = np.linalg.norm(ev.violations(v))
+                row.update(objective=value, failures=errors, violation=distance)
+                if improves(failures, errors, violation, distance, cost, value):
+                    saved = np.array(line.get(names), float)
+                    state = (ev.last_twiss, ev.last_off, ev.last_feedback)
+                    total, vector, cost = u, v, value
+                    failures, violation = errors, distance
+                    accepted += 1
+                    break
+            else:
+                stop = 'stalled'
+            ev.last_twiss, ev.last_off, ev.last_feedback = state
+            ev.last_vector = vector
+            report(dict(iteration=i, solver=info, trials=trials, accepted_steps=accepted,
+                        objective=cost, failures=failures, metrics=ev.metrics(),
+                        elapsed_s=perf_counter() - started))
+            if stop == 'stalled':
+                break
+            if was_feasible and old_cost - cost < fit.minimum_relative_improvement * max(1., old_cost):
+                stop = 'small_improvement'
+                break
+    finally:
+        line.set(names, saved)
+        ev.last_twiss, ev.last_off, ev.last_feedback = state
+        ev.last_vector = vector
+    return dict(accepted_steps=accepted, stop_reason=stop, initial_objective=initial,
+                objective=cost, failures=failures, u=total, metrics=ev.metrics())
