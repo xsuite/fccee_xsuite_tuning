@@ -12,7 +12,7 @@ const duration = seconds => {
   return seconds >= 3600 ? `${Math.floor(seconds/3600)}h ${Math.floor(seconds%3600/60)}m`
     : seconds >= 60 ? `${Math.floor(seconds/60)}m ${seconds%60}s` : `${seconds}s`;
 };
-const statusNames = {in_progress:'In progress', completed:'Completed', converged:'Converged',
+const statusNames = {completed_with_warnings:'Completed with warnings', squeeze_incomplete:'Squeeze incomplete', in_progress:'In progress', completed:'Completed', converged:'Converged',
   polishing_incomplete:'Polishing incomplete', failed:'Failed', interrupted:'Interrupted', stalled:'Stalled',
   checks_need_attention:'Checks need attention', needs_attention:'Needs attention', pending:'Pending',
   planned:'After correction', passed:'Cooling target met', not_met:'Cooling target not met',
@@ -213,7 +213,11 @@ function ipTargetRows(stageKey, baseline, metrics, settings) {
       change:finite(before)&&before>0&&finite(value)?100*(value/before-1):null};
   });
 }
-function renderIPTargets(parent, stageKey, baseline, metrics, settings) {
+function belowWarning(issues, observable, value, delta=0) {
+  const issue=issues?.find(i=>i.observable===observable && i.delta===delta);
+  return finite(issue?.warning_limit) && value<=issue.warning_limit;
+}
+function renderIPTargets(parent, stageKey, baseline, metrics, settings, issues) {
   const rows=ipTargetRows(stageKey,baseline,metrics,settings);
   const known=rows.filter(row=>row.passed!==null), passed=known.filter(row=>row.passed).length;
   if(!known.length&&!rows.some(row=>finite(row.limit)||finite(row.before)))return;
@@ -228,12 +232,13 @@ function renderIPTargets(parent, stageKey, baseline, metrics, settings) {
     const tr=ipNode(body,'tr','');
     const label=ipNode(tr,'th',`${spec.name}${spec.unit==='—'?'':` [${spec.unit}]`}`);label.scope='row';
     const values=ipNode(tr,'td',`${finite(before)?spec.format(before):'—'} → `);
-    const current=ipNode(values,'span',finite(value)?spec.format(value):'—',passed===null?'':passed?'ip-value-pass':'ip-value-fail');
+    const minor=belowWarning(issues,spec.key,value);
+    const current=ipNode(values,'span',finite(value)?spec.format(value):'—',passed===null||minor?'':passed?'ip-value-pass':'ip-value-fail');
     current.title=passed===null?'No recorded limit':passed?'Within limit':'Above limit';
     if(finite(change))ipNode(values,'small',Math.abs(change)<.05?'Unchanged':`${Math.abs(change).toFixed(1)}% ${change<0?'lower':'higher'}`,Math.abs(change)<.05?'hint':change<0?'improved':'increased');
     ipNode(tr,'td',finite(limit)?`≤ ${spec.format(limit)}`:'Not recorded');
     const state=ipNode(tr,'td','');
-    ipNode(state,'span',passed===null?'—':passed?'Met':'Above',passed===null?'':`ip-target-state ${passed?'met':'above'}`);
+    ipNode(state,'span',passed===null?'—':passed?'Met':'Above',passed===null||minor?'':`ip-target-state ${passed?'met':'above'}`);
   }
 }
 function ipObjectiveChart(id, history) {
@@ -278,7 +283,9 @@ function renderIP(data) {
   $('ip-panel').hidden=!data.ip_status;
   if(!data.ip_status)return;
   if(ipDisplayedRun!==data.run_id){$('ip-response-details').open=false;ipDisplayedRun=data.run_id;}
-  badge('ip-status',data.ip_status==='completed'?'Accepted':data.ip_status==='incomplete'?'Targets not met':statusNames[data.ip_status]||data.ip_status.replaceAll('_',' '),data.ip_status==='completed'?'good':['failed','incomplete'].includes(data.ip_status)?'bad':'');
+  const ipMiss=data.ip_result?.targets_met===false&&data.ip_status==='completed';
+  const ipWarning=ipMiss&&(data.ip_result.warnings?.length??1)>0;
+  badge('ip-status',ipWarning?'Completed with warnings':ipMiss?'Completed with target misses':data.ip_status==='completed'?'Accepted':data.ip_status==='incomplete'?'Targets not met':statusNames[data.ip_status]||data.ip_status.replaceAll('_',' '),ipWarning?'warn':ipMiss?'':data.ip_status==='completed'?'good':['failed','incomplete'].includes(data.ip_status)?'bad':'');
   const stages=data.ip_stages||{}, result=data.ip_result, context=data.ip_context||{};
   const ipSettings=context.settings||{};
   const joint='joint_skew' in stages;
@@ -297,10 +304,12 @@ function renderIP(data) {
     const acceptedOptional=acceptedOptionalIPStage(spec.key,stage);
     const wasSkipped=['on_momentum_targets_unmet','waist_targets_unmet'].includes(stage.stop_reason);
     const done=stage.status==='completed', active=['correcting','calibrating'].includes(stage.status);
+    const issues=result?.issues?.filter(i=>i.stage===spec.key)??stage.issues;
+    const stageWarning=(issues??[]).some(i=>!finite(i.warning_limit)||i.value>i.warning_limit);
     const article=ipNode(container,'article','',`ip-stage${done?' done':active?' active':''}`);
     const heading=ipNode(article,'div','','ip-stage-heading');
     ipNode(heading,'span',String(index+1),'ip-stage-number');ipNode(heading,'h4',spec.title);
-    ipNode(heading,'span',acceptedOptional?'Accepted':wasSkipped?'Skipped':stage.status==='incomplete'?'Targets not met':ipStateNames[stage.status]||stage.status.replaceAll('_',' '),`badge ${done?'good':['failed','incomplete'].includes(stage.status)?'bad':''}`);
+    ipNode(heading,'span',acceptedOptional?'Accepted':wasSkipped?'Skipped':stage.status==='incomplete'?'Targets not met':ipStateNames[stage.status]||stage.status.replaceAll('_',' '),`badge ${done?'good':stage.status==='failed'?'bad':stage.status==='incomplete'&&(!issues?.length||stageWarning)?'warn':''}`);
     const source=stage.response_source==='nominal cache'?'Cached nominal response':stage.response_source==='measured on seed'?'Response measured on this machine':'Response pending';
     ipNode(article,'p',source);
     if(stage.fit_method==='cached_restart'){
@@ -323,13 +332,15 @@ function renderIP(data) {
     const stageMetrics=stage.metrics||history.at(-1)?.metrics;
     if(spec.key==='joint_skew'){
       ipNode(article,'p','Fit BPM resonance driving terms and dispersion together. Verify |C−| on the reloaded lattice.','hint');
+      const guard=stage.waist_preservation_limits;
+      if(guard)ipNode(article,'small',`Skew preservation limits · β error ≤ ${(100*guard.max_ip_beta_relative_error).toFixed(4)}% · |α| ≤ ${guard.max_ip_alpha.toFixed(5)}`);
       if(stage.acceptance_failures?.length)ipNode(article,'small',stage.acceptance_failures.join(' · '));
     }
     if(spec.key==='chromatic_coupling_dispersion'){
       ipNode(article,'p','Reduce off-momentum Dy and coupling while preserving the on-momentum limits. These off-momentum objectives have no absolute pass threshold.','hint');
       if(finite(ipSettings.off_beta_rms_tolerance))ipNode(article,'small',`Off-momentum β change ≤ ${(100*ipSettings.off_beta_rms_tolerance).toFixed(1)}% RMS; C− ≤ max(${ipSettings.off_coupling_growth} × starting C−, ${fmt(ipSettings.c_minus_tolerance)}).`);
     }
-    if(!wasSkipped)renderIPTargets(article,spec.key,stageBaseline,stageMetrics,ipSettings);
+    if(!wasSkipped)renderIPTargets(article,spec.key,stageBaseline,stageMetrics,ipSettings,issues);
 
     const first=history.find(row=>finite(row.objective))?.objective, last=history.filter(row=>finite(row.objective)).at(-1)?.objective;
     $(spec.value).textContent=finite(last)?stage.fit_method==='cached_restart'?`${fmt(last)} · objective reset at restart`:`${fmt(first)} → ${fmt(last)}`:'';
@@ -351,6 +362,7 @@ function renderIP(data) {
   $('ip-current-heading').textContent=result?.status==='completed'?(data.normal_optics?'After IP stages':'Final'):'Current';
   $('ip-values-context').textContent=before?'Comparison with the globally corrected input':'Starting values have not been published yet.';
   const body=$('ip-metrics');body.replaceChildren();
+  const skewIssues=stages.joint_skew?.issues;
   for(const spec of ipMetrics){
     const tr=ipNode(body,'tr',''), name=ipNode(tr,'th',spec.name);name.scope='row';
     if(spec.unit!=='—')ipNode(name,'span',` [${spec.unit}]`,'ip-mobile-unit');
@@ -360,7 +372,7 @@ function renderIP(data) {
       const td=ipNode(tr,'td',finite(value)?spec.format(value):'—');
       const limit=ipSettings[spec.limitKey];
       if(metrics===current&&finite(value)&&finite(limit)){
-        td.className=value<=limit*(1+1e-7)?'ip-value-pass':'ip-value-fail';
+        td.className=value<=limit*(1+1e-7)?'ip-value-pass':belowWarning(skewIssues,spec.key,value)?'':'ip-value-fail';
         td.title=`Limit: ${spec.format(limit)}${spec.unit==='—'?'':` ${spec.unit}`}`;
       }
     }
@@ -403,12 +415,13 @@ function renderIP(data) {
       ipNode(tr,'td',(100*Number(delta)).toFixed(2));
       for(const [i,k] of ['f1001','f1010'].entries()){
         const v=row.bpm_rdt_rms?.[k], limit=bounds?.[i+1];
-        ipNode(tr,'td',fmt(v),finite(v)&&finite(limit)?(v<=limit*(1+1e-7)?'ip-value-pass':'ip-value-fail'):'');
+        const minor=belowWarning(skewIssues,`bpm_${k}_rms`,v,Number(delta));
+        ipNode(tr,'td',fmt(v),finite(v)&&finite(limit)&&!minor?(v<=limit*(1+1e-7)?'ip-value-pass':'ip-value-fail'):'');
         ipNode(tr,'td',finite(limit)?fmt(limit):'—');
       }
     }
   }
-  $('ip-result').textContent=result?(result.status==='completed'?`Accepted machine: ${result.output}`:
+  $('ip-result').textContent=result?(ipMiss?`Targets missed. Continuing with the verified machine at ${result.output}`:result.status==='completed'?`Accepted machine: ${result.output}`:
     result.status==='incomplete'?`Acceptance not met: ${(result.acceptance_failures||[]).join('; ')||'A stage stopped before meeting its targets'}. Candidate saved for inspection; global-corrected input retained.`:
     `IP correction failed: ${result.error}. Global-corrected input retained.`):finished===activeStages.length?'Stages finished; saving and checking acceptance.':data.ip_status==='planned'?'IP correction will follow the global correction.':'Live values update as correction trials finish.';
 
@@ -431,7 +444,7 @@ function renderNormalOptics(data) {
   if(finite(state.initial_objective))points.unshift({iteration:-1,objective:state.initial_objective});
   ipObjectiveChart('normal-chart',points);
   const limits=$('normal-limits');limits.replaceChildren();
-  renderIPTargets(limits,'coupling_dispersion',state.before,current,state.ip_limits||{});
+  renderIPTargets(limits,'coupling_dispersion',state.before,current,state.ip_limits||{},state.issues);
   const tbody=$('normal-metrics');tbody.replaceChildren();
   const cfg=state.limits||{};
   const before=state.before?.off_momentum||{}, after=current?.off_momentum||{};
@@ -470,12 +483,31 @@ function render(data) {
   const now=Date.now()/1000, age=now-(data.updated||now);
   renderActivity(data,age);
   renderChecks(data);
-  badge('status',statusNames[data.status]||data.status, ['completed','converged'].includes(data.status)?'good':terminal?'warn':'');
+  badge('status',statusNames[data.status]||data.status, ['completed','converged'].includes(data.status)?'good':data.status==='failed'?'bad':terminal?'warn':'');
   $('phase').textContent=data.phase;
   $('stage').textContent=data.stage|| (terminal?'Correction sequence ended':'Waiting for the next progress event');
   $('elapsed').textContent=duration((terminal?data.updated:now)-data.started);
   $('freshness').textContent=`Last record ${duration(age)} ago`;
   const notices=[];
+  const quality=data.quality;
+  const issues=quality?.issues??[], warnings=quality?.warnings??issues;
+  $('quality-issues').hidden=!quality?.tracking_ready||!issues.length;
+  if(!$('quality-issues').hidden){
+    $('quality-summary').textContent=`Correction history · ${issues.length} missed target${issues.length===1?'':'s'} · ${warnings.length} warning${warnings.length===1?'':'s'}`;
+    $('quality-list').replaceChildren();
+    if(warnings.length)notices.push('Ready for tracking with correction warnings. See the correction history below.');
+    for(const issue of issues){
+      const name=issue.stage.replaceAll('_',' ');
+      const offset=finite(issue.delta)?` at ${(100*issue.delta).toFixed(1)}%`:'';
+      const level=finite(issue.warning_limit)?`, warning above ${issue.warning_limit}`:'';
+      const warning=!finite(issue.warning_limit)||issue.value>issue.warning_limit;
+      const detail=issue.observable
+        ?`${name} · ${issue.observable}${offset} = ${issue.value.toPrecision(6)} (target ${issue.limit}${level}).`
+        :`${name} · ${issue.message}.`;
+      ipNode($('quality-list'),'li',(warning?'Warning · ':'')+detail);
+    }
+  }
+  if(quality?.error)notices.push(quality.error);
   if(data.status==='polishing_incomplete'||data.correction_status==='polishing_incomplete')notices.push('The final machine setting was reached, but final polishing did not satisfy every target.');
   if(data.checks_status==='needs_attention')notices.push('Post-correction checks need attention. Inspect each result; the saved corrected machine is retained.');
   if(!terminal&&data.process_present===false)notices.push('The simulation process has exited without a final result in this feed.');

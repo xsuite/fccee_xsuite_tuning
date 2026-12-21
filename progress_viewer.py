@@ -45,6 +45,7 @@ class RunFeed:
         self.orbit_history = deque(maxlen=2000)
         self.logs = deque(maxlen=300)
         self.correction_status = None
+        self.quality = None
         self.checks_status = None
         self.checks_output = None
         self.checks = {}
@@ -132,12 +133,23 @@ class RunFeed:
             if 'orbit' in self.metrics:
                 self.orbit_history.append(dict(time=timestamp, metrics=self.metrics))
             self.accepted = data.get('error_fraction', data.get('beta_factor'))
+        elif event == 'correction_quality':
+            self.quality = data
+            status = data['status']
+            if status == 'completed' and data.get('warnings', not data['targets_met']):
+                status = 'completed_with_warnings'
+            self.correction_status = status
+            checking = data['tracking_ready'] and self.checks_status == 'planned'
+            self.status = 'in_progress' if checking else status
+            self.phase = 'Preparing post-correction checks' if checking else 'Finished'
+            self.stage = None
         elif event == 'run_failed':
             self.status, self.stage = 'failed', None
             for check in self.checks.values():
                 if check['status'] == 'pending':
                     check['status'] = 'not_run'
         elif event == 'run_resumed':
+            self.quality = None
             self.metadata['pid'] = data['pid']
             self.status, self.phase, self.stage = 'in_progress', 'Resuming correction', None
         elif event == 'ip_planned':
@@ -189,7 +201,8 @@ class RunFeed:
         elif event == 'checks_started':
             self.checks_status = 'in_progress'
             self.checks_output = data.get('output_dir')
-            self.correction_status = data.get('correction_status', self.correction_status)
+            if self.quality is None:
+                self.correction_status = data.get('correction_status', self.correction_status)
             self.status, self.phase, self.stage = 'in_progress', 'Post-correction checks', 'Preparing analysis'
         elif event == 'check_started':
             key = data['check']
@@ -335,7 +348,7 @@ class RunFeed:
                 iteration_count=self.iteration_count, invalid_lines=self.invalid_lines,
                 attempts=list(self.attempts), iterations=list(self.iterations),
                 orbit_history=list(self.orbit_history), logs=list(self.logs),
-                correction_status=self.correction_status, checks_status=self.checks_status,
+                correction_status=self.correction_status, quality=self.quality, checks_status=self.checks_status,
                 checks_output=self.checks_output, checks=self.checks,
                 ip_status=self.ip_status, ip_stages=self.ip_stages, ip_result=self.ip_result,
                 ip_context=self.ip_context(),normal_optics=self.normal_optics)

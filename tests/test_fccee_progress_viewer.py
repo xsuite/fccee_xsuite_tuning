@@ -497,3 +497,36 @@ def test_joint_fit_context_and_waist_baseline(tmp_path,settings):
         assert snap['ip_stages']['joint_skew']['history'][0]['accepted']
         assert snap['ip_context']['stage_before']['joint_skew']==waist
         assert snap['ip_context']['joint_fit']==limits
+
+
+def test_quality_survives_optional_checks_and_distinguishes_failure(tmp_path, settings):
+    path = tmp_path/'progress.jsonl'
+    feed = RunFeed(path)
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input.json')) as log:
+        emit(log, 'checks_planned', dict(checks=[]))
+        emit(log, 'correction_quality', dict(status='completed', targets_met=False, tracking_ready=True,
+            issues=[dict(stage='joint_skew', observable='bpm_f1001_rms', delta=.003, value=.00421, limit=.0042)]))
+        assert feed.snapshot()['status']=='in_progress'
+        emit(log, 'checks_started', dict(correction_status='completed'))
+        emit(log, 'checks_finished', dict(status='completed'))
+        state = feed.snapshot()
+        assert state['status']=='completed_with_warnings'
+        assert state['quality']['issues'][0]['value']==.00421
+        emit(log, 'correction_quality', dict(status='failed', targets_met=False, tracking_ready=False))
+        assert feed.snapshot()['status']=='failed'
+
+
+def test_small_misses_are_visible_without_warning_status(tmp_path, settings):
+    path = tmp_path/'progress.jsonl'
+    feed = RunFeed(path)
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input.json')) as log:
+        issue = dict(stage='joint_skew', observable='max_ip_beta_relative_error',
+                     delta=0., value=.0056, limit=.005, warning_limit=.01)
+        result = dict(status='completed', targets_met=False, tracking_ready=True, issues=[issue], warnings=[])
+        emit(log, 'correction_quality', result)
+        state = feed.snapshot()
+        assert state['status'] == 'completed'
+        assert state['quality']['issues'] == [issue]
+        issue['value'] = .011
+        emit(log, 'correction_quality', dict(result, warnings=[issue]))
+        assert feed.snapshot()['status'] == 'completed_with_warnings'

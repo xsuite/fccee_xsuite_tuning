@@ -37,7 +37,7 @@ OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
 RUN_IP_CORRECTION = True
 # False selects the original sequential IP procedure for comparison.
 USE_JOINT_IP = True
-# Keep the accepted skew correction if the normal candidate fails validation.
+# Keep the verified skew machine if the normal candidate fails validation.
 RUN_OFF_MOMENTUM_OPTICS = True
 normal_optics_settings = NormalOpticsSettings(response_workers=3)
 ip_settings = commissioning_ip_settings(joint=USE_JOINT_IP)
@@ -75,5 +75,5 @@ state = run_commissioning(CommissioningRunConfig(
     boundary_max_backtracks=BOUNDARY_MAX_BACKTRACKS, boundary_rcond=BOUNDARY_RCOND),
     settings=settings, ip_settings=ip_settings, check_settings=check_settings,
     normal_optics_settings=normal_optics_settings)
-# Keep line, workflow, report and the other intermediate objects available in IPython.
+# quality tracks missed targets and tracking readiness separately from the global report.
 globals().update(vars(state))

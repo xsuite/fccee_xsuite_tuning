@@ -9,7 +9,7 @@ import pytest
 import commissioning_run as runner
 from commissioning_settings import make_commissioning_settings
 import corr_ip
-from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit
+from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit, skew_preservation_settings
 import corr_off_momentum_optics as normal
 import ip_response_cache as cache
 
@@ -43,7 +43,7 @@ def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
         corr_ip.prepare_ip_responses(tmp_path, allow_build=False)
 
 
-@pytest.mark.parametrize('case', ['accepted', 'retained', 'skew_failed', 'legacy'])
+@pytest.mark.parametrize('case', ['accepted', 'retained', 'skew_failed', 'warning', 'legacy'])
 def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     calls = []
     waist = {'off_momentum': {}}
@@ -74,6 +74,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         target = out/'corrected_machine.json.gz'
         target.write_bytes(b'skew')
         return target, dict(status='incomplete' if case=='skew_failed' else 'completed',
+                            issues=[dict(stage='joint_skew',message='RDT')] if case=='warning' else [],
                             history=[dict(stage='waist'),dict(stage='joint_skew',before=waist)])
     def improve(source, out, ref, **kw):
         calls.append('normal')
@@ -102,10 +103,12 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         assert ns['output'].read_bytes()==b'global'
     else:
         assert calls==['ip','normal'] and ns['output']==final
+        assert ns['quality']['tracking_ready']
+        assert ns['quality']['targets_met'] == (case!='warning')
         assert final.read_bytes()==(b'skew' if case=='retained' else b'normal')
 
 
-@pytest.mark.parametrize('case', ['pass', 'grid', 'no_step', 'guard', 'objective', 'exception'])
+@pytest.mark.parametrize('case', ['pass', 'grid', 'no_step', 'guard', 'objective', 'exception', 'invalid_input'])
 def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, case):
     ip = commissioning_ip_settings()
     fit = commissioning_joint_fit(make_commissioning_settings())
@@ -122,6 +125,8 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         vector=lambda *a:np.array([2. if case=='objective' else .1]))
     checks=iter([[], ['Waist C-'] if case=='guard' else []])
     ev.failures=lambda:next(checks)
+    ev.incoming_issues=[]
+    ev.issues=lambda actual:[]
     def forbidden(*a,**kw):
         pytest.fail('A joint fit must not retaper or rerun IP correction')
     for name in ('prepare_radiating_line','run_ip_correction'):
@@ -136,7 +141,16 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         return dict(initial_objective=1.,objective=.5,accepted_steps=int(case!='no_step'),
                     stop_reason='test',u=np.ones(1),values=np.zeros(1))
     monkeypatch.setattr(normal,'fit_normal_optics',optimize)
-    monkeypatch.setattr(normal,'validation',lambda ev:{'+0.0090':dict(error='mode') if case=='grid' else dict(qx=170.13)})
+    validations=iter([case=='invalid_input',case=='grid'])
+    monkeypatch.setattr(normal,'validation',lambda ev:{'+0.0090':dict(error='mode') if next(validations) else dict(qx=170.13)})
+    if case in ('exception','invalid_input'):
+        import json
+        with pytest.raises((RuntimeError,ValueError), match='unstable|Invalid input optics'):
+            normal.run_normal_optics(source,out,tmp_path,ip_settings=ip,joint_fit=fit,
+                                     waist_metrics={},prepared=(None,{}, {},'cache'))
+        assert json.loads((out/'progress.json').read_text())['status']=='failed'
+        assert not (out/'corrected_machine.json.gz').exists()
+        return
     result,report=normal.run_normal_optics(source,out,tmp_path,ip_settings=ip,joint_fit=fit,
                                            waist_metrics={},prepared=(None,{}, {},'cache'))
     assert source.read_bytes()==b'accepted skew'
@@ -163,7 +177,7 @@ def test_incompatible_joint_settings_fail_before_global_work(tmp_path, offsets, 
     assert not config.output_dir.exists()
 
 
-def test_joint_stage_incomplete_waist_does_not_run_skew(tmp_path, monkeypatch):
+def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypatch):
     import corr_joint_ip
     ip = commissioning_ip_settings()
     fit = commissioning_joint_fit(make_commissioning_settings())
@@ -173,7 +187,7 @@ def test_joint_stage_incomplete_waist_does_not_run_skew(tmp_path, monkeypatch):
     spec = dict(knobs=['q'],scales=[.1])
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
     monkeypatch.setattr(corr_ip, 'prepare_ip_responses',lambda *a,**kw:
-                        (nominal,{'waist':{}},{'waist':spec}))
+                        (nominal,{'waist':{},'joint_skew':{}},{'waist':spec,'joint_skew':{}}))
     monkeypatch.setattr(corr_ip, 'prepare_radiating_line',lambda *a,**kw:(line,None))
     monkeypatch.setattr(corr_ip, 'Model',lambda *a:model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data',lambda *a:{})
@@ -181,9 +195,170 @@ def test_joint_stage_incomplete_waist_does_not_run_skew(tmp_path, monkeypatch):
     monkeypatch.setattr(corr_ip, 'make_evaluation',lambda *a:SimpleNamespace(spec=spec))
     monkeypatch.setattr(corr_ip, 'correct_stage',lambda *a,**kw:dict(
         u=np.zeros(1),target_met=False,metrics=metrics,stop_reason='stalled'))
-    monkeypatch.setattr(corr_joint_ip, 'run_joint_skew',lambda *a:pytest.fail('waist failed'))
+    def skew(source, output, *args):
+        assert source.read_bytes()==b'waist'
+        candidate=output/'skew.json.gz'
+        candidate.write_bytes(b'skew')
+        m=joint_metrics(ip)
+        return candidate,dict(before=m,metrics=m,reload_checked=True,
+            reloaded_orbit_rms_m={'x':0.,'y':0.},reloaded_tune_errors=[0.,0.],
+            accepted_steps=1,acceptance_failures=[],target_met=True)
+    monkeypatch.setattr(corr_joint_ip, 'run_joint_skew',skew)
     candidate, report = corr_ip.run_ip_correction(tmp_path/'global',tmp_path/'out',tmp_path,
                                                    settings=ip,joint_fit=fit)
-    assert candidate.read_bytes()==b'waist'
-    assert report['status']=='incomplete' and not report['accepted']
-    assert report['history'][-1]['stop_reason']=='waist_targets_unmet'
+    assert candidate.read_bytes()==b'skew'
+    assert report['status']=='completed' and not report['targets_met']
+    assert [i['observable'] for i in report['issues']]==['max_ip_alpha','max_ip_beta_relative_error']
+
+
+def joint_metrics(ip):
+    return dict(qx=170.12,qy=138.24,qs=.03,max_ip_alpha=.01,max_ip_beta_relative_error=.001,
+                c_minus=.0002,max_ip_f1001=.0001,max_ip_f1010=.0001,max_ip_dy_m=1e-7,
+                dy_rms_m=.001,bpm_rdt_rms=dict(f1001=.002,f1010=.002),
+                off_momentum={f'{d:+.4f}':dict(c_minus=.001,beta_error_rms=dict(betx=.01,bety=.02),
+                    bpm_rdt_rms=dict(f1001=.003,f1010=.003)) for d in ip.momentum_offsets})
+
+
+def test_inherited_misses_do_not_allow_other_or_larger_misses():
+    from correction_quality import target_issues, regressions
+    ip=commissioning_ip_settings()
+    fit=commissioning_joint_fit(make_commissioning_settings())
+    waist=joint_metrics(ip)
+    metrics=joint_metrics(ip)
+    def issues():
+        return target_issues('normal_optics',metrics,ip,fit,waist)
+    metrics['max_ip_alpha']=.04
+    metrics['off_momentum']['-0.0030']['bpm_rdt_rms']['f1001']=.00421
+    initial=issues()
+    assert len(initial)==2
+    assert initial[-1]['relative_excess']==pytest.approx(.00421/.004-1)
+    metrics['max_ip_alpha']=.035
+    assert not regressions(initial,issues())
+    metrics['off_momentum']['+0.0030']['bpm_rdt_rms']['f1001']=.00421
+    metrics['max_ip_alpha']=.041
+    assert [i['delta'] for i in regressions(initial,issues())]==[0.,.003]
+    metrics['c_minus']=np.nan
+    with pytest.raises(ValueError,match='Invalid numerical result'):
+        issues()
+
+
+def test_polishing_miss_requires_valid_nominal_optics():
+    report=dict(status='polishing_incomplete',nominal_reached=True,polishing=dict(status='stalled'))
+    assert runner.global_ready(report,True)
+    assert not runner.global_ready(report,False)
+    assert not runner.global_ready(dict(report,nominal_reached=False),True)
+    assert not runner.global_ready(dict(report,polishing=dict(status='failed')),True)
+
+
+def test_failure_removes_stale_final_and_keeps_checkpoint(tmp_path):
+    checkpoint=tmp_path/'global_machine.json.gz'
+    checkpoint.write_bytes(b'global')
+    final=tmp_path/'final_machine.json.gz'
+    final.write_bytes(b'old')
+    report=runner.publish_failure(tmp_path,ValueError('No closed orbit'))
+    assert report['status']=='failed' and not report['tracking_ready']
+    assert not final.exists() and checkpoint.read_bytes()==b'global'
+    assert runner.publish_failure(tmp_path,runner.SqueezeIncomplete('minimum step'))['status']=='squeeze_incomplete'
+
+
+def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch):
+    ip=commissioning_ip_settings()
+    fit=commissioning_joint_fit(make_commissioning_settings())
+    metrics=joint_metrics(ip)
+    metrics.update(max_ip_alpha=.045,tune_change=0.)
+    ev=object.__new__(normal.JointNormalEvaluation)
+    ev.ip_settings,ev.joint_fit,ev.waist=ip,fit,joint_metrics(ip)
+    ev.metrics=lambda:metrics
+    ev.last_off,ev.last={},None
+    ev.feedback=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9,
+                                errors=lambda tw:dict(x=0.,y=0.))
+    ev.incoming_issues=ev.issues(metrics)
+    extra=[]
+    monkeypatch.setattr(normal.NormalEvaluation,'failures',
+                        lambda self:ip.acceptance_failures(self.metrics())+extra)
+    assert ev.failures()==[]
+    metrics['max_ip_alpha']=.04
+    assert ev.failures()==[]
+    extra.append('On-momentum Dx change')
+    assert ev.failures()==extra
+    metrics['max_ip_alpha']=.05
+    assert ev.failures()==extra+['max_ip_alpha +0.0000']
+
+
+def test_unverified_skew_cannot_be_downgraded_to_warning():
+    with pytest.raises(ValueError,match='not verified'):
+        corr_ip.record_joint_quality(dict(history=[{},dict(reload_checked=False)]),None,None)
+
+
+@pytest.mark.parametrize('alpha,beta,expected', [
+    (.02, .003, (.031, .0051)), (.035, .00574, (.036, .00584))])
+def test_skew_preservation_is_independent_of_absolute_quality(alpha, beta, expected):
+    ip = commissioning_ip_settings()
+    incoming = dict(max_ip_alpha=alpha, max_ip_beta_relative_error=beta)
+    guard = skew_preservation_settings(ip, incoming)
+    assert (guard.waist_alpha_tolerance, guard.waist_beta_relative_tolerance) == pytest.approx(expected)
+    assert (ip.waist_alpha_tolerance, ip.waist_beta_relative_tolerance) == (.03, .005)
+    trial = dict(joint_metrics(ip), max_ip_alpha=expected[0], max_ip_beta_relative_error=expected[1])
+    assert not guard.acceptance_failures(trial)
+    assert len(ip.acceptance_failures(trial)) == 2
+    trial['max_ip_alpha'] += .0001
+    trial['max_ip_beta_relative_error'] += .00001
+    assert len(guard.acceptance_failures(trial)) == 2
+    with pytest.raises(ValueError, match='incoming waist'):
+        skew_preservation_settings(ip, dict(incoming, max_ip_alpha=np.nan))
+
+
+def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
+    from correction_quality import target_issues, warning_issues
+    ip = commissioning_ip_settings()
+    fit = commissioning_joint_fit(make_commissioning_settings())
+    assert fit.bpm_rdt_limits == ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))
+    waist, metrics = joint_metrics(ip), joint_metrics(ip)
+    metrics.update(max_ip_beta_relative_error=.0056, max_ip_alpha=.06,
+                   max_ip_dy_m=2e-6, c_minus=.001, dy_rms_m=.006)
+    for d, row in metrics['off_momentum'].items():
+        value = .008 if abs(float(d)) == .003 else .016
+        row['bpm_rdt_rms'] = dict(f1001=value, f1010=value)
+    def score():
+        return target_issues('joint_skew', metrics, ip, fit, waist)
+    issues = score()
+    assert len(issues) == 13 and not warning_issues(issues)
+    final = tmp_path/'final_machine.json.gz'
+    final.touch()
+    quality = runner.publish_quality(tmp_path, dict(status='completed'),
+        dict(issues=issues, history=[dict(issues=issues)]), None, final)
+    assert quality['tracking_ready'] and not quality['targets_met']
+    assert quality['issues'] == quality['final_issues'] == issues
+    assert quality['warnings'] == quality['final_warnings'] == []
+    metrics['off_momentum']['-0.0060']['bpm_rdt_rms']['f1010'] += .00001
+    metrics['off_momentum']['+0.0030']['c_minus'] = .00121
+    metrics['off_momentum']['+0.0060']['beta_error_rms']['betx'] = .0201
+    metrics['max_ip_dy_m'] = 2.01e-6
+    assert {(i['observable'], i['delta']) for i in warning_issues(score())} == {
+        ('max_ip_dy_m', 0.), ('c_minus', .003), ('betx_error_rms', .006),
+        ('bpm_f1010_rms', -.006)}
+
+
+@pytest.mark.parametrize('incoming_beta', [.003, .00574, 1.2])
+def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
+    from joint_ip_skew import JointSkewEvaluation
+    ev = object.__new__(JointSkewEvaluation)
+    ev.settings = skew_preservation_settings(commissioning_ip_settings(),
+        dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
+    ev.model = SimpleNamespace(ii=np.array([0]), ref=dict(betx=np.array([.4]), bety=np.array([.0008])))
+    ev.base_off = {}
+    keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
+            'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
+    ev.slices = {key:(slice(i,i+1), .005) for i,key in enumerate(keys)}
+    ev.target = np.zeros(len(keys))
+    ev.target[2:4] = np.log([.4, .0008]) / .005
+    with np.errstate(all='raise'):
+        groups = {g['name']:g for g in ev.make_constraints()}
+    for name in ('ip_alfx', 'ip_alfy'):
+        assert groups[name]['radius'] * .005 == pytest.approx(.039)
+    for name in ('ip_log_betx', 'ip_log_bety'):
+        g = groups[name]
+        delta = (g['center'][0] - ev.target[g['indices'][0]]) * .005
+        tol = max(.005, incoming_beta) + .0001
+        assert np.expm1(delta + g['radius'] * .005) == pytest.approx(tol)
+        assert np.expm1(delta - g['radius'] * .005) == pytest.approx(-min(tol, 1.))

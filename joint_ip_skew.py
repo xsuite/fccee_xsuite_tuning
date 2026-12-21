@@ -3,7 +3,7 @@
 The nominal chromatic cache already contains the on-momentum rows. Changing
 targets or constraints here does not change the observables or their derivatives.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
@@ -161,6 +161,26 @@ def rdt_constraints(groups, slices, keep, offsets, limits):
 
 class JointSkewEvaluation(JointEvaluation):
     """Use identical cached rows for the first IP fit and later refinement."""
+
+    def make_constraints(self):
+        tolerance = self.settings.waist_beta_relative_tolerance
+        if tolerance < 1:
+            return super().make_constraints()
+        # An inherited error of 100% or more has no positive lower bound.
+        # Build the other constraints without taking log(1 - tolerance).
+        settings = self.settings
+        try:
+            self.settings = replace(settings, waist_beta_relative_tolerance=.005)
+            groups = super().make_constraints()
+        finally:
+            self.settings = settings
+        for group in groups:
+            if group['name'] in ('ip_log_betx', 'ip_log_bety'):
+                _, scale = self.slices[group['name']]
+                lower = np.log(np.finfo(float).tiny) / scale
+                upper = self.target[group['indices'][0]] + np.log1p(tolerance) / scale
+                group.update(center=np.array([(upper + lower) / 2]), radius=(upper - lower) / 2)
+        return groups
 
     def __init__(self, model, feedback, settings, clean_off, fit):
         super().__init__(model, feedback, settings)

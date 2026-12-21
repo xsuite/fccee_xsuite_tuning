@@ -109,6 +109,9 @@ class Campaign:
         for correction in rows:
             if correction['kind']!='correction' or correction['status']!='completed':
                 continue
+            # Historical jobs predate the explicit tracking readiness flag.
+            if not correction.get('tracking_ready', True):
+                continue
             seed = correction['seed']
             for scheme in SCHEMES:
                 if any(row['kind']=='tracking' and row['seed']==seed and row.get('scheme')==scheme for row in rows):
@@ -166,7 +169,10 @@ class Campaign:
         lines.extend(['','## Corrections',''])
         for row in sorted((r for r in rows if r['kind']=='correction'),key=lambda r:r['seed']):
             link='http://localhost:8767/?folder='+quote(row['output_dir'],safe='')
-            lines.append(f"- Seed {row['seed']}: **{row['status']}** — [correction viewer]({link})")
+            label = row.get('correction_status', row['status'])
+            if row.get('tracking_ready') and row.get('warnings', row.get('targets_met') is False):
+                label = 'completed with warnings'
+            lines.append(f"- Seed {row['seed']}: **{label}** — [correction viewer]({link})")
         lines.extend(['','Create `STOP` in this campaign folder to stop launching jobs; active jobs finish.',''])
         path=self.directory/'status.md';temporary=path.with_suffix('.tmp')
         temporary.write_text('\n'.join(lines));temporary.replace(path)

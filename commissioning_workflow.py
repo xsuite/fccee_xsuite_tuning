@@ -14,6 +14,10 @@ from commissioning_correction import CommissioningCorrection
 logger = logging.getLogger(__name__)
 
 
+class SqueezeIncomplete(RuntimeError):
+    """The minimum squeeze step was reached before nominal beta star."""
+
+
 class CommissioningWorkflow:
     """Correct each optics point, including Q' at the end of squeeze steps.
 
@@ -187,9 +191,12 @@ class CommissioningWorkflow:
             elif log_beta_step / 2 < self.min_log_beta_step:
                 self.status = 'failed'
                 logger.error('Minimum beta step reached.', extra={'event': 'run_failed'})
-                raise RuntimeError(
-                    f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
-                    'the next step would be below the minimum allowed')
+                message = f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
+                if 'error' in step_report:
+                    raise RuntimeError(message + step_report['error'])
+                if step_report['correction']['status'] in ('failed', 'not_ready'):
+                    raise RuntimeError(message + 'destination correction failed')
+                raise SqueezeIncomplete(message + 'the next step would be below the minimum allowed')
             else:
                 # we attempt a smaller step on the next iteration
                 self.next_log_beta_step = log_beta_step / 2

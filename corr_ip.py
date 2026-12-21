@@ -16,6 +16,7 @@ from machine_preparation import prepare_machine
 from radiation_tools import prepare_radiating_line, STEPS_R_MATRIX, report_json, save_json
 import ip_response_cache as ip_response
 from ip_correction_steps import correct_stage
+from correction_quality import require_finite, target_issues, warning_issues
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
 STAGES = ['waist', 'coupling_dispersion', 'chromatic_coupling_dispersion']
@@ -53,11 +54,14 @@ class IPSettings:
                  and metrics['max_ip_beta_relative_error'] <= self.waist_beta_relative_tolerance)
         return waist if stage == 'waist' else not self.acceptance_failures(metrics)
 
-    def acceptance_failures(self, metrics):
-        limits = dict(max_ip_alpha=self.waist_alpha_tolerance,
+    def limits(self):
+        return dict(max_ip_alpha=self.waist_alpha_tolerance,
             max_ip_beta_relative_error=self.waist_beta_relative_tolerance,
             c_minus=self.c_minus_tolerance, max_ip_f1001=self.ip_rdt_tolerance,
             max_ip_f1010=self.ip_rdt_tolerance, max_ip_dy_m=self.ip_dy_tolerance)
+
+    def acceptance_failures(self, metrics):
+        limits = self.limits()
         return [f'{key}={metrics[key]:.6g} exceeds {limit:.6g}'
                 for key,limit in limits.items() if not np.isfinite(metrics[key]) or metrics[key] > limit*(1+1e-7)]
 
@@ -337,6 +341,68 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
     return nominal,responses,definitions
 
 
+def record_joint_quality(progress, settings, joint_fit):
+    """Only a successfully reloaded, finite checkpoint can continue with misses."""
+    waist, skew = progress['history']
+    if not skew.get('reload_checked'):
+        raise ValueError('Joint skew checkpoint was not verified after reload')
+    require_finite(skew['reloaded_orbit_rms_m'], 'reloaded orbit')
+    require_finite(skew['reloaded_tune_errors'], 'reloaded tunes')
+    waist['issues'] = target_issues('waist', waist['metrics'], settings)
+    skew['issues'] = target_issues('joint_skew', skew['metrics'], settings, joint_fit, skew['before'])
+    for name, value, limit in (
+            ('orbit_rms_m', max(skew['reloaded_orbit_rms_m'].values()), skew.get('orbit_tolerance_m')),
+            ('tune_error', max(map(abs, skew['reloaded_tune_errors'])), skew.get('tune_tolerance'))):
+        if limit is not None and value > limit:
+            skew['issues'].append(dict(stage='joint_skew', observable=name, delta=0.,
+                value=value, limit=limit, relative_excess=value / limit - 1))
+    for row in (waist, skew):
+        if not row['target_met'] and not row['issues']:
+            row['issues'] = [dict(stage=row['stage'], message=reason)
+                             for reason in row.get('acceptance_failures') or [row['stop_reason']]]
+        row['warnings'] = warning_issues(row['issues'])
+    progress['issues'] = waist['issues'] + skew['issues']
+    progress['warnings'] = waist['warnings'] + skew['warnings']
+
+
+def finish_joint_ip(output, progress, nominal, orbit_data, responses, definitions, settings, joint_fit, event):
+    """Continue from the best finite waist checkpoint, including an unmet waist."""
+    result = output/'corrected_machine.json.gz'
+    from corr_joint_ip import run_joint_skew
+    stage = 'joint_skew'
+    row = dict(stage=stage, iterations=[], response_source='nominal cache')
+    progress['history'].append(row)
+    candidate = output/'after_waist.json.gz'
+    waist = progress['history'][0]
+    require_finite(waist['metrics'], 'waist')
+    if 'objective' in waist:
+        require_finite(waist['objective'], 'waist objective')
+    event(stage, 'correcting', 'Fitting joint skew correction', response_source=row['response_source'],
+          response_check=dict(skipped=True, reason='Nominal BPM RDT response'))
+    def joint_iteration(item):
+        item = report_json(item)
+        item['accepted'] = item['accepted_steps'] > row.get('accepted_steps', 0)
+        row['accepted_steps'] = item['accepted_steps']
+        row['iterations'].append(item)
+        save_json(output/'progress.json', progress)
+        event(stage, 'correcting', 'Joint skew trial evaluated',
+              response_source=row['response_source'], **item)
+    candidate, outcome = run_joint_skew(candidate, output, nominal, orbit_data,
+        responses[stage], definitions[stage], settings, joint_fit, joint_iteration)
+    require_finite(outcome['metrics'], stage)
+    if 'objective' in outcome:
+        require_finite(outcome['objective'], 'joint skew objective')
+    row.update(report_json(outcome))
+    record_joint_quality(progress, settings, joint_fit)
+    final_metrics = row['metrics']
+    failures = row['acceptance_failures']
+    event(stage, 'completed' if row['target_met'] else 'incomplete',
+          'Joint skew correction accepted' if row['target_met'] else 'Joint skew targets unmet',
+          **{k:v for k,v in row.items() if k not in ('stage','iterations')})
+    shutil.copy2(candidate, result)
+    return final_metrics, failures
+
+
 def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, progress_callback=None, joint_fit=None):
     event = progress_callback or globals()['event']
     settings = settings or IPSettings()
@@ -437,35 +503,8 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, p
                   response_source=row['response_source'],**outcome)
         result=output/'corrected_machine.json.gz'
         if joint_fit is not None:
-            from corr_joint_ip import run_joint_skew
-            stage = 'joint_skew'
-            row = dict(stage=stage, iterations=[], response_source='nominal cache')
-            progress['history'].append(row)
-            candidate = output/'after_waist.json.gz'
-            waist = progress['history'][0]
-            if not waist['target_met']:
-                row.update(target_met=False, stop_reason='waist_targets_unmet',
-                           acceptance_failures=['Waist targets unmet'], metrics=waist['metrics'], accepted_steps=0)
-            else:
-                event(stage, 'correcting', 'Fitting joint skew correction', response_source=row['response_source'],
-                      response_check=dict(skipped=True, reason='Nominal BPM RDT response'))
-                def joint_iteration(item):
-                    item = report_json(item)
-                    item['accepted'] = item['accepted_steps'] > row.get('accepted_steps', 0)
-                    row['accepted_steps'] = item['accepted_steps']
-                    row['iterations'].append(item)
-                    save_json(output/'progress.json', progress)
-                    event(stage, 'correcting', 'Joint skew trial evaluated',
-                          response_source=row['response_source'], **item)
-                candidate, outcome = run_joint_skew(candidate, output, nominal, orbit_data,
-                    responses[stage], definitions[stage], settings, joint_fit, joint_iteration)
-                row.update(report_json(outcome))
-            final_metrics = row['metrics']
-            failures = row['acceptance_failures']
-            event(stage, 'completed' if row['target_met'] else 'incomplete',
-                  'Joint skew correction accepted' if row['target_met'] else 'Joint skew targets unmet',
-                  **{k:v for k,v in row.items() if k not in ('stage','iterations')})
-            shutil.copy2(candidate, result)
+            final_metrics, failures = finish_joint_ip(output, progress, nominal, orbit_data,
+                responses, definitions, settings, joint_fit, event)
         else:
             line.to_json(result)
             check=xt.load(result,with_progress=False);check.build_tracker()
@@ -481,8 +520,9 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, p
                 evaluation.last_off = evaluation.off_twiss(final)
                 failures += [f for f in evaluation.acceptance() if f.startswith('Off-')]
                 final_metrics['off_momentum'] = evaluation.metrics()['off_momentum']
-        accepted = not failures and all(row['target_met'] for row in progress['history'])
-        progress.update(status='completed' if accepted else 'incomplete', accepted=accepted,
+        accepted = not failures and not progress.get('issues') and all(row['target_met'] for row in progress['history'])
+        progress.update(status='completed' if accepted or joint_fit is not None else 'incomplete',
+            accepted=accepted, targets_met=accepted,
             acceptance_failures=failures, after=final_metrics,output=str(result),elapsed_s=time.perf_counter()-started,
             synchrobetatron_tune_residual=float(final_metrics['qx']-int(nominal.ref.qx)-2.2*abs(final_metrics['qs'])))
         save_json(output/'progress.json',progress)

@@ -223,9 +223,26 @@ the chromatic response, removing the direct complex C− rows and using the
 complex BPM resonance driving terms for the coupling constraints. The fit
 uses their phases to predict C− and checks C− independently on the saved
 machine. See [the derivation](doc/rdt_cminus.tex). Each plane must recover the
-incoming orbit to 1 nm RMS and the tune to 10⁻⁶. The nominal BPM RMS bounds
-on both |f₁₀₀₁| and |f₁₀₁₀| are 0.0028 on momentum. At 0.3% they are
-0.0042 and 0.0039, respectively, and at 0.6% they are 0.0081 and 0.0067.
+incoming orbit to 1 nm RMS and the tune to 10⁻⁶. Both |f₁₀₀₁| and |f₁₀₁₀|
+have the same BPM RMS target, evaluated separately at each momentum.
+
+| Momentum offset | BPM RMS target | Warn above |
+| --- | ---: | ---: |
+| 0 | 0.003 | 0.006 |
+| ±0.3% | 0.004 | 0.008 |
+| ±0.6% | 0.008 | 0.016 |
+
+The waist targets are 0.5% relative β error and 0.03 for |α|. The skew fit
+preserves the incoming waist using the maximum over both planes and all four
+IPs for each quantity. It fixes these two limits once at the waist checkpoint.
+
+- Maximum relative β error ≤ max(0.5%, incoming error) + 0.01 percentage point.
+- Maximum |α| ≤ max(0.03, incoming |α|) + 0.001.
+
+The skew proposal and its Twiss trials use these preservation limits. The
+objective, independent target report and subsequent normal quadrupole fit
+keep the original targets. The joint skew history records both limits in
+`waist_preservation_limits`.
 
 Set `RUN_OFF_MOMENTUM_OPTICS = False` to stop after skew correction.
 Set `USE_JOINT_IP = False` to compare with the sequential IP workflow,
@@ -249,15 +266,35 @@ call Twiss. Actual lattice evaluations occur only for proposed steps and their
 backtracking. A solver failure is recorded separately from an unsuccessful
 lattice trial. Neither triggers response measurement on the error seed.
 
-Each normal trial must preserve the joint BPM RDT and vertical dispersion
-limits, together with the C− and beta error bounds anchored to the waist.
-The saved candidate must still improve the objective, satisfy the IP limits
-without additional IP correction and pass the validation grid. Otherwise
-101 retains the accepted skew machine. The viewer and
-`normal_optics/progress.json` record the decision. A failed mandatory IP stage
-leaves the global machine available for diagnosis and publishes no final
-machine. Transmission uses `final_machine.json.gz` in a separate
-`110_transmission.py` run with beam–beam.
+### Machine quality and tracking eligibility
+
+Production 101 continues from a finite nominal machine when polishing stalls
+or reaches its iteration limit. A waist miss still proceeds to joint skew.
+After independent reload, a missed IP, dispersion, coupling or BPM RDT target
+is recorded and the verified machine proceeds to normal optics.
+
+Normal optics must improve its objective without introducing a new target
+violation or increasing an existing one at any momentum. The original
+waist-relative limits and the orbit, tune and optics change guards still apply.
+A rejected trial leaves the best verified machine in place. A missing closed
+orbit, unstable optics or invalid numerical result on the retained machine
+fails the run. Exhausting the squeeze before nominal β* is recorded separately
+as `squeeze_incomplete`. Neither case exports a tracking machine.
+
+`correction_quality.json` records execution status, `targets_met` and
+`tracking_ready`. The `issues` list records every missed stage target.
+`warnings` selects the subset above the warning level. The corresponding
+`final_issues` and `final_warnings` describe the retained machine.
+Absolute IP, on-momentum |C⁻|, BPM dispersion and BPM RDT targets warn
+above twice the target. Orbit, tune and waist-relative off-momentum
+preservation checks retain their original limits. Polishing and other
+ungraded issues still raise warnings. The viewer shows all misses in the
+correction history and labels a usable run **Completed with warnings** only
+when the history contains a warning.
+The campaign can track these machines using `final_machine.json.gz`.
+A standalone 101 run performs correction only by default. To track separately,
+use `110_transmission.py`. The comparison workflow with `USE_JOINT_IP = False`
+keeps its original IP acceptance rules.
 
 ### Post-correction checks in 101
 
@@ -369,7 +406,8 @@ The |C−| limit is the larger of 5×10⁻⁴ and 120% of its waist value.
 Earlier six-seed comparisons used |α| ≤ 0.01 and |C−| ≤ 3×10⁻⁴.
 These settings do not require new response matrices.
 
-The saved candidate is reloaded for final acceptance. An incomplete result
+In the sequential comparison workflow the saved candidate is reloaded for
+final acceptance. An incomplete result
 stays inside `ip_correction/`; `101` retains the global machine and does not
 publish the candidate as `final_machine.json.gz`. The viewer shows all three
 stages, cache use, skipped stages, stopping reasons and acceptance failures.

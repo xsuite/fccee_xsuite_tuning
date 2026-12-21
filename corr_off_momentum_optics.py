@@ -22,6 +22,7 @@ from joint_ip_skew import JointOrbitTuneFeedback, rms
 from corr_joint_ip import load_radiating_checkpoint
 from ip_joint_correction import constrained_step
 import ip_response_cache as cache
+from correction_quality import joint_limits, target_issues, regressions, require_finite, warning_issues
 
 logger=logging.getLogger(__name__)
 
@@ -229,26 +230,9 @@ class NormalEvaluation:
 
 
 def joint_failures(metrics, waist, ip, fit):
-    """Preserve the original waist-relative guards throughout normal fitting."""
-    errors = []
-    if not metrics['dy_rms_m'] <= fit.dy_limit_m:
-        errors.append('On-momentum BPM Dy')
-    limits = {d: (a, b) for d, a, b in fit.bpm_rdt_limits}
-    for d in (0., *ip.momentum_offsets):
-        key = f'{d:+.4f}'
-        row = metrics['off_momentum'][key] if d else metrics
-        for rdt, bound in zip(('f1001', 'f1010'), limits[abs(d)]):
-            if not row['bpm_rdt_rms'][rdt] <= bound * (1 + 1e-7):
-                errors.append(f'BPM {rdt} {key}')
-        if d:
-            start = waist['off_momentum'][key]
-            limit = max(ip.c_minus_tolerance, ip.off_coupling_growth * start['c_minus'])
-            if not row['c_minus'] <= limit:
-                errors.append(f'Waist C- {key}')
-            for plane in ('betx', 'bety'):
-                if not row['beta_error_rms'][plane] <= start['beta_error_rms'][plane] + ip.off_beta_rms_tolerance:
-                    errors.append(f'Waist {plane} {key}')
-    return errors
+    """Strict target labels used for diagnostics and standalone comparisons."""
+    return [label for _, _, value, limit, rtol, label in joint_limits(metrics, waist, ip, fit)
+            if not value <= limit * (1 + rtol)]
 
 
 class JointNormalEvaluation(NormalEvaluation):
@@ -258,6 +242,10 @@ class JointNormalEvaluation(NormalEvaluation):
         super().__init__(*args)
         self.waist = waist
         self.joint_fit = joint_fit
+        self.incoming_issues = self.issues(self.metrics())
+
+    def issues(self, metrics):
+        return target_issues('normal_optics', metrics, self.ip_settings, self.joint_fit, self.waist)
 
     def metrics(self):
         result = super().metrics()
@@ -269,9 +257,13 @@ class JointNormalEvaluation(NormalEvaluation):
         return result
 
     def failures(self):
-        errors = super().failures()
         metrics = self.metrics()
-        errors.extend(joint_failures(metrics, self.waist, self.ip_settings, self.joint_fit))
+        # Keep the independent change guards. Apply absolute IP targets once,
+        # together with the BPM and waist-relative limits at every offset.
+        absolute = self.ip_settings.acceptance_failures(metrics)
+        errors = [error for error in super().failures() if error not in absolute]
+        for issue in regressions(self.incoming_issues, self.issues(metrics)):
+            errors.append(f"{issue['observable']} {issue['delta']:+.4f}")
         if metrics['tune_change'] > self.feedback.tune_tolerance:
             errors.append('Inner tune tolerance')
         if max(self.feedback.errors(self.last).values()) > self.feedback.orbit_tolerance_m:
@@ -405,21 +397,37 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
             model=Model(line,clean.ref,clean.kw,reference_dir)
             evaluation=NormalEvaluation(model,clean,Feedback(model,model.twiss(),orbit_response_data(reference_dir)),settings,ip_settings,spec)
         baseline=evaluation.metrics();report['before']=baseline
+        if joint_fit is not None:
+            # This input may become the final machine if the optional fit stalls.
+            require_finite(baseline)
+            report['input_validation'] = validation(evaluation)
+            for offset, row in report['input_validation'].items():
+                if 'error' in row:
+                    raise ValueError(f"Invalid input optics at {offset}: {row['error']}")
+            report['issues'] = evaluation.incoming_issues
+            report['warnings'] = warning_issues(report['issues'])
+            report['targets_met'] = not report['issues']
         failures=evaluation.failures() if joint_fit is not None else ip_settings.acceptance_failures(baseline)
+        if failures and joint_fit is not None:
+            raise ValueError(f'Invalid joint input: {failures}')
         if failures:
             publish('retained','Incoming optics outside limits',stop_reason='input_limits_unmet',acceptance_failures=failures,after=baseline)
             return source,report
         initial_vector = (evaluation.vector(evaluation.last, evaluation.last_off)
                           if joint_fit is not None else evaluation.evaluate())
         report['initial_objective']=objective(evaluation,initial_vector-evaluation.target,np.zeros(len(evaluation.knobs)))
+        if not np.isfinite(report['initial_objective']):
+            raise ValueError('Nonfinite input objective')
         publish('correcting','Fitting BPM phases, Dx and tunes using the nominal cache',metrics=evaluation.metrics())
         def iteration(row):
             report['iterations'].append(row)
             publish('correcting','Normal optics trial evaluated',**row)
         fit=fit_normal_optics(evaluation,response,settings,iteration)
         u=fit.pop('u');values=fit.pop('values');report.update(fit)
+        if joint_fit is not None:
+            require_finite(fit['objective'], 'normal objective')
         if not fit['accepted_steps']:
-            publish('retained','Accepted input retained — no further improvement',after=baseline)
+            publish('retained','Input retained — no admissible improvement',after=baseline)
             return source,report
         candidate = output/('normal_candidate.json.gz' if joint_fit is not None else 'before_ip_restore.json.gz')
         line.to_json(candidate)
@@ -454,8 +462,6 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
         if joint_fit is not None:
             stages = {name: ip_settings.targets_met(name, actual)
                       for name in ('waist','coupling_dispersion')}
-            if not all(stages.values()):
-                failures.append('IP restoration needed')
             grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
                     for key, row in validation(evaluation).items()]
             failures.extend(f"Invalid optics at {row['offset']:+.4f}" for row in grid if 'error' in row)
@@ -479,6 +485,9 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
             return source,report
         result=output/'corrected_machine.json.gz'
         if joint_fit is not None:
+            report['issues'] = evaluation.issues(actual)
+            report['warnings'] = warning_issues(report['issues'])
+            report['targets_met'] = not report['issues']
             shutil.copy2(candidate, result)
         else:
             check.to_json(result)
@@ -490,6 +499,9 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
         publish('failed','Required input or cache missing; run preparation first')
         raise
     except Exception as error:
+        if joint_fit is not None:
+            publish('failed','Normal optics evaluation failed',error=repr(error))
+            raise
         logger.exception('Optional normal optics failed; accepted input retained')
         publish('retained','Accepted input retained after optional-stage error',stop_reason='evaluation_error',
                 error=repr(error),after=report.get('before'))
