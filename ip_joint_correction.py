@@ -152,7 +152,8 @@ class JointEvaluation(Evaluation):
         return failures
 
 
-def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=20., *, fit=None):
+def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=20., *, fit=None,
+                     extra_constraints=(), start=None):
     """Solve the linear-response problem with norm bounds, not penalty weights.
 
     All expensive quantities come from the response matrix; SLSQP does not
@@ -163,7 +164,7 @@ def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=2
     hessian=objective_matrix.T@objective_matrix+ridge**2*np.eye(matrix.shape[1])
     gradient=objective_matrix.T@objective_residual+ridge**2*total
     scale=max(1.,float(np.linalg.norm(gradient)))
-    constraints=[]
+    constraints=list(extra_constraints)
     for group in groups:
         indices=group['indices'];radius=group['radius']
         if not np.isfinite(radius) or radius <= 0:
@@ -181,7 +182,7 @@ def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=2
     def feasible(x):
         return (np.all(np.isfinite(x)) and np.all(abs(x)<=bound+1e-7)
             and min((float(c['fun'](x)) for c in constraints),default=0.)>=-1e-6)
-    result=solve(np.zeros(matrix.shape[1]))
+    result=solve(np.zeros(matrix.shape[1]) if start is None else start)
     return result.x,dict(success=bool(result.success and feasible(result.x)),
         message=str(result.message),iterations=int(result.nit))
 

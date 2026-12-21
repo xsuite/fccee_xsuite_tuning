@@ -6,13 +6,14 @@ import inspect
 import json
 import logging
 import re
+import shutil
 import time
 
 import numpy as np
 import xtrack as xt
 
 from machine_preparation import prepare_machine
-from radiation_tools import prepare_radiating_line, STEPS_R_MATRIX, save_json
+from radiation_tools import prepare_radiating_line, STEPS_R_MATRIX, report_json, save_json
 import ip_response_cache as ip_response
 from ip_correction_steps import correct_stage
 
@@ -65,12 +66,14 @@ def event(stage, status, message, **data):
     logger.info(message, extra={'event':'ip_progress', 'progress':dict(stage=stage,status=status,message=message,**data)})
 
 
-def stage_names(settings):
+def stage_names(settings, *, joint=False):
+    if joint:
+        return ['waist', 'joint_skew']
     return STAGES if settings.momentum_offsets else STAGES[:2]
 
 
-def plan_ip_correction(settings=None):
-    logger.info('IP correction planned', extra={'event':'ip_planned','progress':dict(stage_names=stage_names(settings or IPSettings()))})
+def plan_ip_correction(settings=None, *, joint=False):
+    logger.info('IP correction planned', extra={'event':'ip_planned','progress':dict(stage_names=stage_names(settings or IPSettings(), joint=joint))})
 
 
 class Model:
@@ -295,38 +298,46 @@ def measure_response(evaluation, values, scales, directory, settings, report):
     return measure_parallel(evaluation, values, scales, directory, settings, report)
 
 
-def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, progress_callback=None):
+def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, progress_callback=None, joint=False):
     event = progress_callback or globals()['event']
     settings = settings or IPSettings()
+    if joint and not settings.momentum_offsets:
+        raise ValueError('Joint correction requires off-momentum response rows')
     nominal = nominal_model(reference_dir,settings)
     orbit_data = orbit_response_data(reference_dir)
     responses, definitions = {}, {}
-    for stage in stage_names(settings):
-        feedback = Feedback(nominal, nominal.twiss(), orbit_data)
-        evaluator = make_evaluation(nominal, stage, feedback, settings)
+    for stage in stage_names(settings, joint=joint):
+        # The chromatic matrix already contains all on- and off-momentum rows.
+        cache_stage = 'chromatic_coupling_dispersion' if stage == 'joint_skew' else stage
+        feedback = Feedback(nominal, nominal.ref if stage == 'joint_skew' else nominal.twiss(), orbit_data)
+        evaluator = make_evaluation(nominal, cache_stage, feedback, settings)
         spec = evaluator.spec
         # Content-addressed caches preserve old definitions and matrices.
-        path = Path(reference_dir)/'ip_responses'/ip_response.fingerprint(spec)/f'{stage}.npz'
+        path = Path(reference_dir)/'ip_responses'/ip_response.fingerprint(spec)/f'{cache_stage}.npz'
         definitions[stage] = spec
         if path.exists():
             responses[stage] = ip_response.load(path,spec)
             event(stage,'cached','Loaded nominal IP response',response_source='nominal cache')
-            continue
-        if not allow_build:
-            raise FileNotFoundError(f'Missing compatible IP cache: {path}. Run 100c_prepare_ip_responses.py first; correction never builds nominal responses.')
-        values = np.array(nominal.line.get(spec['knobs']),float)
-        event(stage,'calibrating','Preparing nominal IP response',completed=0,total=len(values))
-        count = [0]
-        def progress(message):
-            count[0] += 1
-            event(stage,'calibrating',message,completed=count[0],total=len(values))
-        matrix = measure_response(evaluator,values,np.array(spec['scales']),path.parent/'workers',settings,progress)
-        responses[stage] = ip_response.save(path,spec,matrix)
-        save_json(path.with_suffix('.json'),spec)
+        else:
+            if not allow_build:
+                raise FileNotFoundError(f'Missing compatible IP cache: {path}. Run 100c_prepare_ip_responses.py first; correction never builds nominal responses.')
+            values = np.array(nominal.line.get(spec['knobs']),float)
+            event(stage,'calibrating','Preparing nominal IP response',completed=0,total=len(values))
+            count = [0]
+            def progress(message):
+                count[0] += 1
+                event(stage,'calibrating',message,completed=count[0],total=len(values))
+            matrix = measure_response(evaluator,values,np.array(spec['scales']),path.parent/'workers',settings,progress)
+            responses[stage] = ip_response.save(path,spec,matrix)
+            save_json(path.with_suffix('.json'),spec)
+        if stage == 'joint_skew':
+            from joint_ip_skew import rdt_response
+            responses[stage] = dict(rdt_response(responses[stage], evaluator.slices),
+                                    clean_off=evaluator.base_off)
     return nominal,responses,definitions
 
 
-def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, progress_callback=None):
+def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, progress_callback=None, joint_fit=None):
     event = progress_callback or globals()['event']
     settings = settings or IPSettings()
     output = Path(output_dir)
@@ -334,15 +345,22 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, p
     started = time.perf_counter()
     progress = dict(status='running',input=str(input_file),history=[],settings=asdict(settings),
         scope='Cached responses: on-momentum waist, on-momentum IP coupling/dispersion, then chromatic improvement; no beam-beam')
+    if joint_fit is not None:
+        if not joint_fit.bpm_rdt_limits or not joint_fit.check_after_tune:
+            raise ValueError('Joint commissioning requires BPM RDT limits and joint orbit/tune checks')
+        progress.update(scope='Waist and simultaneous on- and off-momentum skew correction',
+                        joint_fit=asdict(joint_fit))
     save_json(output/'progress.json',progress)
     try:
-        nominal,responses,definitions = prepare_ip_responses(reference_dir,settings=settings,allow_build=False,progress_callback=event)
+        nominal,responses,definitions = prepare_ip_responses(
+            reference_dir, settings=settings, allow_build=False, progress_callback=event,
+            joint=joint_fit is not None)
         line,_ = prepare_radiating_line(input_file,'Global-corrected machine',start=settings.start)
         model = Model(line,nominal.ref,nominal.kw,reference_dir)
         initial = model.twiss()
         progress['before'] = model.metrics(initial)
         orbit_data = orbit_response_data(reference_dir)
-        for stage in stage_names(settings):
+        for stage in (['waist'] if joint_fit is not None else stage_names(settings)):
             stage_started = time.perf_counter()
             if stage == 'chromatic_coupling_dispersion' and settings.acceptance_failures(model.metrics(model.twiss())):
                 row = dict(stage=stage, status='not_run', stop_reason='on_momentum_targets_unmet',
@@ -418,24 +436,55 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, p
             event(stage,'completed' if outcome['target_met'] else 'incomplete',f"IP stage finished: {outcome['stop_reason']}",
                   response_source=row['response_source'],**outcome)
         result=output/'corrected_machine.json.gz'
-        line.to_json(result)
-        check=xt.load(result,with_progress=False);check.build_tracker()
-        check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False
-        check.configure_radiation(model='mean')
-        final=check.twiss(**model.kw)
-        final_metrics = model.metrics(final)
-        failures = settings.acceptance_failures(final_metrics)
-        if hasattr(evaluation,'acceptance'):
-            # Check the saved machine, including its off-energy optics.
-            model.line = check
-            evaluation.last_twiss = final
-            evaluation.last_off = evaluation.off_twiss(final)
-            failures += [f for f in evaluation.acceptance() if f.startswith('Off-')]
-            final_metrics['off_momentum'] = evaluation.metrics()['off_momentum']
+        if joint_fit is not None:
+            from corr_joint_ip import run_joint_skew
+            stage = 'joint_skew'
+            row = dict(stage=stage, iterations=[], response_source='nominal cache')
+            progress['history'].append(row)
+            candidate = output/'after_waist.json.gz'
+            waist = progress['history'][0]
+            if not waist['target_met']:
+                row.update(target_met=False, stop_reason='waist_targets_unmet',
+                           acceptance_failures=['Waist targets unmet'], metrics=waist['metrics'], accepted_steps=0)
+            else:
+                event(stage, 'correcting', 'Fitting joint skew correction', response_source=row['response_source'],
+                      response_check=dict(skipped=True, reason='Nominal BPM RDT response'))
+                def joint_iteration(item):
+                    item = report_json(item)
+                    item['accepted'] = item['accepted_steps'] > row.get('accepted_steps', 0)
+                    row['accepted_steps'] = item['accepted_steps']
+                    row['iterations'].append(item)
+                    save_json(output/'progress.json', progress)
+                    event(stage, 'correcting', 'Joint skew trial evaluated',
+                          response_source=row['response_source'], **item)
+                candidate, outcome = run_joint_skew(candidate, output, nominal, orbit_data,
+                    responses[stage], definitions[stage], settings, joint_fit, joint_iteration)
+                row.update(report_json(outcome))
+            final_metrics = row['metrics']
+            failures = row['acceptance_failures']
+            event(stage, 'completed' if row['target_met'] else 'incomplete',
+                  'Joint skew correction accepted' if row['target_met'] else 'Joint skew targets unmet',
+                  **{k:v for k,v in row.items() if k not in ('stage','iterations')})
+            shutil.copy2(candidate, result)
+        else:
+            line.to_json(result)
+            check=xt.load(result,with_progress=False);check.build_tracker()
+            check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False
+            check.configure_radiation(model='mean')
+            final=check.twiss(**model.kw)
+            final_metrics = model.metrics(final)
+            failures = settings.acceptance_failures(final_metrics)
+            if hasattr(evaluation,'acceptance'):
+                # Check the saved machine, including its off-energy optics.
+                model.line = check
+                evaluation.last_twiss = final
+                evaluation.last_off = evaluation.off_twiss(final)
+                failures += [f for f in evaluation.acceptance() if f.startswith('Off-')]
+                final_metrics['off_momentum'] = evaluation.metrics()['off_momentum']
         accepted = not failures and all(row['target_met'] for row in progress['history'])
         progress.update(status='completed' if accepted else 'incomplete', accepted=accepted,
             acceptance_failures=failures, after=final_metrics,output=str(result),elapsed_s=time.perf_counter()-started,
-            synchrobetatron_tune_residual=float(final.qx-int(nominal.ref.qx)-2.2*abs(final.qs)))
+            synchrobetatron_tune_residual=float(final_metrics['qx']-int(nominal.ref.qx)-2.2*abs(final_metrics['qs'])))
         save_json(output/'progress.json',progress)
         if progress_callback:
             event('validation',progress['status'],'IP restoration validated',metrics=final_metrics)

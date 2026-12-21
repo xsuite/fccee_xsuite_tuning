@@ -1,6 +1,7 @@
 """Reusable entry point for the constants-configured commissioning script."""
 from dataclasses import dataclass
 import logging
+import shutil
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
 from corr_ip import IPSettings, plan_ip_correction, run_ip_correction
+from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit
 from corr_off_momentum_optics import (NormalOpticsSettings, plan_normal_optics,
     prepare_normal_responses, run_normal_optics)
 from post_correction_checks import CheckSettings, plan_checks, run_checks
@@ -42,6 +44,7 @@ class CommissioningRunConfig:
     boundary_max_iterations: int = 30
     boundary_max_backtracks: int = 10
     boundary_rcond: float = 1e-10
+    use_joint_ip: bool = False  # Preserve existing callers. 101 opts in explicitly.
 
 
 def run_commissioning(config, *, settings=None, ip_settings=None, check_settings=None, normal_optics_settings=None):
@@ -49,9 +52,18 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
     if config.run_off_momentum_optics and not config.run_ip_correction:
         raise ValueError('Normal off-momentum optics requires IP correction')
     settings = settings or make_commissioning_settings()
-    ip_settings = ip_settings or IPSettings()
+    joint = config.run_ip_correction and config.use_joint_ip
+    ip_settings = ip_settings or (commissioning_ip_settings() if joint else IPSettings())
+    joint_fit = commissioning_joint_fit(settings) if joint else None
     check_settings = check_settings or CheckSettings()
     normal_optics_settings = normal_optics_settings or NormalOpticsSettings()
+    if joint:
+        offsets = ip_settings.momentum_offsets
+        bounds = {d for d, _, _ in joint_fit.bpm_rdt_limits}
+        if not offsets or any(abs(d) not in bounds or d == 0 for d in offsets):
+            raise ValueError('Joint IP requires nonzero offsets covered by the BPM RDT limits')
+        if config.run_off_momentum_optics and tuple(offsets) != tuple(normal_optics_settings.momentum_offsets):
+            raise ValueError('Joint IP and normal optics must use matching momentum offsets')
     REFERENCE_DIR = Path(config.reference_dir)
     INPUT = Path(config.input_file) if config.input_file is not None else REFERENCE_DIR / 'optics/fccee_z_lcc_nominal.json'
     OPTICS_DIR = Path(config.optics_dir) if config.optics_dir is not None else REFERENCE_DIR / 'optics'
@@ -77,7 +89,7 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
     progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
         workflow='squeeze', settings=settings, input_file=INPUT)
     if RUN_IP_CORRECTION:
-        plan_ip_correction(ip_settings)
+        plan_ip_correction(ip_settings, joint=joint)
     if config.run_off_momentum_optics:
         plan_normal_optics()
         # Fail early on missing/incompatible caches, before the global correction.
@@ -135,33 +147,10 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
     line.to_json(output)
     logger.info('Saved %s (%s)', output, report['status'])
 
-    # Local IP stages restore orbit/tunes; the global correction stays on momentum.
-    if RUN_IP_CORRECTION and report['status'] == 'completed':
-        ip_output, ip_report = run_ip_correction(output, OUTPUT_DIR / 'ip_correction',
-                                                REFERENCE_DIR, settings=ip_settings)
-        import shutil
-        if ip_report['status'] == 'completed':
-            output = OUTPUT_DIR / 'final_machine.json.gz'
-            shutil.copy2(ip_output, output)
-        else:
-            logger.warning('IP acceptance failed; candidate saved in %s, global input retained', ip_output)
-            (OUTPUT_DIR / 'final_machine.json.gz').unlink(missing_ok=True)
-    elif report['status'] == 'completed':
-        import shutil
-        final_output = OUTPUT_DIR / 'final_machine.json.gz'
-        shutil.copy2(output, final_output)
-        output = final_output
-
-    if config.run_off_momentum_optics:
-        if report['status'] == 'completed' and ip_report['status'] == 'completed':
-            improved, normal_report = run_normal_optics(ip_output,OUTPUT_DIR/'normal_optics',
-                REFERENCE_DIR,settings=normal_optics_settings,ip_settings=ip_settings,prepared=normal_prepared)
-            if not normal_report['retained_input']:
-                shutil.copy2(improved,output)
-        else:
-            logger.info('Normal optics skipped: earlier correction incomplete',extra={
-                'event':'normal_optics_finished','progress':dict(status='not_run',
-                    message='Skipped: preceding correction incomplete',retained_input=True)})
+    output, ip_report, normal_report = finish_correction(
+        output, report, config, ip_settings=ip_settings, joint_fit=joint_fit,
+        normal_optics_settings=normal_optics_settings,
+        normal_prepared=normal_prepared if config.run_off_momentum_optics else None)
 
     # Analyze independent reloads; retain correction status even if a check fails.
     if RUN_CHECKS:
@@ -171,6 +160,46 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
 
     return SimpleNamespace(line=line, twiss=twiss, report=report, workflow=workflow,
         result=result, combined_correction=combined_correction, output=output,
+        optics_scan=optics_scan, response_cache=response_cache,
         reference_twiss=reference_twiss, threading_result=threading_result,
         closure_result=closure_result, measurement_rngs=measurement_rngs,
-        ip_report=locals().get('ip_report'), normal_optics_report=locals().get('normal_report'), check_report=locals().get('check_report'))
+        ip_report=ip_report, normal_optics_report=normal_report, check_report=locals().get('check_report'))
+
+
+def finish_correction(global_output, report, config, *, ip_settings, joint_fit,
+                      normal_optics_settings, normal_prepared):
+    """Retain only the last independently accepted checkpoint after the squeeze."""
+    output = Path(global_output)
+    directory = Path(config.output_dir)
+    final = directory/'final_machine.json.gz'
+    ip_report = normal_report = None
+    accepted = report['status'] == 'completed'
+    if accepted and config.run_ip_correction:
+        candidate, ip_report = run_ip_correction(
+            output, directory/'ip_correction', config.reference_dir,
+            settings=ip_settings, joint_fit=joint_fit)
+        accepted = ip_report['status'] == 'completed'
+        if accepted:
+            output = candidate
+        else:
+            logger.warning('IP acceptance failed; candidate saved in %s, global input retained', candidate)
+
+    if config.run_off_momentum_optics:
+        if accepted:
+            improved, normal_report = run_normal_optics(
+                output, directory/'normal_optics', config.reference_dir,
+                settings=normal_optics_settings, ip_settings=ip_settings, prepared=normal_prepared,
+                joint_fit=joint_fit, waist_metrics=ip_report['history'][-1]['before'] if joint_fit else None)
+            if not normal_report['retained_input']:
+                output = improved
+        else:
+            logger.info('Normal optics skipped: earlier correction incomplete',extra={
+                'event':'normal_optics_finished','progress':dict(status='not_run',
+                    message='Skipped: preceding correction incomplete',retained_input=True)})
+
+    if accepted:
+        shutil.copy2(output, final)
+        output = final
+    else:
+        final.unlink(missing_ok=True)
+    return output, ip_report, normal_report

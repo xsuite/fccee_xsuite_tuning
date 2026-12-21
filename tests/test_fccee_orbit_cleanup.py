@@ -428,7 +428,9 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     prepared = tmp_path / 'prepared.json'
     line.to_json(prepared)
     root = Path(__file__).resolve().parents[1]
-    optics_dir = tmp_path / 'large_beta_optics' / 'optics'
+    squeeze = script_name == '101_correct.py'
+    reference_dir = tmp_path/'experiments/minimal_reference' if squeeze else tmp_path/'large_beta_optics'
+    optics_dir = reference_dir / 'optics'
     optics_dir.mkdir(parents=True)
     (optics_dir / 'high_beta.json').write_text('{"betx_ipa": 0.45}')
     (optics_dir / 'nominal.json').write_text('{"betx_ipa": 0.09}')
@@ -441,13 +443,15 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         source = source.replace("HERE = Path(__file__).resolve().parent", f"HERE = Path({str(tmp_path)!r})")
         source = source.replace(next(row for row in source.splitlines() if row.startswith('INPUT = ')),
                                 f"INPUT = Path({str(input_file)!r})")
+        # This toy ring has no interaction regions. The joint handoff is tested in test_joint_101.
+        source = source.replace('RUN_IP_CORRECTION = True', 'RUN_IP_CORRECTION = False')
         source = source.replace('SECTION_LENGTH = 2000.', 'SECTION_LENGTH = 7.')
         source = source.replace('BOUNDARY_WINDOW = 2000.', 'BOUNDARY_WINDOW = 7.')
         script = tmp_path / name
         script.write_text(source)
         return runpy.run_path(str(script))
 
-    cache_dir = tmp_path / 'experiments' / 'response_cache'
+    cache_dir = reference_dir/'global_responses'
     cache_dir.mkdir(parents=True)
     (cache_dir / 'points.json').write_text(json.dumps([
         dict(beta_star_scale=5., directory='high_beta'),
@@ -468,6 +472,11 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
 
     monkeypatch.setattr(importlib.import_module('machine_preparation'),
                         'prepare_machine', lambda input_file, **kwargs: xt.load(input_file))
+    if squeeze:
+        # The shared runner imports these names before the script is executed.
+        runner = importlib.import_module('commissioning_run')
+        monkeypatch.setattr(runner, 'CommissioningWorkflow', Workflow)
+        monkeypatch.setattr(runner, 'prepare_machine', lambda input_file, **kwargs: xt.load(input_file))
     first = execute(prepared)
     assert first['workflow'].line is first['line']
     assert 'orbit_measurement' not in calls[0] and 'orbit_measurement' not in first
@@ -475,7 +484,7 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     assert calls[0]['settings'].max_iterations == 10
     assert calls[0]['settings'].orbit.corrector_strength_weight == 1e-3
     assert calls[0]['settings'].coupling.gains == tuple(2.**-i for i in range(1, 10))
-    if script_name == '101_correct.py':
+    if squeeze:
         assert calls[0]['optics_scan'] is first['optics_scan']
         assert calls[0]['response_cache'] is first['response_cache']
         assert calls[0]['settings'].initial_max_iterations == 40
@@ -485,7 +494,7 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
     else:
         assert first['line']['betx_ipa'] == .09
         assert calls[1] == dict(initial_increment=.0125, min_increment=1e-5, max_increment=.1)
-    assert first['output'].name == 'final_machine.json'
+    assert first['output'].name == ('final_machine.json.gz' if squeeze else 'final_machine.json')
     assert first['output'].exists()
 
 

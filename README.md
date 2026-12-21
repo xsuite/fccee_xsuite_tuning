@@ -74,7 +74,7 @@ Input and output paths are resolved relative to the scripts.
 | [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare reusable global and IP response matrices/SVDs. |
 | [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Prepare only the shared IP responses; no global response rebuild. |
 | [`100d_prepare_off_momentum_responses.py`](100d_prepare_off_momentum_responses.py) | Prepare the optional normal-quadrupole off-momentum response once, with three workers. |
-| [`101_correct.py`](101_correct.py) | On-momentum global correction and IP waist, then on-momentum IP coupling/dispersion and off-momentum improvement. |
+| [`101_correct.py`](101_correct.py) | Global correction, IP waist, joint skew correction and normal optics with reload validation. |
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
 | [`110_transmission.py`](110_transmission.py) | Track pure-energy, pure-betatron or hybrid injection with configurable optics, clearances and strong bunch. |
 
@@ -204,19 +204,35 @@ output directory's previous feed, and the viewer detects the new run automatical
 Use separate `OUTPUT_DIR` values for concurrent runs. The progress file is a
 monitoring record, not a machine checkpoint or a reload mechanism.
 
-### Optional cached normal optics correction
+### Joint IP correction and normal optics in 101
 
-`RUN_OFF_MOMENTUM_OPTICS = False` in `101_correct.py` is opt-in while the
-extended sequence is being validated across seeds. To enable it, run
-`100d_prepare_off_momentum_responses.py` once and set the flag to `True`.
-All settings are Python constants; no command-line arguments are needed.
-Missing or incompatible normal-response caches stop before global correction.
+The default `101_correct.py` sequence is global correction → IP waist → joint skew
+correction → normal optics. The local stages use mean radiation without beam–beam.
+A synchronous 6D Twiss anchors the 5D optics at ±0.3% and ±0.6% relative to the
+local synchronous momentum. The skew and normal fits reload the saved taper
+without compensating energy loss again.
 
-The sequence is global correction → on-momentum IP waist → on-momentum IP
-coupling/dispersion → chromatic skew improvement → optional normal off-momentum
-optics → on-momentum IP restoration and independent reload validation.
-The desired tune is already in the reference. No beam-beam is used in these
-correction stages.
+Prepare the shared responses once. `100b_prepare_responses.py` already includes
+the IP matrices. Use `100c_prepare_ip_responses.py` to prepare just the IP
+matrices. Run `100d_prepare_off_momentum_responses.py` for the normal matrix.
+The default 101 run checks the normal cache before installing errors and never
+builds nominal matrices on an error seed.
+
+The joint fit starts directly from `ip_correction/after_waist.json.gz`. It reuses
+the chromatic response, removing the direct complex C− rows and using the
+complex BPM resonance driving terms for the coupling constraints. The fit
+uses their phases to predict C− and checks C− independently on the saved
+machine. See [the derivation](doc/rdt_cminus.tex). Each plane must recover the
+incoming orbit to 1 nm RMS and the tune to 10⁻⁶. The nominal BPM RMS bounds
+on both |f₁₀₀₁| and |f₁₀₁₀| are 0.0028 on momentum. At 0.3% they are
+0.0042 and 0.0039, respectively, and at 0.6% they are 0.0081 and 0.0067.
+
+Set `RUN_OFF_MOMENTUM_OPTICS = False` to stop after skew correction.
+Set `USE_JOINT_IP = False` to compare with the sequential IP workflow,
+including its separate IP restoration after normal fitting. If preparing only
+the IP cache with 100c, select the same setting there. Existing callers of
+`CommissioningRunConfig` keep their previous defaults. To reproduce the full
+101 sequence, pass `use_joint_ip=True, run_off_momentum_optics=True`.
 
 The normal stage uses 200 existing IR quadrupole trims and targets consecutive
 BPM phase advances (including the ring boundary), horizontal dispersion and
@@ -233,13 +249,15 @@ call Twiss. Actual lattice evaluations occur only for proposed steps and their
 backtracking. A solver failure is recorded separately from an unsuccessful
 lattice trial. Neither triggers response measurement on the error seed.
 
-The optional normal fit and subsequent IP restoration form one transaction:
-if the final reload fails its guards or loses the objective improvement, the
-input from the completed IP/chromatic stages is retained. Diagnostics and
-candidate files stay in `normal_optics/`; `final_machine.json.gz` always holds
-the retained machine. The viewer displays this stage separately, with objective
-history, before/current off-momentum observables, physical limits and solver
-status. Transmission is a separate `110_transmission.py` run with beam-beam.
+Each normal trial must preserve the joint BPM RDT and vertical dispersion
+limits, together with the C− and beta error bounds anchored to the waist.
+The saved candidate must still improve the objective, satisfy the IP limits
+without additional IP correction and pass the validation grid. Otherwise
+101 retains the accepted skew machine. The viewer and
+`normal_optics/progress.json` record the decision. A failed mandatory IP stage
+leaves the global machine available for diagnosis and publishes no final
+machine. Transmission uses `final_machine.json.gz` in a separate
+`110_transmission.py` run with beam–beam.
 
 ### Post-correction checks in 101
 
@@ -286,7 +304,7 @@ Existing feeds without check events continue to display normally.
 The commissioning workflow starts with full errors and nonlinear
 strengths. `101_correct.py` loads the nominal lattice, installs errors with
 `SEED = 12345` and zero-valued correction trims, then continues directly into
-threading and correction. Radiation is off and cavity settings are unchanged.
+threading and correction. The global stages run with radiation off and unchanged cavity settings.
 The shared preparation function does not compute Twiss or perform correction;
 the script selects the initial optics through `OpticsScan`.
 Second-order chromaticity knobs are not installed in this workflow.
@@ -294,11 +312,12 @@ The line is cycled to `START = 'septum.p'` before correction.
 
 `100b_prepare_responses.py` remains separate: it prepares its own machine and
 computes the response cache once, before `101`. The cache is independent of the
-machine-error seed and can be reused for subsequent runs:
+machine-error seed and can be reused for subsequent runs. Prepare a new reference with
 
 ```sh
 python -u 100a_prepare_reference.py
 python -u 100b_prepare_responses.py
+python -u 100d_prepare_off_momentum_responses.py
 python -u 101_correct.py
 ```
 
@@ -309,16 +328,16 @@ Use `100c_prepare_ip_responses.py` to prepare only the shared IP matrices.
 run with instructions to prepare it separately, without building a response
 on the fly.
 
-The IP sequence is waist → on-momentum coupling/dispersion → off-momentum
+With `USE_JOINT_IP = False`, the IP sequence is waist → on-momentum coupling/dispersion → off-momentum
 improvement. The last stage runs only after on-momentum acceptance passes.
 It fits vertical dispersion, IP orbit shifts and complex coupling at ±0.3%
 and ±0.6%, relative to the local synchronous momentum including the radiation
 sawtooth. Set `IPSettings(momentum_offsets=())` to omit that stage.
 The global correction stays on momentum; no correction stage uses beam–beam.
 
-All IP stages reuse nominal matrices. Routine defaults are
+Both procedures reuse nominal matrices. Routine defaults are
 `check_directions=0` and `allow_measured_fallback=False`: there are no directional
-probes and no automatic seed-specific response builds. If the on-momentum
+probes and no automatic seed-specific response builds. In the sequential procedure, if the on-momentum
 coupling/dispersion fit stops short, `cached_restart=True` permits one restart
 from its best candidate, with at most `restart_max_iterations=3` trials using
 the same nominal matrix. It resets the accumulated-step penalty and anchors
@@ -342,16 +361,13 @@ iteration budgets do not invalidate the physics response. Preparation uses
 three isolated response workers by default. Its one-time cost is reported
 separately from per-seed correction time.
 
-Physical acceptance remains: maximum IP alpha magnitude ≤0.01, relative IP
-beta error ≤0.005, global C− ≤3×10⁻⁴, IP coupling RDT magnitudes ≤3×10⁻⁴ and
-IP Dy ≤1 µm. The off-momentum stage uses a constrained response fit and actual
-Twiss verification. Relative to its starting machine, off-momentum beta changes
-are limited to 1% RMS and C− to 120% of its starting value (with a 3×10⁻⁴ floor).
-The off-momentum residuals are soft objectives, not guaranteed zero residuals.
-The original six-seed cohort keeps those fixed limits. The current `101`
-configuration explicitly uses a relaxed IP alpha limit of 0.03 and a post-IP
-global C− ceiling of 5×10⁻⁴; its beta limit remains 0.005. These are acceptance
-settings and do not require rebuilding the cached responses.
+The 101 acceptance limits are maximum IP |α| ≤ 0.03, relative IP beta
+error ≤ 0.005, global |C−| ≤ 5×10⁻⁴, IP RDT magnitudes ≤ 3×10⁻⁴ and IP
+|Dy| ≤ 1 µm. At each fitted momentum the joint fit allows up to one
+percentage point of additional RMS beta error relative to the waist.
+The |C−| limit is the larger of 5×10⁻⁴ and 120% of its waist value.
+Earlier six-seed comparisons used |α| ≤ 0.01 and |C−| ≤ 3×10⁻⁴.
+These settings do not require new response matrices.
 
 The saved candidate is reloaded for final acceptance. An incomplete result
 stays inside `ip_correction/`; `101` retains the global machine and does not
@@ -1256,7 +1272,8 @@ transmission workflow and the optional post-correction diagnostics above.
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
-| [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | IP correction, constrained chromatic stage, bounded fallback and reusable responses. |
+| [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | IP waist, sequential correction and reusable responses. |
+| [`corr_joint_ip.py`](corr_joint_ip.py), [`joint_ip_skew.py`](joint_ip_skew.py), [`joint_ip_cminus.py`](joint_ip_cminus.py) | Joint IP fit, orbit and tune feedback, and phase-sensitive C− prediction. |
 | [`transmission.py`](transmission.py), [`transmission_tracking.py`](transmission_tracking.py), [`transmission_plots.py`](transmission_plots.py) | Injection geometry, tracking, checkpoints and plots. |
 | [`commissioning_settings.py`](commissioning_settings.py) | Shared 100b/101 response weights and correction settings. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |

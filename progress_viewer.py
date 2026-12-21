@@ -274,7 +274,10 @@ class RunFeed:
                     baselines[row['stage']] = row.get('before', previous)
                     iterations = row.get('iterations', [])
                     previous = row.get('metrics') or (iterations[-1].get('metrics') if iterations else None) or previous
-                return dict(before=before, settings=report.get('settings', {}), stage_before=baselines)
+                context = dict(before=before, settings=report.get('settings', {}), stage_before=baselines)
+                if 'joint_fit' in report:
+                    context['joint_fit'] = report['joint_fit']
+                return context
             except (OSError, ValueError, TypeError, KeyError):
                 continue
         return {}

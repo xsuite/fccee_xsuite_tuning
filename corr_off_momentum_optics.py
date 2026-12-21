@@ -1,4 +1,4 @@
-"""Cached normal-quadrupole off-momentum optics, followed by IP restoration.
+"""Cached normal-quadrupole off-momentum optics with independent acceptance checks.
 
 Responses are prepared on the clean reference only. Actual trials restore the
 BPM orbit and tunes and must pass independently evaluated optics guards.
@@ -10,13 +10,16 @@ import inspect
 import json
 import logging
 import re
+import shutil
 import time
 
 import numpy as np
 import xtrack as xt
 from corr_ip import (IPSettings, Model, Feedback, nominal_model, orbit_response_data,
                      prepare_radiating_line, run_ip_correction)
-from radiation_tools import save_json
+from radiation_tools import report_json, save_json
+from joint_ip_skew import JointOrbitTuneFeedback, rms
+from corr_joint_ip import load_radiating_checkpoint
 from ip_joint_correction import constrained_step
 import ip_response_cache as cache
 
@@ -225,6 +228,82 @@ class NormalEvaluation:
         return fail
 
 
+def joint_failures(metrics, waist, ip, fit):
+    """Preserve the original waist-relative guards throughout normal fitting."""
+    errors = []
+    if not metrics['dy_rms_m'] <= fit.dy_limit_m:
+        errors.append('On-momentum BPM Dy')
+    limits = {d: (a, b) for d, a, b in fit.bpm_rdt_limits}
+    for d in (0., *ip.momentum_offsets):
+        key = f'{d:+.4f}'
+        row = metrics['off_momentum'][key] if d else metrics
+        for rdt, bound in zip(('f1001', 'f1010'), limits[abs(d)]):
+            if not row['bpm_rdt_rms'][rdt] <= bound * (1 + 1e-7):
+                errors.append(f'BPM {rdt} {key}')
+        if d:
+            start = waist['off_momentum'][key]
+            limit = max(ip.c_minus_tolerance, ip.off_coupling_growth * start['c_minus'])
+            if not row['c_minus'] <= limit:
+                errors.append(f'Waist C- {key}')
+            for plane in ('betx', 'bety'):
+                if not row['beta_error_rms'][plane] <= start['beta_error_rms'][plane] + ip.off_beta_rms_tolerance:
+                    errors.append(f'Waist {plane} {key}')
+    return errors
+
+
+class JointNormalEvaluation(NormalEvaluation):
+    """Keep the nominal response layout. Check the extra guards on actual optics."""
+
+    def __init__(self, *args, waist, joint_fit):
+        super().__init__(*args)
+        self.waist = waist
+        self.joint_fit = joint_fit
+
+    def metrics(self):
+        result = super().metrics()
+        obs = self.model.obs
+        result['dy_rms_m'] = rms(self.last.dy[obs])
+        for d, tw in [(0., self.last), *self.last_off.items()]:
+            row = result['off_momentum'][f'{d:+.4f}'] if d else result
+            row['bpm_rdt_rms'] = {k: rms(abs(tw[k][obs])) for k in ('f1001', 'f1010')}
+        return result
+
+    def failures(self):
+        errors = super().failures()
+        metrics = self.metrics()
+        errors.extend(joint_failures(metrics, self.waist, self.ip_settings, self.joint_fit))
+        if metrics['tune_change'] > self.feedback.tune_tolerance:
+            errors.append('Inner tune tolerance')
+        if max(self.feedback.errors(self.last).values()) > self.feedback.orbit_tolerance_m:
+            errors.append('Inner orbit tolerance')
+        for d, tw in self.last_off.items():
+            if not all(abs(tw[k] - self.clean_off[d][k]) < .5 for k in ('qx', 'qy')):
+                errors.append(f'Inconsistent modes {d:+.4f}')
+        return errors
+
+
+def validation(ev):
+    """Check the standard validation grid, including off-grid mode assignment."""
+    rows = {}
+    for d in ev.settings.validation_offsets:
+        try:
+            if d == 0:
+                tw = ev.last
+            elif d in ev.last_off:
+                tw = ev.last_off[d]
+            else:
+                tw = ev.off(ev.last, offsets=(d,))[d]
+            if not all(abs(tw[k] - ev.last[k]) < .5 for k in ('qx', 'qy')):
+                raise ValueError('Inconsistent tunes')
+            if not np.isfinite([tw.c_minus, *tw.dy[ev.model.obs]]).all():
+                raise ValueError('Nonfinite coupling or dispersion')
+            rows[f'{d:+.4f}'] = dict(qx=tw.qx, qy=tw.qy, c_minus=tw.c_minus,
+                                      dy_rms_m=rms(tw.dy[ev.model.obs]))
+        except (RuntimeError, ValueError) as error:
+            rows[f'{d:+.4f}'] = dict(error=repr(error))
+    return rows
+
+
 def prepare_normal_responses(reference_dir, *, settings=None, ip_settings=None, allow_build=True):
     """Prepare once, or strictly load the compatible nominal response."""
     settings=settings or NormalOpticsSettings();settings.validate()
@@ -247,15 +326,6 @@ def prepare_normal_responses(reference_dir, *, settings=None, ip_settings=None, 
     response=cache.save(path,spec,matrix)
     event('cached','Normal-quadrupole response ready',cache=str(path),columns=len(evaluation.knobs))
     return clean,spec,response,path
-
-
-def report_json(value):
-    """Preserve diagnostic structure while making nonfinite failures writable."""
-    if isinstance(value,dict):return {k:report_json(v) for k,v in value.items()}
-    if isinstance(value,(tuple,list)):return [report_json(v) for v in value]
-    if hasattr(value,'tolist'):return report_json(value.tolist())
-    if isinstance(value,float) and not np.isfinite(value):return None
-    return value
 
 
 def objective(evaluation,residual,total):
@@ -296,14 +366,18 @@ def fit_normal_optics(evaluation,response,settings,report):
         stop_reason=stop,u=u,values=values)
 
 
-def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_settings=None,prepared=None):
+def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_settings=None,prepared=None,
+                      joint_fit=None, waist_metrics=None):
     """Return the accepted candidate or the unchanged input, never a failed trial.
 
-    The optional improvement is transactional across normal fitting, IP
-    restoration and independent reload validation. No beam-beam is installed.
+    Joint correction keeps the incoming taper and checks the waist-relative
+    limits throughout. Only the sequential path runs IP restoration.
     """
     settings=settings or NormalOpticsSettings();settings.validate()
     ip_settings=ip_settings or IPSettings(waist_alpha_tolerance=.03,c_minus_tolerance=5e-4)
+    if joint_fit is not None:
+        if waist_metrics is None or tuple(settings.momentum_offsets) != tuple(ip_settings.momentum_offsets):
+            raise ValueError('Joint normal optics requires waist metrics and matching IP momentum offsets')
     source=Path(input_file).resolve();output=Path(output_dir);output.mkdir(parents=True,exist_ok=True)
     started=time.perf_counter()
     report=dict(status='preparing',input=str(source),output=str(source),
@@ -319,15 +393,24 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
     try:
         clean,spec,response,path=prepared or prepare_normal_responses(reference_dir,settings=settings,ip_settings=ip_settings,allow_build=False)
         report['cache']=str(path)
-        line,_=prepare_radiating_line(source,'Accepted IP-corrected input',start=ip_settings.start)
-        model=Model(line,clean.ref,clean.kw,reference_dir)
-        evaluation=NormalEvaluation(model,clean,Feedback(model,model.twiss(),orbit_response_data(reference_dir)),settings,ip_settings,spec)
+        if joint_fit is not None:
+            model = load_radiating_checkpoint(source, clean)
+            line = model.line
+            feedback = JointOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir))
+            evaluation = JointNormalEvaluation(model, clean, feedback, settings, ip_settings, spec,
+                                               waist=waist_metrics, joint_fit=joint_fit)
+            report.update(joint_fit=asdict(joint_fit), taper_preserved=True)
+        else:
+            line,_=prepare_radiating_line(source,'Accepted IP-corrected input',start=ip_settings.start)
+            model=Model(line,clean.ref,clean.kw,reference_dir)
+            evaluation=NormalEvaluation(model,clean,Feedback(model,model.twiss(),orbit_response_data(reference_dir)),settings,ip_settings,spec)
         baseline=evaluation.metrics();report['before']=baseline
-        failures=ip_settings.acceptance_failures(baseline)
+        failures=evaluation.failures() if joint_fit is not None else ip_settings.acceptance_failures(baseline)
         if failures:
-            publish('retained','Skipped: on-momentum limits unmet',stop_reason='on_momentum_targets_unmet',acceptance_failures=failures)
+            publish('retained','Incoming optics outside limits',stop_reason='input_limits_unmet',acceptance_failures=failures,after=baseline)
             return source,report
-        initial_vector=evaluation.evaluate()
+        initial_vector = (evaluation.vector(evaluation.last, evaluation.last_off)
+                          if joint_fit is not None else evaluation.evaluate())
         report['initial_objective']=objective(evaluation,initial_vector-evaluation.target,np.zeros(len(evaluation.knobs)))
         publish('correcting','Fitting BPM phases, Dx and tunes using the nominal cache',metrics=evaluation.metrics())
         def iteration(row):
@@ -338,21 +421,27 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
         if not fit['accepted_steps']:
             publish('retained','Accepted input retained — no further improvement',after=baseline)
             return source,report
-        candidate=output/'before_ip_restore.json.gz';line.to_json(candidate)
+        candidate = output/('normal_candidate.json.gz' if joint_fit is not None else 'before_ip_restore.json.gz')
+        line.to_json(candidate)
         save_json(output/'normal_trims.json',{k:dict(before=float(a),after=float(b))
             for k,a,b in zip(evaluation.knobs,values,values+u*evaluation.scales)})
-        def restore_progress(stage,status,message,**data):
-            publish('restoring','IP restoration: '+message,restoration_stage=stage,
-                restoration_status=status,restoration_metrics=data.get('metrics'))
-        restored,ip_report=run_ip_correction(candidate,output/'ip_restore',reference_dir,
-            settings=replace(ip_settings,momentum_offsets=(),allow_measured_fallback=False,check_directions=0),
-            progress_callback=restore_progress)
-        if ip_report['status']!='completed':
-            publish('retained','Input retained: IP restoration did not meet limits',
-                stop_reason='restoration_failed',candidate=str(restored),after=baseline,
-                acceptance_failures=ip_report.get('acceptance_failures',[]))
-            return source,report
-        publish('validating','Reloading and checking the restored candidate')
+        if joint_fit is not None:
+            # A second taper or IP pass would invalidate the fitted skew constraints.
+            restored = candidate
+            publish('validating','Reloading the normal candidate with its saved taper')
+        else:
+            def restore_progress(stage,status,message,**data):
+                publish('restoring','IP restoration: '+message,restoration_stage=stage,
+                    restoration_status=status,restoration_metrics=data.get('metrics'))
+            restored,ip_report=run_ip_correction(candidate,output/'ip_restore',reference_dir,
+                settings=replace(ip_settings,momentum_offsets=(),allow_measured_fallback=False,check_directions=0),
+                progress_callback=restore_progress)
+            if ip_report['status']!='completed':
+                publish('retained','Input retained: IP restoration did not meet limits',
+                    stop_reason='restoration_failed',candidate=str(restored),after=baseline,
+                    acceptance_failures=ip_report.get('acceptance_failures',[]))
+                return source,report
+            publish('validating','Reloading and checking the restored candidate')
         check=xt.load(restored,with_progress=False);check.build_tracker()
         check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False;check.configure_radiation(model='mean')
         model.line=check;evaluation.line=check
@@ -360,25 +449,41 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
         failures=evaluation.failures()
         final=objective(evaluation,evaluation.vector(evaluation.last,evaluation.last_off)-evaluation.target,u)
         if not np.isfinite(final) or final>=fit['initial_objective']:
-            failures.append('No objective improvement after IP restoration')
-        validation=[]
-        for d in settings.validation_offsets:
-            try:
-                tw=evaluation.last if d==0 else evaluation.off(evaluation.last,offsets=(d,))[d]
-                if not np.all(np.isfinite([tw.qx,tw.qy,tw.c_minus])):raise ValueError('Nonfinite optics')
-                validation.append(dict(offset=d,status='ok',qx=float(tw.qx),qy=float(tw.qy),c_minus=float(tw.c_minus)))
-            except (ValueError,RuntimeError) as error:
-                validation.append(dict(offset=d,status='failed',error=repr(error)))
-                failures.append(f'Validation optics unavailable at {d}')
-            publish('validating',f'Validation optics: Δδ={100*d:+.2f}%',validation=validation)
-        report['candidate_metrics']=evaluation.metrics()
+            failures.append('No objective improvement after reload')
+        actual = evaluation.metrics()
+        if joint_fit is not None:
+            stages = {name: ip_settings.targets_met(name, actual)
+                      for name in ('waist','coupling_dispersion')}
+            if not all(stages.values()):
+                failures.append('IP restoration needed')
+            grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
+                    for key, row in validation(evaluation).items()]
+            failures.extend(f"Invalid optics at {row['offset']:+.4f}" for row in grid if 'error' in row)
+            publish('validating','Checked joint constraints and validation offsets',
+                    validation=grid, ip_targets_met=stages)
+        else:
+            grid=[]
+            for d in settings.validation_offsets:
+                try:
+                    tw=evaluation.last if d==0 else evaluation.off(evaluation.last,offsets=(d,))[d]
+                    if not np.all(np.isfinite([tw.qx,tw.qy,tw.c_minus])):raise ValueError('Nonfinite optics')
+                    grid.append(dict(offset=d,status='ok',qx=float(tw.qx),qy=float(tw.qy),c_minus=float(tw.c_minus)))
+                except (ValueError,RuntimeError) as error:
+                    grid.append(dict(offset=d,status='failed',error=repr(error)))
+                    failures.append(f'Validation optics unavailable at {d}')
+                publish('validating',f'Validation optics: Δδ={100*d:+.2f}%',validation=grid)
+        report['candidate_metrics']=actual
         if failures:
             publish('retained','Input retained: final validation failed',stop_reason='validation_failed',
                 candidate=str(restored),acceptance_failures=failures,after=baseline)
             return source,report
-        result=output/'corrected_machine.json.gz';check.to_json(result)
+        result=output/'corrected_machine.json.gz'
+        if joint_fit is not None:
+            shutil.copy2(candidate, result)
+        else:
+            check.to_json(result)
         publish('completed','Off-momentum optics improvement accepted',output=str(result.resolve()),
-            retained_input=False,after=evaluation.metrics(),objective=final,acceptance_failures=[])
+            retained_input=False,after=actual,objective=final,acceptance_failures=[])
         return result,report
     except FileNotFoundError:
         # A configuration/preparation error must not silently disable a requested stage.
@@ -386,7 +491,8 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
         raise
     except Exception as error:
         logger.exception('Optional normal optics failed; accepted input retained')
-        publish('retained','Accepted input retained after optional-stage error',stop_reason='evaluation_error',error=repr(error))
+        publish('retained','Accepted input retained after optional-stage error',stop_reason='evaluation_error',
+                error=repr(error),after=report.get('before'))
         return source,report
     finally:
         logger.info(report['message'],extra={'event':'normal_optics_finished','progress':{

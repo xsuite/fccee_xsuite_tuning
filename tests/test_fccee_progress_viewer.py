@@ -478,3 +478,22 @@ def test_normal_optics_does_not_overwrite_ip_and_retention_is_accepted(tmp_path,
         state=feed.snapshot()
         assert state['status']=='completed'
         assert state['normal_optics']['retained_input']
+
+
+def test_joint_fit_context_and_waist_baseline(tmp_path,settings):
+    folder=tmp_path/'ip_correction'
+    folder.mkdir()
+    path=tmp_path/'progress.jsonl'
+    with closing(ProgressLog(path,workflow='squeeze',settings=settings,input_file='global')) as log:
+        emit(log,'ip_planned',dict(stage_names=['waist','joint_skew']))
+        emit(log,'ip_progress',dict(stage='joint_skew',message='Joint skew trial',status='correcting',
+                                    iteration=0,objective=1.,accepted=True,metrics={'dy_rms_m':.002}))
+        waist=dict(off_momentum={'-0.0060':dict(beta_error_rms={'bety':.02})})
+        limits=dict(bpm_rdt_limits=[[0,.0028,.0028]])
+        (folder/'progress.json').write_text(json.dumps(dict(input='global',joint_fit=limits,
+            history=[dict(stage='waist'),dict(stage='joint_skew',before=waist)])))
+        snap=RunFeed(path).snapshot()
+        assert list(snap['ip_stages'])==['waist','joint_skew']
+        assert snap['ip_stages']['joint_skew']['history'][0]['accepted']
+        assert snap['ip_context']['stage_before']['joint_skew']==waist
+        assert snap['ip_context']['joint_fit']==limits

@@ -12,7 +12,6 @@ if __name__ == '__main__':
         XSUITE_ALLOW_KERNEL_COMPILATION='0', XSUITE_FORCE_KERNEL_COMPILATION='0',
         XSUITE_CFFI_FORBID_COMPILE='1')
 
-import numpy as np
 import xtrack as xt
 
 from commissioning_settings import make_commissioning_settings
@@ -21,16 +20,19 @@ from corr_off_momentum_optics import report_json
 from ip_joint_correction import JointEvaluation
 import ip_response_cache as cache
 from joint_ip_skew import (JointFitSettings, JointSkewEvaluation, JointOrbitTuneFeedback,
-                           RetryTuneFeedback, correct_skew)
+                           RetryTuneFeedback, correct_skew, rdt_response)
 from radiation_tools import save_json
 
 ROOT = Path(__file__).resolve().parent
 REF = ROOT / 'experiments/minimal_reference'
-OUTPUT = ROOT / 'experiments/joint_ip_skew_v2'
-SEEDS = (132620, 132613, 132615, 132612, 132614)
+OUTPUT = ROOT / 'experiments/joint_ip_phase_v1'
+SEEDS = (132615, 132614, 132620, 132613, 132612)
 IP = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
                 cached_restart=False, allow_measured_fallback=False)
-FIT = JointFitSettings(check_after_tune=True, joint_repair=True, bpm_coupling_margin=.05,
+# Separate complex BPM RMS bounds at each |delta|, shared by all seeds.
+RDT_LIMITS = ((0., .0028, .0028), (.003, .0042, .0039), (.006, .0081, .0067))
+FIT = JointFitSettings(check_after_tune=True, joint_repair=True, bpm_rdt_limits=RDT_LIMITS,
+                       phase_margin=.03,
                        dy_limit_m=make_commissioning_settings().coupling.dispersion_rms_tol)
 
 
@@ -42,10 +44,11 @@ def load_model(path, clean):
     return Model(line, clean.ref, clean.kw, REF)
 
 
-def run(seed, clean, orbit, ref, response):
-    folder = OUTPUT / str(seed)
+def run(seed, clean, orbit, ref, response, *, source=None, output=None):
+    folder = (OUTPUT if output is None else output) / str(seed)
     folder.mkdir()
-    source = ROOT / f'experiments/commissioning_{seed}/ip_correction'
+    if source is None:
+        source = ROOT / f'experiments/commissioning_{seed}/ip_correction'
     waist = source / 'after_waist.json.gz'
     original = json.loads((source / 'progress.json').read_text())
     record = dict(seed=seed, source=str(waist), source_sha256=hashlib.sha256(waist.read_bytes()).hexdigest(),
@@ -88,7 +91,7 @@ def run(seed, clean, orbit, ref, response):
         ev.model = check
         ev.last_twiss = check.twiss()
         ev.last_off = ev.off_twiss(ev.last_twiss)
-        ev.last_vector = np.concatenate([v/s for _, v, s in ev.blocks(ev.last_twiss, ev.last_off)])
+        ev.last_vector = ev.fit_vector(ev.blocks(ev.last_twiss, ev.last_off))
         ev.validate()
         failures = ev.acceptance()
         reloaded_orbit = ev.feedback.errors(ev.last_twiss)
@@ -116,6 +119,8 @@ def main():
     ref = JointEvaluation(clean, Feedback(clean, clean.ref, orbit), IP)
     path = REF / 'ip_responses' / cache.fingerprint(ref.spec) / f'{ref.stage}.npz'
     response = cache.load(path, ref.spec)
+    if FIT.bpm_rdt_limits:
+        response = rdt_response(response, ref.slices)
     save_json(OUTPUT/'setup.json', dict(seeds=SEEDS, cache=str(path), setup_s=perf_counter()-start))
     for seed in SEEDS:
         print('Starting', seed)

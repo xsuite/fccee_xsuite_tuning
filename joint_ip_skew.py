@@ -1,4 +1,4 @@
-"""Experimental joint IP skew correction starting at the waist checkpoint.
+"""Joint IP skew correction starting at the waist checkpoint.
 
 The nominal chromatic cache already contains the on-momentum rows. Changing
 targets or constraints here does not change the observables or their derivatives.
@@ -11,6 +11,7 @@ import numpy as np
 from corr_ip import Feedback
 from ip_joint_correction import JointEvaluation, constrained_step
 from ip_response_cache import solve
+from joint_ip_cminus import phase_constraints
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,11 @@ class JointFitSettings:
     off_coupling_margin: float = 0.
     # None retains the two cached global C- rows as the proposal constraint.
     bpm_coupling_margin: float | None = None
+    bpm_coupling_off_momentum: bool = False
+    # (absolute momentum offset, BPM RMS |f1001| limit, BPM RMS |f1010| limit)
+    bpm_rdt_limits: tuple = ()
+    # None disables the nonlinear prediction. Zero enforces the exact limit.
+    phase_margin: float | None = None
     minimum_relative_improvement: float = .001
     dy_limit_m: float = .003
     retry_tunes: bool = False
@@ -30,8 +36,22 @@ class JointFitSettings:
     joint_repair: bool = False
 
     def __post_init__(self):
+        if self.phase_margin is not None:
+            if not 0 <= self.phase_margin < 1 or not self.bpm_rdt_limits:
+                raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
+        if self.bpm_rdt_limits:
+            offsets = set()
+            if self.bpm_coupling_margin is not None or self.off_coupling_margin:
+                raise ValueError('Fixed RDT limits exclude C- prediction margins')
+            for d, a, b in self.bpm_rdt_limits:
+                if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
+                    raise ValueError('Invalid BPM RDT limits')
+                offsets.add(d)
         if self.retry_tunes and self.check_after_tune:
             raise ValueError('Select only one feedback experiment')
+        if self.bpm_coupling_off_momentum and (self.bpm_coupling_margin is None
+                                              or self.off_coupling_margin):
+            raise ValueError('Set only bpm_coupling_margin for distributed off-momentum coupling')
         if (self.max_iterations < 1 or not self.gains
                 or not all(0 < g <= 1 for g in self.gains)
                 or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
@@ -100,6 +120,45 @@ def rms(values):
     return float(np.sqrt(np.mean(np.square(values))))
 
 
+def rdt_fit_rows(slices, size):
+    """Keep the nominal cache layout intact on disk, omit every C- row in the fit."""
+    keep = np.ones(size, dtype=bool)
+    for name, (sl, _) in slices.items():
+        if name.endswith('_cminus'):
+            keep[sl] = False
+    return keep
+
+
+def rdt_response(response, slices):
+    matrix = response['matrix']
+    selected = matrix[rdt_fit_rows(slices, len(matrix))]
+    # The ridge fallback also needs factors of the reduced matrix.
+    u, s, vh = np.linalg.svd(selected, full_matrices=False)
+    return dict(matrix=selected, U=u, s=s, Vh=vh)
+
+
+def rdt_constraints(groups, slices, keep, offsets, limits):
+    """Bound the two complex RMS values independently at each momentum."""
+    bounds = {d: (a, b) for d, a, b in limits}
+    remap = np.cumsum(keep) - 1
+    result = [dict(g, indices=remap[g['indices']]) for g in groups
+              if not g['name'].endswith('_cminus')]
+    for d in (0., *offsets):
+        prefix = f'off_{d:+.4f}_' if d else ''
+        if abs(d) not in bounds:
+            raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
+        for rdt, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
+            name = prefix + 'bpm_' + rdt
+            real, scale = slices[name + '_real']
+            imag, other = slices[name + '_imag']
+            if scale != other or real.stop-real.start != imag.stop-imag.start:
+                raise ValueError('Incompatible complex BPM RDT blocks')
+            indices = np.concatenate((remap[real], remap[imag]))
+            result.append(dict(name=name, indices=indices, center=np.zeros(len(indices)),
+                               radius=limit * np.sqrt(len(remap[real])) / scale))
+    return result
+
+
 class JointSkewEvaluation(JointEvaluation):
     """Use identical cached rows for the first IP fit and later refinement."""
 
@@ -124,20 +183,30 @@ class JointSkewEvaluation(JointEvaluation):
         sl, scale = self.slices['bpm_dy']
         self.constraints.append(dict(name='bpm_dy', indices=np.arange(sl.start, sl.stop),
             center=np.zeros(len(obs)), radius=fit.dy_limit_m * model.norm / scale))
+        self.fit_rows = slice(None)
+        if fit.bpm_rdt_limits:
+            self.fit_rows = rdt_fit_rows(self.slices, len(self.target))
+            self.constraints = rdt_constraints(self.constraints, self.slices, self.fit_rows,
+                                               self.base_off, fit.bpm_rdt_limits)
+            self.target = self.target[self.fit_rows]
         self.last_twiss = self.baseline
         self.last_off = self.base_off
-        self.last_vector = np.concatenate([v / scale for _, v, scale in self.layout])
+        self.last_vector = self.fit_vector(self.layout)
+
+    def fit_vector(self, blocks):
+        return np.concatenate([v / scale for _, v, scale in blocks])[self.fit_rows]
 
     def evaluate(self):
         if not isinstance(self.feedback, JointOrbitTuneFeedback):
-            return super().evaluate()
+            self.last_vector = super().evaluate()[self.fit_rows]
+            return self.last_vector
         # The joint feedback enforces both limits on the same Twiss. The
         # original Evaluation enforces the tighter response-generation limit.
         tw, rows = self.feedback.both()
         self.last_twiss = tw
         self.last_feedback = dict(rows[-1], tune_iterations=len(rows) - 1)
         self.last_off = self.off_twiss(tw)
-        self.last_vector = np.concatenate([v / s for _, v, s in self.blocks(tw, self.last_off)])
+        self.last_vector = self.fit_vector(self.blocks(tw, self.last_off))
         return self.last_vector
 
     def metrics(self):
@@ -150,16 +219,27 @@ class JointSkewEvaluation(JointEvaluation):
                        max_ip_f1010=float(max(abs(tw.f1010[m.ii]))),
                        beta_error_rms={k: rms(tw[k][m.obs] / self.clean_off[d][k][m.obs] - 1.)
                                        for k in ('betx', 'bety')})
+        if self.fit.bpm_rdt_limits:
+            for d, tw in [(0., self.last_twiss), *self.last_off.items()]:
+                row = result['off_momentum'][f'{d:+.4f}'] if d else result
+                row['bpm_rdt_rms'] = {key: rms(abs(tw[key][m.obs])) for key in ('f1001', 'f1010')}
         return result
 
-    def acceptance(self):
+    def acceptance(self, *, verify_c_minus=True):
         metrics = self.metrics()
         failures = self.settings.acceptance_failures(metrics)
+        if not verify_c_minus:
+            failures = [error for error in failures if not error.startswith('c_minus=')]
+        if self.fit.bpm_rdt_limits:
+            for group in self.constraints:
+                if group['name'].endswith(('bpm_f1001', 'bpm_f1010')):
+                    if np.linalg.norm(self.last_vector[group['indices']]) > group['radius'] * (1 + 1e-7):
+                        failures.append('BPM RDT=' + group['name'])
         if not metrics['dy_rms_m'] <= self.fit.dy_limit_m:
             failures.append('On-momentum BPM Dy')
         for d, base in self.base_off.items():
             row = metrics['off_momentum'][f'{d:+.4f}']
-            if not row['c_minus'] <= max(self.settings.c_minus_tolerance,
+            if verify_c_minus and not row['c_minus'] <= max(self.settings.c_minus_tolerance,
                                          self.settings.off_coupling_growth * base.c_minus):
                 failures.append(f'Off-momentum C- {d:+.4f}')
             for k, err in row['beta_error_rms'].items():
@@ -189,25 +269,37 @@ def proposal_constraints(ev, vector):
     margin = ev.fit.bpm_coupling_margin
     if margin is None:
         return ev.constraints
-    blocks = []
-    for name in ('f1001', 'f1010'):
-        for part in ('real', 'imag'):
-            sl, _ = ev.slices[f'bpm_{name}_{part}']
-            blocks.append(np.arange(sl.start, sl.stop))
-    indices = np.concatenate(blocks)
-    # The four BPM blocks share a common scale, which cancels in the ratio.
-    norm = np.linalg.norm(vector[indices])
-    c_minus = ev.last_twiss.c_minus
-    if c_minus <= 1e-12 or norm <= 1e-12:
-        return ev.constraints
-    radius = norm * ((1 - margin) * ev.settings.c_minus_tolerance / c_minus)
-    groups = [g for g in ev.constraints if g['name'] != 'global_cminus']
-    groups.append(dict(name='bpm_coupling', indices=indices, c_minus_per_norm=c_minus / norm,
-                       center=np.zeros(len(indices)), radius=radius))
+    groups = list(ev.constraints)
+
+    def replace_bound(prefix, name, c_minus, limit):
+        blocks = []
+        for rdt in ('f1001', 'f1010'):
+            for part in ('real', 'imag'):
+                sl, _ = ev.slices[f'{prefix}bpm_{rdt}_{part}']
+                blocks.append(np.arange(sl.start, sl.stop))
+        indices = np.concatenate(blocks)
+        # The four BPM blocks at this momentum share a scale that cancels.
+        norm = np.linalg.norm(vector[indices])
+        if c_minus <= 1e-12 or norm <= 1e-12:
+            return
+        radius = norm * ((1 - margin) * limit / c_minus)
+        groups[:] = [g for g in groups if g['name'] != name]
+        groups.append(dict(name=prefix + 'bpm_coupling', indices=indices,
+                           c_minus_per_norm=c_minus / norm, center=np.zeros(len(indices)),
+                           radius=radius))
+
+    replace_bound('', 'global_cminus', ev.last_twiss.c_minus, ev.settings.c_minus_tolerance)
+    if ev.fit.bpm_coupling_off_momentum:
+        for d, base in ev.base_off.items():
+            prefix = f'off_{d:+.4f}_'
+            # Recalibrate the prediction at the latest accepted step, but
+            # keep the physical limit anchored to the original waist.
+            limit = max(ev.settings.c_minus_tolerance, ev.settings.off_coupling_growth * base.c_minus)
+            replace_bound(prefix, prefix + 'cminus', ev.last_off[d].c_minus, limit)
     return groups
 
 
-def propose(response, vector, target, total, groups, fit):
+def propose(response, vector, target, total, groups, fit, *, phase=None):
     """Solve for the endpoint, scaling long repairs to a bounded step."""
     guarded = []
     for group in groups:
@@ -218,25 +310,68 @@ def propose(response, vector, target, total, groups, fit):
         elif name.startswith('off_') and name.endswith('_cminus'):
             margin = fit.off_coupling_margin
         guarded.append(dict(group, radius=group['radius'] * (1 - margin)))
+    step, info = _solve_endpoint(response, vector, target, total, guarded, phase, fit.step_limit)
+    if step is not None:
+        return step, info
+
+    # The current optics may be more than one step from feasibility. Keep
+    # the same endpoint constraints and apply only a bounded fraction. The
+    # line search checks the actual Twiss and the next fit starts there.
+    search_bound = 2 * fit.step_limit
+    endpoint, retry = _solve_endpoint(response, vector, target, total, guarded, phase, search_bound)
+    retry.update(first_attempt=info, search_bound=search_bound, step_limit=fit.step_limit)
+    if endpoint is None:
+        return None, retry
+    peak = float(np.max(np.abs(endpoint)))
+    fraction = fit.step_limit / peak if peak > fit.step_limit else 1.
+    retry.update(endpoint_max=peak, step_fraction=fraction)
+    return fraction * endpoint, retry
+
+
+def _solve_endpoint(response, vector, target, total, guarded, phase, bound):
+    """Solve at one search bound. A rejected phase fit never falls back to ridge."""
     residual = vector - target
     step, info = constrained_step(response['matrix'], residual, total, vector,
-                                  guarded, bound=fit.step_limit)
+                                  guarded, bound=bound)
+    if phase:
+        # Start with the norm-constrained optimum. Add only violated nonlinear
+        # inequalities and recheck every momentum after each warm start.
+        active = {}
+        iterations = info['iterations']
+        while np.isfinite(step).all():
+            new = {k: c for k, c in phase.items()
+                   if k not in active and c.remaining(step) < -1e-7}
+            if not new:
+                break
+            active.update(new)
+            extra = [dict(type='ineq', fun=c.remaining, jac=c.jacobian) for c in active.values()]
+            step, info = constrained_step(response['matrix'], residual, total, vector,
+                guarded, bound=bound, extra_constraints=extra, start=step)
+            iterations += info['iterations']
+        info.update(iterations=iterations, active_offsets=list(active),
+                    predicted_limits={k: c.limit for k, c in phase.items()})
+        if not np.isfinite(step).all() or not all(c.remaining(step) >= -1e-6 for c in phase.values()):
+            info.update(success=False, rejected='Nonlinear C- constraints')
+            return None, info
     if not info['success']:
         # SLSQP sometimes stops on a boundary with a line-search warning.
         # Retain a verified feasible descent direction as a trial only.
         delta = response['matrix'] @ step
         endpoint = vector + delta
-        feasible = (np.all(np.isfinite(endpoint)) and max(abs(step)) <= fit.step_limit
+        feasible = (np.all(np.isfinite(endpoint)) and max(abs(step)) <= bound
                     and all(np.linalg.norm(endpoint[g['indices']] - g['center'])
                             <= g['radius'] * (1 + 1e-7) for g in guarded))
         change = (delta @ (2 * residual + delta) + .03**2 * step @ (2 * total + step))
         if feasible and change < 0:
             info['fallback'] = 'feasible descent'
             return step, info
+        if phase:
+            info['rejected'] = 'No feasible descent step'
+            return None, info
         # The initial machine may be too far from the feasible set for
         # a single bounded step. Keep all momentum rows in the repair.
         step = solve(response, residual, total)
-        step *= min(1., fit.step_limit / max(1e-20, max(abs(step))))
+        step *= min(1., bound / max(1e-20, max(abs(step))))
         info['fallback'] = 'cached ridge'
     return step, info
 
@@ -256,7 +391,7 @@ def improves(old_failures, failures, old_violation, violation, cost, trial_cost,
     # waist and off-momentum guards stay active. Final limits never change.
     allowed = names(old_failures)
     if joint_repair and old_failures:
-        allowed.update(('c_minus', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
+        allowed.update(('c_minus', 'BPM RDT', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
     return (bool(old_failures) and names(failures) <= allowed
             and violation < .999 * old_violation and trial_cost < cost)
 
@@ -279,10 +414,15 @@ def correct_skew(ev, response, report):
         r = vector - ev.target
         return float(r @ r + .03**2 * (u @ u))
 
+    def trial_failures():
+        if fit.bpm_rdt_limits:
+            return ev.acceptance(verify_c_minus=False)
+        return ev.acceptance()
+
     ev.validate()
     vector = ev.last_vector
     cost = initial = objective(vector, total)
-    failures = ev.acceptance()
+    failures = trial_failures()
     violation = np.linalg.norm(ev.violations(vector))
     state = (ev.last_twiss, ev.last_off, ev.last_feedback)
     stop = 'iteration_limit'
@@ -291,7 +431,14 @@ def correct_skew(ev, response, report):
     try:
         for i in range(fit.max_iterations):
             groups = proposal_constraints(ev, vector)
-            step, info = propose(response, vector, ev.target, total, groups, fit)
+            phase = phase_constraints(ev, matrix, vector) if fit.phase_margin is not None else {}
+            step, info = propose(response, vector, ev.target, total, groups, fit, phase=phase)
+            if step is None:
+                stop = 'no_feasible_proposal'
+                report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted,
+                            objective=cost, failures=failures, metrics=ev.metrics(),
+                            elapsed_s=perf_counter() - started))
+                break
             prediction = matrix @ step
             bpm_group = next((g for g in groups if g['name'] == 'bpm_coupling'), None)
             trials = []
@@ -300,6 +447,8 @@ def correct_skew(ev, response, report):
             for gain in fit.gains:
                 u = total + gain * step
                 row = dict(gain=gain, predicted=objective(vector + gain * prediction, u))
+                if phase:
+                    row['predicted_c_minus'] = {k: c.evaluate(gain*step) for k, c in phase.items()}
                 if bpm_group is not None:
                     idx = bpm_group['indices']
                     row['predicted_c_minus_from_bpms'] = (bpm_group['c_minus_per_norm']
@@ -314,9 +463,12 @@ def correct_skew(ev, response, report):
                     continue
                 value = objective(v, u)
                 row['feedback'] = ev.last_feedback
+                if phase:
+                    row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in
+                                               [(0., ev.last_twiss), *ev.last_off.items()]}
                 if bpm_group is not None:
                     row['actual_c_minus'] = ev.last_twiss.c_minus
-                errors = ev.acceptance()
+                errors = trial_failures()
                 distance = np.linalg.norm(ev.violations(v))
                 row.update(objective=value, failures=errors, violation=distance)
                 if improves(failures, errors, violation, distance, cost, value,
@@ -343,5 +495,9 @@ def correct_skew(ev, response, report):
         line.set(names, saved)
         ev.last_twiss, ev.last_off, ev.last_feedback = state
         ev.last_vector = vector
+    # Verify the retained machine only after the last line search. A failed
+    # C- check is reported without influencing any step or the fallback.
+    verification = ev.acceptance() if fit.bpm_rdt_limits else failures
     return dict(accepted_steps=accepted, stop_reason=stop, initial_objective=initial,
-                objective=cost, failures=failures, u=total, metrics=ev.metrics())
+                objective=cost, fit_failures=failures, verification_failures=verification,
+                failures=list(dict.fromkeys(failures + verification)), u=total, metrics=ev.metrics())

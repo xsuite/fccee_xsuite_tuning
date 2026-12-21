@@ -6,12 +6,14 @@ preparation implicitly. No response probes on an error seed are needed.
 from pathlib import Path
 import logging
 from time import perf_counter
-from corr_ip import IPSettings, prepare_ip_responses
+from corr_ip import prepare_ip_responses
+from corr_joint_ip import commissioning_ip_settings
 
 REFERENCE_DIR = Path(__file__).resolve().parent/'experiments/minimal_reference'
-SETTINGS = IPSettings(response_workers=3)
+USE_JOINT_IP = True  # Match 101. False also prepares the separate on-momentum skew matrix.
+SETTINGS = commissioning_ip_settings(joint=USE_JOINT_IP)
 logging.basicConfig(level=logging.INFO,format='%(asctime)s %(name)s: %(message)s')
 logging.getLogger('xdeps').setLevel(logging.WARNING)
 started = perf_counter()
-prepare_ip_responses(REFERENCE_DIR,settings=SETTINGS)
+prepare_ip_responses(REFERENCE_DIR, settings=SETTINGS, joint=USE_JOINT_IP)
 logging.info('Shared IP responses ready in %.1f s',perf_counter()-started)

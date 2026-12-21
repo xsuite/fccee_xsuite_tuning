@@ -63,9 +63,10 @@
       </table></div>
       <div id="ip-off-momentum" hidden>
         <h4>Off-momentum coupling and vertical dispersion</h4>
-        <p class="hint">Before the off-momentum stage → retained machine. Momentum offsets include the local radiation sawtooth.</p>
+        <p id="ip-off-description" class="hint"></p>
         <div class="table-wrap"><table><thead><tr><th>Δδ [%]</th><th>Dy RMS at BPMs [mm]</th><th>C−</th><th>C− limit</th><th>βx change RMS [%]</th><th>βy change RMS [%]</th><th>β RMS limit [%]</th></tr></thead><tbody id="ip-off-metrics"></tbody></table></div>
       </div>
+      <div id="ip-rdt-values" class="table-wrap"></div>
       <div class="ip-convergence">
         <article><div class="ip-chart-heading"><h4>Waist convergence</h4><span id="ip-waist-objective" class="hint"></span></div>
           <svg id="ip-waist-chart" viewBox="0 0 440 180" role="img" aria-label="Waist weighted objective at each correction trial"></svg></article>
@@ -84,7 +85,7 @@
     <section id="normal-panel" class="panel" hidden>
       <div class="panel-title"><h3>Off-momentum optics · normal quadrupoles</h3><span id="normal-status" class="badge"></span></div>
       <p id="normal-summary"></p><p id="normal-objective" class="value"></p>
-      <p class="hint">Targets: BPM phase advances, Dx and tunes relative to the clean machine at the same momentum. Nominal response reused; every trial restores the BPM orbit and tunes. IP restoration and an independent reload follow the fit.</p>
+      <p class="hint">Targets: BPM phase advances, Dx and tunes relative to the clean machine at the same momentum. Nominal response reused; every trial restores the BPM orbit and tunes. The saved candidate must pass independent reload checks.</p>
       <svg id="normal-chart" viewBox="0 0 440 180" role="img" aria-label="Normal optics objective after each trial"></svg>
       <div id="normal-limits"></div>
       <h4>Off-momentum optics: input → retained</h4>

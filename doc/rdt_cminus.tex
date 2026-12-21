@@ -1,0 +1,74 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\avg}[1]{\left\langle #1\right\rangle_s}
+\DeclareMathOperator{\adj}{adj}
+\DeclareMathOperator{\diag}{diag}
+
+\begin{document}
+\begin{center}
+  {\Large\bfseries Reconstructing \(\lvert C^-\rvert\) from the coupling RDTs\par}
+  \medskip
+  FCC-ee Xsuite tuning \quad 21 December 2026
+\end{center}
+
+The complex resonance driving terms \(F=f_{1001}\) and \(G=f_{1010}\)
+describe local difference and sum coupling. To recover Xtrack's
+\texttt{c\_minus}, we must combine their complex values at each position
+before averaging around the ring.
+
+\paragraph{Xtrack convention.}
+Let \(W\) map normalised mode coordinates to \((x,p_x,y,p_y)\), with the
+mode phases chosen so that \(W_{12}=W_{34}=0\) and \(W_{11},W_{33}>0\).
+Writing \(\Delta=|\operatorname{frac}(Q_x)-\operatorname{frac}(Q_y)|\)
+and \(\avg{h}=L^{-1}\int_0^L h(s)\,\mathrm{d}s\), Xtrack computes
+\[
+  r_1=\frac{|W_{31}+\ii W_{32}|}{W_{11}},\qquad
+  r_2=\frac{|W_{13}+\ii W_{14}|}{W_{33}},\qquad
+  |C^-|=2\Delta\avg{\frac{\sqrt{r_1 r_2}}{1+r_1 r_2}} .
+\]
+
+\paragraph{Transverse symplectic case.}
+Factor out the two Edwards--Teng Courant--Snyder matrices \(A_x,A_y\),
+whose first rows are \((\sqrt{\beta_x},0)\) and \((\sqrt{\beta_y},0)\).
+With common normalisation \(g>0\), write
+\[
+ W=g\,\diag(A_x,A_y)
+ \begin{pmatrix} I&M\\ N&I\end{pmatrix},\qquad
+ M=\begin{pmatrix}a&b\\c&d\end{pmatrix},\qquad
+ J=\begin{pmatrix}0&1\\-1&0\end{pmatrix}.
+\]
+The off-diagonal block of the symplectic condition gives
+\(JM+N^{\mathsf T}J=0\), hence \(N=-\adj M\) with first row \((-d,b)\).
+The factors \(g\) and \(\sqrt{\beta_x/\beta_y}\) cancel in the product,
+giving \(r_1r_2=|-d+\ii b|\,|a+\ii b|\).
+
+In these coordinates Xtrack defines the matrix-equivalent RDTs by
+\[
+  4F=(c+\ii d)+\ii(a+\ii b),\qquad
+  4G^*=(c+\ii d)-\ii(a+\ii b),
+\]
+where the star denotes complex conjugation. Thus
+\(2(F-G^*)=-b+\ii a\) and \(2(F-G)=-b+\ii d\).
+It follows that \(r_1r_2=4P\), with
+\[
+  \boxed{\displaystyle
+    P(s)=|F(s)-G(s)|\,|F(s)-G(s)^*|,\qquad
+    |C^-|=4\Delta\avg{\frac{\sqrt{P}}{1+4P}} .}
+\]
+For \(|G|\ll |F|\ll1\) this reduces to \(4\Delta\avg{|F|}\).
+Separate BPM RMS values lose both the local phase information and the
+distinction between a mean magnitude and an RMS.
+
+\paragraph{With radiation.}
+Radiation and longitudinal coupling can break the transverse symplectic
+identity used above. The boxed expression then estimates \texttt{c\_minus}.
+Across seven saved FCC-ee configurations at five momentum offsets
+(\(0,\ \pm0.3\%,\ \pm0.6\%\)), the relative error against full-radiation
+Twiss stayed below \(0.12\%\) using the full lattice and below
+\(2.76\%\) with an unweighted BPM average. These checks use the
+RDTs of the same optics, before any response-matrix extrapolation.
+\end{document}

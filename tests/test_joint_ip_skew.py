@@ -269,6 +269,7 @@ def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, 
     fb.values[plane] = sign * error
     ev = object.__new__(JointSkewEvaluation)
     ev.feedback = fb
+    ev.fit_rows = slice(None)
     ev.off_twiss = lambda tw: {'qx': tw.qx}
     ev.blocks = lambda tw, off: [('tunes', np.array([off['qx'], tw.qy]), 1.)]
     expected = fb.values.copy() if iterations == 0 else np.zeros(2)
@@ -321,12 +322,12 @@ def test_bpm_coupling_prediction_reanchors_without_changing_physical_limits():
     assert proposal_constraints(ev, v)[1]['radius'] == pytest.approx(2 * proxy['radius'])
     assert ev.constraints == [global_limit, off]
     assert global_limit['radius'] == 5e-4 / 3e-4
-    assert proposal_constraints(ev, np.zeros(10)) is ev.constraints
+    assert proposal_constraints(ev, np.zeros(10)) == ev.constraints
     ev.last_twiss.c_minus = 0.
-    assert proposal_constraints(ev, v) is ev.constraints
+    assert proposal_constraints(ev, v) == ev.constraints
     ev.last_twiss.c_minus = 6e-4
     ev.fit = JointFitSettings()
-    assert proposal_constraints(ev, v) is ev.constraints
+    assert proposal_constraints(ev, v) == ev.constraints
 
 
 @pytest.mark.parametrize('margin', [-.01, 1., np.nan])
@@ -353,7 +354,7 @@ def test_good_bpm_prediction_cannot_override_measured_c_minus(monkeypatch):
         return ev.last_vector
 
     ev.evaluate = trial
-    monkeypatch.setattr(joint_ip_skew, 'propose', lambda *args: (np.array([2.]), {}))
+    monkeypatch.setattr(joint_ip_skew, 'propose', lambda *args, **kwargs: (np.array([2.]), {}))
     rows = []
     result = correct_skew(ev, cached([[1.], [1.]]), rows.append)
     assert result['accepted_steps'] == 0
@@ -362,3 +363,115 @@ def test_good_bpm_prediction_cannot_override_measured_c_minus(monkeypatch):
     assert full['predicted_c_minus_from_bpms'] == 0.
     assert half['predicted_c_minus_from_bpms'] == pytest.approx(2e-4)
     assert full['actual_c_minus'] == half['actual_c_minus'] == 6e-4
+
+
+def test_off_momentum_prediction_uses_local_rdts_and_fixed_waist_limit():
+    from joint_ip_skew import proposal_constraints
+
+    names = ('f1001_real', 'f1001_imag', 'f1010_real', 'f1010_imag')
+    slices = {}
+    for i, prefix in enumerate(('', 'off_-0.0030_', 'off_+0.0030_')):
+        for j, name in enumerate(names):
+            k = 4*i + j
+            slices[prefix + 'bpm_' + name] = (slice(k, k+1), .003 if i else .002)
+    settings = SimpleNamespace(c_minus_tolerance=5e-4, off_coupling_growth=1.2)
+    ev = SimpleNamespace(fit=JointFitSettings(bpm_coupling_margin=.05, bpm_coupling_off_momentum=True),
+        settings=settings, last_twiss=SimpleNamespace(c_minus=.0004), slices=slices,
+        base_off={-.003: SimpleNamespace(c_minus=.0001), .003: SimpleNamespace(c_minus=.0006)},
+        last_off={-.003: SimpleNamespace(c_minus=.0003), .003: SimpleNamespace(c_minus=.0007)},
+        constraints=[dict(name=k) for k in ('global_cminus','off_-0.0030_cminus','off_+0.0030_cminus')])
+    v = np.arange(1., 13.)
+    groups = {g['name']: g for g in proposal_constraints(ev, v)}
+    assert len(groups) == 3
+    minus, plus = (groups[f'off_{d:+.4f}_bpm_coupling'] for d in ev.base_off)
+    assert minus['radius'] == pytest.approx(np.linalg.norm(v[4:8]) * .95 * 5 / 3)
+    assert plus['radius'] == pytest.approx(np.linalg.norm(v[8:]) * .95 * 1.2 * 6 / 7)
+    assert ev.constraints[2]['name'] == 'off_+0.0030_cminus'
+    with pytest.raises(ValueError, match='bpm_coupling_margin'):
+        JointFitSettings(bpm_coupling_off_momentum=True)
+
+
+def test_fixed_rdt_fit_drops_cminus_from_response_and_ridge_fallback():
+    from joint_ip_skew import rdt_response
+    from ip_response_cache import solve
+
+    slices = {'global_cminus': (slice(1, 3), 3e-4),
+              'off_-0.0060_cminus': (slice(4, 6), .001)}
+    full = cached([[1., 0.], [1e4, -1e4], [1., 1.], [0., 1.], [7., 8.], [40., -20.]])
+    reduced = rdt_response(full, slices)
+    assert full['matrix'].shape == (6, 2)
+    np.testing.assert_array_equal(reduced['matrix'], np.eye(2))
+    residual = np.array([2., -1.])
+    np.testing.assert_allclose(solve(reduced, residual, np.zeros(2)), -residual / (1 + .03**2))
+    ev = object.__new__(JointSkewEvaluation)
+    from joint_ip_skew import rdt_fit_rows
+    ev.fit_rows = rdt_fit_rows(slices, 6)
+    np.testing.assert_array_equal(ev.fit_vector([('x', np.arange(6.), 1.)]), [0., 3.])
+
+
+def test_fixed_rdt_bounds_remap_rows_and_combine_real_and_imaginary_parts():
+    from joint_ip_skew import rdt_constraints, rdt_fit_rows
+
+    slices = {'global_cminus': (slice(0, 2), 3e-4)}
+    start = 2
+    for prefix in ('', 'off_-0.0030_', 'off_+0.0030_'):
+        for key in ('f1001', 'f1010'):
+            for part in ('real', 'imag'):
+                slices[prefix+'bpm_'+key+'_'+part] = (slice(start, start+2), .002 * np.sqrt(2))
+                start += 2
+        if prefix:
+            slices[prefix+'cminus'] = (slice(start, start+2), .001)
+            start += 2
+    keep = rdt_fit_rows(slices, start+1)
+    groups = [dict(name='global_cminus'), dict(name='off_-0.0030_cminus'),
+              dict(name='ip_dy', indices=np.array([start]))]
+    bounds = ((0., .003, .002), (.003, .005, .004))
+    fitted = rdt_constraints(groups, slices, keep, [-.003, .003], bounds)
+    assert len(fitted) == 7 and fitted[0]['indices'].tolist() == [24]
+    np.testing.assert_allclose([g['radius'] for g in fitted[1:]], [1.5, 1., 2.5, 2., 2.5, 2.])
+    np.testing.assert_array_equal(np.concatenate([g['indices'] for g in fitted[1:]]), np.arange(24))
+    with pytest.raises(ValueError, match='Missing BPM RDT'):
+        rdt_constraints(groups, slices, keep, [.006], bounds)
+
+
+def test_cminus_only_decides_final_verification_with_fixed_rdts():
+    from corr_ip import IPSettings
+
+    ev = object.__new__(JointSkewEvaluation)
+    ev.settings = IPSettings(c_minus_tolerance=5e-4)
+    ev.fit = JointFitSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
+    ev.constraints = [dict(name='bpm_f1001', indices=np.array([0, 1]), radius=1.)]
+    ev.last_vector = np.array([.6, .8])
+    ev.base_off = {.003: SimpleNamespace(c_minus=.0006)}
+    ev.beta_limits = {(.003, 'betx'): .01}
+    row = dict(c_minus=.0009, beta_error_rms={'betx': 0.})
+    ev.metrics = lambda: dict(c_minus=.0007, max_ip_alpha=0., max_ip_beta_relative_error=0.,
+                             max_ip_f1001=0., max_ip_f1010=0., max_ip_dy_m=0., dy_rms_m=0.,
+                             off_momentum={'+0.0030': row})
+    assert ev.acceptance(verify_c_minus=False) == []
+    assert len(ev.acceptance()) == 2
+    assert 'Off-momentum C- +0.0030' in ev.acceptance()
+    ev.last_vector[0] = .7
+    assert ev.acceptance(verify_c_minus=False) == ['BPM RDT=bpm_f1001']
+    assert 'BPM RDT=bpm_f1001' in ev.acceptance()
+    row['beta_error_rms']['betx'] = .011
+    assert 'Off-momentum betx error +0.0030' in ev.acceptance(verify_c_minus=False)
+
+
+def test_cminus_failure_is_reported_only_after_last_trial():
+    ev = Toy()
+    ev.fit = JointFitSettings(bpm_rdt_limits=((0., .003, .003),), max_iterations=1)
+    checks = []
+
+    def acceptance(*, verify_c_minus=True):
+        checks.append(verify_c_minus)
+        if verify_c_minus:
+            return ['c_minus=0.0006 exceeds 0.0005']
+        return [] if abs(ev.last_twiss - 3.) < .1 else ['skew']
+
+    ev.acceptance = acceptance
+    result = correct_skew(ev, cached([[1.], [1.]]), lambda row: None)
+    assert checks == [False, False, True]
+    assert result['accepted_steps'] == 1
+    assert not result['fit_failures']
+    assert result['failures'] == result['verification_failures'] == ['c_minus=0.0006 exceeds 0.0005']

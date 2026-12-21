@@ -1,8 +1,9 @@
 """Prepare the machine, thread it, and commission it through the beta squeeze.
 
 Edit constants and run with Python or IPython's %run. Models and correction
-objects remain available in the script namespace. Run 100b_prepare_responses.py
-once before using this script. Q' is corrected during squeezing and final refinement.
+objects remain available in the script namespace. Prepare the nominal caches
+once with 100b and 100d. Use 100c for IP-only preparation. Q' is corrected
+during squeezing and final refinement.
 """
 
 import logging
@@ -20,7 +21,8 @@ from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
-from corr_ip import IPSettings, plan_ip_correction, run_ip_correction
+from corr_joint_ip import commissioning_ip_settings
+from corr_off_momentum_optics import NormalOpticsSettings
 from post_correction_checks import CheckSettings, plan_checks, run_checks
 
 
@@ -33,13 +35,12 @@ OPTICS_DIR = REFERENCE_DIR / 'optics'
 RESPONSE_DIR = REFERENCE_DIR / 'global_responses'
 OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
 RUN_IP_CORRECTION = True
-# Optional normal-quadrupole stage after IP/chromatic correction. Prepare with 100d.
-# Keep opt-in until validation across more error seeds is complete.
-RUN_OFF_MOMENTUM_OPTICS = False
-from corr_off_momentum_optics import NormalOpticsSettings
+# False selects the original sequential IP procedure for comparison.
+USE_JOINT_IP = True
+# Keep the accepted skew correction if the normal candidate fails validation.
+RUN_OFF_MOMENTUM_OPTICS = True
 normal_optics_settings = NormalOpticsSettings(response_workers=3)
-ip_settings = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
-                         cached_restart=True, restart_max_iterations=3)
+ip_settings = commissioning_ip_settings(joint=USE_JOINT_IP)
 RUN_CHECKS = False  # Optional independent post-checks; transmission has its own script.
 check_settings = CheckSettings()  # ±1.5% scan and a 50-particle, 500-turn cooling check.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
@@ -65,7 +66,8 @@ state = run_commissioning(CommissioningRunConfig(
     seed=SEED, reference_dir=REFERENCE_DIR, output_dir=OUTPUT_DIR, start=START,
     input_file=INPUT, optics_dir=OPTICS_DIR, response_dir=RESPONSE_DIR,
     run_ip_correction=RUN_IP_CORRECTION, run_checks=RUN_CHECKS,
-    run_off_momentum_optics=RUN_OFF_MOMENTUM_OPTICS,
+    use_joint_ip=USE_JOINT_IP,
+    run_off_momentum_optics=RUN_IP_CORRECTION and RUN_OFF_MOMENTUM_OPTICS,
     section_length=SECTION_LENGTH, bpm_tol=BPM_TOL,
     threading_max_iterations=THREADING_MAX_ITERATIONS,
     threading_max_backtracks=THREADING_MAX_BACKTRACKS,

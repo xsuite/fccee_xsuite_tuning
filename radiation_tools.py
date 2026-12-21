@@ -71,6 +71,15 @@ def snapshot(particles):
     order = np.argsort(np.asarray(particles.particle_id))
     return {key: np.asarray(getattr(particles, key))[order].copy()
             for key in (*COORDINATES, 'particle_id', 'state', 'at_turn', 'at_element')}
+def report_json(value):
+    """Preserve diagnostic structure while making nonfinite failures writable."""
+    if isinstance(value,dict):return {k:report_json(v) for k,v in value.items()}
+    if isinstance(value,(tuple,list)):return [report_json(v) for v in value]
+    if hasattr(value,'tolist'):return report_json(value.tolist())
+    if isinstance(value,float) and not np.isfinite(value):return None
+    return value
+
+
 def save_json(path, value):
     temporary = path.with_suffix('.tmp.json')
     temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
