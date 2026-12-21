@@ -296,3 +296,69 @@ def test_joint_feedback_rejects_persistent_orbit_error():
 def test_feedback_options_are_mutually_exclusive():
     with pytest.raises(ValueError, match='only one'):
         JointFitSettings(retry_tunes=True, check_after_tune=True)
+
+
+def test_bpm_coupling_prediction_reanchors_without_changing_physical_limits():
+    from joint_ip_skew import proposal_constraints
+
+    names = ('f1001_real', 'f1001_imag', 'f1010_real', 'f1010_imag')
+    slices = {'bpm_' + name: (slice(2*i, 2*i+2), .002) for i, name in enumerate(names)}
+    global_limit = dict(name='global_cminus', indices=np.array([8, 9]),
+                        radius=5e-4 / 3e-4, center=np.zeros(2))
+    off = dict(name='off_+0.0030_cminus', radius=1.)
+    ev = SimpleNamespace(fit=JointFitSettings(bpm_coupling_margin=.05),
+                         settings=SimpleNamespace(c_minus_tolerance=5e-4),
+                         last_twiss=SimpleNamespace(c_minus=6e-4),
+                         slices=slices, constraints=[global_limit, off])
+    v = np.arange(1., 11.)
+    groups = proposal_constraints(ev, v)
+    assert groups[0] is off and len(groups) == 2
+    proxy = groups[1]
+    assert proxy['name'] == 'bpm_coupling'
+    np.testing.assert_array_equal(proxy['indices'], np.arange(8))
+    assert proxy['radius'] == pytest.approx(np.linalg.norm(v[:8]) * .95 * 5 / 6)
+    ev.last_twiss.c_minus *= .5
+    assert proposal_constraints(ev, v)[1]['radius'] == pytest.approx(2 * proxy['radius'])
+    assert ev.constraints == [global_limit, off]
+    assert global_limit['radius'] == 5e-4 / 3e-4
+    assert proposal_constraints(ev, np.zeros(10)) is ev.constraints
+    ev.last_twiss.c_minus = 0.
+    assert proposal_constraints(ev, v) is ev.constraints
+    ev.last_twiss.c_minus = 6e-4
+    ev.fit = JointFitSettings()
+    assert proposal_constraints(ev, v) is ev.constraints
+
+
+@pytest.mark.parametrize('margin', [-.01, 1., np.nan])
+def test_invalid_bpm_coupling_margin(margin):
+    with pytest.raises(ValueError, match='Invalid joint fit'):
+        JointFitSettings(bpm_coupling_margin=margin)
+
+
+def test_good_bpm_prediction_cannot_override_measured_c_minus(monkeypatch):
+    import joint_ip_skew
+
+    ev = Toy()
+    ev.fit = JointFitSettings(bpm_coupling_margin=.05, gains=(1., .5))
+    ev.settings = SimpleNamespace(c_minus_tolerance=5e-4)
+    ev.last_twiss = SimpleNamespace(c_minus=4e-4)
+    ev.slices = {f'bpm_{rdt}_{part}': (slice(j, j+1), 1.)
+                 for rdt in ('f1001', 'f1010') for j, part in enumerate(('real', 'imag'))}
+    ev.acceptance = lambda: (['c_minus=0.0006 exceeds 0.0005']
+                             if ev.last_twiss.c_minus > ev.settings.c_minus_tolerance else [])
+
+    def trial():
+        ev.last_twiss = SimpleNamespace(c_minus=6e-4)
+        ev.last_vector = np.zeros(2)
+        return ev.last_vector
+
+    ev.evaluate = trial
+    monkeypatch.setattr(joint_ip_skew, 'propose', lambda *args: (np.array([2.]), {}))
+    rows = []
+    result = correct_skew(ev, cached([[1.], [1.]]), rows.append)
+    assert result['accepted_steps'] == 0
+    assert ev.last_twiss.c_minus == 4e-4
+    full, half = rows[0]['trials']
+    assert full['predicted_c_minus_from_bpms'] == 0.
+    assert half['predicted_c_minus_from_bpms'] == pytest.approx(2e-4)
+    assert full['actual_c_minus'] == half['actual_c_minus'] == 6e-4

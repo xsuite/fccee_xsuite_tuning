@@ -30,7 +30,7 @@ OUTPUT = ROOT / 'experiments/joint_ip_skew_v2'
 SEEDS = (132620, 132613, 132615, 132612, 132614)
 IP = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
                 cached_restart=False, allow_measured_fallback=False)
-FIT = JointFitSettings(check_after_tune=True,
+FIT = JointFitSettings(check_after_tune=True, joint_repair=True, bpm_coupling_margin=.05,
                        dy_limit_m=make_commissioning_settings().coupling.dispersion_rms_tol)
 
 

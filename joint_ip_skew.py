@@ -21,6 +21,8 @@ class JointFitSettings:
     # Leave room for model errors at the active IP skew constraints.
     skew_margin: float = .15
     off_coupling_margin: float = 0.
+    # None retains the two cached global C- rows as the proposal constraint.
+    bpm_coupling_margin: float | None = None
     minimum_relative_improvement: float = .001
     dy_limit_m: float = .003
     retry_tunes: bool = False
@@ -34,6 +36,7 @@ class JointFitSettings:
                 or not all(0 < g <= 1 for g in self.gains)
                 or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
                 or not 0 <= self.off_coupling_margin < 1
+                or (self.bpm_coupling_margin is not None and not 0 <= self.bpm_coupling_margin < 1)
                 or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
             raise ValueError('Invalid joint fit settings')
 
@@ -175,6 +178,35 @@ class JointSkewEvaluation(JointEvaluation):
                 raise ValueError(f'Inconsistent off-momentum modes at {d:+.4f}')
 
 
+def proposal_constraints(ev, vector):
+    """Estimate C- from the distributed coupling response for one step.
+
+    The phase of the cached complex C- is local, while its magnitude is a
+    ring average. Use both complex BPM RDTs and calibrate their combined
+    norm to the current C- at each accepted iterate. This is a prediction
+    only. Keep the true C- constraint for feasibility and acceptance.
+    """
+    margin = ev.fit.bpm_coupling_margin
+    if margin is None:
+        return ev.constraints
+    blocks = []
+    for name in ('f1001', 'f1010'):
+        for part in ('real', 'imag'):
+            sl, _ = ev.slices[f'bpm_{name}_{part}']
+            blocks.append(np.arange(sl.start, sl.stop))
+    indices = np.concatenate(blocks)
+    # The four BPM blocks share a common scale, which cancels in the ratio.
+    norm = np.linalg.norm(vector[indices])
+    c_minus = ev.last_twiss.c_minus
+    if c_minus <= 1e-12 or norm <= 1e-12:
+        return ev.constraints
+    radius = norm * ((1 - margin) * ev.settings.c_minus_tolerance / c_minus)
+    groups = [g for g in ev.constraints if g['name'] != 'global_cminus']
+    groups.append(dict(name='bpm_coupling', indices=indices, c_minus_per_norm=c_minus / norm,
+                       center=np.zeros(len(indices)), radius=radius))
+    return groups
+
+
 def propose(response, vector, target, total, groups, fit):
     """Solve for the endpoint, scaling long repairs to a bounded step."""
     guarded = []
@@ -258,14 +290,20 @@ def correct_skew(ev, response, report):
     started = perf_counter()
     try:
         for i in range(fit.max_iterations):
-            step, info = propose(response, vector, ev.target, total, ev.constraints, fit)
+            groups = proposal_constraints(ev, vector)
+            step, info = propose(response, vector, ev.target, total, groups, fit)
             prediction = matrix @ step
+            bpm_group = next((g for g in groups if g['name'] == 'bpm_coupling'), None)
             trials = []
             old_cost = cost
             was_feasible = not failures
             for gain in fit.gains:
                 u = total + gain * step
                 row = dict(gain=gain, predicted=objective(vector + gain * prediction, u))
+                if bpm_group is not None:
+                    idx = bpm_group['indices']
+                    row['predicted_c_minus_from_bpms'] = (bpm_group['c_minus_per_norm']
+                        * np.linalg.norm(vector[idx] + gain * prediction[idx]))
                 trials.append(row)
                 ev.set(base + scales * u)
                 try:
@@ -276,6 +314,8 @@ def correct_skew(ev, response, report):
                     continue
                 value = objective(v, u)
                 row['feedback'] = ev.last_feedback
+                if bpm_group is not None:
+                    row['actual_c_minus'] = ev.last_twiss.c_minus
                 errors = ev.acceptance()
                 distance = np.linalg.norm(ev.violations(v))
                 row.update(objective=value, failures=errors, violation=distance)
