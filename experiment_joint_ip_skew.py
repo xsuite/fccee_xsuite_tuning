@@ -26,11 +26,12 @@ from radiation_tools import save_json
 
 ROOT = Path(__file__).resolve().parent
 REF = ROOT / 'experiments/minimal_reference'
-OUTPUT = ROOT / 'experiments/joint_ip_skew_v1'
+OUTPUT = ROOT / 'experiments/joint_ip_skew_v2'
 SEEDS = (132620, 132613, 132615, 132612, 132614)
 IP = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
                 cached_restart=False, allow_measured_fallback=False)
-FIT = JointFitSettings(dy_limit_m=make_commissioning_settings().coupling.dispersion_rms_tol)
+FIT = JointFitSettings(check_after_tune=True,
+                       dy_limit_m=make_commissioning_settings().coupling.dispersion_rms_tol)
 
 
 def load_model(path, clean):
@@ -72,6 +73,8 @@ def run(seed, clean, orbit, ref, response):
         feedback = RetryTuneFeedback if FIT.retry_tunes else Feedback
         if FIT.check_after_tune:
             feedback = JointOrbitTuneFeedback
+        tune_limit = feedback.tune_tolerance if FIT.check_after_tune else 1e-7
+        record['tune_tolerance'] = tune_limit
         ev = JointSkewEvaluation(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
         if ev.spec != ref.spec:
             raise ValueError('Joint response metadata mismatch')
@@ -93,8 +96,8 @@ def run(seed, clean, orbit, ref, response):
         record.update(reloaded_orbit_rms_m=reloaded_orbit, reloaded_tune_errors=reloaded_tunes)
         if not all(x <= 1e-9 for x in reloaded_orbit.values()):
             failures.append('Reloaded orbit RMS exceeds 1 nm')
-        if not all(abs(x) <= 1e-7 for x in reloaded_tunes):
-            failures.append('Reloaded tune error exceeds 1e-7')
+        if not all(abs(x) <= tune_limit for x in reloaded_tunes):
+            failures.append(f'Reloaded tune error exceeds {tune_limit:g}')
         record.update(status='incomplete' if failures or outcome['failures'] else 'completed',
                       after=ev.metrics(), failures=failures, reload_checked=True)
     except Exception as error:

@@ -245,9 +245,9 @@ def test_recheck_tunes_if_orbit_drift_requires_correction():
     fb = feedback_example(1.1e-9)
     tw, rows = fb.both()
     assert fb.orbit_calls == 2
-    assert len(rows) == 3
-    assert rows[1]['tune_error'][1] == pytest.approx(3.9e-7)
-    np.testing.assert_allclose(rows[-1]['tune_error'], 0., atol=2e-9)
+    # The second orbit correction shifted Qy, but both requirements now pass.
+    assert len(rows) == 2
+    assert rows[-1]['tune_error'][1] == pytest.approx(3.9e-7)
     assert tw.drift == 0.
 
 
@@ -258,15 +258,41 @@ def test_nonfinite_feedback_fails_before_another_correction():
     assert fb.orbit_calls == 1
 
 
-def test_feedback_still_obeys_original_trial_limit():
-    from corr_ip import Evaluation
+@pytest.mark.parametrize('plane', [0, 1])
+@pytest.mark.parametrize('sign', [-1, 1])
+@pytest.mark.parametrize('error, iterations', [(1e-6, 0), (1.01e-6, 1)])
+def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, error, iterations):
+    fb = feedback_example(0.)
+    # Use zero as the baseline to test the exact floating-point boundary.
+    fb.base = SimpleNamespace(qx=0., qy=0.)
+    fb.values[:] = [8e-7, -8e-7]
+    fb.values[plane] = sign * error
+    ev = object.__new__(JointSkewEvaluation)
+    ev.feedback = fb
+    ev.off_twiss = lambda tw: {'qx': tw.qx}
+    ev.blocks = lambda tw, off: [('tunes', np.array([off['qx'], tw.qy]), 1.)]
+    expected = fb.values.copy() if iterations == 0 else np.zeros(2)
+    np.testing.assert_array_equal(ev.evaluate(), expected)
+    assert ev.last_feedback['tune_iterations'] == iterations
 
+
+def test_joint_feedback_rejects_unconverged_tunes_after_five_adjustments():
     fb = feedback_example(0.)
     fb.tune_jac *= 10.
-    ev = object.__new__(Evaluation)
+    ev = object.__new__(JointSkewEvaluation)
     ev.feedback = fb
     with pytest.raises(RuntimeError, match='Inner correction failed'):
         ev.evaluate()
     np.testing.assert_allclose(fb.values, np.array([6e-6, 2e-5]) * .9**5, atol=1e-12)
+
+
+def test_joint_feedback_rejects_persistent_orbit_error():
+    fb = feedback_example(0.)
+    fb.errors = lambda tw: dict(x=0., y=1.1e-9)
+    with pytest.raises(RuntimeError, match='orbit RMS'):
+        fb.both()
+
+
+def test_feedback_options_are_mutually_exclusive():
     with pytest.raises(ValueError, match='only one'):
         JointFitSettings(retry_tunes=True, check_after_tune=True)

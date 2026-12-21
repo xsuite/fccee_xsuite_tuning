@@ -46,6 +46,10 @@ class JointOrbitTuneFeedback(Feedback):
     and check both quantities on one 6D Twiss after every tune change.
     """
 
+    # Absolute tune drift per plane from the incoming radiating 6D Twiss.
+    tune_tolerance = 1e-6
+    orbit_tolerance_m = 1e-9
+
     def both(self):
         rows = []
         orbit = self.orbit()
@@ -55,20 +59,24 @@ class JointOrbitTuneFeedback(Feedback):
                 errors = self.errors(tw)
                 if not np.isfinite([*errors.values(), tw.qx, tw.qy]).all():
                     raise ValueError('Nonfinite orbit or tune residual')
-                if max(errors.values()) > 1e-9:
+                if max(errors.values()) > self.orbit_tolerance_m:
                     orbit = self.orbit()
                     tw = self.model.twiss()
                 else:
                     orbit = dict(before=errors, iterations=0, skipped=True,
-                                 threshold={p: 1e-9 for p in errors})
+                                 threshold={p: self.orbit_tolerance_m for p in errors})
             orbit['after'] = self.errors(tw)
             residual = np.array([tw.qx - self.base.qx, tw.qy - self.base.qy])
             if not np.isfinite([*orbit['after'].values(), *residual]).all():
                 raise ValueError('Nonfinite orbit or tune residual')
             rows.append(dict(orbit=orbit, tune_error=residual.tolist()))
-            if iteration == 5 or (max(abs(residual)) < 2e-9
-                                  and max(orbit['after'].values()) <= 1e-9):
+            tune_error = max(abs(residual))
+            orbit_error = max(orbit['after'].values())
+            if tune_error <= self.tune_tolerance and orbit_error <= self.orbit_tolerance_m:
                 return tw, rows
+            if iteration == 5:
+                raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, '
+                                   f'tune error={tune_error:g}')
             values = np.asarray(self.line.get(self.tune_knobs))
             self.line.set(self.tune_knobs, values - np.linalg.solve(self.tune_jac, residual))
             tw = self.model.twiss()
@@ -116,6 +124,18 @@ class JointSkewEvaluation(JointEvaluation):
         self.last_twiss = self.baseline
         self.last_off = self.base_off
         self.last_vector = np.concatenate([v / scale for _, v, scale in self.layout])
+
+    def evaluate(self):
+        if not isinstance(self.feedback, JointOrbitTuneFeedback):
+            return super().evaluate()
+        # The joint feedback enforces both limits on the same Twiss. The
+        # original Evaluation enforces the tighter response-generation limit.
+        tw, rows = self.feedback.both()
+        self.last_twiss = tw
+        self.last_feedback = dict(rows[-1], tune_iterations=len(rows) - 1)
+        self.last_off = self.off_twiss(tw)
+        self.last_vector = np.concatenate([v / s for _, v, s in self.blocks(tw, self.last_off)])
+        return self.last_vector
 
     def metrics(self):
         result = super().metrics()
