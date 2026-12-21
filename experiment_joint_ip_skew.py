@@ -20,7 +20,8 @@ from corr_ip import Feedback, IPSettings, Model, nominal_model, orbit_response_d
 from corr_off_momentum_optics import report_json
 from ip_joint_correction import JointEvaluation
 import ip_response_cache as cache
-from joint_ip_skew import JointFitSettings, JointSkewEvaluation, RetryTuneFeedback, correct_skew
+from joint_ip_skew import (JointFitSettings, JointSkewEvaluation, JointOrbitTuneFeedback,
+                           RetryTuneFeedback, correct_skew)
 from radiation_tools import save_json
 
 ROOT = Path(__file__).resolve().parent
@@ -69,6 +70,8 @@ def run(seed, clean, orbit, ref, response):
         fit_start = perf_counter()
         baseline = model.twiss()
         feedback = RetryTuneFeedback if FIT.retry_tunes else Feedback
+        if FIT.check_after_tune:
+            feedback = JointOrbitTuneFeedback
         ev = JointSkewEvaluation(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
         if ev.spec != ref.spec:
             raise ValueError('Joint response metadata mismatch')
@@ -85,6 +88,13 @@ def run(seed, clean, orbit, ref, response):
         ev.last_vector = np.concatenate([v/s for _, v, s in ev.blocks(ev.last_twiss, ev.last_off)])
         ev.validate()
         failures = ev.acceptance()
+        reloaded_orbit = ev.feedback.errors(ev.last_twiss)
+        reloaded_tunes = [ev.last_twiss.qx - baseline.qx, ev.last_twiss.qy - baseline.qy]
+        record.update(reloaded_orbit_rms_m=reloaded_orbit, reloaded_tune_errors=reloaded_tunes)
+        if not all(x <= 1e-9 for x in reloaded_orbit.values()):
+            failures.append('Reloaded orbit RMS exceeds 1 nm')
+        if not all(abs(x) <= 1e-7 for x in reloaded_tunes):
+            failures.append('Reloaded tune error exceeds 1e-7')
         record.update(status='incomplete' if failures or outcome['failures'] else 'completed',
                       after=ev.metrics(), failures=failures, reload_checked=True)
     except Exception as error:

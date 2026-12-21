@@ -24,15 +24,54 @@ class JointFitSettings:
     minimum_relative_improvement: float = .001
     dy_limit_m: float = .003
     retry_tunes: bool = False
+    check_after_tune: bool = False
     joint_repair: bool = False
 
     def __post_init__(self):
+        if self.retry_tunes and self.check_after_tune:
+            raise ValueError('Select only one feedback experiment')
         if (self.max_iterations < 1 or not self.gains
                 or not all(0 < g <= 1 for g in self.gains)
                 or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
                 or not 0 <= self.off_coupling_margin < 1
                 or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
             raise ValueError('Invalid joint fit settings')
+
+
+class JointOrbitTuneFeedback(Feedback):
+    """Stop correcting orbit once the joint feedback requirements are met.
+
+    Re-anchoring the relative orbit threshold to a few picometres on each
+    tune iteration can undo the tune correction. Keep the first orbit solve
+    and check both quantities on one 6D Twiss after every tune change.
+    """
+
+    def both(self):
+        rows = []
+        orbit = self.orbit()
+        tw = self.model.twiss()
+        for iteration in range(6):
+            if iteration:
+                errors = self.errors(tw)
+                if not np.isfinite([*errors.values(), tw.qx, tw.qy]).all():
+                    raise ValueError('Nonfinite orbit or tune residual')
+                if max(errors.values()) > 1e-9:
+                    orbit = self.orbit()
+                    tw = self.model.twiss()
+                else:
+                    orbit = dict(before=errors, iterations=0, skipped=True,
+                                 threshold={p: 1e-9 for p in errors})
+            orbit['after'] = self.errors(tw)
+            residual = np.array([tw.qx - self.base.qx, tw.qy - self.base.qy])
+            if not np.isfinite([*orbit['after'].values(), *residual]).all():
+                raise ValueError('Nonfinite orbit or tune residual')
+            rows.append(dict(orbit=orbit, tune_error=residual.tolist()))
+            if iteration == 5 or (max(abs(residual)) < 2e-9
+                                  and max(orbit['after'].values()) <= 1e-9):
+                return tw, rows
+            values = np.asarray(self.line.get(self.tune_knobs))
+            self.line.set(self.tune_knobs, values - np.linalg.solve(self.tune_jac, residual))
+            tw = self.model.twiss()
 
 
 class RetryTuneFeedback(Feedback):
@@ -216,6 +255,7 @@ def correct_skew(ev, response, report):
                     row['error'] = repr(error)
                     continue
                 value = objective(v, u)
+                row['feedback'] = ev.last_feedback
                 errors = ev.acceptance()
                 distance = np.linalg.norm(ev.violations(v))
                 row.update(objective=value, failures=errors, violation=distance)

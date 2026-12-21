@@ -197,3 +197,76 @@ def test_predictive_margin_does_not_change_actual_off_momentum_guard():
     assert info['success'] or info['fallback'] == 'feasible descent'
     assert np.linalg.norm(step) == pytest.approx(.8, abs=1e-6)
     assert group['radius'] == 1.
+
+
+def feedback_example(drift):
+    from joint_ip_skew import JointOrbitTuneFeedback
+
+    fb = object.__new__(JointOrbitTuneFeedback)
+    fb.base = SimpleNamespace(qx=170., qy=138.)
+    fb.tune_jac = np.eye(2)
+    fb.tune_knobs = ['x', 'y']
+    fb.values = np.array([6e-6, 2e-5])
+    fb.orbit_calls = 0
+    fb.drift = 0.
+
+    def adjust(names, values):
+        fb.values = values
+        fb.drift = drift if fb.orbit_calls == 1 else 0.
+
+    def orbit():
+        fb.orbit_calls += 1
+        if fb.orbit_calls > 1:
+            fb.values[1] += 3.9e-7
+        fb.drift = 0.
+        return dict(iterations=1)
+
+    fb.line = SimpleNamespace(get=lambda names: fb.values, set=adjust)
+    fb.model = SimpleNamespace(twiss=lambda: SimpleNamespace(
+        qx=fb.base.qx + fb.values[0], qy=fb.base.qy + fb.values[1], drift=fb.drift))
+    fb.orbit = orbit
+    fb.errors = lambda tw: dict(x=tw.drift, y=0.)
+    return fb
+
+
+@pytest.mark.parametrize('drift', [5.8e-10, 1e-9])
+def test_skip_redundant_orbit_solve_after_tune_trim(drift):
+    fb = feedback_example(drift)
+    tw, rows = fb.both()
+    assert fb.orbit_calls == 1
+    assert len(rows) == 2
+    assert rows[-1]['orbit']['skipped']
+    assert rows[-1]['orbit']['after'] == dict(x=drift, y=0.)
+    assert tw.drift == drift
+    np.testing.assert_allclose(rows[-1]['tune_error'], 0., atol=2e-9)
+
+
+def test_recheck_tunes_if_orbit_drift_requires_correction():
+    fb = feedback_example(1.1e-9)
+    tw, rows = fb.both()
+    assert fb.orbit_calls == 2
+    assert len(rows) == 3
+    assert rows[1]['tune_error'][1] == pytest.approx(3.9e-7)
+    np.testing.assert_allclose(rows[-1]['tune_error'], 0., atol=2e-9)
+    assert tw.drift == 0.
+
+
+def test_nonfinite_feedback_fails_before_another_correction():
+    fb = feedback_example(np.nan)
+    with pytest.raises(ValueError, match='Nonfinite'):
+        fb.both()
+    assert fb.orbit_calls == 1
+
+
+def test_feedback_still_obeys_original_trial_limit():
+    from corr_ip import Evaluation
+
+    fb = feedback_example(0.)
+    fb.tune_jac *= 10.
+    ev = object.__new__(Evaluation)
+    ev.feedback = fb
+    with pytest.raises(RuntimeError, match='Inner correction failed'):
+        ev.evaluate()
+    np.testing.assert_allclose(fb.values, np.array([6e-6, 2e-5]) * .9**5, atol=1e-12)
+    with pytest.raises(ValueError, match='only one'):
+        JointFitSettings(retry_tunes=True, check_after_tune=True)
