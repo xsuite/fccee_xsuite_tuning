@@ -23,9 +23,9 @@ pip install xsuite
 ```
 
 This branch also requires the Xdeps portable-response API and
-`SVD.lstsq(knob_regularization_weight=...)`. Both are available on
-[`dev/knob-regularization-weight`](https://github.com/xsuite/xdeps/pull/142)
-in Xdeps (editable installation).
+`Optimize.compute_lstsq_step` with `knob_regularization_weight` and
+`knob_regularization_target`. Use the matching Xdeps checkout on
+`dev/knob-regularization-weight` (editable installation).
 Matplotlib is used for analysis plots, and IPython is useful for interactive
 work. `nafflib` is needed only for the optional amplitude-detuning diagnostic.
 Tests require `pytest` and `pytest-mock`.
@@ -226,12 +226,35 @@ The last advance is μ(first) + Q − μ(last). Each plane has an RMS phase
 weight of 10⁻³ turns. The fit applies the same differences to the cached
 response and the measured residuals, drops the BPM β rows and factors the
 resulting 15,900 × 48 matrix in memory. Existing response files remain valid.
-The waist fit and the joint skew ridge fallback use Xdeps to solve for the
-total normalized trim change from the input to each stage. The penalty is
-`0.03**2 * sum(total_change**2)`. Subtracting the current total change
-gives the step to try.
 The waist metrics record the RMS relative change of β at the BPMs in
 `bpm_beta_change_rms` for diagnostics only.
+
+[`build_waist_corr_optimizer`](corr_waist.py) builds a `CorrectionOptimizer`
+with one target per fitted observable and one `Vary` per quadrupole trim.
+It converts the normalized cache back to physical derivatives before Xdeps
+applies the target weights and knob scales. The waist penalty is
+`0.03**2 * sum(((new_values - values) / scales)**2)`, where `values` holds
+the trims at the start of the waist stage. The joint skew ridge fallback
+also penalizes total trim changes from its own starting point.
+
+To inspect a waist step, pause in [`correct_stage`](ip_correction_steps.py)
+before the call to `optimizer.correction_direction`. The following commands
+reuse the retained measurement and leave the machine unchanged.
+
+```python
+snapshot.show()  # physical values and normalized residuals
+optimizer.reference_measurement.show()
+optimizer.compute_metrics(snapshot)
+optimizer.goal(snapshot)
+optimizer.response.svd.s
+direction = optimizer.correction_direction(
+    snapshot, knob_regularization_weight=ridge, knob_regularization_target=values)
+```
+
+`direction` is in physical k1 units. The trial loop divides by `scales`,
+limits the normalized step, and tests decreasing gains with orbit and tune
+feedback. The optimizer and snapshot are local to the stage. After `%run`,
+`ip_report['history'][0]` contains the waist metrics and trial history.
 
 The joint fit starts directly from `ip_correction/after_waist.json.gz`. It reuses
 the chromatic response, removing the direct complex C− rows and using the
@@ -618,6 +641,7 @@ Each new beta destination gets its own clean reference and prepared responses.
   `kick_scale=100e-6` rad. These are fixed normalization scales.
 - Reuse the orbit optimizers' **two SVDs across all weights**. Xdeps squares
   its regularization weight, so the solve for total kicks passes
+  `knob_regularization_target=0.`,
   `knob_regularization_weight=np.sqrt(corrector_strength_weight)` and
   `rcond=0.` to retain all singular modes.
 - Accept only a finite, strictly decreased objective. Starting outside the BPM

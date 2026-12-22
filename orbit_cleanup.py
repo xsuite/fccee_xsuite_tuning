@@ -340,21 +340,12 @@ class OrbitCleanup:
             plane_strengths = (state_at_start_iter.strengths_x, state_at_start_iter.strengths_y)
             strengths_at_start_iter = np.concatenate(plane_strengths)
 
-            # Solve for total strengths in each plane using the cached SVD.
-            kick_change = []
-            for opt, kicks in zip(self.optimizers, plane_strengths):
-                svd = opt.response.svd
-                readings = state_at_start_iter.orbit['b' + opt.plane][opt.monitor_indices]
-                scaled_kicks = kicks / settings.kick_scale
-                scaled_orbit = readings / settings.bpm_scale
-
-                # Remove the current kicks' contribution so the penalty applies
-                # to the new total kicks, including any null-space components.
-                rhs = svd.matrix @ scaled_kicks - scaled_orbit
-                new_kicks = settings.kick_scale * svd.lstsq(
-                    rhs, rcond=0., knob_regularization_weight=knob_regularization_weight)
-                kick_change.append(new_kicks - kicks)
-            kick_change = np.concatenate(kick_change)
+            # Both planes use the same reading. Target zero total kick per corrector.
+            kick_change = np.concatenate([
+                opt.correction_direction(state_at_start_iter.orbit,
+                    knob_regularization_weight=knob_regularization_weight,
+                    knob_regularization_target=0.)
+                for opt in self.optimizers])
             if not np.all(np.isfinite(kick_change)):
                 raise ValueError('Non-finite corrector kick change')
 
@@ -447,7 +438,7 @@ def _build_optimizers(line, reference, measurement, settings, responses=None):
     orbit_settings = copy(DEFAULT_ORBIT_CORR_SETTINGS)
     orbit_settings.orbit_tol = settings.target_bpm_rms
     orbit_settings.corrector_weight = 0.
-    orbit_settings.rcond = None
+    orbit_settings.rcond = 0.  # The strength penalty already damps weak modes.
     optimizers = []
     for plane in 'xy':
         opt = build_orbit_corr_optimizer(line, reference, plane=plane,

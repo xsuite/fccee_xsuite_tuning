@@ -2,8 +2,11 @@
 from types import SimpleNamespace
 import numpy as np
 import pytest
+import xtrack as xt
 
 from corr_ip import Feedback, IPSettings
+from corr_waist import build_waist_corr_optimizer
+from correction_optimizer import CorrectionOptimizer
 from ip_correction_steps import correct_stage, waist_fit_rows, waist_response
 import ip_response_cache as cache
 
@@ -33,21 +36,90 @@ def test_waist_phase_projection_includes_wrap_and_preserves_other_rows():
                                response['matrix'], atol=1e-12)
 
 
+def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch):
+    line = xt.Line()
+    knobs = ['left', 'right']
+    initial = np.array([0.003, -0.002])
+    scales = np.array([1e-5, 3e-6])
+    line.set(knobs, initial)
+    blocks = waist_blocks()
+    spec = dict(blocks=blocks, knobs=knobs, ips=['ip'], bpm_names=['a', 'b', 'c'])
+    base = dict(betx=np.ones(3), bety=np.ones(3))
+    rng = np.random.default_rng(42)
+    target = rng.normal(size=19)
+    error = rng.normal(size=19)
+    response = dict(matrix=rng.normal(size=(19, 2)))
+    model = SimpleNamespace(line=line, ref=base, obs=np.arange(3),
+                            metrics=lambda tw: dict(alpha=tw['alpha']))
+    ev = SimpleNamespace(stage='waist', spec=spec, model=model,
+                         feedback=SimpleNamespace(base=base), last_feedback={})
+    ev.set = lambda values: line.set(knobs, values)
+    readings = []
+    def evaluate():
+        total = (np.asarray(line.get(knobs)) - initial) / scales
+        readings.append(total)
+        raw = target + error + response['matrix'] @ total
+        ev.last_twiss = dict(base, alpha=raw[15])
+        return raw
+    ev.evaluate = evaluate
+    opt = build_waist_corr_optimizer(ev, response, scales, target,
+        settings=IPSettings(), target_met=lambda metrics: False)
+    assert isinstance(opt, CorrectionOptimizer)
+    assert not readings
+    assert 'bpm_dmux@c' in opt.response.rows
+    assert 'bpm_log_betx@a' not in opt.response.rows
+    old = waist_response(response, blocks)
+    svd = opt.response.svd
+    np.testing.assert_allclose(svd.matrix, old['matrix'])
+    start = opt.get_knob_values()
+    for total in (np.zeros(2), np.array([0.5, -1.25])):
+        ev.set(initial + total * scales)
+        measured = opt.measurement.run()
+        before = opt.get_knob_values()
+        step = opt.correction_direction(measured, knob_regularization_weight=.03,
+                                        knob_regularization_target=start)
+        residual = waist_fit_rows(error + response['matrix'] @ total, blocks)
+        expected = cache.solve(old, residual, total)
+        np.testing.assert_allclose(step / scales, expected, atol=1e-12)
+        assert opt.get_knob_values() == before
+        assert opt.response.svd is svd
+    assert len(readings) == 2
+
+    # Reject the full first step so the second solve starts away from the target.
+    def forbid_old_solve(*args, **kwargs):
+        pytest.fail('Waist correction bypassed the optimizer')
+    monkeypatch.setattr(cache, 'solve', forbid_old_solve)
+    readings.clear()
+    rows = []
+    result = correct_stage(ev, response, initial, scales, target,
+        settings=IPSettings(max_iterations=2), measured=False, fallback=None,
+        target_met=lambda metrics: False, report=rows.append,
+        trial_guard=lambda tw: ['retry'] if len(readings) == 2 else [])
+    assert result['accepted_steps'] == 2
+    np.testing.assert_allclose(readings[2], .5 * readings[1], atol=1e-12)
+    np.testing.assert_allclose(result['u'], readings[1], atol=1e-12)
+    np.testing.assert_allclose(line.get(knobs), initial + result['u'] * scales)
+
+
 def test_waist_beta_only_diagnostic_even_after_measured_fallback():
     blocks = waist_blocks()
     base = dict(betx=np.ones(3), bety=np.ones(3))
-    ev = SimpleNamespace(stage='waist', spec=dict(blocks=blocks), last_feedback={},
+    line = xt.Line()
+    line['trim'] = 0.
+    spec = dict(blocks=blocks, knobs=['trim'], ips=['ip'], bpm_names=['a', 'b', 'c'])
+    ev = SimpleNamespace(stage='waist', spec=spec, last_feedback={},
         feedback=SimpleNamespace(base=base), model=SimpleNamespace(
-            obs=np.arange(3), metrics=lambda tw: dict(alpha=tw['alpha'])))
+            line=line, ref=base, obs=np.arange(3), metrics=lambda tw: dict(alpha=tw['alpha'])))
     jac = np.zeros((19, 1))
     jac[2:8] = 100.  # A large BPM beta penalty would prevent this correction.
     jac[8:11] = 50.  # Common phase shift.
     jac[15] = 1.
-    ev.set = lambda values: setattr(ev, 'value', values[0])
+    ev.set = lambda values: line.set(['trim'], values)
     def evaluate():
-        ev.last_twiss = dict(betx=base['betx']*(1+.01*ev.value), bety=base['bety'],
-                             alpha=ev.value-1.)
-        v = jac[:, 0]*ev.value
+        value = line['trim']
+        ev.last_twiss = dict(betx=base['betx']*(1+.01*value), bety=base['bety'],
+                             alpha=value-1.)
+        v = jac[:, 0]*value
         v[15] -= 1.
         return v
     ev.evaluate = evaluate

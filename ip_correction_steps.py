@@ -2,33 +2,11 @@
 import numpy as np
 
 import ip_response_cache as ip_response
-
-
-def waist_fit_rows(data, blocks):
-    """Project normalized waist residuals or response columns onto the same fit rows."""
-    rows = {}
-    scales = {}
-    start = 0
-    for block in blocks:
-        end = start + block['length']
-        rows[block['name']] = data[start:end]
-        scales[block['name']] = block['scale']
-        start = end
-    if start != len(data):
-        raise ValueError('Waist response layout does not match the data')
-
-    # Keep the original RMS phase weight. At the ring boundary the advance
-    # is mu(first) + Q - mu(last), with Q normalized separately in the cache.
-    for plane, key in enumerate(('bpm_mux', 'bpm_muy')):
-        mu = rows[key]
-        tune = rows['tunes'][plane] * (scales['tunes'] / scales[key])
-        rows[key] = np.diff(mu, axis=0, append=mu[:1] + tune)
-    del rows['bpm_log_betx'], rows['bpm_log_bety']
-    return np.concatenate(list(rows.values()), axis=0)
+from corr_waist import build_waist_corr_optimizer, waist_fit_rows
 
 
 def waist_response(response, blocks):
-    """Factor the projected matrix without modifying the shared raw cache."""
+    """Return standalone factors for diagnostics. The optimizer factors its own response."""
     matrix = waist_fit_rows(response['matrix'], blocks)
     u, s, vh = np.linalg.svd(matrix, full_matrices=False)
     return dict(matrix=matrix, U=u, s=s, Vh=vh)
@@ -45,71 +23,78 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
         raise ValueError('IP max_iterations must be positive')
     u = np.zeros(len(values))
     waist = getattr(evaluation, 'stage', None) == 'waist'
+    ridge = .03
     if waist:
-        blocks = evaluation.spec['blocks']
-        response = waist_response(response, blocks)
+        optimizer = build_waist_corr_optimizer(
+            evaluation, response, scales, target, settings=settings, target_met=target_met)
 
-    def evaluate_residual():
-        residual = evaluation.evaluate() - target
-        return waist_fit_rows(residual, blocks) if waist else residual
-
-    def current_metrics():
-        tw = evaluation.last_twiss
-        metrics = evaluation.model.metrics(tw)
+    def evaluate_trial():
         if waist:
-            obs = evaluation.model.obs
-            base = evaluation.feedback.base
-            metrics['bpm_beta_change_rms'] = {
-                k: float(np.sqrt(np.mean((tw[k][obs] / base[k][obs] - 1.)**2)))
-                for k in ('betx', 'bety')}
-        return metrics
+            snapshot = optimizer.measurement.run()
+            return snapshot, snapshot.residual
+        return None, evaluation.evaluate() - target
 
     def retained_state():
         evaluation.set(values + u * scales)
-        return evaluate_residual(), current_metrics()
+        return evaluate_trial()
 
-    residual, metrics = retained_state()
+    def assess(snapshot):
+        if waist:
+            metrics = optimizer.compute_metrics(snapshot)
+            return metrics, optimizer.goal(snapshot, metrics=metrics)
+        metrics = evaluation.model.metrics(evaluation.last_twiss)
+        return metrics, target_met(metrics)
+
+    snapshot, residual = retained_state()
+    metrics, reached = assess(snapshot)
     attempt = response_attempt = accepted_steps = 0
     stop_reason = 'iteration_limit'
     while response_attempt < settings.max_iterations:
-        if target_met(metrics):
+        if reached:
             stop_reason = 'targets_met'
             break
-        step = ip_response.solve(response, residual, u)
+        if waist:
+            # Xdeps returns physical increments. The trial loop uses normalized trims.
+            direction = optimizer.correction_direction(snapshot,
+                knob_regularization_weight=ridge, knob_regularization_target=values)
+            step = direction / scales
+        else:
+            step = ip_response.solve(response, residual, u, ridge=ridge)
         step *= min(1., 20 / max(1e-20, max(abs(step))))
-        before = float(residual @ residual + .03**2*(u @ u))
+        before = float(residual @ residual + ridge**2*(u @ u))
         accepted = False
         guard_failures = []
         trial_errors = []
         for gain in [1., .5, .25, .125, .0625]:
             evaluation.set(values + (u + gain * step) * scales)
             try:
-                trial = evaluate_residual()
+                candidate, trial = evaluate_trial()
                 guard_failures = trial_guard(evaluation.last_twiss) if trial_guard else []
                 if guard_failures:
                     continue
             except (ValueError, RuntimeError) as exc:
                 trial_errors.append(dict(gain=gain, error=str(exc)))
                 continue
-            if float(trial @ trial + .03**2*np.sum((u+gain*step)**2)) < before:
+            if float(trial @ trial + ridge**2*np.sum((u+gain*step)**2)) < before:
                 u += gain * step
-                residual = trial
-                metrics = current_metrics()
+                snapshot, residual = candidate, trial
+                metrics, reached = assess(snapshot)
                 accepted = True
                 accepted_steps += 1
                 break
         # Discard rejected trials, including their inner orbit/tune corrections.
         if not accepted:
-            residual, metrics = retained_state()
+            snapshot, residual = retained_state()
+            metrics, reached = assess(snapshot)
         report(dict(iteration=attempt, accepted=accepted,
-                    objective=float(residual @ residual + .03**2*(u @ u)), metrics=metrics,
-                    target_met=bool(target_met(metrics)),
+                    objective=float(residual @ residual + ridge**2*(u @ u)), metrics=metrics,
+                    target_met=bool(reached),
                     guard_failures=guard_failures,
                     trial_errors=trial_errors,
                     inner_feedback=evaluation.last_feedback))
         attempt += 1
         response_attempt += 1
-        if target_met(metrics):
+        if reached:
             stop_reason = 'targets_met'
             break
         if not accepted:
@@ -119,16 +104,17 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             response = fallback(values + u * scales,
                                 'Nominal response stalled before physical targets were met')
             if waist:
-                response = waist_response(response, blocks)
+                optimizer.set_response(optimizer.measurement.physical_response(response, scales))
             measured = True
             # The replacement must get correction attempts, even if the nominal
             # response stalled on its last allowed iteration.
             response_attempt = 0
-            residual, metrics = retained_state()
+            snapshot, residual = retained_state()
+            metrics, reached = assess(snapshot)
             continue
-        if before - float(residual @ residual + .03**2*(u @ u)) < settings.minimum_relative_improvement * max(before, 1.):
+        if before - float(residual @ residual + ridge**2*(u @ u)) < settings.minimum_relative_improvement * max(before, 1.):
             stop_reason = 'small_improvement'
             break
-    return dict(u=u, metrics=metrics, objective=float(residual @ residual + .03**2*(u @ u)),
-                stop_reason=stop_reason, target_met=bool(target_met(metrics)),
+    return dict(u=u, metrics=metrics, objective=float(residual @ residual + ridge**2*(u @ u)),
+                stop_reason=stop_reason, target_met=bool(reached),
                 accepted_steps=accepted_steps, attempts=attempt, measured=measured)

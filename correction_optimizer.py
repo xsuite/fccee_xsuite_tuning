@@ -28,6 +28,14 @@ class CorrectionOptimizer(OptimizeLine):
         if print_metrics is not None:
             self.print_metrics = partial(print_metrics, self)
 
+    def correction_direction(self, measured, *, knob_regularization_weight=0.,
+                             knob_regularization_target=None):
+        """Propose physical increments from a retained reading at the current knobs."""
+        return self.compute_lstsq_step(
+            action_results={self.measurement: measured},
+            knob_regularization_weight=knob_regularization_weight,
+            knob_regularization_target=knob_regularization_target)
+
     def run_lstsq(self, *args, tag_outcome=False, **kwargs):
         """Apply a correction without evaluating or tagging its outcome by default."""
         return super().run_lstsq(*args, tag_outcome=tag_outcome, **kwargs)
