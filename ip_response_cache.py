@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from xdeps.optimize.matrixutils import SVD
 
 
 def fingerprint(metadata):
@@ -78,7 +79,7 @@ def check(matrix, set_values, evaluate, values, scales, *, directions=3, step=.2
 
 def solve(response, residual, total_change, ridge=.03):
     """Regularized least squares using the stored SVD (penalize total trim)."""
-    u, s, vh = (response[k] for k in ('U', 's', 'Vh'))
+    svd = SVD.from_factors(response['matrix'], response['U'], response['s'], response['Vh'])
     # Solve for the new total trim, then subtract the current total trim.
-    rhs = response['matrix'] @ total_change - residual
-    return vh.T @ ((s / (s*s + ridge*ridge)) * (u.T @ rhs)) - total_change
+    rhs = svd.matrix @ total_change - residual
+    return svd.lstsq(rhs, rcond=0., knob_regularization_weight=ridge) - total_change

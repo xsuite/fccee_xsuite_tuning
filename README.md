@@ -22,8 +22,10 @@ Install the production Xsuite package in your Python environment:
 pip install xsuite
 ```
 
-This branch additionally requires the portable-response API from the local
-Xdeps branch `dev/portable-response-svd` (editable installation).
+This branch also requires the Xdeps portable-response API and
+`SVD.lstsq(knob_regularization_weight=...)`. Both are available on
+[`dev/knob-regularization-weight`](https://github.com/xsuite/xdeps/pull/142)
+in Xdeps (editable installation).
 Matplotlib is used for analysis plots, and IPython is useful for interactive
 work. `nafflib` is needed only for the optional amplitude-detuning diagnostic.
 Tests require `pytest` and `pytest-mock`.
@@ -224,6 +226,10 @@ The last advance is μ(first) + Q − μ(last). Each plane has an RMS phase
 weight of 10⁻³ turns. The fit applies the same differences to the cached
 response and the measured residuals, drops the BPM β rows and factors the
 resulting 15,900 × 48 matrix in memory. Existing response files remain valid.
+The waist fit and the joint skew ridge fallback use Xdeps to solve for the
+total normalized trim change from the input to each stage. The penalty is
+`0.03**2 * sum(total_change**2)`. Subtracting the current total change
+gives the step to try.
 The waist metrics record the RMS relative change of β at the BPMs in
 `bpm_beta_change_rms` for diagnostics only.
 
@@ -609,11 +615,11 @@ Each new beta destination gets its own clean reference and prepared responses.
   accepted closed orbit.
 - Minimize the sum over both planes of `sum((b/bpm_scale)**2) +
   corrector_strength_weight * sum((theta/kick_scale)**2)`, with `bpm_scale=50e-6` m and
-  `kick_scale=100e-6` rad. These are fixed normalization scales,
-  not measurement uncertainties or hard bounds; lambda is the dimensionless
-  corrector strength weight.
-- Reuse the ordinary orbit optimizers' **two SVDs across all weights** via the
-  spectral regularization formula. No augmented matrix or extra SVD cutoff.
+  `kick_scale=100e-6` rad. These are fixed normalization scales.
+- Reuse the orbit optimizers' **two SVDs across all weights**. Xdeps squares
+  its regularization weight, so the solve for total kicks passes
+  `knob_regularization_weight=np.sqrt(corrector_strength_weight)` and
+  `rcond=0.` to retain all singular modes.
 - Accept only a finite, strictly decreased objective. Starting outside the BPM
   bounds (100 um RMS per plane, 2 mm peak), allow intermediate states that reduce
   the largest RMS/limit or peak/limit ratio. Once inside, every accepted trial

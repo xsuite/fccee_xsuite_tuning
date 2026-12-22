@@ -68,8 +68,16 @@ def test_correction_acquires_current_orbit_with_callers_guess(cleanup_problem, m
         assert acquisitions[0][0] is co_guess
 
 
-def test_spectral_solution_matches_augmented_system_across_weights(cleanup_problem, monkeypatch):
+@pytest.mark.parametrize('incoming_kick', [0., 2e-6])
+def test_spectral_solution_matches_augmented_system_across_weights(
+        cleanup_problem, monkeypatch, incoming_kick):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
+    if incoming_kick:
+        # Add a visible kick to the cancelling pair in the fixture. Penalizing
+        # only the step would give a different endpoint at every weight.
+        line['trim_h1'] = incoming_kick
+        line['dx'] = 20e-6
+        orbit = measurement.run()
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement,
                                   settings=settings)
     initial = module.OrbitState(orbit=orbit, optimizers=cleanup.optimizers,
@@ -102,7 +110,10 @@ def test_spectral_solution_matches_augmented_system_across_weights(cleanup_probl
         cleanup.correct_orbit_at_fixed_weight(
             orbit=initial.orbit, corrector_strength_weight=weight, stage_index=0, max_iterations=1, select_best=True)
         np.testing.assert_allclose(measured_strengths[0], expected, atol=1e-13)
-    assert len(calls) == 2
+    # A changed orbit can also trigger 6x6 closed-orbit solves. Only the two
+    # BPM response decompositions must be shared across all six weights.
+    assert [shape for shape in calls if shape != (6, 6)] == [
+        opt.response.matrix.shape for opt in cleanup.optimizers]
 
 
 def test_cleanup_search_reuses_svd_and_removes_null_kicks(cleanup_problem, monkeypatch):

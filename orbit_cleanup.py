@@ -170,8 +170,8 @@ class OrbitCleanup:
         -----
         The aim is to remove unnecessarily large corrector kicks left by
         threading while keeping the orbit small. The corrector strength
-        weight, lambda, controls the compromise: small lambda prioritizes
-        a small orbit; large lambda favors weaker correctors.
+        weight multiplies the squared normalized kick norm. A small weight
+        prioritizes a small orbit and a large weight favors weaker correctors.
 
         The algorithm has two loops:
 
@@ -332,6 +332,8 @@ class OrbitCleanup:
         logger.debug('Corrector strength weight %g, starting from %s',
                      corrector_strength_weight, self.current_state.source)
 
+        # Xdeps squares its weight in the objective.
+        knob_regularization_weight = np.sqrt(corrector_strength_weight)
         for iteration in range(1, max_iterations + 1):
             report['iterations_attempted'] += 1
             state_at_start_iter = self.current_state
@@ -346,15 +348,11 @@ class OrbitCleanup:
                 scaled_kicks = kicks / settings.kick_scale
                 scaled_orbit = readings / settings.bpm_scale
 
-                # Express the required correction in the SVD basis.
-                kick_modes = svd.Vh @ scaled_kicks
-                orbit_modes = svd.U.T @ scaled_orbit
-                rhs = svd.s * kick_modes - orbit_modes
-
-                # Solve for total kicks, with the corrector strength weight.
-                inverse_response = svd.s / (svd.s**2 + corrector_strength_weight)
-                new_kick_modes = inverse_response * rhs
-                new_kicks = settings.kick_scale * (svd.Vh.T @ new_kick_modes)
+                # Remove the current kicks' contribution so the penalty applies
+                # to the new total kicks, including any null-space components.
+                rhs = svd.matrix @ scaled_kicks - scaled_orbit
+                new_kicks = settings.kick_scale * svd.lstsq(
+                    rhs, rcond=0., knob_regularization_weight=knob_regularization_weight)
                 kick_change.append(new_kicks - kicks)
             kick_change = np.concatenate(kick_change)
             if not np.all(np.isfinite(kick_change)):

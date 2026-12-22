@@ -83,6 +83,20 @@ def test_cache_restoration_and_svd_solve(tmp_path):
         np.testing.assert_array_equal(state,values)
 
 
+def test_cached_ridge_keeps_weak_modes_and_removes_null_trim(monkeypatch):
+    # The second mode is below the default Xdeps cutoff but still contributes
+    # to the regularized solution. The third trim has no effect on the optics.
+    s = np.array([1., 1e-15, 0.])
+    response = dict(matrix=np.diag(s), U=np.eye(3), s=s, Vh=np.eye(3))
+    total = np.array([0.5, 0., 2.])
+    residual = np.array([1., -1., 0.])
+    monkeypatch.setattr(np.linalg, 'svd', lambda *a, **kw: pytest.fail('Unexpected SVD'))
+    for ridge in (0.03, 0.2):
+        step = cache.solve(response, residual, total, ridge=ridge)
+        expected_total = np.array([-0.5 / (1 + ridge**2), s[1] / (s[1]**2 + ridge**2), 0.])
+        np.testing.assert_allclose(total + step, expected_total, atol=0.)
+
+
 def test_feedback_removes_orbit_feeddown_from_probe(tmp_path):
     class Table(SimpleNamespace):
         def __getitem__(self,key):return getattr(self,key)
