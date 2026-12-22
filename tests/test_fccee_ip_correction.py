@@ -4,8 +4,60 @@ import numpy as np
 import pytest
 
 from corr_ip import Feedback, IPSettings
-from ip_correction_steps import correct_stage
+from ip_correction_steps import correct_stage, waist_fit_rows, waist_response
 import ip_response_cache as cache
+
+
+def waist_blocks():
+    return [dict(name=name, length=length, scale=scale) for name, length, scale in [
+        ('tunes', 2, .01), ('bpm_log_betx', 3, .1), ('bpm_log_bety', 3, .1),
+        ('bpm_mux', 3, .02), ('bpm_muy', 3, .04), ('ip_log_betx', 1, .005),
+        ('ip_alfx', 1, .01), ('bpm_dx', 3, .001)]]
+
+
+def test_waist_phase_projection_includes_wrap_and_preserves_other_rows():
+    blocks = waist_blocks()
+    data = np.r_[2., 4., np.full(6, 99.), 3., 5., 9., 6., 5., 9., 7., 8., 1., 2., 3.]
+    expected = np.r_[2., 4., 2., 4., -5., -1., 4., -2., 7., 8., 1., 2., 3.]
+    np.testing.assert_allclose(waist_fit_rows(data, blocks), expected)
+    # A common phase shift per plane has no effect on any advance.
+    shifted = data.copy()
+    shifted[8:11] += 7.
+    shifted[11:14] -= 3.
+    raw = np.column_stack([data, shifted, -data])
+    original = raw.copy()
+    response = waist_response({'matrix': raw}, blocks)
+    np.testing.assert_array_equal(raw, original)
+    np.testing.assert_allclose(response['matrix'], np.column_stack([expected, expected, -expected]))
+    np.testing.assert_allclose((response['U'] * response['s']) @ response['Vh'],
+                               response['matrix'], atol=1e-12)
+
+
+def test_waist_beta_only_diagnostic_even_after_measured_fallback():
+    blocks = waist_blocks()
+    base = dict(betx=np.ones(3), bety=np.ones(3))
+    ev = SimpleNamespace(stage='waist', spec=dict(blocks=blocks), last_feedback={},
+        feedback=SimpleNamespace(base=base), model=SimpleNamespace(
+            obs=np.arange(3), metrics=lambda tw: dict(alpha=tw['alpha'])))
+    jac = np.zeros((19, 1))
+    jac[2:8] = 100.  # A large BPM beta penalty would prevent this correction.
+    jac[8:11] = 50.  # Common phase shift.
+    jac[15] = 1.
+    ev.set = lambda values: setattr(ev, 'value', values[0])
+    def evaluate():
+        ev.last_twiss = dict(betx=base['betx']*(1+.01*ev.value), bety=base['bety'],
+                             alpha=ev.value-1.)
+        v = jac[:, 0]*ev.value
+        v[15] -= 1.
+        return v
+    ev.evaluate = evaluate
+    result = correct_stage(ev, {'matrix': -jac}, np.zeros(1), np.ones(1), np.zeros(19),
+        settings=IPSettings(allow_measured_fallback=True), measured=False,
+        fallback=lambda *_: {'matrix': jac}, target_met=lambda m: abs(m['alpha']) < .01,
+        report=lambda _: None)
+    assert result['measured'] and result['target_met']
+    assert result['u'][0] == pytest.approx(1/(1+.03**2))
+    assert result['metrics']['bpm_beta_change_rms']['betx'] == pytest.approx(.01*result['u'][0])
 
 
 def test_cache_restoration_and_svd_solve(tmp_path):

@@ -218,6 +218,15 @@ matrices. Run `100d_prepare_off_momentum_responses.py` for the normal matrix.
 The default 101 run checks the normal cache before installing errors and never
 builds nominal matrices on an error seed.
 
+The waist fit matches α and β at the four IPs while preserving the incoming
+BPM-to-BPM phase advances in both planes, orbit, dispersion and tunes.
+The last advance is μ(first) + Q − μ(last). Each plane has an RMS phase
+weight of 10⁻³ turns. The fit applies the same differences to the cached
+response and the measured residuals, drops the BPM β rows and factors the
+resulting 15,900 × 48 matrix in memory. Existing response files remain valid.
+The waist metrics record the RMS relative change of β at the BPMs in
+`bpm_beta_change_rms` for diagnostics only.
+
 The joint fit starts directly from `ip_correction/after_waist.json.gz`. It reuses
 the chromatic response, removing the direct complex C− rows and using the
 complex BPM resonance driving terms for the coupling constraints. The fit
