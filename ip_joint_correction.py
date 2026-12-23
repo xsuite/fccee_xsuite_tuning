@@ -10,8 +10,8 @@ from pathlib import Path
 import time
 
 import numpy as np
-from scipy.optimize import minimize
 
+from constraints import constrained_step
 from corr_ip import Evaluation, IPS
 import ip_response_cache as cache
 
@@ -150,41 +150,6 @@ class JointEvaluation(Evaluation):
             if max(row['beta_change_rms'].values()) > self.settings.off_beta_rms_tolerance*(1+1e-7):
                 failures.append(f'Off-momentum beta RMS limit at {d:+.4f}')
         return failures
-
-
-def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=20., *, fit=None,
-                     extra_constraints=(), start=None):
-    """Solve the linear-response problem with norm bounds, not penalty weights.
-
-    All expensive quantities come from the response matrix; SLSQP does not
-    call Twiss. The nonlinear machine is checked by the caller's line search.
-    """
-    objective_matrix=matrix if fit is None else matrix[fit]
-    objective_residual=residual if fit is None else residual[fit]
-    hessian=objective_matrix.T@objective_matrix+ridge**2*np.eye(matrix.shape[1])
-    gradient=objective_matrix.T@objective_residual+ridge**2*total
-    scale=max(1.,float(np.linalg.norm(gradient)))
-    constraints=list(extra_constraints)
-    for group in groups:
-        indices=group['indices'];radius=group['radius']
-        if not np.isfinite(radius) or radius <= 0:
-            raise ValueError('Constraint radii must be finite and positive')
-        a=matrix[indices]/radius
-        b=(vector[indices]-group['center'])/radius
-        q=a.T@a;c=a.T@b;b2=float(b@b)
-        # Smooth at zero residual; small Gram matrices avoid large repeated products.
-        constraints.append(dict(type='ineq',fun=lambda x,q=q,c=c,b2=b2:1-b2-2*c@x-x@q@x,
-            jac=lambda x,q=q,c=c:-2*(q@x+c)))
-    def solve(start):
-        return minimize(lambda x:(.5*x@hessian@x+gradient@x)/scale,start,
-            jac=lambda x:(hessian@x+gradient)/scale,method='SLSQP',constraints=constraints,
-            bounds=[(-bound,bound)]*matrix.shape[1],options=dict(maxiter=1000,ftol=1e-10))
-    def feasible(x):
-        return (np.all(np.isfinite(x)) and np.all(abs(x)<=bound+1e-7)
-            and min((float(c['fun'](x)) for c in constraints),default=0.)>=-1e-6)
-    result=solve(np.zeros(matrix.shape[1]) if start is None else start)
-    return result.x,dict(success=bool(result.success and feasible(result.x)),
-        message=str(result.message),iterations=int(result.nit))
 
 
 def correct_joint_stage(evaluation,response,values,scales,*,settings,measured,fallback,report):

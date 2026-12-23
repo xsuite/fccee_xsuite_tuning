@@ -1,8 +1,24 @@
 """Common interface for the independently defined corrections."""
 
-from functools import partial
+from functools import partial, wraps
 
+import numpy as np
+from xdeps import Table
 from xtrack.match import OptimizeLine
+
+from constraints import Constraints, FEASIBILITY_TOL, constrained_step, target_list
+
+
+def _unconstrained(method):
+    @wraps(method)
+    def checked(self, *args, **kwargs):
+        if self.constraints:
+            # Even with all limits disabled the extra rows are not objectives.
+            raise NotImplementedError(
+                f'{method.__name__} cannot handle a constrained optimizer. '
+                'Use compute_constrained_lstsq_step() instead.')
+        return method(self, *args, **kwargs)
+    return checked
 
 
 class CorrectionOptimizer(OptimizeLine):
@@ -15,12 +31,34 @@ class CorrectionOptimizer(OptimizeLine):
     """
 
     def __init__(self, line, reference_twiss, *, settings, compute_metrics, goal,
-                 print_metrics=None,
+                 print_metrics=None, constraints=(),
                  action_results=None, **kwargs):
+        constraints = tuple(constraints)
+        self.constraints = Constraints()
+        if constraints:
+            objectives = target_list(kwargs['targets'])
+            rows = dict.fromkeys(objectives)
+            if len(rows) != len(objectives):
+                raise ValueError('Repeated objective target instance')
+            for constraint in constraints:
+                rows.update(dict.fromkeys(constraint.targets))
+            targets = list(rows)
+            # Xdeps evaluates a numeric residual for every response row. A
+            # constraint-only observable needs no user-supplied goal.
+            for i in range(len(objectives), len(targets)):
+                if targets[i].value is None:
+                    targets[i] = targets[i].copy()
+                    targets[i].value = 0.
+            kwargs['targets'] = targets
         if action_results is None:
             action_results = [reference_twiss]
         super().__init__(line=line, action_results=action_results,
                          assert_within_tol=False, show_call_counter=False, **kwargs)
+        self.n_objectives = len(self.targets)
+        if constraints:
+            self.n_objectives = len(objectives)
+            positions = {target: i for i, target in enumerate(rows)}
+            self.constraints = Constraints(c.bind(positions, self.targets) for c in constraints)
         self.reference = reference_twiss
         self.settings = settings
         self.compute_metrics = partial(compute_metrics, self)
@@ -28,6 +66,7 @@ class CorrectionOptimizer(OptimizeLine):
         if print_metrics is not None:
             self.print_metrics = partial(print_metrics, self)
 
+    @_unconstrained
     def correction_direction(self, measured, *, knob_regularization_weight=0.,
                              knob_regularization_target=None):
         """Propose physical increments from a retained reading at the current knobs."""
@@ -36,9 +75,124 @@ class CorrectionOptimizer(OptimizeLine):
             knob_regularization_weight=knob_regularization_weight,
             knob_regularization_target=knob_regularization_target)
 
+    # These inherited methods would treat all response rows as objectives.
+    solve = _unconstrained(OptimizeLine.solve)
+    solve_homotopy = _unconstrained(OptimizeLine.solve_homotopy)
+    step = _unconstrained(OptimizeLine.step)
+    compute_lstsq_step = _unconstrained(OptimizeLine.compute_lstsq_step)
+    run_jacobian = _unconstrained(OptimizeLine.run_jacobian)
+    run_ls_trf = _unconstrained(OptimizeLine.run_ls_trf)
+    run_ls_dogbox = _unconstrained(OptimizeLine.run_ls_dogbox)
+    run_l_bfgs_b = _unconstrained(OptimizeLine.run_l_bfgs_b)
+    run_bfgs = _unconstrained(OptimizeLine.run_bfgs)
+    run_nelder_mead = _unconstrained(OptimizeLine.run_nelder_mead)
+    run_simplex = _unconstrained(OptimizeLine.run_simplex)
+    run_direct = _unconstrained(OptimizeLine.run_direct)
+    clone = _unconstrained(OptimizeLine.clone)
+
+    @_unconstrained
     def run_lstsq(self, *args, tag_outcome=False, **kwargs):
         """Apply a correction without evaluating or tagging its outcome by default."""
         return super().run_lstsq(*args, tag_outcome=tag_outcome, **kwargs)
+
+    def _read_snapshot(self, action_results):
+        if action_results is None:
+            raise ValueError('Supply action_results for the current knobs')
+        residual = self._err(return_scalar=False, zero_if_met=False,
+                             action_results=action_results)
+        values = self._err.last_res_values
+        if not np.all(np.isfinite(values)) or not np.all(np.isfinite(residual)):
+            raise ValueError('Nonfinite measurement or residual')
+        return values, residual
+
+    def constraint_status(self, *, action_results, knob_changes=None):
+        """Show distances to centers and limits in unweighted observable units.
+
+        Bounds report the distance to the midpoint and the half-width.
+        Predictions use SLSQP's feasibility tolerance. Actual readings use the
+        exact limits.
+        """
+        values, _ = self._read_snapshot(action_results)
+        if knob_changes is not None:
+            if self.response is None:
+                raise ValueError('Prediction requires a fixed response')
+            values = values + self.response.matrix @ knob_changes
+        factor = 1. if knob_changes is None else np.sqrt(1. + FEASIBILITY_TOL)
+        data = dict(name=[], kind=[], active=[], value=[], limit=[], met=[])
+        for i, constraint in enumerate(self.constraints):
+            for j, (value, limit) in enumerate(constraint.status(values)):
+                name = constraint.tag or str(i)
+                if constraint.kind == 'bounds' and len(constraint.targets) > 1:
+                    name += f'[{j}]'
+                data['name'].append(name)
+                data['kind'].append(constraint.kind)
+                data['active'].append(constraint.active)
+                data['value'].append(value)
+                data['limit'].append(limit)
+                data['met'].append(value <= limit * factor)
+        return Table({key: np.asarray(column) for key, column in data.items()})
+
+    def compute_constrained_lstsq_step(self, *, action_results,
+            knob_regularization_weight=0., knob_regularization_target=None,
+            max_scaled_step=np.inf, return_info=False):
+        """Propose physical increments without running actions or changing knobs.
+
+        Response rows are objective targets followed by constraint-only targets
+        in first-use order. Target activation affects only the objective.
+        With return_info=True the caller receives (step, solver) and must check
+        solver['success']. Otherwise an unsuccessful solve raises RuntimeError.
+        """
+        if self.response is None:
+            raise ValueError('Constrained steps require a fixed response')
+        ridge = knob_regularization_weight
+        if not np.isfinite(ridge) or ridge < 0 or not max_scaled_step > 0:
+            raise ValueError('Expected nonnegative regularization and a positive step bound')
+        vector, residual = self._read_snapshot(action_results)
+        fit = self._err.mask_output
+        fit[self.n_objectives:] = False
+        inputs = self._err.mask_input
+        if not inputs.any() or not fit.any():
+            raise ValueError('Need an active knob and objective')
+        knobs = np.array(self._extract_knob_values(), dtype=float)
+        reference = knob_regularization_target
+        total = np.zeros_like(knobs)
+        if ridge and reference is not None:
+            if isinstance(reference, dict):
+                reference = [reference[v.name] for v in self.vary]
+            reference = np.asarray(reference, float)
+            if reference.shape not in ((), knobs.shape) or not np.all(np.isfinite(reference)):
+                raise ValueError('Expected a finite scalar or reference in full vary order')
+            total = self._err._knobs_to_x(knobs - reference)
+
+        bounds = []
+        for v, current in zip(self.vary, knobs, strict=True):
+            if not v.active:
+                continue
+            step = max_scaled_step
+            if v.max_step is not None:
+                step = min(step, v.max_step / v.weight)
+            lo, hi = -step, step
+            if v.limits is not None:
+                lower, upper = v.limits
+                if lower is not None:
+                    lo = max(lo, (lower - current) / v.weight)
+                if upper is not None:
+                    hi = min(hi, (upper - current) / v.weight)
+            bounds.append((lo, hi))
+
+        # Xdeps supplies W R S and W(y - target). Constraints use y and R S.
+        matrix = self._err.get_jacobian(self._err._knobs_to_x(knobs), f0=residual)
+        groups = [g for c in self.constraints if c.active for g in c.groups()]
+        step, solver = constrained_step(
+            matrix if inputs.all() else matrix[:, inputs], residual, total[inputs],
+            vector, groups, ridge=ridge, fit=fit, bounds=bounds,
+            row_weights=np.array([t.weight for t in self.targets]))
+        if not solver['success'] and not return_info:
+            raise RuntimeError(f"Constrained least squares failed: {solver['message']}")
+        scaled = np.zeros_like(knobs)
+        scaled[inputs] = step
+        direction = self._err._x_to_knobs(scaled)
+        return (direction, solver) if return_info else direction
 
     def print_metrics(self, tw, *, log=print):
         log(f'{self.name}:', self.compute_metrics(tw))

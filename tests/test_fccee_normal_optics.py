@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from dataclasses import replace
 import numpy as np
 import pytest
+import xtrack as xt
 import corr_off_momentum_optics as normal
 from corr_ip import IPSettings
 from ip_joint_correction import constrained_step
@@ -28,10 +29,15 @@ def test_smooth_constraints_at_zero_and_empty_constraints():
 
 class Toy:
     def __init__(self,limit):
-        self.value=0.;self.limit=limit;self.knobs=['q'];self.scales=np.ones(1)
-        self.line=SimpleNamespace(get=lambda names:np.array([self.value]))
+        self.limit=limit;self.knobs=['q'];self.scales=np.ones(1)
+        self.line=xt.Line()
+        self.line['q']=0.
+        self.base=None
+        self.slices={'phase': (slice(0, 1), 1.)}
         self.fit=np.array([True]);self.target=np.zeros(1);self.groups=[]
-    def set(self,values):self.value=float(values[0])
+    @property
+    def value(self):return self.line['q']
+    def set(self,values):self.line.set(self.knobs,values)
     def evaluate(self):return np.array([self.value-1])
     def failures(self):return [] if abs(self.value)<=self.limit else ['actual optics guard']
     def metrics(self):return dict(value=self.value)
@@ -150,3 +156,42 @@ def test_101_missing_normal_cache_stops_before_installing_errors(tmp_path,monkey
         workflow.run_commissioning(config)
     with pytest.raises(ValueError,match='requires IP'):
         workflow.run_commissioning(replace(config,run_ip_correction=False))
+
+
+def test_normal_optimizer_matches_cached_problem_after_partial_step():
+    # Interleave fit and constraint-only rows, including nonzero centers.
+    line = xt.Line()
+    initial = np.array([.003, -.002])
+    scales = np.array([1e-5, 3e-6])
+    total = np.array([.5, -.25])
+    knobs = ['a', 'b']
+    line.set(knobs, initial + total*scales)
+    groups = [
+        dict(name='on_dx', indices=np.array([3, 4]), center=np.array([2., -1.]), radius=.2),
+        dict(name='off_dy', indices=np.array([1, 2]), center=np.zeros(2), radius=.35),
+        dict(name='ip_alfx', indices=np.array([5]), center=np.array([.1]), radius=.5),
+        dict(name='f1001', indices=np.array([6, 7]), center=np.zeros(2), radius=.4)]
+    target = np.array([7., 0., 0., 2., -1., 0., 0., 0.])
+    reading = target + np.array([3., 0., .1, 0., .01, .1, 0., .1])
+    matrix = np.random.default_rng(9).normal(size=(8, 2))
+    response = {'matrix': matrix.copy()}
+    fit = np.array([True, False, False, True, True, True, True, True])
+    ev = SimpleNamespace(line=line, base=None, knobs=knobs, scales=scales, groups=groups,
+        target=target, fit=fit, evaluate=lambda: pytest.fail('Unexpected feedback'),
+        slices=dict(phase=(slice(0, 1), .01), off_dy=(slice(1, 3), .003),
+                    on_dx=(slice(3, 5), .0002), ip_alfx=(slice(5, 6), .01),
+                    f1001=(slice(6, 8), .0003)))
+    opt = normal.build_normal_corr_optimizer(ev, response, settings=normal.NormalOpticsSettings(),
+                                             vector=reading)
+    assert [c.kind for c in opt.constraints] == ['rms', 'rms', 'bounds', 'norm']
+    assert len(opt.targets) == len(target)
+    np.testing.assert_array_equal(response['matrix'], matrix)
+    data = {opt.measurement: reading * opt.measurement.scales}
+    before = opt.get_knob_values()
+    dk, info = opt.compute_constrained_lstsq_step(action_results=data,
+        knob_regularization_weight=.03, knob_regularization_target=initial,
+        max_scaled_step=20., return_info=True)
+    expected, old_info = constrained_step(matrix, reading-target, total, reading, groups, fit=fit)
+    assert info['success'] and old_info['success']
+    np.testing.assert_allclose(dk/scales, expected, atol=1e-9)
+    assert opt.get_knob_values() == before

@@ -20,7 +20,8 @@ from corr_ip import (IPSettings, Model, Feedback, nominal_model, orbit_response_
 from radiation_tools import report_json, save_json
 from joint_ip_skew import JointOrbitTuneFeedback, rms
 from corr_joint_ip import load_radiating_checkpoint
-from ip_joint_correction import constrained_step
+from constraints import Constraint
+from correction_optimizer import CorrectionOptimizer
 import ip_response_cache as cache
 from correction_quality import joint_limits, target_issues, regressions, require_finite, warning_issues
 
@@ -324,14 +325,80 @@ def objective(evaluation,residual,total):
     return float(residual[evaluation.fit]@residual[evaluation.fit]+.03**2*(total@total))
 
 
+class NormalMeasurement(xt.Action):
+    """Expose the cached normal-optics layout in unweighted observable units."""
+
+    def __init__(self, evaluation):
+        self.evaluation = evaluation
+        self.scales = np.empty(len(evaluation.target))
+        self.tags = []
+        for name, (rows, scale) in evaluation.slices.items():
+            self.scales[rows] = scale
+            self.tags.extend(f'{name}@{i}' for i in range(rows.stop - rows.start))
+
+    def run(self, allow_failure=False):
+        return self.evaluation.evaluate() * self.scales
+
+    def constraint(self, group, targets):
+        """Convert one cached-layout group, retaining its original physical limit."""
+        indices = group['indices']
+        rows = [targets[i] for i in indices]
+        scale = self.scales[indices[0]]
+        if not np.all(self.scales[indices] == scale):
+            raise ValueError('Normal constraint mixes different observable scales')
+        center = group['center'] * scale
+        radius = group['radius'] * scale
+        name = group['name']
+        if len(rows) == 1:
+            return Constraint.bounds(rows, lower=center-radius, upper=center+radius,
+                                     tag=rows[0].tag)
+        if name.endswith('cminus') or name in ('f1001', 'f1010'):
+            return Constraint.norm(rows, center=center, limit=radius, tag=rows[0].tag)
+        return Constraint.rms(rows, center=center, limit=radius/np.sqrt(len(rows)), tag=name)
+
+
+def build_normal_corr_optimizer(evaluation, response, *, settings, vector):
+    """Bind the nominal cache without reevaluating the machine or changing its layout."""
+    measurement = NormalMeasurement(evaluation)
+    scales = measurement.scales
+    targets = [measurement.target(i, value=value*scale, weight=1./scale, tag=tag)
+               for i, (value, scale, tag) in enumerate(
+                   zip(evaluation.target, scales, measurement.tags, strict=True))]
+    constraints = [measurement.constraint(group, targets) for group in evaluation.groups]
+    vary = [xt.Vary(k, weight=s, step=.25*s)
+            for k, s in zip(evaluation.knobs, evaluation.scales, strict=True)]
+    optimizer = CorrectionOptimizer(
+        line=evaluation.line, reference_twiss=evaluation.base, settings=settings,
+        name='Off-momentum normal optics', vary=vary,
+        targets=[targets[i] for i in np.flatnonzero(evaluation.fit)],
+        constraints=constraints, action_results={measurement: vector * scales},
+        compute_metrics=lambda opt, measured: evaluation.metrics(),
+        goal=lambda opt, measured: not evaluation.failures())
+    optimizer.measurement = measurement
+    # Each target's key is its original cache row. Restore physical derivatives
+    # in optimizer order before Xdeps applies Target and Vary weights.
+    order = [target.tar for target in optimizer.targets]
+    matrix = response['matrix'][order]
+    matrix *= scales[order, None]
+    matrix /= evaluation.scales
+    optimizer.set_response(matrix)
+    return optimizer
+
+
 def fit_normal_optics(evaluation,response,settings,report):
     """Use the cached model for proposals, and actual optics for acceptance."""
     values=np.array(evaluation.line.get(evaluation.knobs),float);u=np.zeros(len(values))
     vector=evaluation.evaluate();residual=vector-evaluation.target
+    optimizer = build_normal_corr_optimizer(evaluation, response, settings=settings, vector=vector)
+    measurement = optimizer.measurement
     current=initial=objective(evaluation,residual,u)
     accepted_steps=0;stop='iteration_limit'
     for iteration in range(settings.max_iterations):
-        direction,solver=constrained_step(response['matrix'],residual,u,vector,evaluation.groups,fit=evaluation.fit)
+        dk, solver = optimizer.compute_constrained_lstsq_step(
+            action_results={measurement: vector * measurement.scales},
+            knob_regularization_weight=.03, knob_regularization_target=values,
+            max_scaled_step=20., return_info=True)
+        direction = dk / evaluation.scales
         accepted=False;trials=[]
         if solver['success']:
             for gain in (1.,.5,.25,.125,.0625):
