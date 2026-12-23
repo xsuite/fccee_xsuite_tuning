@@ -152,8 +152,9 @@ def test_phase_tolerance_changes_goal_without_changing_objective_or_svd(
 
 
 def test_phase_direction_reuses_svd_and_scales_whole_step(phase_problem, monkeypatch):
-    _, line, reference, measurement, settings = phase_problem
+    module, line, reference, measurement, settings = phase_problem
     optimizer = build(phase_problem)
+    correction = module.OpticsCorrection(line, optics_optimizer=optimizer)
     measured = measurement.from_twiss(reference, ideal=True)
     measured.dmux[:] += np.array([.1, -.2, .15, -.05])
     measured.dx[:] += .01
@@ -174,7 +175,8 @@ def test_phase_direction_reuses_svd_and_scales_whole_step(phase_problem, monkeyp
     monkeypatch.setattr(np.linalg, 'svd', unexpected)
     monkeypatch.setattr(line, 'twiss4d', unexpected)
     for _ in range(2):
-        np.testing.assert_allclose(optimizer.correction_direction(measured), expected, atol=1e-12)
+        np.testing.assert_allclose(optimizer.correction_direction(measured), raw, atol=1e-12)
+        np.testing.assert_allclose(correction._direction(measured), expected, atol=1e-12)
         assert optimizer.response.svd is cached
     np.testing.assert_array_equal(line.get(knobs), before)
     assert measurement.rng.bit_generator.state == state

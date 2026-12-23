@@ -120,18 +120,15 @@ def test_chromaticity_response_and_ideal_targets(chromaticity_module, monkeypatc
     monkeypatch.setattr(line, 'twiss', evaluate)
     opt = chromaticity_module.build_chromaticity_corr_optimizer(
         line, reference)
-    assert opt.action_twiss.line is line
-    assert all(target.action is opt.action_twiss for target in opt.targets)
-    assert opt.action_twiss.kwargs['method'] == '4d'
-    assert opt.action_twiss.kwargs['chrom'] is True
-    assert not opt.action_twiss.allow_twiss_failure
-    assert opt.action_twiss.kwargs['delta_chrom'] == 2e-4
+    assert opt.actions == [opt.measurement] and opt.action_twiss is None
+    assert all(target.action is opt.measurement for target in opt.targets)
+    assert opt.measurement.twiss_kwargs == dict(chrom=True, delta_chrom=2e-4)
     np.testing.assert_allclose(opt.response.matrix, matrix)
     assert line['on_nonlinear'] == 1.
     assert opt.reference is reference
     np.testing.assert_array_equal(line.get(knobs), np.zeros(4))
     np.testing.assert_array_equal(opt.ideal_chromaticities, ideal)
-    assert calls[1:] == [1.] * 9  # Default-action setup and eight probes.
+    assert calls[1:] == [1.] * 8  # Only the centered response probes.
     line['on_nonlinear'] = 1.
     tw = evaluate()
     assert opt.goal(tw)
@@ -150,6 +147,28 @@ def test_chromaticity_response_and_ideal_targets(chromaticity_module, monkeypatc
     assert not opt.goal(missing)
     assert opt.compute_metrics(missing)['chromaticity_error'] is None
     opt.print_metrics(missing, log=lambda *args: pytest.fail('No chromaticity data'))
+
+
+def test_chromaticity_step_uses_active_targets_and_trims(chromaticity_module, monkeypatch):
+    line = sextupole_line()
+    knobs = chromaticity_module.install_chromaticity_knobs(line)
+    reference = xd.Table(dict(name=np.array(['ip']), dqx=2., dqy=3.), col_names=['name'])
+    matrix = np.array([[1., 2., 3., 4.], [4., 3., 2., 1.]])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('A cached chromaticity step must not track')
+
+    monkeypatch.setattr(line, 'twiss4d', unexpected)
+    monkeypatch.setattr(line, 'twiss', unexpected)
+    opt = chromaticity_module.build_chromaticity_corr_optimizer(line, reference, response=matrix)
+    measured = opt.measurement.from_twiss(reference)
+    measured['dqx'], measured['dqy'] = 2.5, -10.
+    opt.targets[1].active = False
+    opt.vary[0].active = False
+    direction = opt.correction_direction(measured)
+    expected = -.5 * matrix[0, 1:] / np.sum(matrix[0, 1:]**2)
+    np.testing.assert_allclose(direction, np.r_[0., expected], atol=1e-14)
+    np.testing.assert_array_equal(line.get(knobs), np.zeros(4))
 
 
 def test_chromaticity_probes_restore_on_failure(chromaticity_module, monkeypatch):
@@ -176,7 +195,8 @@ def test_chromaticity_builder_leaves_nonlinear_strength_unchanged_on_failure(chr
     monkeypatch.setattr(line, 'twiss', fail)
     with pytest.raises(ValueError, match='Failed nominal chromatic Twiss'):
         chromaticity_module.build_chromaticity_corr_optimizer(
-            line, xd.Table(dict(name=np.array(['ip']), dqx=2., dqy=3.), col_names=['name']))
+            line, xd.Table(dict(name=np.array(['ip']), particle_on_co=object(),
+                                dqx=2., dqy=3.), col_names=['name']))
     assert line['on_nonlinear'] == .25
 
 

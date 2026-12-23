@@ -3,7 +3,6 @@
 import logging
 from time import perf_counter
 from copy import copy
-from functools import partial
 from itertools import product
 from types import SimpleNamespace
 import numpy as np
@@ -32,45 +31,26 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=Non
     if response is None:
         response = build_tune_response(
             reference, line=line, tune_knobs=knobs, **twiss_kwargs)
+    measurement = measurement or TuneMeasurement(line)
+    target_values = measurement.from_twiss(reference, ideal=True)
     targets = [
-        xt.Target('qx', value=reference.qx,
-                  tol=settings.tune_tol, tag='qx'),
-        xt.Target('qy', value=reference.qy,
-                  tol=settings.tune_tol, tag='qy')
-    ]
-    vary = []
-    for knob in knobs:
-        vary.append(xt.Vary(knob, step=1e-7))
+        measurement.target(key, value=target_values[key], tol=settings.tune_tol, tag=key)
+        for key in ('qx', 'qy')]
+    vary = [xt.Vary(knob, step=1e-7) for knob in knobs]
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
-        method='4d', delta0=0., chrom=False, radiation_integrals=False,
-        allow_twiss_failure=False,
-        co_guess=dict(x=0, px=0, y=0, py=0, zeta=0, delta=0),
-        **twiss_kwargs,
+        action_results={measurement: target_values},
         compute_metrics=compute_metrics, goal=goal,
         print_metrics=print_metrics,
         name='tunes',
         vary=vary, targets=targets)
-    optimizer.measurement = measurement or TuneMeasurement(line)
+    optimizer.measurement = measurement
+    optimizer.reference_measurement = target_values
     optimizer.rcond = 0.
     optimizer.set_response(response)
     optimizer.tune_tol = settings.tune_tol
-    optimizer.correction_direction = partial(correction_direction, optimizer)
 
     return optimizer
-
-
-def correction_direction(optimizer, tw):
-    """Return family-trim increments using the stored response, without tracking."""
-    residual = optimizer.compute_metrics(tw)['tune_error']
-    weights = np.array([target.weight for target in optimizer.targets])
-    scales = np.array([vary.weight for vary in optimizer.vary])
-    outputs = np.array([target.active for target in optimizer.targets])
-    inputs = np.array([vary.active for vary in optimizer.vary])
-    direction = np.zeros(len(optimizer.vary))
-    direction[inputs] = -scales[inputs] * optimizer.response.svd.lstsq(
-        (weights * residual)[outputs], rcond=optimizer.rcond)
-    return direction
 
 
 def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):

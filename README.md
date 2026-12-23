@@ -805,9 +805,11 @@ amplitudes and response models are unchanged.
 `beam_measurements.py`. `PhaseOpticsMeasurement` composes phases, Dx and tunes;
 `CouplingMeasurement` composes RDTs, Dy, tunes and C-. They share dispersion and
 tune measurement objects, so each acquisition samples these observables once.
+After `%run 101_correct.py`, use the retained global measurement to inspect
+the readings used for the last global acceptance decision.
 
 ```python
-measured_optics = combined_correction.phase_measurement.from_twiss(twiss)
+measured_optics = combined_correction.result.measurement
 acquisition = measured_optics.acquisition
 measured_coupling = acquisition.get(combined_correction.coupling_measurement)
 measured_tunes = acquisition.get(combined_correction.tune_measurement)
@@ -821,6 +823,22 @@ or tunes does not draw phase noise. Request readings that depend on live BPM
 alignment or trim settings before changing the machine. Treat returned arrays
 as read-only. Keep the source Twiss available through `.twiss` for physical
 calculations and diagnostics.
+
+The tune, chromaticity, phase-optics and coupling builders all define their
+targets with `measurement.target(...)`. Each optimizer holds the ideal reading
+in `reference_measurement`. To inspect a proposed tune correction at a fixed
+optics point, use the reading from that same acquisition.
+
+```python
+optimizer = combined_correction.tune_optimizer
+metrics = optimizer.compute_metrics(measured_tunes)
+direction = optimizer.correction_direction(measured_tunes)
+```
+
+`CorrectionOptimizer.correction_direction` passes the reading to
+`compute_lstsq_step`. Xdeps evaluates the targets, applies weights and active
+selections, and uses the cached SVD to return physical increments in vary order.
+This leaves the machine and the measurement unchanged.
 
 Correction stages take `.correct(measured=..., ...)`, and use those readings
 for directions, acceptance and goals. Rejected trials restore the accepted
@@ -836,10 +854,11 @@ the orbit and coupling models. It then repeats coupling and optics correction
 directly after orbit cleanup and the full-Twiss check. Both stages use optional inner orbit
 and tune correction, handled by `CorrectionWithOrbit`. There is no dedicated
 tune step in the outer loop.
-Inspect `workflow.combined_correction.optics_correction`, its retained measurement,
-`twiss`, direction and trial history in IPython. The fixed-optics coordinator's
-`result` describes its last complete pass; its `coupling_result` and
-`optics_result` retain the latest individual stage results. Inner tune reports
+Inspect `workflow.combined_correction.optics_correction` in IPython. Its
+`measured`, `twiss`, `direction` and `report` describe its last correction call.
+The fixed-optics coordinator's `result` describes its last complete pass.
+Its `coupling_result` and `optics_result` retain individual stage results
+when those stages ran during the pass. Inner tune reports
 are under `trial['tunes']`. The outer workflow report nests the initial
 correction under `initial.correction` and destination corrections under
 `attempts[i].correction`.
@@ -912,8 +931,9 @@ otherwise one. `101` supplies the four main IPs explicitly. There are no beta,
 alpha or dedicated IP targets in this optimizer.
 
 `optics.correction_direction(measured_optics)` returns physical `dk1` increments
-without changing the machine, using the cached SVD with cutoff `1e-5`. It scales
-the entire direction to keep every increment within `0.5 m^-2`.
+without changing the machine, using the cached SVD with cutoff `1e-5`.
+`OpticsCorrection._direction` scales the entire vector to keep every increment
+within `0.5 m^-2` before trying gains.
 `compute_metrics` returns phase RMS/max, dispersion RMS, tune errors, the
 objective and its estimated variance from the snapshot's phase noise and actual
 weights. At zero configured noise that variance is zero. Combined acceptance
@@ -1265,17 +1285,20 @@ After restoring the erroneous machine and measuring it with
 
 ```python
 measured = optimizer.measurement.from_twiss(twiss)
-direction = optimizer.correction_direction(measured, rescale_tunes=True)
+fit_reading = corr_coupling.rescale_coupling_measurement(
+    measured, optimizer.reference_measurement)
+direction = optimizer.correction_direction(fit_reading)
 objective = optimizer.objective(measured)
 metrics = optimizer.compute_metrics(measured)
 coupling_goal_met = optimizer.goal(measured)
 ```
 
 The direction is an array of integrated skew-strength increments in
-`optimizer.vary` order. It rescales the complex RDT residuals by the ratio of
-current/reference resonance denominators and leaves dispersion unchanged.
-It reuses the nominal response SVD without tracking, changing knobs, or modifying
-the measured Twiss table. The objective is the unscaled mean of
+`optimizer.vary` order. With `rescale_tunes=True`, `CouplingCorrection._direction`
+prepares this fit reading by rescaling the complex RDT residuals by the ratio
+of current to reference resonance denominators. Dispersion stays unchanged.
+The optimizer reuses the nominal response SVD. Acceptance uses the original
+reading. The objective is the unscaled mean of
 `abs(delta_f1001)**2 + abs(delta_f1010)**2 + (10 * delta_dy)**2` with the
 settings above. The combined workflow requires both `abs(c_minus) < 0.003` and
 BPM vertical-dispersion residual RMS below 3 mm from the first iteration. There

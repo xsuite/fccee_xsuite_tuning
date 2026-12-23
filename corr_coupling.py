@@ -45,49 +45,37 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
         response = analytical_response.reshape(5, len(observation_names), len(knobs))
         response = response.transpose(1, 0, 2).reshape(5 * len(observation_names), len(knobs))
 
+    if measurement is None:
+        measurement = CouplingMeasurement(line)
+        measurement.twiss_kwargs.update(twiss_kwargs)
+    target_values = measurement.from_twiss(reference, ideal=True)
+    rdt_weight = 1 / np.sqrt(len(observation_names))
+    dy_weight = settings.dispersion_weight / np.sqrt(len(observation_names))
     targets = []
     for name in observation_names:
-        weight = 1 / np.sqrt(len(observation_names))
-        target = xt.Target('f1001.real', at=name,
-            value=reference['f1001', name].real, tol=1e-15,
-            weight=weight, tag=f'real_f1001@{name}')
-        targets.append(target)
-        target = xt.Target('f1001.imag', at=name,
-            value=reference['f1001', name].imag, tol=1e-15,
-            weight=weight, tag=f'imag_f1001@{name}')
-        targets.append(target)
+        for key in ('f1001', 'f1010'):
+            for part in ('real', 'imag'):
+                quantity = f'{key}.{part}'
+                targets.append(measurement.target(quantity, at=name,
+                    value=target_values[quantity, name], tol=1e-15,
+                    weight=rdt_weight, tag=f'{part}_{key}@{name}'))
+        targets.append(measurement.target('dy', at=name,
+            value=target_values['dy', name], tol=1e-15,
+            weight=dy_weight, tag=f'dy@{name}'))
 
-        target = xt.Target('f1010.real', at=name,
-            value=reference['f1010', name].real, tol=1e-15,
-            weight=weight, tag=f'real_f1010@{name}')
-        targets.append(target)
-        target = xt.Target('f1010.imag', at=name,
-            value=reference['f1010', name].imag, tol=1e-15,
-            weight=weight, tag=f'imag_f1010@{name}')
-        targets.append(target)
-
-        weight = settings.dispersion_weight / np.sqrt(len(observation_names))
-        target = xt.Target('dy', at=name, value=reference['dy', name],
-                           tol=1e-15, weight=weight, tag=f'dy@{name}')
-        targets.append(target)
-
-    vary = []
-    for knob, scale in zip(knobs, scales):
-        vary.append(xt.Vary(knob, step=1e-7, weight=scale))
+    vary = [xt.Vary(knob, step=1e-7, weight=scale)
+            for knob, scale in zip(knobs, scales, strict=True)]
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
-        method='4d', delta0=0., chrom=False, radiation_integrals=False,
-        allow_twiss_failure=False,
-        co_guess=dict(x=0, px=0, y=0, py=0, zeta=0, delta=0),
-        **twiss_kwargs,
+        action_results={measurement: target_values},
         compute_metrics=compute_metrics, goal=goal,
         print_metrics=print_metrics,
         name='coupling and vertical dispersion', vary=vary, targets=targets)
-    optimizer.measurement = measurement or CouplingMeasurement(line)
+    optimizer.measurement = measurement
+    optimizer.reference_measurement = target_values
     optimizer.coupling_indices = reference.rows.indices[observation_names]
     optimizer.rcond = settings.rcond
     optimizer.set_response(response)
-    optimizer.correction_direction = partial(correction_direction, optimizer)
     optimizer.objective = partial(objective, optimizer)
 
     optimizer.c_minus_tol = settings.c_minus_tol
@@ -146,27 +134,6 @@ def objective(optimizer, tw):
                  + optimizer.settings.dispersion_weight**2 * m['dy_rms']**2)
 
 
-def correction_direction(optimizer, tw, *, rescale_tunes=False):
-    """Return physical skew increments in vary order, without tracking or mutation.
-
-    Use rescale_tunes=True for commissioning. Transform only the complex RDT
-    residuals; reuse the weighted nominal response/SVD and its cutoff. The
-    workflow applies gains and tests the unscaled objective after orbit cleanup.
-    """
-    residual = coupling_vector(tw, tw_ref=optimizer.reference,
-        coupling_indices=optimizer.coupling_indices, rescale_tunes=rescale_tunes)
-    # Match the builder's location-major target order.
-    residual = residual.reshape(5, -1).T.ravel()
-    weights = np.array([target.weight for target in optimizer.targets])
-    scales = np.array([vary.weight for vary in optimizer.vary])
-    outputs = np.array([target.active for target in optimizer.targets])
-    inputs = np.array([vary.active for vary in optimizer.vary])
-    direction = np.zeros(len(optimizer.vary))
-    direction[inputs] = -scales[inputs] * optimizer.response.svd.lstsq(
-        (weights * residual)[outputs], rcond=optimizer.rcond)
-    return direction
-
-
 def goal(optimizer, tw):
     m = optimizer.compute_metrics(tw)
     return bool(abs(m['c_minus']) < optimizer.c_minus_tol
@@ -179,23 +146,15 @@ def print_metrics(optimizer, tw, *, log=print):
         'Dy RMS [mm]', 1e3 * m['dy_rms'])
 
 
-def coupling_vector(tw, *, tw_ref, coupling_indices, rescale_tunes=False):
-    """Quantity-major residuals, optionally rescaled by resonance denominators."""
-    parts = []
+def rescale_coupling_measurement(measured, reference):
+    """Rescale only RDT errors for the fit. Keep the original reading for acceptance."""
+    # Assigning a column on a shallow Table copy writes into the original array.
+    scaled = dict(measured.items())
     for key, sign in (('f1001', -1), ('f1010', 1)):
-        residual = (tw[key] - tw_ref[key])[coupling_indices]
-        if rescale_tunes:
-            current = 1 - np.exp(2j * np.pi * (tw.qx + sign * tw.qy))
-            nominal = 1 - np.exp(2j * np.pi * (tw_ref.qx + sign * tw_ref.qy))
-            residual = current / nominal * residual
-        parts.extend([residual.real, residual.imag])
-    parts.append(dispersion_errors(tw, tw_ref=tw_ref, coupling_indices=coupling_indices))
-    return np.concatenate(parts)
-
-
-def dispersion_errors(tw, *, tw_ref, coupling_indices):
-    # The supplied readout owns measurement effects; the reference stays ideal.
-    return (tw.dy - tw_ref.dy)[coupling_indices]
+        current = 1 - np.exp(2j * np.pi * (measured.qx + sign * measured.qy))
+        nominal = 1 - np.exp(2j * np.pi * (reference.qx + sign * reference.qy))
+        scaled[key] = reference[key] + (current / nominal) * (measured[key] - reference[key])
+    return xt.Table(scaled, col_names=measured.cols.names)
 
 
 class CouplingCorrection(CorrectionWithOrbit):
@@ -205,6 +164,7 @@ class CouplingCorrection(CorrectionWithOrbit):
         super().__init__(line, optimizer=coupling_optimizer, orbit_correction=orbit_correction,
                          tune_correction=tune_correction)
         self.coupling_optimizer = coupling_optimizer
+        self.rescale_tunes = False
 
     def correct(self, *, measured, max_iterations, gains, rescale_tunes,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,
@@ -227,7 +187,9 @@ class CouplingCorrection(CorrectionWithOrbit):
         return result
 
     def _direction(self, measured):
-        return self.coupling_optimizer.correction_direction(measured, rescale_tunes=self.rescale_tunes)
+        if self.rescale_tunes:
+            measured = rescale_coupling_measurement(measured, self.optimizer.reference_measurement)
+        return self.optimizer.correction_direction(measured)
 
     def _metrics(self, measured):
         metrics = self.coupling_optimizer.compute_metrics(measured)

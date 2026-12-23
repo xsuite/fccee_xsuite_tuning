@@ -51,6 +51,7 @@ def problem(monkeypatch, temp_context_default_func):
     p.measurement = SyntheticMeasurement(line, readout=readout)
     monkeypatch.setattr(line, 'twiss4d', lambda **kw: snapshot().twiss)
     p.optics = SimpleNamespace(vary=[SimpleNamespace(name='quad')], measurement=p.measurement,
+        settings=SimpleNamespace(max_trim_change=np.inf),
         correction_direction=direction, compute_metrics=metrics,
         goal=lambda measured: abs(measured.twiss.quad) < .1 and np.all(abs(errors(measured.twiss)) < 1e-5))
     p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,

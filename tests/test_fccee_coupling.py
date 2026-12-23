@@ -99,7 +99,7 @@ def coupling_response_problem(coupling_problem, monkeypatch):
             completed_init='periodic', periodic=True, qx=.31, qy=.32, c_minus=.002,
             f1001=np.array([.1 + .2j, 10j, .3 + .4j]),
             f1010=np.array([.5 + .6j, 20j, .7 + .8j]),
-            dy=np.array([.01, 30., .02])), col_names=['name', 'f1001', 'f1010', 'dy'])
+            dx=np.zeros(3), dy=np.array([.01, 30., .02])), col_names=['name', 'f1001', 'f1010', 'dx', 'dy'])
         tw.f1001[[2, 0]] += changes[:2] + 1j * changes[2:4]
         tw.f1010[[2, 0]] += changes[4:6] + 1j * changes[6:8]
         tw.dy[[2, 0]] += changes[8:]
@@ -115,11 +115,8 @@ def test_coupling_targets_match_response_in_observation_order(coupling_response_
     module, line, knobs, matrix, reference, evaluate = coupling_response_problem
     opt = module.build_coupling_corr_optimizer(
         line, reference, observation_names=['sd', 'sf.0'])
-    assert opt.action_twiss.line is line
-    assert all(target.action is opt.action_twiss for target in opt.targets)
-    assert opt.action_twiss.kwargs['method'] == '4d'
-    assert opt.action_twiss.kwargs['chrom'] is False
-    assert not opt.action_twiss.allow_twiss_failure
+    assert opt.actions == [opt.measurement] and opt.action_twiss is None
+    assert all(target.action is opt.measurement for target in opt.targets)
     expected = matrix[[0, 2, 4, 6, 8, 1, 3, 5, 7, 9]]
     np.testing.assert_array_equal(opt.response.matrix, expected)
     settings = opt.settings
@@ -151,6 +148,7 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
         line=line, reference=reference, observation_names=['sd', 'sf.0'],
         settings=commissioning_settings)
     assert opt.rcond == 1e-6
+    correction = module.CouplingCorrection(line, coupling_optimizer=opt)
     weights = np.tile([1., 1., 1., 1., 10.], 2) / np.sqrt(2)
     scales = np.array([.5, 2.])
     response = matrix[[0, 2, 4, 6, 8, 1, 3, 5, 7, 9]]
@@ -163,7 +161,7 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
     monkeypatch.setattr(np.linalg, 'svd', unexpected)
     line.set(knobs, [.002, -.001])
     before = np.array(line.get(knobs))
-    tw = evaluate()
+    tw = opt.measurement.from_twiss(evaluate())
     original = {key: tw[key].copy() for key in ('f1001', 'f1010', 'dy')}
     r_minus = (tw.f1001 - reference.f1001)[[2, 0]]
     r_plus = (tw.f1010 - reference.f1010)[[2, 0]]
@@ -187,7 +185,8 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
                 [rdts[0].real, rdts[0].imag, rdts[1].real, rdts[1].imag, dy]).ravel()
             expected = -scales * np.linalg.lstsq(
                 weights[:, None] * response * scales, weights * residual, rcond=1e-6)[0]
-            direction = opt.correction_direction(tw, rescale_tunes=rescale)
+            correction.rescale_tunes = rescale
+            direction = correction._direction(tw)
             np.testing.assert_allclose(direction, expected, atol=1e-14)
             assert opt.objective(tw) == pytest.approx(expected_objective)
             assert opt.response.svd is cached
@@ -205,7 +204,6 @@ def test_coupling_tolerance_changes_goal_without_changing_objective_or_svd(coupl
         line=line, reference=reference, observation_names=['sd', 'sf.0'])
     optimizer.c_minus_tol = .003
     twiss = evaluate()
-    twiss['dx'] = np.zeros(len(twiss))
     measured = optimizer.measurement.from_twiss(twiss)
     weights = [target.weight for target in optimizer.targets]
     objective = optimizer.objective(measured)
@@ -226,12 +224,8 @@ def test_builder_does_not_probe_or_change_trims(coupling_response_problem, monke
     line.set(knobs, saved)
     def unexpected(*args, **kwargs):
         pytest.fail('Analytical response construction must not probe the machine')
-    def prepare_action(**kwargs):
-        # Xtrack prepares its Twiss action at the unperturbed settings.
-        np.testing.assert_array_equal(line.get(knobs), saved)
-        return evaluate()
     monkeypatch.setattr(line, 'twiss4d', unexpected)
-    monkeypatch.setattr(line, 'twiss', prepare_action)
+    monkeypatch.setattr(line, 'twiss', unexpected)
     monkeypatch.setattr(line, 'set', unexpected)
     module.build_coupling_corr_optimizer(
         line=line, reference=reference, observation_names=['sd', 'sf.0'])

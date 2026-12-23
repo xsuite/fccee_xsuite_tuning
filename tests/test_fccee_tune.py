@@ -95,17 +95,14 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
     reference = evaluate()
     monkeypatch.setattr(line, 'twiss', evaluate)
     optimizer = tune_module.build_tune_corr_optimizer(line, reference)
-    assert optimizer.action_twiss.line is line
-    assert all(target.action is optimizer.action_twiss for target in optimizer.targets)
-    assert optimizer.action_twiss.kwargs['method'] == '4d'
-    assert optimizer.action_twiss.kwargs['chrom'] is False
-    assert not optimizer.action_twiss.allow_twiss_failure
+    assert optimizer.actions == [optimizer.measurement] and optimizer.action_twiss is None
+    assert all(target.action is optimizer.measurement for target in optimizer.targets)
     np.testing.assert_allclose(optimizer.response.matrix, [[1., 0.], [0., 2.]], atol=1e-8)
     np.testing.assert_array_equal(line.get(knobs), [0., 0.])
-    assert len(calls) == 4  # Reference, response probes, and default-action setup.
+    assert len(calls) == 3  # Reference and two response probes.
     assert optimizer.goal(reference)
     line.set(knobs, [.03, -.02])
-    current = evaluate()
+    current = optimizer.measurement.from_twiss(evaluate())
     cached = optimizer.response.svd
     def unexpected(*args, **kwargs):
         pytest.fail('A tune direction must not track or refactorize')

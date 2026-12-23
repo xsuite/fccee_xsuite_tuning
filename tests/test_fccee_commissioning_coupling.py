@@ -27,7 +27,7 @@ def problem(monkeypatch, temp_context_default_func):
     def measure(**kwargs):
         assert kwargs.get('chrom', False) is False
         skew, kick = float(line['skew']), float(line['orbit'])
-        return SimpleNamespace(skew=skew, kick=kick, qx=.31, qy=.32,
+        return SimpleNamespace(skew=skew, kick=kick, qx=.31, qy=.32, f1001=skew+0j, f1010=0j,
             c_minus=.0015-.001*skew, particle_on_co=object(),
             bx=np.zeros(2), by=np.zeros(2), objective=skew**2+kick**2)
 
@@ -38,13 +38,14 @@ def problem(monkeypatch, temp_context_default_func):
         line['orbit'] = .1 + .01 * abs(line['skew'])
         return SimpleNamespace(orbit=measure(), report=dict(ready=True))
 
-    def direction(twiss, *, rescale_tunes):
-        assert rescale_tunes
+    def direction(twiss):
         directions.append(twiss)
         return np.array([-2 * twiss.skew])
 
     monkeypatch.setattr(line, 'twiss4d', measure)
-    coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), vary=[SimpleNamespace(name='skew')], response=SimpleNamespace(svd=object()),
+    measurement = SyntheticMeasurement(line)
+    coupling = SimpleNamespace(measurement=measurement, vary=[SimpleNamespace(name='skew')], response=SimpleNamespace(svd=object()),
+        reference_measurement=measurement.from_twiss(measure(), ideal=True),
         correction_direction=direction, objective=lambda tw: tw.objective,
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                        coupling_rms=np.array([abs(tw.skew), 0.]), coupling_ip=0., dy_ip=0.),

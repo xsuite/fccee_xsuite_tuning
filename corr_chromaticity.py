@@ -1,7 +1,6 @@
 """Chromaticity correction using four sextupole family offsets."""
 
 from copy import copy
-from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -33,30 +32,24 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measure
         settings = copy(DEFAULT_CHROMATICITY_CORR_SETTINGS)
     twiss_kwargs.setdefault('delta_chrom', 2e-4)
     knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
+    measurement = measurement or ChromaticityMeasurement(
+        line, delta_chrom=twiss_kwargs['delta_chrom'])
+    target_values = measurement.from_twiss(reference, ideal=True)
     targets = [
-        xt.Target('dqx', value=reference.dqx,
-                  tol=settings.chromaticity_tol, tag='dqx'),
-        xt.Target('dqy', value=reference.dqy,
-                  tol=settings.chromaticity_tol, tag='dqy')
-    ]
-    vary = []
-    for knob in knobs:
-        vary.append(xt.Vary(knob, step=settings.response_step))
+        measurement.target(key, value=target_values[key], tol=settings.chromaticity_tol, tag=key)
+        for key in ('dqx', 'dqy')]
+    vary = [xt.Vary(knob, step=settings.response_step) for knob in knobs]
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
-        method='4d', delta0=0., chrom=True, radiation_integrals=False,
-        allow_twiss_failure=False,
-        co_guess=dict(x=0, px=0, y=0, py=0, zeta=0, delta=0),
-        **twiss_kwargs,
+        action_results={measurement: target_values},
         compute_metrics=compute_metrics, goal=goal, print_metrics=print_metrics,
         name='chromaticity',
         vary=vary, targets=targets)
+    optimizer.measurement = measurement
+    optimizer.reference_measurement = target_values
     optimizer.ideal_chromaticities = np.array([reference.dqx, reference.dqy])
     optimizer.chromaticity_tol = settings.chromaticity_tol
     optimizer.rcond = settings.rcond
-    optimizer.measurement = measurement or ChromaticityMeasurement(
-        line, delta_chrom=twiss_kwargs['delta_chrom'])
-    optimizer.correction_direction = partial(correction_direction, optimizer)
     if response is None:
         response = build_chromaticity_response(
             line, reference, knobs=knobs, step=settings.response_step, **twiss_kwargs)
@@ -109,12 +102,6 @@ def compute_metrics(optimizer, tw):
     values = np.array([tw.dqx, tw.dqy])
     error = values - optimizer.ideal_chromaticities
     return dict(chromaticities=values, chromaticity_error=error, objective=float(error @ error))
-
-
-def correction_direction(optimizer, measured):
-    """Minimum-norm sextupole-family increment from the fixed clean response."""
-    residual = optimizer.compute_metrics(measured)['chromaticity_error']
-    return -optimizer.response.svd.lstsq(residual, rcond=optimizer.rcond)
 
 
 class ChromaticityCorrection(CorrectionWithOrbit):

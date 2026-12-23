@@ -1,6 +1,5 @@
 """Phase optics: optimizer, response, metrics, goals and reporting."""
 
-from functools import partial
 import numpy as np
 import xtrack as xt
 
@@ -59,7 +58,6 @@ def build_phase_optics_corr_optimizer(line, reference, *, measurement,
     optimizer.horizontal_dispersion_rms_tol = settings.horizontal_dispersion_rms_tol
     optimizer.tune_tol = settings.tune_tol
     optimizer.set_response(response)
-    optimizer.correction_direction = partial(phase_correction_direction, optimizer)
     return optimizer
 
 
@@ -95,24 +93,6 @@ def print_phase_metrics(optimizer, measured, *, log=print):
         'Dx RMS [mm]', 1e3 * metrics['dx_rms'], 'tune errors', metrics['tune_error'])
 
 
-def phase_correction_direction(optimizer, measured):
-    """Return physical dk1 increments, scaling the whole direction to its bound."""
-    reference = optimizer.reference_measurement
-    residual = np.concatenate([np.atleast_1d(measured[key] - reference[key])
-                               for key in ('dmux', 'dmuy', 'dx', 'qx', 'qy')])
-    weights = np.array([target.weight for target in optimizer.targets])
-    scales = np.array([vary.weight for vary in optimizer.vary])
-    outputs = np.array([target.active for target in optimizer.targets])
-    inputs = np.array([vary.active for vary in optimizer.vary])
-    direction = np.zeros(len(optimizer.vary))
-    direction[inputs] = -scales[inputs] * optimizer.response.svd.lstsq(
-        (weights * residual)[outputs], rcond=optimizer.rcond)
-    largest = np.max(np.abs(direction))
-    if largest > optimizer.settings.max_trim_change:
-        direction *= optimizer.settings.max_trim_change / largest
-    return direction
-
-
 def install_optics_knobs(line):
     """Install new optics trims initialized to zero, preserving k1 family expressions."""
     table = line.get_table()
@@ -137,6 +117,15 @@ class OpticsCorrection(CorrectionWithOrbit):
         super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction,
                          tune_correction=tune_correction)
         self.optics_optimizer = optics_optimizer
+
+    def _direction(self, measured):
+        """Limit the largest physical trim change without rotating the step."""
+        direction = self.optimizer.correction_direction(measured)
+        largest = np.max(np.abs(direction))
+        limit = self.optimizer.settings.max_trim_change
+        if largest > limit:
+            direction *= limit / largest
+        return direction
 
     def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,
                 alternate_orbit=False, orbit_corrector_strength_weight=None,

@@ -139,7 +139,9 @@ def test_inner_tunes_can_run_without_orbit_alternation(inner):
 def test_coupling_can_use_the_same_inner_tune_correction(inner):
     p = inner
     module = importlib.import_module('corr_coupling')
-    optimizer = SimpleNamespace(measurement=SyntheticMeasurement(p.line), vary=p.optics.vary,
+    measurement = SyntheticMeasurement(p.line, readout=lambda tw: dict(f1001=tw.quad+0j, f1010=0j))
+    optimizer = SimpleNamespace(measurement=measurement, vary=p.optics.vary,
+        reference_measurement=measurement.from_twiss(p.snapshot().twiss, ideal=True),
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                         coupling_rms=np.array([abs(tw.quad), 0.]), coupling_ip=0., dy_ip=0.),
         c_minus_tol=.003, dy_rms_tol=np.inf,
