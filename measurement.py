@@ -1,5 +1,7 @@
 """One acquisition, retained observable readings, and common readout hooks."""
 
+from contextlib import contextmanager
+
 import xtrack as xt
 from commissioning_radiation import correction_twiss
 
@@ -41,12 +43,30 @@ class Measurement(xt.Action):
         self.reference_twiss = reference
         self.rng = rng
         self.twiss_kwargs = dict(twiss_kwargs, chrom=False)
+        self._probe_kwargs = None
+
+    @contextmanager
+    def ideal_probes(self, **twiss_kwargs):
+        """Use the reference orbit and bypass readout errors for numerical responses."""
+        options = dict(self.twiss_kwargs, **twiss_kwargs)
+        options.setdefault('co_guess', self.reference_twiss.particle_on_co)
+        options.setdefault('radiation_integrals', False)
+        if getattr(self.line, '_radiation_model', None) != 'mean':
+            options.setdefault('delta0', 0.)
+        previous = self._probe_kwargs
+        self._probe_kwargs = options
+        try:
+            yield
+        finally:
+            self._probe_kwargs = previous
 
     def run(self, allow_failure=False, *, co_guess=None):
-        kwargs = self.twiss_kwargs.copy()
+        ideal = self._probe_kwargs is not None
+        kwargs = (self._probe_kwargs if ideal else self.twiss_kwargs).copy()
         if co_guess is not None:
             kwargs['co_guess'] = co_guess
-        return self.from_twiss(correction_twiss(self.line, reference=self.reference_twiss, **kwargs))
+        twiss = correction_twiss(self.line, reference=self.reference_twiss, **kwargs)
+        return self.from_twiss(twiss, ideal=ideal)
 
     def from_twiss(self, twiss, *, ideal=False):
         """Start a new acquisition; use its get() method to share other readings."""

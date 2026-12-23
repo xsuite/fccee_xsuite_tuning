@@ -20,7 +20,7 @@ def inner(problem, monkeypatch):
         return np.array([tw.qx-.31, tw.qy-.32])
     p.tunes = SimpleNamespace(measurement=tune_module.TuneMeasurement(p.line), vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
         goal=lambda tw: np.all(abs(errors(tw)) < 1e-5),
-        compute_metrics=lambda tw: dict(tune_error=errors(tw)),
+        compute_metrics=lambda tw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)),
         correction_direction=lambda tw: -errors(tw))
     p.tune_correction = tune_module.TuneCorrection(p.line, tune_optimizer=p.tunes,
         orbit_correction=p.cleanup)

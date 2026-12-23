@@ -23,22 +23,23 @@ DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
 )
 
 
-def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None, response=None, **twiss_kwargs):
+def build_tune_targets(measurement, reference, settings):
+    return [measurement.target(key, value=reference[key], tol=settings.tune_tol, tag=key)
+            for key in ('qx', 'qy')]
+
+
+def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None,
+                              response=None, tune_knobs=None, **twiss_kwargs):
     """Build tune correction; response accepts a raw matrix or exported Xdeps data."""
     if settings is None:
         settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
-    circuits = line.metadata['correction_knobs']['tunes']
-    knobs = circuits['knobs']
-    if response is None:
-        response = build_tune_response(
-            reference, line=line, tune_knobs=knobs, **twiss_kwargs)
+    if tune_knobs is None:
+        tune_knobs = line.metadata['correction_knobs']['tunes']['knobs']
     measurement = measurement or TuneMeasurement(line)
     measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
-    targets = [
-        measurement.target(key, value=target_values[key], tol=settings.tune_tol, tag=key)
-        for key in ('qx', 'qy')]
-    vary = [xt.Vary(knob, step=1e-7) for knob in knobs]
+    targets = build_tune_targets(measurement, target_values, settings)
+    vary = [xt.Vary(knob, step=1e-7) for knob in tune_knobs]
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: target_values},
@@ -49,6 +50,9 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=Non
     optimizer.measurement = measurement
     optimizer.reference_measurement = target_values
     optimizer.rcond = 0.
+    if response is None:
+        with measurement.ideal_probes(**twiss_kwargs):
+            response = optimizer.build_response()
     optimizer.set_response(response)
     optimizer.tune_tol = settings.tune_tol
 
@@ -77,7 +81,9 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
 def compute_metrics(optimizer, tw):
     reference = optimizer.reference
     tunes = np.array([tw.qx, tw.qy])
-    return dict(tunes=tunes, tune_error=tunes - np.array([reference.qx, reference.qy]))
+    residual = optimizer.weighted_residual(tw)
+    return dict(tunes=tunes, tune_error=tunes - np.array([reference.qx, reference.qy]),
+                objective=float(residual @ residual))
 
 
 def tune_goal(tw, reference, *, tolerance):
@@ -95,25 +101,9 @@ def print_metrics(optimizer, tw, *, log=print):
 
 
 def build_tune_response(tw, *, line, tune_knobs, **twiss_kwargs):
-    """Numerical two-family tune response, with all probe settings restored."""
-    baseline = np.array(line.get(tune_knobs))
-    central = tw
-    if getattr(line, '_radiation_model', None) == 'mean':
-        central = correction_twiss(line, reference=tw, chrom=False,
-                                   co_guess=tw.particle_on_co, **twiss_kwargs)
-    else:
-        twiss_kwargs.setdefault('delta0', 0.)
-    jac = np.empty((2, 2))
-    try:
-        for j in range(2):
-            line[tune_knobs[j]] = baseline[j] + 1e-7
-            probe = correction_twiss(line, reference=tw, chrom=False, radiation_integrals=False,
-                                     co_guess=tw.particle_on_co, **twiss_kwargs)
-            jac[:, j] = (np.array([probe.qx, probe.qy]) - np.array([central.qx, central.qy])) / 1e-7
-            line.set(tune_knobs, baseline)
-    finally:
-        line.set(tune_knobs, baseline)
-    return jac
+    """Return the physical matrix for callers that only need the tune response."""
+    optimizer = build_tune_corr_optimizer(line, tw, tune_knobs=tune_knobs, **twiss_kwargs)
+    return optimizer.response.matrix
 
 
 class TuneCorrection(CorrectionWithOrbit):
@@ -126,7 +116,7 @@ class TuneCorrection(CorrectionWithOrbit):
     def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
                 orbit_corrector_strength_weight=None, max_orbit_failures=None,
                 max_consecutive_orbit_failures=None):
-        """Accept a strictly smaller squared tune error after optional orbit cleanup."""
+        """Accept a smaller weighted objective after optional orbit cleanup."""
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             max_orbit_failures=max_orbit_failures,
@@ -170,15 +160,19 @@ class TuneCorrection(CorrectionWithOrbit):
         optimizer = self.optimizer
         original = np.array(self.line.get(self.correction_knobs))
         retained = original.copy()
-        weights = np.array([target.weight for target in optimizer.targets])
-        scales = np.array([vary.weight for vary in optimizer.vary])
+        # Request physical tune offsets, preserving any other fitted readings.
+        targets = [t for t in optimizer.targets if t.active]
+        inputs = np.array([v.active for v in optimizer.vary])
+        scales = np.array([v.weight for v in optimizer.vary])[inputs]
         best_twiss, best_distance = None, np.inf
         report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
         self.report, self.measured = report, None
         try:
             for offset in product((0., -tune_step, tune_step), repeat=2):
-                delta = scales * optimizer.response.svd.lstsq(
-                    weights * np.array(offset), rcond=optimizer.rcond)
+                requested = dict(qx=offset[0], qy=offset[1])
+                rhs = np.array([t.weight * requested.get(t.tag, 0.) for t in targets])
+                delta = np.zeros(len(original))
+                delta[inputs] = scales * optimizer.response.svd.lstsq(rhs, rcond=optimizer.rcond)
                 self.line.set(self.correction_knobs, original + delta)
                 trial = dict(tune_offset=list(offset), trim_change=delta.tolist(), success=False)
                 try:
@@ -206,8 +200,3 @@ class TuneCorrection(CorrectionWithOrbit):
             self.line.set(self.correction_knobs, retained)
             self.accepted_knob_values = np.array(self.line.get(self.knob_names))
         return SimpleNamespace(twiss=best_twiss, report=report)
-
-    def _metrics(self, measured):
-        metrics = super()._metrics(measured)
-        metrics['objective'] = float(np.sum(np.array(metrics['tune_error'])**2))
-        return metrics

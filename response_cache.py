@@ -31,7 +31,22 @@ def save_optimizer_responses(directory, optimizers):
     metadata = {}
     for name, optimizer in optimizers.items():
         data = optimizer.response.to_dict(include_svd=True)
-        np.save(directory / f'{name}_matrix.npy', data.pop('matrix'))
+        matrix = data.pop('matrix')
+        if name == 'tunes':
+            # IP feedback reads tunes_matrix.npy directly in physical (Qx, Qy)
+            # and installed family order, independently of the global fit.
+            rows, columns = data['layout']['rows'], data['layout']['columns']
+            families = list(optimizer.measurement.line.metadata['correction_knobs']['tunes']['knobs'])
+            if rows != ['qx', 'qy'] or columns != families:
+                if (any(rows.count(key) != 1 for key in ('qx', 'qy'))
+                        or any(columns.count(key) != 1 for key in families)):
+                    raise ValueError('IP feedback requires qx, qy and each installed tune family exactly once')
+                tunes = [rows.index(key) for key in ('qx', 'qy')]
+                knobs = [columns.index(key) for key in families]
+                np.save(directory / 'tunes_matrix.npy', matrix[np.ix_(tunes, knobs)])
+                data['separate_fit_matrix'] = True
+        suffix = 'fit_matrix' if data.get('separate_fit_matrix') else 'matrix'
+        np.save(directory / f'{name}_{suffix}.npy', matrix)
         for key in ('U', 's', 'Vh'):
             np.save(directory / f'{name}_{key}.npy', data['svd'].pop(key))
         metadata[name] = data
@@ -49,7 +64,8 @@ class CachedResponses:
     def __getitem__(self, name):
         """Load one portable Xdeps response, including its memory-mapped SVD."""
         data = deepcopy(self.metadata[name])
-        data['matrix'] = np.load(self.directory / f'{name}_matrix.npy', mmap_mode='r')
+        suffix = 'fit_matrix' if data.pop('separate_fit_matrix', False) else 'matrix'
+        data['matrix'] = np.load(self.directory / f'{name}_{suffix}.npy', mmap_mode='r')
         for key in ('U', 's', 'Vh'):
             data['svd'][key] = np.load(self.directory / f'{name}_{key}.npy', mmap_mode='r')
         return data

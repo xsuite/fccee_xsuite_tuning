@@ -10,7 +10,6 @@ from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
 from beam_measurements import ChromaticityMeasurement
 from correction_knobs import install_correction_knob
-from commissioning_radiation import correction_twiss
 
 
 DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
@@ -22,7 +21,13 @@ DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
 SEXTUPOLE_FAMILY_KNOBS = ('ksf1', 'ksf2', 'ksd1', 'ksd2')
 
 
-def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measurement=None, response=None, **twiss_kwargs):
+def build_chromaticity_targets(measurement, reference, settings):
+    return [measurement.target(key, value=reference[key], tol=settings.chromaticity_tol, tag=key)
+            for key in ('dqx', 'dqy')]
+
+
+def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measurement=None,
+                                      response=None, knobs=None, **twiss_kwargs):
     """Build a fixed family response and target the aligned machine's chromaticities.
 
     The shared reference includes chromaticities at nominal nonlinear strength.
@@ -31,15 +36,13 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measure
     """
     if settings is None:
         settings = copy(DEFAULT_CHROMATICITY_CORR_SETTINGS)
-    twiss_kwargs.setdefault('delta_chrom', 2e-4)
-    knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
+    if knobs is None:
+        knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
     measurement = measurement or ChromaticityMeasurement(
-        line, delta_chrom=twiss_kwargs['delta_chrom'])
+        line, delta_chrom=twiss_kwargs.get('delta_chrom', 2e-4))
     measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
-    targets = [
-        measurement.target(key, value=target_values[key], tol=settings.chromaticity_tol, tag=key)
-        for key in ('dqx', 'dqy')]
+    targets = build_chromaticity_targets(measurement, target_values, settings)
     vary = [xt.Vary(knob, step=settings.response_step) for knob in knobs]
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
@@ -49,12 +52,12 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measure
         vary=vary, targets=targets)
     optimizer.measurement = measurement
     optimizer.reference_measurement = target_values
-    optimizer.ideal_chromaticities = np.array([reference.dqx, reference.dqy])
+    optimizer.ideal_chromaticities = np.array([target_values.dqx, target_values.dqy])
     optimizer.chromaticity_tol = settings.chromaticity_tol
     optimizer.rcond = settings.rcond
     if response is None:
-        response = build_chromaticity_response(
-            line, reference, knobs=knobs, step=settings.response_step, **twiss_kwargs)
+        with measurement.ideal_probes(**twiss_kwargs):
+            response = optimizer.build_response()
     optimizer.set_response(response)
     return optimizer
 
@@ -78,26 +81,12 @@ def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
 
 
 def build_chromaticity_response(line, reference, *, knobs, step, **twiss_kwargs):
-    """Numerical d(dqx,dqy)/d(family offset), restoring every probe."""
-    twiss_kwargs.setdefault('delta_chrom', 2e-4)
-    baseline = np.array(line.get(knobs))
-    if getattr(line, '_radiation_model', None) != 'mean':
-        twiss_kwargs.setdefault('delta0', 0.)
-    response = np.empty((2, len(knobs)))
-    try:
-        for column, knob in enumerate(knobs):
-            line[knob] = baseline[column] + step
-            plus = correction_twiss(line, reference=reference, chrom=True, radiation_integrals=False,
-                               co_guess=reference.particle_on_co, **twiss_kwargs)
-            line[knob] = baseline[column] - step
-            minus = correction_twiss(line, reference=reference, chrom=True, radiation_integrals=False,
-                               co_guess=reference.particle_on_co, **twiss_kwargs)
-            response[:, column] = np.array([plus.dqx - minus.dqx,
-                                             plus.dqy - minus.dqy]) / (2 * step)
-            line[knob] = baseline[column]
-    finally:
-        line.set(knobs, baseline)
-    return response
+    """Return the physical matrix for callers that only need the family response."""
+    settings = copy(DEFAULT_CHROMATICITY_CORR_SETTINGS)
+    settings.response_step = step
+    optimizer = build_chromaticity_corr_optimizer(
+        line, reference, knobs=knobs, settings=settings, **twiss_kwargs)
+    return optimizer.response.matrix
 
 
 def compute_metrics(optimizer, tw):
@@ -105,7 +94,8 @@ def compute_metrics(optimizer, tw):
         return dict(chromaticities=None, chromaticity_error=None, objective=None)
     values = np.array([tw.dqx, tw.dqy])
     error = values - optimizer.ideal_chromaticities
-    return dict(chromaticities=values, chromaticity_error=error, objective=float(error @ error))
+    residual = optimizer.weighted_residual(tw)
+    return dict(chromaticities=values, chromaticity_error=error, objective=float(residual @ residual))
 
 
 class ChromaticityCorrection(CorrectionWithOrbit):

@@ -838,11 +838,11 @@ analytical derivative. Stopping goals, safety limits and diagnostics remain
 explicit decisions. A term that preserves the incoming optics, for example,
 can contribute to the fit without becoming a stopping condition.
 
-The [IP waist](corr_waist.py) follows this rule. Earlier modules still have
-separate definitions in places, including the phase-optics analytical
-response and the chromaticity probes. When updating a module, test that
-adding a target in one place changes both the regenerated response and the
-step computed from a saved measurement.
+The [IP waist](corr_waist.py), [tune](corr_tune.py) and
+[chromaticity](corr_chromaticity.py) fits follow this rule. Some analytical
+responses, including phase optics, still define rows separately. When updating
+a module, test that adding a target in one place changes both the regenerated
+response and the step computed from a saved measurement.
 
 ## Shared observable measurements
 
@@ -1029,14 +1029,22 @@ endpoint must pass the BPM bounds. Coupling requires strict decrease of its
 unscaled RDT/Dy objective; optics uses the noisy phase/Dx/tune objective and
 its three-sigma margin. Tunes remain in the optics objective and goal.
 
-`corr_tune.TuneCorrection` wraps the existing two-family optimizer. The inner
-call skips already acceptable tunes; otherwise it tries one direction with
-backtracking and requires a strictly smaller squared tune error. It has no
-phase or BPM gate and performs no further orbit cleanup: the parent checks the
-complete trial afterward. Its model remains a clean two-family forward-
-difference response with `h=1e-7 m^-2` and no SVD truncation. The class can still
-be used independently; `101` shares it between the initial stability check and
-the inner correction steps.
+`corr_tune.TuneCorrection` skips already acceptable tunes. Otherwise it tries
+one direction with backtracking and requires a smaller sum of squared weighted
+residuals. The default weights of 10 on both tunes multiply the old objective
+by 100 and preserve the ordering of trials. The stopping test still uses the
+physical tune errors. The parent checks phase and BPM limits after the trial.
+
+Edit `build_tune_targets` or `build_chromaticity_targets` to change the fit.
+During preparation, `100b` uses Xdeps `build_response()` with the same targets
+and varies as correction. Each probe uses the nominal orbit guess and bypasses
+measurement errors. New tune responses use centered differences at ±1e-7 m⁻²
+with no SVD truncation. Existing forward-difference caches remain usable with
+the original layout. Run `100b` to use centered responses or after editing the fit.
+IP feedback requires the `qx` and `qy` rows and the installed tune families.
+It reads those physical derivatives in installed family order from
+`tunes_matrix.npy`. If the fit uses a different layout, the cache stores its
+full matrix separately in `tunes_fit_matrix.npy`.
 
 `TuneCorrection.scan(co_guess=..., tune_step=.05)` provides a startup
 rescue when full Twiss is unavailable. It tries all nine combinations
@@ -1120,8 +1128,8 @@ noise-free `dqx`/`dqy` through the shared acquisition interface. Settings live i
 `settings.chromaticity`; the active tolerance belongs to `chromaticity_optimizer`.
 
 After on-momentum goals pass, one Q' direction is tried with gains from 1 to
-1/256. The first finite reduction of the squared Q' residuals is accepted;
-these trials do not run inner orbit or tune correction. All goals are then
+1/256. The first finite reduction of the sum of squared weighted residuals is accepted.
+These trials skip inner orbit and tune correction. All goals are then
 rechecked, and the outer loop repairs any disturbed on-momentum observables
 before another Q' attempt. A destination is accepted only when all goals pass
 together; rejection restores sextupole trims along with the other machine knobs.

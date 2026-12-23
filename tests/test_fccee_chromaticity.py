@@ -164,11 +164,46 @@ def test_chromaticity_step_uses_active_targets_and_trims(chromaticity_module, mo
     measured = opt.measurement.from_twiss(reference)
     measured['dqx'], measured['dqy'] = 2.5, -10.
     opt.targets[1].active = False
+    opt.targets[0].weight = 3.
     opt.vary[0].active = False
+    metrics = opt.compute_metrics(measured)
+    assert metrics['objective'] == pytest.approx(1.5**2)
+    np.testing.assert_allclose(metrics['chromaticity_error'], [.5, -13.])
     direction = opt.correction_direction(measured)
     expected = -.5 * matrix[0, 1:] / np.sum(matrix[0, 1:]**2)
     np.testing.assert_allclose(direction, np.r_[0., expected], atol=1e-14)
     np.testing.assert_array_equal(line.get(knobs), np.zeros(4))
+
+
+def test_added_chromaticity_target_controls_backtracking(chromaticity_module, monkeypatch):
+    line = sextupole_line()
+    knobs = chromaticity_module.install_chromaticity_knobs(line)
+    original = chromaticity_module.build_chromaticity_targets
+
+    def targets(m, ref, settings):
+        return [*original(m, ref, settings),
+                m.target(lambda tw: tw.dqx + tw.dqy, value=6., weight=2., tol=1e-8, tag='sum')]
+
+    def twiss(**kwargs):
+        x, y, _, _ = line.get(knobs)
+        return xd.Table(dict(name=np.array(['ip']), particle_on_co=object(),
+                             dqx=2.+error+x, dqy=3.+response_y*y), col_names=['name'])
+
+    error, response_y = 0., 1.
+    monkeypatch.setattr(chromaticity_module, 'build_chromaticity_targets', targets)
+    monkeypatch.setattr(line, 'twiss4d', twiss)
+    opt = chromaticity_module.build_chromaticity_corr_optimizer(line, twiss())
+    np.testing.assert_allclose(opt.response.matrix[-1], [1., 1., 0., 0.])
+    # The actual machine has no vertical response. The full step improves Q'
+    # in isolation, but changes the sum too much. The half step improves the fit.
+    error, response_y = 1., 0.
+    correction = chromaticity_module.ChromaticityCorrection(line, chromaticity_optimizer=opt)
+    result = correction.correct(measured=opt.measurement.run(), max_iterations=1, gains=(1., .5))
+    full, half = result.report['trials']
+    assert full['after']['chromaticity_error'][0] == pytest.approx(4/9)
+    assert full['after']['objective'] > 1. and not full['accepted']
+    assert half['after']['objective'] < 1. and half['accepted']
+    np.testing.assert_allclose(line.get(knobs), [-5/18, 2/9, 0., 0.], atol=1e-10)
 
 
 def test_chromaticity_probes_restore_on_failure(chromaticity_module, monkeypatch):
@@ -183,6 +218,27 @@ def test_chromaticity_probes_restore_on_failure(chromaticity_module, monkeypatch
         chromaticity_module.build_chromaticity_response(
             line, SimpleNamespace(particle_on_co=object()), knobs=knobs, step=1e-4)
     assert line.get(knobs) == before
+
+
+def test_chromaticity_ideal_probes_restore_measurement_after_failure(chromaticity_module, monkeypatch):
+    line = sextupole_line()
+    knobs = chromaticity_module.install_chromaticity_knobs(line)
+    reference = xd.Table(dict(name=np.array(['ip']), dqx=2., dqy=3.,
+                              particle_on_co=object()), col_names=['name'])
+    measurement = chromaticity_module.ChromaticityMeasurement(line)
+    draws = []
+    monkeypatch.setattr(measurement, '_apply_noise', lambda data: draws.append(True))
+    def evaluate(**kwargs):
+        if line[knobs[0]] < 0:
+            raise ValueError('Failed negative probe')
+        return reference
+    monkeypatch.setattr(line, 'twiss4d', evaluate)
+    with pytest.raises(ValueError, match='Failed negative probe'):
+        chromaticity_module.build_chromaticity_corr_optimizer(line, reference, measurement=measurement)
+    assert not draws
+    np.testing.assert_array_equal(line.get(knobs), np.zeros(4))
+    measurement.run()
+    assert draws == [True]
 
 
 

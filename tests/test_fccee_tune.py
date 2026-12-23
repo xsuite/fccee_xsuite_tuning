@@ -99,7 +99,7 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
     assert all(target.action is optimizer.measurement for target in optimizer.targets)
     np.testing.assert_allclose(optimizer.response.matrix, [[1., 0.], [0., 2.]], atol=1e-8)
     np.testing.assert_array_equal(line.get(knobs), [0., 0.])
-    assert len(calls) == 3  # Reference and two response probes.
+    assert calls == [None, orbit, orbit, orbit, orbit]  # Reference and +/- for each trim.
     assert optimizer.goal(reference)
     line.set(knobs, [.03, -.02])
     current = optimizer.measurement.from_twiss(evaluate())
@@ -114,6 +114,57 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
     np.testing.assert_array_equal(line.get(knobs), [.03, -.02])
 
 
+def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkeypatch, tmp_path):
+    from response_cache import CachedResponses, save_optimizer_responses
+    line = xt.Line()
+    line['kqf2'], line['kqd1'] = .5, -.4
+    knobs = tune_module.install_tune_knobs(line)
+    calls = []
+
+    def twiss(**kwargs):
+        x, y = line.get(knobs)
+        calls.append((x, y))
+        return xt.Table(dict(name=np.array(['ip']), particle_on_co=object(),
+                             qx=.31+x, qy=.32+2*y), col_names=['name'])
+
+    reference = twiss()
+    monkeypatch.setattr(line, 'twiss4d', twiss)
+    original = tune_module.build_tune_targets
+
+    def targets(measurement, ref, settings):
+        qx, qy = original(measurement, ref, settings)
+        extra = measurement.target(lambda m: m.qx+m.qy, value=.64,
+                                   weight=5., tol=1e-8, tag='sum')
+        return [qy, extra, qx]
+
+    monkeypatch.setattr(tune_module, 'build_tune_targets', targets)
+    def build(response=None):
+        return tune_module.build_tune_corr_optimizer(
+            line, reference, tune_knobs=knobs[::-1], response=response)
+
+    opt = build()
+    assert len(calls) == 5
+    matrix = np.array([[2., 0.], [2., 1.], [0., 1.]])
+    np.testing.assert_allclose(opt.response.matrix, matrix, atol=1e-9)
+    save_optimizer_responses(tmp_path, {'tunes': opt})
+    np.testing.assert_allclose(np.load(tmp_path/'tunes_matrix.npy'), np.diag([1., 2.]))
+    cached = build(CachedResponses(tmp_path)['tunes'])
+    measured = cached.measurement.from_twiss(reference)
+    assert cached.compute_metrics(measured)['objective'] == pytest.approx(.05**2)
+    assert cached.goal(measured)  # Physical tune criteria are independent of the extra row.
+    weighted = np.array([10., 5., 10.])[:, None] * matrix
+    expected = np.linalg.lstsq(weighted, [0., .05, 0.], rcond=None)[0]
+    np.testing.assert_allclose(cached.correction_direction(measured), expected)
+    assert len(calls) == 5
+
+    correction = tune_module.TuneCorrection(line, tune_optimizer=cached)
+    result = correction.scan(co_guess=reference.particle_on_co, tune_step=.01)
+    for trial in result.report['trials']:
+        x, y = trial['tune_offset']
+        expected = np.linalg.lstsq(weighted, [10*y, 0., 10*x], rcond=None)[0]
+        np.testing.assert_allclose(trial['trim_change'], expected, atol=1e-10)
+
+
 @pytest.fixture
 def tune_scan(tune_module, monkeypatch):
     from xdeps.optimize.matrixutils import SVD
@@ -125,9 +176,10 @@ def tune_scan(tune_module, monkeypatch):
     weights, scales = np.array([2., 3.]), np.array([.1, .2])
     optimizer = SimpleNamespace(
         measurement=tune_module.TuneMeasurement(line),
-        vary=[SimpleNamespace(name=name, weight=weight)
+        vary=[SimpleNamespace(name=name, weight=weight, active=True)
               for name, weight in zip(('tune_x', 'tune_y'), scales)],
-        targets=[SimpleNamespace(weight=weight) for weight in weights], rcond=0.,
+        targets=[SimpleNamespace(tag=key, weight=w, active=True)
+                 for key, w in zip(('qx', 'qy'), weights)], rcond=0.,
         response=SimpleNamespace(svd=SVD(weights[:, None]*jacobian*scales)),
         compute_metrics=lambda tw: dict(tune_error=np.array([tw.qx-.31, tw.qy-.32])))
     correction = tune_module.TuneCorrection(line, tune_optimizer=optimizer)

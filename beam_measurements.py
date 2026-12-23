@@ -26,7 +26,7 @@ class ChromaticityMeasurement(Measurement):
 
     def _extract(self, acquisition):
         twiss = acquisition.twiss
-        if 'dqx' not in twiss or 'dqy' not in twiss:
+        if not hasattr(twiss, 'dqx') or not hasattr(twiss, 'dqy'):
             twiss = correction_twiss(self.line, reference=self.reference_twiss,
                                      co_guess=twiss.particle_on_co, **self.twiss_kwargs)
         return dict(name=np.array([], dtype=str), dqx=float(twiss.dqx), dqy=float(twiss.dqy),
