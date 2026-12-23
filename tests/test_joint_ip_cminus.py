@@ -152,3 +152,120 @@ def test_wider_search_cannot_bypass_phase_limit():
     assert not info['success'] and not info['first_attempt']['success']
     assert info['search_bound'] == 4.
     assert info['rejected'] == 'Nonlinear C- constraints'
+
+
+def test_bpm_coupling_observable_gradient_and_tune_refresh():
+    from joint_ip_cminus import BPMCoupling
+
+    rng = np.random.default_rng(76)
+    values = rng.normal(size=28)*.002
+    model = BPMCoupling(SimpleNamespace(qx=170.25, qy=138.125))
+    value = model(values)
+    gradient = model.gradient(values)
+    h = 1e-8
+    fd = [(model(values + h*d) - model(values - h*d))/(2*h) for d in np.eye(len(values))]
+    np.testing.assert_allclose(gradient, fd, rtol=1e-6, atol=1e-10)
+    model.update_tunes(SimpleNamespace(qx=170.25, qy=138.1875))
+    assert model(values) == pytest.approx(value/2)
+    np.testing.assert_allclose(model.gradient(values), gradient/2)
+    np.testing.assert_array_equal(model.gradient(np.zeros_like(values)), 0.)
+
+
+def skew_example():
+    import xtrack as xt
+
+    line = xt.Line()
+    line.set(['left', 'right'], [.002, -.001])
+    # Two objective rows, then one BPM per offset. C- rows exist only on disk.
+    slices = {'phase': (slice(0, 2), .01)}
+    for i, prefix in enumerate(('', 'off_-0.0030_')):
+        start = 2 + 6*i
+        slices[prefix+'global_cminus'] = (slice(start, start+2), .0001)
+        for j, part in enumerate(('f1001_real', 'f1001_imag', 'f1010_real', 'f1010_imag')):
+            k = start + 2 + j
+            slices[prefix+'bpm_'+part] = (slice(k, k+1), .1)
+    matrix = np.zeros((10, 2))
+    matrix[:2] = np.eye(2)
+    matrix[2] = [.01, 0.]
+    matrix[6] = [.01, -.01]
+    tw = SimpleNamespace(qx=170.2, qy=138.1, c_minus=.0003)
+    ev = SimpleNamespace(model=SimpleNamespace(line=line), knobs=['left', 'right'],
+        spec=dict(scales=[2e-5, 3e-6]), fit_rows=rdt_fit_rows(slices, 14), slices=slices,
+        last_twiss=tw, last_off={-.003: tw}, base_off={-.003: tw},
+        target=matrix @ np.array([3., 3.]), last_vector=np.zeros(10),
+        fit=JointFitSettings(bpm_rdt_limits=LIMITS, phase_margin=.03),
+        settings=SimpleNamespace(c_minus_tolerance=.0005, off_coupling_growth=1.2),
+        constraints=[dict(name='bpm_f1001', indices=np.array([2, 3]),
+                          center=np.zeros(2), radius=.04)])
+    return ev, dict(matrix=matrix)
+
+
+def test_optimizer_matches_phase_proposal_at_two_offsets_after_partial_gain():
+    from joint_ip_skew import build_skew_corr_optimizer
+
+    ev, response = skew_example()
+    opt = build_skew_corr_optimizer(ev, response)
+    assert len(opt.targets) == 10
+    assert not any('cminus' in tag for tag in opt.response.rows)
+    scales = np.asarray(ev.spec['scales'])
+    initial = np.array(opt.response.reference_knobs)
+    for total in (np.zeros(2), np.array([.5, .75])):
+        ev.model.line.set(ev.knobs, initial + scales*total)
+        vector = response['matrix'] @ total
+        phase = phase_constraints(ev, response['matrix'], vector)
+        expected, old = propose(response, vector, ev.target, total, ev.constraints, ev.fit,
+                                phase=phase)
+        data = {opt.measurement: vector*opt.measurement.scales}
+        dk, info = opt.compute_constrained_lstsq_step(
+            action_results=data, knob_regularization_weight=.03,
+            knob_regularization_target=initial, max_scaled_step=20., return_info=True)
+        assert info['success'] and old['success']
+        assert info['active_constraints'] == old['active_offsets'] == ['+0.0000', '-0.0030']
+        np.testing.assert_allclose(dk/scales, expected, atol=1e-8)
+        status = opt.constraint_status(action_results=data, knob_changes=dk)
+        assert status.met.all()
+        for key, prediction in phase.items():
+            assert status['value', key] == pytest.approx(prediction.evaluate(expected))
+            assert status['limit', key] == pytest.approx(.97*.0005)
+
+
+def test_joint_trials_refresh_tune_split_only_after_acceptance(monkeypatch):
+    from correction_optimizer import CorrectionOptimizer
+    from joint_ip_skew import correct_skew
+
+    ev, response = skew_example()
+    line = ev.model.line
+    initial = np.array(line.get(ev.knobs))
+    ev.feedback = SimpleNamespace(names=[])
+    ev.last_feedback = None
+    ev.fit = JointFitSettings(bpm_rdt_limits=LIMITS, phase_margin=.03, max_iterations=2)
+    ev.validate = lambda: None
+    ev.violations = lambda vector: np.zeros(1)
+    ev.acceptance = lambda **kw: []
+    ev.metrics = lambda: {}
+    ev.set = lambda values: line.set(ev.knobs, values)
+    measurements = []
+    def evaluate():
+        total = (np.array(line.get(ev.knobs))-initial)/ev.spec['scales']
+        measurements.append(total)
+        ev.last_twiss = SimpleNamespace(qx=170.15, qy=138.1, c_minus=.0004)
+        ev.last_off = {-.003: ev.last_twiss}
+        ev.last_vector = response['matrix'] @ total
+        return ev.last_vector
+    ev.evaluate = evaluate
+    calls = []
+    compute = CorrectionOptimizer.compute_constrained_lstsq_step
+    def inspect_step(self, **kwargs):
+        calls.append((self.response, self.constraints['+0.0000'].function.tune_split))
+        return compute(self, **kwargs)
+    monkeypatch.setattr(CorrectionOptimizer, 'compute_constrained_lstsq_step', inspect_step)
+
+    rows = []
+    result = correct_skew(ev, response, rows.append)
+    assert result['accepted_steps'] == len(measurements) == len(calls) == 2
+    assert calls[0][0] is calls[1][0]
+    np.testing.assert_allclose([c[1] for c in calls], [.1, .05])
+    for row in rows:
+        assert row['trials'][0]['predicted_c_minus']['+0.0000'] == pytest.approx(.97*.0005)
+        assert row['trials'][0]['measured_c_minus']['+0.0000'] == .0004
+        assert row['solver']['predicted_limits']['-0.0030'] == pytest.approx(.97*.0005)

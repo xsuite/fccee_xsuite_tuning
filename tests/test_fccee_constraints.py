@@ -89,3 +89,52 @@ def test_infeasible_and_missing_measurements():
     opt.set_response(None)
     with pytest.raises(ValueError, match='fixed response'):
         opt.compute_constrained_lstsq_step(action_results=data)
+
+
+def test_callable_uses_declared_unweighted_observables_and_physical_steps():
+    line = xt.Line()
+    line.set(['a', 'b'], [2., 3.])
+    reading = dict(x=1., y=-2., z=0.)
+    action = xt.Action(lambda: pytest.fail('Unexpected measurement'))
+    x = action.target('x', value=5., weight=7.)
+    y = xt.Target('y', action=action, weight=13.)
+    z = xt.Target('z', action=action, weight=.01)
+    # In physical increments the three readings are 1+da, -2+db, 3*da.
+    # Only a is active. The first limit becomes 9*da**2 + 1 + da <= 3.75.
+    limit = Constraint.from_callable(
+        [z, x, y], function=lambda v: v[0]**2 + v[1] + v[2] + 2.,
+        gradient=lambda v: [2*v[0], 1., 1.], upper=3.75, tag='mixed')
+    opt = CorrectionOptimizer(line, reading, settings=None, compute_metrics=lambda *_: {},
+        goal=lambda *_: False, targets=[x], constraints=[limit],
+        vary=[xt.Vary('a', weight=.2, step=.01), xt.Vary('b', weight=4., active=False)])
+    opt.set_response([[1., 0.], [3., 0.], [0., 1.]])
+    step, info = opt.compute_constrained_lstsq_step(action_results=[reading], return_info=True)
+    np.testing.assert_allclose(step, [.5, 0.], atol=1e-7)
+    assert info['active_constraints'] == ['mixed']
+    assert opt.constraint_status(action_results=[reading]).value[0] == 1.
+    status = opt.constraint_status(action_results=[reading], knob_changes=step)
+    assert status.met[0] and status.value[0] == pytest.approx(3.75)
+    opt.constraints['mixed'].active = False
+    assert opt.compute_constrained_lstsq_step(action_results=[reading]) == pytest.approx([4., 0.])
+    assert opt.get_knob_values() == {'a': 2., 'b': 3.}
+
+
+@pytest.mark.parametrize('upper', [0., -1.])
+def test_signed_callable_limits_and_invalid_gradients(upper):
+    line = xt.Line()
+    line['q'] = 0.
+    action = xt.Action(lambda: pytest.fail('Unexpected measurement'))
+    row = action.target('x', value=2.)
+    limit = Constraint.from_callable(row, function=lambda v: v[0], gradient=lambda v: [1.],
+                                     upper=upper)
+    opt = CorrectionOptimizer(line, dict(x=0.), settings=None, compute_metrics=lambda *_: {},
+        goal=lambda *_: False, targets=[row], constraints=[limit],
+        vary=[xt.Vary('q', weight=2.)])
+    opt.set_response([[1.]])
+    assert opt.compute_constrained_lstsq_step(action_results=[dict(x=0.)]) == pytest.approx([upper])
+    opt.constraints[0].gradient = lambda v: [np.nan]
+    with pytest.raises(ValueError, match='observable gradient'):
+        opt.compute_constrained_lstsq_step(action_results=[dict(x=0.)])
+    opt.constraints[0].function = lambda v: np.inf
+    with pytest.raises(ValueError, match='finite scalar'):
+        opt.compute_constrained_lstsq_step(action_results=[dict(x=0.)])

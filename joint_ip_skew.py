@@ -7,11 +7,14 @@ from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
+import xtrack as xt
 
+from constraints import Constraint
+from correction_optimizer import CorrectionOptimizer
 from corr_ip import Feedback
 from ip_joint_correction import JointEvaluation, constrained_step
 from ip_response_cache import solve
-from joint_ip_cminus import phase_constraints
+from joint_ip_cminus import phase_target_constraints
 
 
 @dataclass(frozen=True)
@@ -319,8 +322,7 @@ def proposal_constraints(ev, vector):
     return groups
 
 
-def propose(response, vector, target, total, groups, fit, *, phase=None):
-    """Solve for the endpoint, scaling long repairs to a bounded step."""
+def _guarded_groups(groups, fit):
     guarded = []
     for group in groups:
         name = group['name']
@@ -330,7 +332,70 @@ def propose(response, vector, target, total, groups, fit, *, phase=None):
         elif name.startswith('off_') and name.endswith('_cminus'):
             margin = fit.off_coupling_margin
         guarded.append(dict(group, radius=group['radius'] * (1 - margin)))
-    step, info = _solve_endpoint(response, vector, target, total, guarded, phase, fit.step_limit)
+    return guarded
+
+
+class SkewMeasurement(xt.Action):
+    """Convert the selected chromatic response rows back to observable units."""
+
+    def __init__(self, ev):
+        self.evaluation = ev
+        scales, tags = [], []
+        for name, (rows, scale) in ev.slices.items():
+            count = rows.stop - rows.start
+            scales.extend([scale] * count)
+            tags.extend(f'{name}@{i}' for i in range(count))
+        self.scales = np.asarray(scales)[ev.fit_rows]
+        self.tags = np.asarray(tags)[ev.fit_rows]
+
+    def run(self, allow_failure=False):
+        return self.evaluation.evaluate() * self.scales
+
+
+def build_skew_corr_optimizer(ev, response):
+    """Bind the fixed skew response once, at the incoming waist machine."""
+    measurement = SkewMeasurement(ev)
+    scales = measurement.scales
+    targets = [measurement.target(i, value=value*scale, weight=1./scale, tag=str(tag))
+               for i, (value, scale, tag) in enumerate(
+                   zip(ev.target, scales, measurement.tags, strict=True))]
+    constraints = []
+    for group in _guarded_groups(ev.constraints, ev.fit):
+        indices = group['indices']
+        scale = scales[indices[0]]
+        if not np.all(scales[indices] == scale):
+            raise ValueError('Skew constraint mixes different observable scales')
+        rows = [targets[i] for i in indices]
+        # The complex RDT radius already includes sqrt(number of BPMs).
+        constraints.append(Constraint.norm(rows, center=group['center']*scale,
+            limit=group['radius']*scale, tag=group['name']+'@'+str(indices[0])))
+    if ev.fit.phase_margin is not None:
+        constraints.extend(phase_target_constraints(ev, targets))
+    knob_scales = np.asarray(ev.spec['scales'])
+    vary = [xt.Vary(k, weight=s, step=.25*s)
+            for k, s in zip(ev.knobs, knob_scales, strict=True)]
+    opt = CorrectionOptimizer(
+        line=ev.model.line, reference_twiss=ev.last_twiss, settings=ev.fit,
+        name='Joint skew', vary=vary, targets=targets, constraints=constraints,
+        action_results={measurement: ev.last_vector*scales},
+        compute_metrics=lambda opt, measured: ev.metrics(),
+        goal=lambda opt, measured: not ev.acceptance())
+    opt.measurement = measurement
+    physical = response['matrix'] * scales[:, None]
+    physical /= knob_scales
+    opt.set_response(physical)
+    return opt
+
+
+def propose(response, vector, target, total, groups, fit, *, phase=None, optimizer=None):
+    """Solve for the endpoint, scaling long repairs to a bounded step."""
+    guarded = _guarded_groups(groups, fit)
+
+    def solve_at(bound):
+        return _solve_endpoint(response, vector, target, total, guarded, phase, bound,
+                               optimizer=optimizer)
+
+    step, info = solve_at(fit.step_limit)
     if step is not None:
         return step, info
 
@@ -338,7 +403,7 @@ def propose(response, vector, target, total, groups, fit, *, phase=None):
     # the same endpoint constraints and apply only a bounded fraction. The
     # line search checks the actual Twiss and the next fit starts there.
     search_bound = 2 * fit.step_limit
-    endpoint, retry = _solve_endpoint(response, vector, target, total, guarded, phase, search_bound)
+    endpoint, retry = solve_at(search_bound)
     retry.update(first_attempt=info, search_bound=search_bound, step_limit=fit.step_limit)
     if endpoint is None:
         return None, retry
@@ -348,30 +413,26 @@ def propose(response, vector, target, total, groups, fit, *, phase=None):
     return fraction * endpoint, retry
 
 
-def _solve_endpoint(response, vector, target, total, guarded, phase, bound):
+def _solve_endpoint(response, vector, target, total, guarded, phase, bound, *, optimizer=None):
     """Solve at one search bound. A rejected phase fit never falls back to ridge."""
     residual = vector - target
-    step, info = constrained_step(response['matrix'], residual, total, vector,
-                                  guarded, bound=bound)
-    if phase:
-        # Start with the norm-constrained optimum. Add only violated nonlinear
-        # inequalities and recheck every momentum after each warm start.
-        active = {}
-        iterations = info['iterations']
-        while np.isfinite(step).all():
-            new = {k: c for k, c in phase.items()
-                   if k not in active and c.remaining(step) < -1e-7}
-            if not new:
-                break
-            active.update(new)
-            extra = [dict(type='ineq', fun=c.remaining, jac=c.jacobian) for c in active.values()]
-            step, info = constrained_step(response['matrix'], residual, total, vector,
-                guarded, bound=bound, extra_constraints=extra, start=step)
-            iterations += info['iterations']
-        info.update(iterations=iterations, active_offsets=list(active),
-                    predicted_limits={k: c.limit for k, c in phase.items()})
-        if not np.isfinite(step).all() or not all(c.remaining(step) >= -1e-6 for c in phase.values()):
-            info.update(success=False, rejected='Nonlinear C- constraints')
+    if optimizer is None:
+        # Standalone array API and the experimental recalibrated BPM norm.
+        step, info = constrained_step(response['matrix'], residual, total, vector,
+                                      guarded, bound=bound, nonlinear=phase)
+    else:
+        measurement = optimizer.measurement
+        dk, info = optimizer.compute_constrained_lstsq_step(
+            action_results={measurement: vector * measurement.scales},
+            knob_regularization_weight=.03,
+            knob_regularization_target=optimizer.response.reference_knobs,
+            max_scaled_step=bound, return_info=True)
+        step = dk / np.array([v.weight for v in optimizer.vary])
+    with_phase = 'active_constraints' in info
+    if with_phase:
+        info['active_offsets'] = info.pop('active_constraints')
+        if info.get('rejected'):
+            info['rejected'] = 'Nonlinear C- constraints'
             return None, info
     if not info['success']:
         # SLSQP sometimes stops on a boundary with a line-search warning.
@@ -385,7 +446,7 @@ def _solve_endpoint(response, vector, target, total, guarded, phase, bound):
         if feasible and change < 0:
             info['fallback'] = 'feasible descent'
             return step, info
-        if phase:
+        if with_phase:
             info['rejected'] = 'No feasible descent step'
             return None, info
         # The initial machine may be too far from the feasible set for
@@ -448,11 +509,20 @@ def correct_skew(ev, response, report):
     stop = 'iteration_limit'
     accepted = 0
     started = perf_counter()
+    # The optional recalibrated BPM norm changes its row selection at each
+    # iteration. The commissioning path has a fixed set of observable rows.
+    optimizer = (build_skew_corr_optimizer(ev, response)
+                 if fit.bpm_coupling_margin is None else None)
+    phase = ({c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
+             if optimizer is not None else {})
     try:
         for i in range(fit.max_iterations):
             groups = proposal_constraints(ev, vector)
-            phase = phase_constraints(ev, matrix, vector) if fit.phase_margin is not None else {}
-            step, info = propose(response, vector, ev.target, total, groups, fit, phase=phase)
+            if phase:
+                for d, tw in [(0., ev.last_twiss), *ev.last_off.items()]:
+                    phase[f'{d:+.4f}'].function.update_tunes(tw)
+            step, info = propose(response, vector, ev.target, total, groups, fit,
+                                 optimizer=optimizer)
             if step is None:
                 stop = 'no_feasible_proposal'
                 report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted,
@@ -468,7 +538,9 @@ def correct_skew(ev, response, report):
                 u = total + gain * step
                 row = dict(gain=gain, predicted=objective(vector + gain * prediction, u))
                 if phase:
-                    row['predicted_c_minus'] = {k: c.evaluate(gain*step) for k, c in phase.items()}
+                    values = (vector + gain * prediction) * optimizer.measurement.scales
+                    row['predicted_c_minus'] = {
+                        k: c.evaluate(values[c.indices]) for k, c in phase.items()}
                 if bpm_group is not None:
                     idx = bpm_group['indices']
                     row['predicted_c_minus_from_bpms'] = (bpm_group['c_minus_per_norm']

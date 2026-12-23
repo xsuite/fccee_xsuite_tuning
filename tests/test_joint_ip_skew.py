@@ -45,6 +45,9 @@ def test_feasibility_and_finite_objective():
 class Toy:
     def __init__(self):
         self.values = dict(skew=1., orbit=2., tune=3.)
+        self.vars = self.values
+        self.slices = {'skew': (slice(0, 2), 1.)}
+        self.fit_rows = slice(None)
         self.model = SimpleNamespace(line=self)
         self.knobs = ['skew']
         self.feedback = SimpleNamespace(names=['orbit', 'tune'])

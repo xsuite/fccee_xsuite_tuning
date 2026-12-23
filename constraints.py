@@ -7,7 +7,7 @@ from scipy.optimize import minimize
 from xdeps import Target, TargetList, refs
 
 
-# Tolerance on 1 - (distance/radius)**2, shared by the solver and predictions.
+# Tolerance on the normalized inequality, shared by the solver and predictions.
 FEASIBILITY_TOL = 1e-6
 
 
@@ -37,13 +37,13 @@ class Constraint:
         self.center = np.broadcast_to(np.asarray(center, float), (size,)).copy()
         if kind == 'bounds':
             self.limit = np.broadcast_to(np.asarray(limit, float), (size,)).copy()
-        elif kind in ('norm', 'rms'):
+        elif kind in ('norm', 'rms', 'callable'):
             self.limit = float(limit)
         else:
             raise ValueError(f'Unknown constraint kind {kind}')
         if not np.all(np.isfinite(self.center)) or not np.all(np.isfinite(self.limit)):
             raise ValueError('Constraint centers and limits must be finite')
-        if np.any(np.asarray(self.limit) <= 0):
+        if kind != 'callable' and np.any(np.asarray(self.limit) <= 0):
             raise ValueError('Constraint radii must be positive')
         self.tag = tag
         self.active = active
@@ -62,6 +62,31 @@ class Constraint:
     def rms(cls, targets, *, limit, center=0., **kwargs):
         return cls('rms', targets, center, limit, **kwargs)
 
+    @classmethod
+    def from_callable(cls, targets, *, function, gradient, upper, **kwargs):
+        """Require function(values) <= upper on the predicted observables.
+
+        Both callbacks receive a flat, unweighted array in the declared target
+        order. Return a scalar and its partial derivatives in that same order.
+        The optimizer applies the chain rule to get scaled knob derivatives.
+        """
+        if not callable(function) or not callable(gradient):
+            raise TypeError('Expected callable function and gradient')
+        constraint = cls('callable', targets, 0., upper, **kwargs)
+        constraint.function = function
+        constraint.gradient = gradient
+        return constraint
+
+    @property
+    def normalization(self):
+        return abs(self.limit) or 1.
+
+    def evaluate(self, values):
+        value = self.function(values)
+        if not np.isscalar(value) or not np.isfinite(value):
+            raise ValueError(f'Expected a finite scalar for constraint {self.tag!r}')
+        return float(value)
+
     def bind(self, positions, targets):
         """Attach a copy to the optimizer's rows, preserving the user's order."""
         bound = copy(self)
@@ -74,6 +99,8 @@ class Constraint:
 
     def groups(self):
         """Represent each inequality as a Euclidean ball in observable units."""
+        if self.kind == 'callable':
+            raise TypeError('A callable constraint needs a nonlinear prediction')
         if self.kind == 'bounds':
             for i, radius in enumerate(self.limit):
                 yield dict(indices=self.indices[i:i+1], center=self.center[i:i+1], radius=radius)
@@ -84,12 +111,46 @@ class Constraint:
             yield dict(indices=self.indices, center=self.center, radius=radius)
 
     def status(self, values):
-        """Yield distance from center and allowed distance for each inequality."""
+        """Yield the observable statistic and its upper limit."""
+        if self.kind == 'callable':
+            yield self.evaluate(values[self.indices]), self.limit
+            return
         for group in self.groups():
             distance = np.linalg.norm(values[group['indices']] - group['center'])
             radius = group['radius']
             factor = np.sqrt(len(self.targets)) if self.kind == 'rms' else 1.
             yield distance/factor, radius/factor
+
+
+class CallablePrediction:
+    """One nonlinear constraint at a fixed measurement and scaled response."""
+
+    def __init__(self, constraint, vector, matrix, row_weights):
+        self.constraint = constraint
+        self.limit = constraint.limit
+        self.origin = vector[constraint.indices]
+        self.response = matrix[constraint.indices]
+        self.response /= row_weights[constraint.indices, None]
+        self._step = None
+
+    def values(self, step):
+        # SLSQP asks for value and gradient separately at the same point.
+        if self._step is None or not np.array_equal(step, self._step):
+            self._values = self.origin + self.response @ step
+            self._step = step.copy()
+        return self._values
+
+    def remaining(self, step):
+        value = self.constraint.evaluate(self.values(step))
+        # Keep the original 1 - value/limit convention for positive limits.
+        return np.sign(self.limit) - value / self.constraint.normalization
+
+    def jacobian(self, step):
+        values = self.values(step)
+        grad = np.asarray(self.constraint.gradient(values), dtype=float)
+        if grad.shape != values.shape or not np.all(np.isfinite(grad)):
+            raise ValueError(f'Invalid observable gradient for constraint {self.constraint.tag!r}')
+        return -(grad @ self.response) / self.constraint.normalization
 
 
 class Constraints(tuple):
@@ -105,7 +166,8 @@ class Constraints(tuple):
 
 
 def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=20., *,
-                     fit=None, extra_constraints=(), start=None, bounds=None, row_weights=None):
+                     fit=None, extra_constraints=(), start=None, bounds=None, row_weights=None,
+                     nonlinear=None):
     """Solve for a scaled increment using only a linear prediction.
 
     Matrix and residual carry the objective weights. The constraint centers,
@@ -135,13 +197,38 @@ def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=2
         bounds = [(-bound, bound)] * matrix.shape[1]
     if start is None:
         start = np.zeros(matrix.shape[1])
-    result = minimize(lambda x: (.5*x@hessian@x + gradient@x)/scale, start,
-        jac=lambda x: (hessian@x + gradient)/scale, method='SLSQP',
-        constraints=constraints, bounds=bounds, options=dict(maxiter=1000, ftol=1e-10))
-    x = result.x
+    # Start with the quadratic constraints. A warm start for one violated
+    # bound can move another outside its limit, so check every inactive bound.
+    nonlinear = nonlinear or {}
+    active = {}
+    iterations = 0
+    while True:
+        result = minimize(lambda x: (.5*x@hessian@x + gradient@x)/scale, start,
+            jac=lambda x: (hessian@x + gradient)/scale, method='SLSQP',
+            constraints=constraints, bounds=bounds, options=dict(maxiter=1000, ftol=1e-10))
+        iterations += int(result.get('nit', 0))
+        x = result.x
+        if not np.all(np.isfinite(x)):
+            break
+        new = {key: c for key, c in nonlinear.items()
+               if key not in active and c.remaining(x) < -1e-7}
+        if not new:
+            break
+        active.update(new)
+        constraints.extend(dict(type='ineq', fun=c.remaining, jac=c.jacobian)
+                           for c in new.values())
+        start = x
+
     lower, upper = np.asarray(bounds).T
     feasible = (np.all(np.isfinite(x)) and np.all(x >= lower - 1e-7)
                 and np.all(x <= upper + 1e-7)
                 and all(float(c['fun'](x)) >= -FEASIBILITY_TOL for c in constraints))
-    return x, dict(success=bool(result.success and feasible),
-                   message=str(result.message), iterations=int(result.get('nit', 0)))
+    info = dict(success=bool(result.success and feasible),
+                message=str(result.message), iterations=iterations)
+    if nonlinear:
+        info['active_constraints'] = list(active)
+        info['predicted_limits'] = {key: c.limit for key, c in nonlinear.items()}
+        if not np.all(np.isfinite(x)) or not all(
+                c.remaining(x) >= -FEASIBILITY_TOL for c in nonlinear.values()):
+            info.update(success=False, rejected='Nonlinear constraints')
+    return x, info

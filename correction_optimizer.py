@@ -6,7 +6,8 @@ import numpy as np
 from xdeps import Table
 from xtrack.match import OptimizeLine
 
-from constraints import Constraints, FEASIBILITY_TOL, constrained_step, target_list
+from constraints import (CallablePrediction, Constraints, FEASIBILITY_TOL,
+                         constrained_step, target_list)
 
 
 def _unconstrained(method):
@@ -106,7 +107,7 @@ class CorrectionOptimizer(OptimizeLine):
         return values, residual
 
     def constraint_status(self, *, action_results, knob_changes=None):
-        """Show distances to centers and limits in unweighted observable units.
+        """Show constraint values and limits in unweighted observable units.
 
         Bounds report the distance to the midpoint and the half-width.
         Predictions use SLSQP's feasibility tolerance. Actual readings use the
@@ -117,7 +118,7 @@ class CorrectionOptimizer(OptimizeLine):
             if self.response is None:
                 raise ValueError('Prediction requires a fixed response')
             values = values + self.response.matrix @ knob_changes
-        factor = 1. if knob_changes is None else np.sqrt(1. + FEASIBILITY_TOL)
+        tol = 0. if knob_changes is None else FEASIBILITY_TOL
         data = dict(name=[], kind=[], active=[], value=[], limit=[], met=[])
         for i, constraint in enumerate(self.constraints):
             for j, (value, limit) in enumerate(constraint.status(values)):
@@ -129,7 +130,10 @@ class CorrectionOptimizer(OptimizeLine):
                 data['active'].append(constraint.active)
                 data['value'].append(value)
                 data['limit'].append(limit)
-                data['met'].append(value <= limit * factor)
+                if constraint.kind == 'callable':
+                    data['met'].append(value <= limit + tol * constraint.normalization)
+                else:
+                    data['met'].append(value <= limit * np.sqrt(1. + tol))
         return Table({key: np.asarray(column) for key, column in data.items()})
 
     def compute_constrained_lstsq_step(self, *, action_results,
@@ -182,13 +186,27 @@ class CorrectionOptimizer(OptimizeLine):
 
         # Xdeps supplies W R S and W(y - target). Constraints use y and R S.
         matrix = self._err.get_jacobian(self._err._knobs_to_x(knobs), f0=residual)
-        groups = [g for c in self.constraints if c.active for g in c.groups()]
+        if not inputs.all():
+            matrix = matrix[:, inputs]
+        weights = np.array([t.weight for t in self.targets])
+        groups, nonlinear = [], {}
+        for i, constraint in enumerate(self.constraints):
+            if not constraint.active:
+                continue
+            if constraint.kind == 'callable':
+                key = constraint.tag or str(i)
+                if key in nonlinear:
+                    raise ValueError(f'Duplicate callable constraint tag {key!r}')
+                nonlinear[key] = CallablePrediction(constraint, vector, matrix, weights)
+            else:
+                groups.extend(constraint.groups())
         step, solver = constrained_step(
-            matrix if inputs.all() else matrix[:, inputs], residual, total[inputs],
-            vector, groups, ridge=ridge, fit=fit, bounds=bounds,
-            row_weights=np.array([t.weight for t in self.targets]))
+            matrix, residual, total[inputs], vector, groups, ridge=ridge,
+            fit=None if fit.all() else fit, bounds=bounds, row_weights=weights,
+            nonlinear=nonlinear)
         if not solver['success'] and not return_info:
-            raise RuntimeError(f"Constrained least squares failed: {solver['message']}")
+            reason = solver.get('rejected', solver['message'])
+            raise RuntimeError(f"Constrained least squares failed: {reason}")
         scaled = np.zeros_like(knobs)
         scaled[inputs] = step
         direction = self._err._x_to_knobs(scaled)
