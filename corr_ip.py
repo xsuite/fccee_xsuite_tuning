@@ -13,7 +13,10 @@ import numpy as np
 import xtrack as xt
 
 from machine_preparation import prepare_nominal_machine
-from radiation_tools import enable_radiation, prepare_radiating_line, STEPS_R_MATRIX, report_json, save_json
+from radiation_tools import prepare_radiating_line, report_json, save_json
+from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correction_kwargs,
+                                     enable_mean_radiation, reference_twiss, load_correction_line)
+from optics_scan import OpticsScan
 import ip_response_cache as ip_response
 from ip_correction_steps import correct_stage
 from correction_quality import require_finite, target_issues, warning_issues
@@ -155,7 +158,10 @@ class Model:
             implementation_sha256=hashlib.sha256(('\n'.join(inspect.getsource(item) for item in
                 (Model, Feedback, Evaluation, nominal_model, make_evaluation, ip_response.measure))).encode()
                 +Path(__file__).with_name('ip_response_workers.py').read_bytes()).hexdigest(),
-            xtrack_version=xt.__version__, radiation='mean', method='6d', delta='synchronous only',
+            xtrack_version=xt.__version__, radiation='mean', method='5d',
+            radiation_method=self.kw['radiation_method'], delta0=self.kw['delta0'],
+            taper=self.line.metadata['commissioning']['fixed_taper_sha256'],
+            delta='nominal local momentum',
             reference_tunes=[float(self.ref.qx), float(self.ref.qy), float(self.ref.qs)],
             knobs=[k for k,n in pairs], magnets=[n for k,n in pairs], scales=list(map(float,scales)),
             ips=IPS, bpm_names=[self.names[i] for i in self.obs], steps_R_matrix=self.kw['steps_R_matrix'],
@@ -182,8 +188,8 @@ class Feedback:
         self.names = self.orbit_knobs+self.tune_knobs
         self.original = np.array(self.line.get(self.names),float)
         # Reuse the nominal two-family response. The inner iterations verify
-        # the actual 6D tune and orbit; no seed-specific tune calibration.
-        self.tune_jac = np.load(model.reference_dir / 'global_responses/optics_000/tunes_matrix.npy')
+        # the actual 5D tune and orbit without seed-specific calibration.
+        self.tune_jac = np.load(model.reference_dir / GLOBAL_RESPONSES / 'optics_000/tunes_matrix.npy')
 
     def reset(self):
         self.line.set(self.names,self.original)
@@ -194,7 +200,7 @@ class Feedback:
 
     def orbit(self):
         # Restore the existing BPM orbit, not a new zero-orbit target. BPM
-        # offsets cancel. Use the saved nominal response/SVD and actual 6D CO.
+        # offsets cancel. Use the saved nominal response/SVD and actual 5D CO.
         kw = dict(self.model.kw, only_orbit=True)
         kw.pop('coupling_edw_teng')
         tw = self.line.twiss(**kw)
@@ -233,7 +239,7 @@ class Feedback:
 
 
 def orbit_response_data(reference_dir):
-    cache = Path(reference_dir)/'global_responses/optics_000'
+    cache = Path(reference_dir)/GLOBAL_RESPONSES/'optics_000'
     metadata = json.loads((cache/'responses.json').read_text())
     result = {}
     for plane in 'xy':
@@ -252,13 +258,10 @@ def nominal_model(reference_dir, settings):
     if hashlib.sha256(reference.read_bytes()).hexdigest() != manifest['reference_sha256']:
         raise ValueError('Reference lattice changed; rebuild the reference and response caches')
     line = prepare_nominal_machine(reference, start=settings.start)
-    line.build_tracker()
-    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
-    orbit = line.twiss4d(chrom=False)
-    line.configure_radiation(model='mean')
-    line.compensate_radiation_energy_loss(co_guess=orbit.particle_on_co)
-    kw = dict(method='6d',radiation_method='full',chrom=False,coupling_edw_teng=True,steps_R_matrix=STEPS_R_MATRIX)
-    tw = line.twiss(**kw)
+    line.set(OpticsScan(reference_dir/'optics').strengths(1.))
+    apply_fixed_taper(line, reference_dir/GLOBAL_RESPONSES, manifest['reference_sha256'])
+    tw = reference_twiss(line)
+    kw = dict(correction_kwargs(tw.delta[0]), chrom=False)
     return Model(line,tw,kw,reference_dir)
 
 
@@ -312,7 +315,7 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
     for stage in stage_names(settings, joint=joint):
         # The chromatic matrix already contains all on- and off-momentum rows.
         cache_stage = 'chromatic_coupling_dispersion' if stage == 'joint_skew' else stage
-        feedback = Feedback(nominal, nominal.ref if stage == 'joint_skew' else nominal.twiss(), orbit_data)
+        feedback = Feedback(nominal, nominal.twiss(), orbit_data)
         evaluator = make_evaluation(nominal, cache_stage, feedback, settings)
         spec = evaluator.spec
         if cache_stage == 'chromatic_coupling_dispersion':
@@ -440,9 +443,11 @@ class IPCorrection:
             self.prepared = prepared
             nominal, self.responses, self.definitions = prepared
             if line is None:
-                line, _ = prepare_radiating_line(input_file, 'Global-corrected machine', start=settings.start)
+                line = load_correction_line(input_file, reference_dir, start=settings.start)
             else:
-                enable_radiation(line, 'Global-corrected machine', start=settings.start)
+                # Preserve the actual magnet taper and RF phases through the change of origin.
+                line.cycle(name_first_element=settings.start, inplace=True)
+                enable_mean_radiation(line)
             model = self.model = Model(line, nominal.ref, nominal.kw, reference_dir)
             self.initial = model.twiss()
             progress['before'] = model.metrics(self.initial)

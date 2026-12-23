@@ -12,6 +12,7 @@ import time
 import numpy as np
 
 from radiation_tools import save_json
+from reference_optics import load_twiss, save_twiss
 
 
 class OrbitTarget(SimpleNamespace):
@@ -24,9 +25,11 @@ def measure_parallel(evaluation, values, scales, directory, settings, report):
     directory.mkdir(parents=True, exist_ok=True)
     evaluation.set(values)
     evaluation.model.line.to_json(directory/'machine.json.gz')
+    save_twiss(directory/'reference.npz', evaluation.model.ref, metadata=evaluation.model.kw)
     feedback = evaluation.feedback
     save_json(directory/'job.json',dict(reference_dir=str(evaluation.model.reference_dir.resolve()),
         stage=evaluation.stage,settings=asdict(settings),values=values.tolist(),scales=scales.tolist(),
+        twiss_kwargs=evaluation.model.kw,
         feedback=dict(x=np.asarray(feedback.base.x).tolist(),y=np.asarray(feedback.base.y).tolist(),
                       qx=float(feedback.base.qx),qy=float(feedback.base.qy)),
         feedback_original=feedback.original.tolist(),spec=evaluation.spec))
@@ -71,17 +74,18 @@ def measure_parallel(evaluation, values, scales, directory, settings, report):
 
 def worker(directory,index,count):
     import xtrack as xt
-    from corr_ip import (IPSettings,nominal_model,Model,Feedback,orbit_response_data,make_evaluation)
+    from corr_ip import (IPSettings,Model,Feedback,orbit_response_data,make_evaluation)
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(name)s: %(message)s')
     logging.getLogger('xdeps').setLevel(logging.WARNING)
     directory=Path(directory)
     job=json.loads((directory/'job.json').read_text())
     settings=IPSettings(**job['settings'])
-    nominal=nominal_model(job['reference_dir'],settings)
+    kw=job['twiss_kwargs']
+    reference=load_twiss(directory/'reference.npz',metadata=kw)
     line=xt.load(directory/'machine.json.gz',with_progress=False)
     line.build_tracker();line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False
     line.configure_radiation(model='mean')
-    model=Model(line,nominal.ref,nominal.kw,job['reference_dir'])
+    model=Model(line,reference,kw,job['reference_dir'])
     feedback=Feedback(model,model.twiss(),orbit_response_data(job['reference_dir']))
     evaluation=make_evaluation(model,job['stage'],feedback,settings)
     if evaluation.spec!=job['spec']:raise ValueError('Worker response definitions differ')

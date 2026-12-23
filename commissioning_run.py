@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from machine_preparation import prepare_machine
+from commissioning_radiation import GLOBAL_RESPONSES, apply_fixed_taper
+from reference_optics import lattice_digest
 from commissioning_settings import make_commissioning_settings
 from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete, global_ready
@@ -67,7 +69,7 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
     REFERENCE_DIR = Path(config.reference_dir)
     INPUT = Path(config.input_file) if config.input_file is not None else REFERENCE_DIR / 'optics/fccee_z_lcc_nominal.json'
     OPTICS_DIR = Path(config.optics_dir) if config.optics_dir is not None else REFERENCE_DIR / 'optics'
-    RESPONSE_DIR = Path(config.response_dir) if config.response_dir is not None else REFERENCE_DIR / 'global_responses'
+    RESPONSE_DIR = Path(config.response_dir) if config.response_dir is not None else REFERENCE_DIR / GLOBAL_RESPONSES
     SEED, START, OUTPUT_DIR = config.seed, config.start, Path(config.output_dir)
     RUN_IP_CORRECTION, RUN_CHECKS = config.run_ip_correction, config.run_checks
 
@@ -89,6 +91,10 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
     ip_prepared = normal_prepared = None
     try:
         if RUN_IP_CORRECTION:
+            ip_grid = REFERENCE_DIR / GLOBAL_RESPONSES
+            if (RESPONSE_DIR.resolve() != ip_grid.resolve()
+                    and lattice_digest(RESPONSE_DIR/'taper.json') != lattice_digest(ip_grid/'taper.json')):
+                raise ValueError('Global and IP references need the same fixed taper')
             plan_ip_correction(ip_settings, joint=joint)
             ip_prepared = load_ip_references(REFERENCE_DIR, ip_settings, joint=joint)
         if config.run_off_momentum_optics:
@@ -116,8 +122,7 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
         line = prepare_machine(INPUT, seed=SEED, start=START)
         if not np.array_equal(line.get_table().name, response_cache.references[beta_star_scale].name):
             raise ValueError('Machine and prepared BPM/element order differ')
-        # Trajectory measurements keep a reference to the tracker they start with.
-        line.build_tracker()
+        apply_fixed_taper(line, RESPONSE_DIR, response_cache.lattice_digest)
         workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
             measurement_rngs=measurement_rngs, settings=settings, response_cache=response_cache,
             config=config, ip_settings=ip_settings, joint_fit=joint_fit,

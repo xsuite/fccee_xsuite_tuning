@@ -10,6 +10,7 @@ import numpy as np
 import xtrack as xt
 from corr_ip import IPSettings, Model, Feedback, orbit_response_data
 from radiation_tools import save_json
+from commissioning_radiation import reference_twiss
 
 
 def worker(directory,index,count):
@@ -19,7 +20,8 @@ def worker(directory,index,count):
     line=xt.load(directory/'nominal.json.gz',with_progress=False);line.build_tracker()
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False;line.configure_radiation(model='mean')
     kw=job['twiss_kwargs'];reference=Path(job['reference_dir'])
-    model=Model(line,line.twiss(**kw),kw,reference)
+    # Off-momentum probes need the actual closed-orbit particle as a starting guess.
+    model=Model(line,reference_twiss(line),kw,reference)
     evaluation=NormalEvaluation(model,model,Feedback(model,model.twiss(),orbit_response_data(reference)),
         NormalOpticsSettings(**job['settings']),IPSettings(**job['ip_settings']),spec)
     values=np.array(line.get(evaluation.knobs),float);columns=[];indices=[]

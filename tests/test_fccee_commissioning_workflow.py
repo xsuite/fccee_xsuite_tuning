@@ -134,7 +134,7 @@ def problem(monkeypatch, tmp_path):
                 chromaticity_target_met=chromaticity_ready,
                 all_targets_met=ready and chromaticity_ready is not False)
         return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromaticity=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
-            tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
+            reference_twiss=None, tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
             evaluate=evaluate,
             orbit_cleanup=SimpleNamespace(run=clean_initial,
                 correct_orbit_at_fixed_weight=clean_destination))

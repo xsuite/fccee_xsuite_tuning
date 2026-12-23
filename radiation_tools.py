@@ -5,6 +5,7 @@ import numpy as np
 import xtrack as xt
 
 COORDINATES = ('x', 'px', 'y', 'py', 'zeta', 'delta')
+RADIATION_METHOD = 'kick_as_co'
 STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9, dzeta=1e-7, ddelta=1e-8)
 MAX_CONTINUATION_STEP = 5e-4
 MIN_CONTINUATION_STEP = 1e-6
@@ -55,18 +56,26 @@ def prepare_radiating_line(path, label="Machine", *, start="septum.p"):
     return line, enable_radiation(line, label, start=start)
 
 
-def enable_radiation(line, label="Machine", *, start="septum.p"):
-    """Cycle, compensate and taper the live corrected machine once."""
+def configure_radiating_line(line, *, start, progress):
+    """Keep the commissioning taper on reload. Only untapered legacy inputs need compensation."""
     line.twiss_default.clear()
     line.cycle(name_first_element=start, inplace=True)
     if line.tracker is None:
         line.build_tracker()
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
+    if line.metadata.get('commissioning', {}).get('fixed_taper_sha256'):
+        line.configure_radiation(model='mean')
+        return
     line.configure_radiation(model=None)
     orbit = line.twiss4d(chrom=False)
     line.configure_radiation(model='mean')
-    notify_progress(f'{label}: compensating radiation energy loss and tapering')
+    progress('Compensating energy loss and tapering')
     line.compensate_radiation_energy_loss(co_guess=orbit.particle_on_co)
+
+
+def enable_radiation(line, label="Machine", *, start="septum.p"):
+    """Compute independent synchronous optics for tracking or validation."""
+    configure_radiating_line(line, start=start, progress=lambda msg: notify_progress(f'{label}: {msg}'))
     notify_progress(f'{label}: computing synchronous radiation optics')
     tw = line.twiss(method='6d', radiation_method='full', chrom=False,
                     steps_R_matrix=STEPS_R_MATRIX)

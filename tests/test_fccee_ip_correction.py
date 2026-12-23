@@ -182,7 +182,7 @@ def test_feedback_removes_orbit_feeddown_from_probe(tmp_path):
             return Table(x=np.array([x]),y=np.array([y]),qx=.13+v['tx']+.1*k+.2*x,
                          qy=.2+v['ty']+.1*y,dy=np.array([3*k+4*y]),particle_on_co=None)
     line=Line();baseline=line.twiss()
-    path=tmp_path/'global_responses/optics_000';path.mkdir(parents=True)
+    path=tmp_path/'global_responses_5d/optics_000';path.mkdir(parents=True)
     np.save(path/'tunes_matrix.npy',np.eye(2))
     model=SimpleNamespace(line=line,ref=baseline,names=['bpm'],reference_dir=tmp_path,kw={'coupling_edw_teng':True},twiss=line.twiss)
     orbit_data={p:dict(names=['bpm'],knobs=[k],U=np.ones((1,1)),s=np.ones(1),Vh=np.ones((1,1)),
@@ -325,12 +325,14 @@ def test_off_momentum_offsets_follow_local_synchronous_momentum():
         calls.append(kwargs)
         return kwargs['delta0']
     evaluation=JointEvaluation.__new__(JointEvaluation)
-    evaluation.model=SimpleNamespace(line=SimpleNamespace(twiss=twiss),kw={'steps_R_matrix':{'dx':1e-6}})
+    evaluation.model=SimpleNamespace(line=SimpleNamespace(twiss=twiss),
+        kw=dict(steps_R_matrix={'dx':1e-6}, delta0=.0017, radiation_method='kick_as_co'))
     evaluation.settings=IPSettings()
-    sync=SimpleNamespace(delta=np.array([.0017]),particle_on_co=object())
+    sync=SimpleNamespace(delta=np.array([.0019]),particle_on_co=object())
     result=evaluation.off_twiss(sync)
     np.testing.assert_allclose(list(result.values()),np.array(evaluation.settings.momentum_offsets)+.0017)
     assert all(call['method']=='5d' and call['co_guess'] is sync.particle_on_co for call in calls)
+    assert all(call['radiation_method']=='kick_as_co' for call in calls)
 
 
 def test_ip_acceptance_does_not_relax_global_coupling():

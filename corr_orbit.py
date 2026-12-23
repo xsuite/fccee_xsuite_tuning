@@ -32,7 +32,7 @@ class OrbitMeasurement(Measurement):
         Persistent readout stream, required when noise_std is nonzero.
     **twiss_kwargs
         Additional Twiss options, such as ``co_guess`` or aperture settings.
-        Measurement always uses 4D, ``only_orbit=True`` and ``chrom=False``.
+        Use the 5D orbit with radiation, or 4D when radiation is off.
 
     Notes
     -----
@@ -140,6 +140,7 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
         measurement = OrbitMeasurement(line, **twiss_kwargs)
     elif measurement.line is not line or twiss_kwargs:
         raise ValueError('Use a measurement for this line and set Twiss options on that action')
+    measurement.reference_twiss = reference
     if orbit is None:
         orbit = measurement.from_twiss(reference)
     circuits = line.metadata['correction_knobs']['orbit'][plane]

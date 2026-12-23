@@ -59,6 +59,9 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     (tmp_path/'reference.json').write_text(json.dumps(dict(reference_sha256=lattice_digest(lattice))))
     ip = commissioning_ip_settings()
     normal = NormalOpticsSettings()
+    taper = tmp_path/'global_responses_5d/taper.json'
+    taper.parent.mkdir()
+    taper.write_text('{}')
     path, _ = ip_directory(tmp_path, ip, True)
     assert ip_directory(tmp_path, replace(ip, max_iterations=2), True)[0] == path
     assert ip_directory(tmp_path, ip, False)[0] != path
@@ -68,7 +71,8 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
 
     clean = SimpleNamespace(reference_dir=tmp_path, off_momentum=dict.fromkeys(ip.momentum_offsets))
     _, inputs = normal_directory(tmp_path, normal, ip)
-    spec = dict(inputs, knobs=['k'])
+    clean.kw = dict(delta0=.0017)
+    spec = dict(inputs, knobs=['k'], delta0=.0017)
     save_normal_references(clean, spec, settings=normal, ip_settings=ip)
     matrix = np.array([[1.], [2.]])
     save(tmp_path/'normal_off_momentum_responses'/fingerprint(spec)/'response.npz', spec, matrix)

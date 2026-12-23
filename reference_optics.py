@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import xtrack as xt
 
+from radiation_tools import RADIATION_METHOD, STEPS_R_MATRIX
+
 
 TWISS_COLUMNS = 's x px y py zeta delta betx bety alfx alfy mux muy dx dpx dy dpy f1001 f1010'.split()
 
@@ -51,6 +53,10 @@ def load_twiss(path, *, metadata):
     return xt.TwissTable(data, col_names=[k for k, v in data.items() if np.ndim(v)], periodic=True)
 
 
-def global_metadata(digest, start, strengths, settings):
-    return dict(lattice=digest, start=start, strengths=strengths, xtrack=xt.__version__,
+def global_metadata(digest, start, strengths, settings, *, taper_digest=None):
+    data = dict(lattice=digest, start=start, strengths=strengths, xtrack=xt.__version__,
                 delta_chrom=settings.chromaticity.delta_chrom)
+    if taper_digest is not None:
+        data.update(taper=taper_digest, radiation_method=RADIATION_METHOD,
+                    reference_method='6d', correction_method='5d', steps_R_matrix=STEPS_R_MATRIX)
+    return data

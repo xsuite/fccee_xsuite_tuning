@@ -17,7 +17,8 @@ import time
 import numpy as np
 import xtrack as xt
 from corr_ip import (IPSettings, Model, Feedback, nominal_model, orbit_response_data,
-                     prepare_radiating_line, run_ip_correction)
+                     run_ip_correction)
+from commissioning_radiation import load_correction_line
 from radiation_tools import report_json, save_json
 from joint_ip_skew import JointOrbitTuneFeedback, rms
 from corr_joint_ip import load_radiating_checkpoint
@@ -102,7 +103,9 @@ class NormalEvaluation:
                 reference_sha256=json.loads((reference_dir/'reference.json').read_text())['reference_sha256'],
                 implementation_sha256=hashlib.sha256((inspect.getsource(NormalEvaluation)+inspect.getsource(phase)+inspect.getsource(Feedback)+inspect.getsource(Model)).encode()).hexdigest(),
                 xtrack_version=xt.__version__,offsets=list(settings.momentum_offsets),start=ip_settings.start,
-                method='6d synchronous, 5d off energy; mean radiation; local sawtooth',
+                method='6d reference, 5d correction at nominal local delta plus offset',
+                radiation_method=model.kw['radiation_method'], delta0=model.kw['delta0'],
+                taper=self.line.metadata['commissioning']['fixed_taper_sha256'],
                 inner_feedback='restore baseline BPM orbit and tunes',finite_difference_step=.25,
                 bpm_names=[model.names[i] for i in model.obs],
                 blocks=[dict(name=n,length=len(v),scale=float(s)) for n,v,s in layout])
@@ -132,8 +135,8 @@ class NormalEvaluation:
         line=self.line if line is None else line
         result={}
         for d in offsets:
-            result[d]=line.twiss(method='5d',delta0=float(sync.delta[0])+d,
-                co_guess=sync.particle_on_co,radiation_method='full',chrom=False,
+            result[d]=line.twiss(method='5d',delta0=self.model.kw['delta0']+d,
+                co_guess=sync.particle_on_co,radiation_method=self.model.kw['radiation_method'],chrom=False,
                 coupling_edw_teng=True,steps_R_matrix=self.model.kw['steps_R_matrix'])
         return result
 
@@ -468,7 +471,7 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
                                                waist=waist_metrics, joint_fit=joint_fit)
             report.update(joint_fit=asdict(joint_fit), taper_preserved=True)
         else:
-            line,_=prepare_radiating_line(source,'Accepted IP-corrected input',start=ip_settings.start)
+            line=load_correction_line(source,reference_dir,start=ip_settings.start)
             model=Model(line,clean.ref,clean.kw,reference_dir)
             evaluation=NormalEvaluation(model,clean,Feedback(model,model.twiss(),orbit_response_data(reference_dir)),settings,ip_settings,spec)
         if correction is not None:

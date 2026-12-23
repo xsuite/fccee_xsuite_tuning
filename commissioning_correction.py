@@ -13,6 +13,7 @@ import corr_tune
 import orbit_cleanup as orbit_module
 from corr_orbit import OrbitMeasurement
 from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
+from commissioning_radiation import reference_twiss
 
 
 logger = logging.getLogger(__name__)
@@ -61,11 +62,16 @@ class CommissioningCorrection:
             saved = line.get(trims)
             try:
                 line.set(dict.fromkeys(switches, 0.))
-                self.reference_twiss = line.twiss4d(chrom=False)
+                if getattr(line, '_radiation_model', None) == 'mean':
+                    self.reference_twiss = reference_twiss(
+                        line, chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
+                    chromaticity_reference = self.reference_twiss
+                else:
+                    self.reference_twiss = line.twiss4d(chrom=False)
+                    chromaticity_reference = line.twiss4d(
+                        chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
                 if responses is not None:
                     responses.check_reference(self.reference_twiss)
-                chromaticity_reference = line.twiss4d(
-                    chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
                 self._make_optimizers(settings, measurement_rngs, responses, chromaticity_reference)
             finally:
                 line.set(trims, saved)
@@ -101,8 +107,8 @@ class CommissioningCorrection:
                 {plane: responses[f'orbit_{plane}'] for plane in 'xy'})
 
         # Share dispersion and tune measurements across correction stages.
-        self.dispersion_measurement = DispersionMeasurement(line)
-        self.tune_measurement = TuneMeasurement(line)
+        self.dispersion_measurement = DispersionMeasurement(line, reference=self.reference_twiss)
+        self.tune_measurement = TuneMeasurement(line, reference=self.reference_twiss)
 
         # Build coupling correction with C-minus and vertical-dispersion goals.
         self.coupling_measurement = CouplingMeasurement(line,

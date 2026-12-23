@@ -462,7 +462,7 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         script.write_text(source)
         return runpy.run_path(str(script))
 
-    cache_dir = reference_dir/'global_responses'
+    cache_dir = reference_dir/'global_responses_5d'
     cache_dir.mkdir(parents=True)
     (cache_dir / 'points.json').write_text(json.dumps([
         dict(beta_star_scale=5., directory='high_beta'),
@@ -490,7 +490,9 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         runner = importlib.import_module('commissioning_run')
         from response_cache import OpticsResponseCache
         def load_references(self, *args):
+            self.lattice_digest = 'test'
             self.references = {5.: line.twiss4d(chrom=False)}
+        monkeypatch.setattr(runner, 'apply_fixed_taper', lambda line, *a: line.build_tracker())
         monkeypatch.setattr(OpticsResponseCache, 'load_references', load_references)
         class TestWorkflow(runner.CommissioningWorkflow):
             def __init__(self, current_line, **kwargs):

@@ -16,6 +16,7 @@ from corr_ip import IPCorrection
 from corr_joint_ip import load_radiating_checkpoint
 from corr_off_momentum_optics import run_normal_optics
 from correction_quality import require_finite
+from commissioning_radiation import correction_twiss
 
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,9 @@ class CommissioningWorkflow:
         self.accepted_twiss = self.accepted_metrics = self.initial_correction_result = None
         self.orbit_cleanup_result = self.initial_twiss_result = None
         self.polishing_result = None
-        self.report = dict(initial_beta_factor=self.beta_star_scale, initial={}, attempts=self.squeeze_history)
+        self.stage_seconds = {}
+        self.report = dict(initial_beta_factor=self.beta_star_scale, initial={}, attempts=self.squeeze_history,
+                           stage_seconds=self.stage_seconds)
 
         self.threading_result = self.closure_result = self.reference_twiss = None
         self.ip_correction = self.waist_correction = self.joint_skew_correction = None
@@ -81,25 +84,37 @@ class CommissioningWorkflow:
         self.line.set(self.optics_scan.strengths(self.beta_star_scale))
         if self.config is not None:
             self.reference_twiss = self.response_cache.references[self.beta_star_scale]
-            self.thread_trajectory()
-            self.close_trajectory()
+            self._timed(self.thread_trajectory)
+            self._timed(self.close_trajectory)
+            if getattr(self.line, '_radiation_model', None) == 'mean':
+                self.report['one_turn_change'] = dict(threading=self.threading_result.longitudinal,
+                                                      closure=self.closure_result.longitudinal)
 
-        self.initial_correction(co_guess)
-        self.squeeze()
-        self.polish()
+        self._timed(self.initial_correction, co_guess)
+        self._timed(self.squeeze)
+        self._timed(self.polish)
         self.global_twiss = self.accepted_twiss
         self.global_metrics = self.accepted_metrics
         if self.config is not None:
-            self.save_global_checkpoint()
+            self._timed(self.save_global_checkpoint)
             if self.ready and self.config.run_ip_correction:
-                self.correct_ip()
+                self._timed(self.correct_ip)
             if self.config.run_off_momentum_optics:
-                self.correct_off_momentum_optics()
-            self.export_machine()
+                self._timed(self.correct_off_momentum_optics)
+            self._timed(self.export_machine)
         self.report['total_seconds'] = perf_counter() - self.run_started
+        logger.info('Workflow timing [s]: %s', ', '.join(
+            f'{name} {elapsed:.1f}' for name, elapsed in self.stage_seconds.items()))
         return SimpleNamespace(twiss=self.accepted_twiss, beta_star_scale=self.beta_star_scale,
             report=self.report, ip_report=self.ip_report, normal_optics_report=self.normal_optics_report,
             output=self.output)
+
+    def _timed(self, stage, *args):
+        started = perf_counter()
+        try:
+            stage(*args)
+        finally:
+            self.stage_seconds[stage.__name__] = perf_counter() - started
 
     def thread_trajectory(self):
         cfg = self.config
@@ -203,7 +218,8 @@ class CommissioningWorkflow:
                     corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
 
                 # Compute full optics to initialize coupling and optics correction.
-                orbit_cleaned_twiss = self.line.twiss4d(
+                orbit_cleaned_twiss = correction_twiss(
+                    self.line, reference=self.combined_correction.reference_twiss,
                     chrom=False, co_guess=orbit_correction_result.orbit.particle_on_co)
 
                 # Correct coupling and optics with inner orbit and tune correction.
@@ -308,7 +324,7 @@ class CommissioningWorkflow:
         logger.info('Saved %s (%s)', self.output, self.report['status'])
 
     def correct_ip(self):
-        """Enable radiation once and retain the waist and skew evaluations."""
+        """Cycle the radiating machine and retain the waist and skew evaluations."""
         ip = self.ip_correction = IPCorrection()
         candidate, self.ip_report = ip.run(
             self.output, Path(self.config.output_dir)/'ip_correction', self.config.reference_dir,
@@ -323,7 +339,7 @@ class CommissioningWorkflow:
             self.accepted_metrics = self.ip_report['after']
             self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
         else:
-            # A rejected sequential IP pass must also undo cycling and tapering.
+            # A rejected sequential IP pass must also undo cycling.
             logger.warning('IP acceptance failed. Retaining %s', self.output)
             self.line = xt.load(self.output, with_progress=False)
             self.accepted_twiss = self.global_twiss

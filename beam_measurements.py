@@ -3,6 +3,7 @@
 import numpy as np
 
 from measurement import Measurement
+from commissioning_radiation import correction_twiss
 
 
 class TuneMeasurement(Measurement):
@@ -26,7 +27,8 @@ class ChromaticityMeasurement(Measurement):
     def _extract(self, acquisition):
         twiss = acquisition.twiss
         if 'dqx' not in twiss or 'dqy' not in twiss:
-            twiss = self.line.twiss4d(co_guess=twiss.particle_on_co, **self.twiss_kwargs)
+            twiss = correction_twiss(self.line, reference=self.reference_twiss,
+                                     co_guess=twiss.particle_on_co, **self.twiss_kwargs)
         return dict(name=np.array([], dtype=str), dqx=float(twiss.dqx), dqy=float(twiss.dqy),
                     uncertainty=dict(dqx=0., dqy=0.)), ['name']
 
@@ -80,7 +82,7 @@ class PhaseMeasurement(Measurement):
     """Adjacent-BPM phase advances, with the existing independent pair noise."""
 
     def __init__(self, line, reference, *, observation_names, noise_std, rng):
-        super().__init__(line, rng=rng)
+        super().__init__(line, reference=reference, rng=rng)
         self.indices = np.sort(reference.rows.indices[list(observation_names)])
         self.bpm_names = list(reference.name[self.indices])
         self.noise_std = noise_std
@@ -110,11 +112,11 @@ class PhaseOpticsMeasurement(Measurement):
 
     def __init__(self, line, reference, *, observation_names, noise_std, rng,
                  dispersion_measurement=None, tune_measurement=None):
-        super().__init__(line, rng=rng)
+        super().__init__(line, reference=reference, rng=rng)
         self.phase_measurement = PhaseMeasurement(line, reference,
             observation_names=observation_names, noise_std=noise_std, rng=rng)
-        self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(line)
-        self.tune_measurement = tune_measurement or TuneMeasurement(line)
+        self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(line, reference=reference)
+        self.tune_measurement = tune_measurement or TuneMeasurement(line, reference=reference)
         self.indices = self.phase_measurement.indices
         self.bpm_names = self.phase_measurement.bpm_names
 

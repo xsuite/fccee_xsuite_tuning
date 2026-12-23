@@ -18,6 +18,7 @@ from joint_ip_skew import rdt_fit_rows, rdt_response
 from radiation_tools import STEPS_R_MATRIX, save_json
 from reference_optics import lattice_digest, load_twiss, save_twiss
 from response_cache import CachedResponses, save_optimizer_responses
+from commissioning_radiation import GLOBAL_RESPONSES, RADIATION_METHOD, correction_kwargs
 
 
 def reference_inputs(directory, settings):
@@ -25,7 +26,11 @@ def reference_inputs(directory, settings):
     digest = lattice_digest(directory/'optics/fccee_z_lcc_nominal.json')
     if digest != json.loads((directory/'reference.json').read_text())['reference_sha256']:
         raise ValueError('Reference lattice changed. Rebuild reference optics and responses.')
+    taper = directory/GLOBAL_RESPONSES/'taper.json'
+    if not taper.is_file():
+        raise FileNotFoundError(f'Missing {taper}. Run 100b_prepare_responses.py first.')
     return dict(reference_sha256=digest, start=settings.start, xtrack_version=xt.__version__,
+                taper=lattice_digest(taper), radiation_method=RADIATION_METHOD,
                 offsets=list(settings.momentum_offsets), steps_R_matrix=STEPS_R_MATRIX)
 
 
@@ -79,6 +84,8 @@ def load_ip_references(reference_dir, settings, *, joint):
     if saved['inputs'] != inputs or set(definitions) != set(stage_names(settings, joint=joint)):
         raise ValueError('Incompatible IP references. Run 100c_prepare_ip_responses.py.')
     ref = load_twiss(directory/'synchronous.npz', metadata=inputs)
+    if saved['kw'] != dict(correction_kwargs(ref.delta[0]), chrom=False):
+        raise ValueError('Incompatible 5D correction settings. Run 100c_prepare_ip_responses.py.')
     off = {d: load_twiss(directory/f'offset_{i}.npz', metadata=dict(inputs, delta=d))
            for i, d in enumerate(settings.momentum_offsets)}
     if any(not np.array_equal(table.name, ref.name) for table in off.values()):
@@ -88,6 +95,8 @@ def load_ip_references(reference_dir, settings, *, joint):
     for stage, spec in definitions.items():
         expected = 'chromatic_coupling_dispersion' if stage == 'joint_skew' else stage
         if (spec['stage'] != expected or spec['reference_sha256'] != inputs['reference_sha256']
+                or spec['taper'] != inputs['taper'] or spec['delta0'] != float(ref.delta[0])
+                or spec['radiation_method'] != inputs['radiation_method']
                 or spec['reference_tunes'] != [ref.qx, ref.qy, ref.qs]
                 or spec.get('offsets', inputs['offsets']) != inputs['offsets']):
             raise ValueError(f'Inconsistent {stage} reference. Run 100c_prepare_ip_responses.py.')
@@ -127,9 +136,12 @@ def load_normal_references(reference_dir, settings, ip_settings, clean):
     saved = json.loads(index.read_text())
     spec = saved['spec']
     if saved['inputs'] != inputs or any(spec[key] != inputs[key] for key in
-            ('reference_sha256', 'xtrack_version', 'implementation_sha256', 'offsets', 'start')):
+            ('reference_sha256', 'xtrack_version', 'implementation_sha256', 'offsets', 'start',
+             'radiation_method', 'taper')):
         raise ValueError('Normal optics response inputs differ. Run 100d_prepare_off_momentum_responses.py.')
     if tuple(clean.off_momentum) != tuple(settings.momentum_offsets):
         raise ValueError('Prepared IP and normal momentum grids differ')
+    if clean.kw['delta0'] != spec['delta0']:
+        raise ValueError('Normal and IP reference momenta differ')
     path = root/'normal_off_momentum_responses'/cache.fingerprint(spec)/'response.npz'
     return clean, spec, cache.load(path, spec), path

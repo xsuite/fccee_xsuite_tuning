@@ -5,9 +5,9 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-import xtrack as xt
 
 from corr_ip import IPSettings, Model
+from commissioning_radiation import load_correction_line
 from correction_quality import require_finite
 from ip_response_cache import fingerprint
 from joint_ip_skew import (JointFitSettings, JointOrbitTuneFeedback, JointSkewEvaluation,
@@ -39,10 +39,7 @@ def skew_preservation_settings(settings, incoming):
 
 def load_radiating_checkpoint(path, clean):
     """Keep the taper, cycling and RF settings written by the preceding stage."""
-    line = xt.load(path, with_progress=False)
-    line.build_tracker()
-    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
-    line.configure_radiation(model='mean')
+    line = load_correction_line(path, clean.reference_dir, start=clean.ref.name[0])
     return Model(line, clean.ref, clean.kw, clean.reference_dir)
 
 

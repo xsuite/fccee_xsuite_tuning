@@ -18,6 +18,8 @@ from commissioning_settings import make_commissioning_settings
 from optics_scan import OpticsScan
 from response_cache import CachedResponses, save_responses
 from reference_optics import global_metadata, lattice_digest, save_twiss
+from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper,
+                                     prepare_fixed_taper, reference_twiss)
 
 
 HERE = Path(__file__).resolve().parent
@@ -26,7 +28,7 @@ INPUT = REFERENCE_DIR / 'optics' / 'fccee_z_lcc_nominal.json'
 START = 'septum.p'
 REFERENCES_ONLY = False  # Refresh the optics of an existing compatible response grid.
 OPTICS_DIR = REFERENCE_DIR / 'optics'
-OUTPUT_DIR = REFERENCE_DIR / 'global_responses'
+OUTPUT_DIR = REFERENCE_DIR / GLOBAL_RESPONSES
 OPTICS_INDICES = (49, 44, 39, 34, 29, 24, 19, 14, 9, 4, 0)  # Descending beta*, including both endpoints.
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(name)s: %(message)s', datefmt='%H:%M:%S')
 logging.getLogger('xdeps').setLevel(logging.WARNING)
@@ -40,22 +42,29 @@ line = prepare_nominal_machine(INPUT, start=START)
 digest = lattice_digest(INPUT)
 optics_scan = OpticsScan(OPTICS_DIR)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+line.set(optics_scan.strengths(1.))
+if REFERENCES_ONLY:
+    apply_fixed_taper(line, OUTPUT_DIR, digest)
+else:
+    prepare_fixed_taper(line, OUTPUT_DIR, digest)
+taper_digest = lattice_digest(OUTPUT_DIR/'taper.json')
 # Publish the point index only after every point has been saved successfully.
 if not REFERENCES_ONLY:
     (OUTPUT_DIR / 'points.json').unlink(missing_ok=True)
 points = []
 
 # Prepare one clean response model at a time, without correcting the machine.
-for index in OPTICS_INDICES:
+for index in reversed(OPTICS_INDICES):
+    point_started = perf_counter()
     beta_star_scale = float(optics_scan.beta_star_scales[index])
     directory = Path(optics_scan.files[index]).stem
     logger.info('Preparing beta* scale %.8f (%s).', beta_star_scale, directory)
     strengths = optics_scan.strengths(beta_star_scale)
     line.set(strengths)
     if REFERENCES_ONLY:
-        reference = line.twiss4d(chrom=False)
+        reference = reference_twiss(line, chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
         CachedResponses(OUTPUT_DIR / directory).check_reference(reference)
-        chromaticity = line.twiss4d(chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
+        chromaticity = reference
     else:
         combined_correction = CommissioningCorrection(line, settings=settings,
             measurement_rngs=measurement_rngs)
@@ -63,9 +72,9 @@ for index in OPTICS_INDICES:
         reference = combined_correction.reference_twiss
         chromaticity = combined_correction.chromaticity_optimizer.reference
     save_twiss(OUTPUT_DIR / directory / 'optics.npz', reference, chromaticity=chromaticity,
-               metadata=global_metadata(digest, START, strengths, settings))
-    points.append(dict(beta_star_scale=beta_star_scale, directory=directory))
-    logger.info('Saved %s.', OUTPUT_DIR / directory)
+               metadata=global_metadata(digest, START, strengths, settings, taper_digest=taper_digest))
+    points.insert(0, dict(beta_star_scale=beta_star_scale, directory=directory))
+    logger.info('Saved %s in %.1f s.', OUTPUT_DIR / directory, perf_counter()-point_started)
     combined_correction = None
     gc.collect()
 

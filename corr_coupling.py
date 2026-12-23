@@ -48,6 +48,7 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
     if measurement is None:
         measurement = CouplingMeasurement(line)
         measurement.twiss_kwargs.update(twiss_kwargs)
+    measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
     rdt_weight = 1 / np.sqrt(len(observation_names))
     dy_weight = settings.dispersion_weight / np.sqrt(len(observation_names))

@@ -13,6 +13,7 @@ import xtrack as xt
 from xtrack.monitors.beam_stats_monitor.covariance import covariance_optics_from_sigma
 
 from progress_log import json_value
+from radiation_tools import configure_radiating_line
 
 logger = logging.getLogger(__name__)
 CHECKS = [('momentum_scan', 'Tunes and coupling vs momentum'),
@@ -198,15 +199,8 @@ def cooling_result(turns, vertical, counts, initial, settings):
 def emittance_check(input_file, folder, settings, progress):
     progress(dict(message='Loading cooling-check machine'))
     line = xt.load(input_file, with_progress=False)
-    line.twiss_default.clear()
-    line.cycle(name_first_element=settings.start, inplace=True)
-    line.build_tracker()
-    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
-    line.configure_radiation(model=None)
-    orbit = line.twiss4d(chrom=False)
-    line.configure_radiation(model='mean')
-    progress(dict(message='Compensating energy loss and tapering'))
-    line.compensate_radiation_energy_loss(co_guess=orbit.particle_on_co)
+    configure_radiating_line(line, start=settings.start,
+                             progress=lambda msg: progress(dict(message=msg)))
     progress(dict(message='Computing equilibrium emittances and radiation optics'))
     tw = line.twiss(method='6d', radiation_analysis=True, radiation_method='full',
                     chrom=False, steps_R_matrix=STEPS_R_MATRIX)

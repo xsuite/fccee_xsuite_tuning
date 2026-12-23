@@ -73,7 +73,7 @@ Input and output paths are resolved relative to the scripts.
 | Script | Result |
 | --- | --- |
 | [`100a_prepare_reference.py`](100a_prepare_reference.py) | Set the desired bare tune in the reference machine and squeeze optics. |
-| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Save clean 4D optics and global responses and SVDs across the squeeze. |
+| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Set the fixed taper and save clean 6D optics, global responses and SVDs across the squeeze. |
 | [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Save radiating 6D and 5D optics and the waist and skew responses and SVDs. |
 | [`100d_prepare_off_momentum_responses.py`](100d_prepare_off_momentum_responses.py) | Prepare the optional normal-quadrupole off-momentum response once, with three workers. |
 | [`101_correct.py`](101_correct.py) | Global correction, IP waist, joint skew correction and normal optics with reload validation. |
@@ -210,9 +210,10 @@ monitoring record, not a machine checkpoint or a reload mechanism.
 
 The default `101_correct.py` sequence is global correction → IP waist → joint skew
 correction → normal optics. The local stages use mean radiation without beam–beam.
-A synchronous 6D Twiss anchors the 5D optics at ±0.3% and ±0.6% relative to the
-local synchronous momentum. The workflow cycles and tapers the live line once
-before the waist fit. The skew and normal fits keep that taper. Independent
+The workflow cycles the live line to `inj_kick1.1.p` before the waist fit,
+keeping the magnet taper and cavity phases from injection. The nominal 6D
+reference at this origin supplies the local momentum for the on-momentum 5D
+Twiss and for the ±0.3% and ±0.6% offsets. Independent
 reloads check the saved candidates without changing the live line.
 
 Run `100b`, `100c` and `100d` once per compatible reference. The default
@@ -378,7 +379,7 @@ Existing feeds without check events continue to display normally.
 The commissioning workflow starts with full errors and nonlinear
 strengths. `101_correct.py` loads the nominal lattice, installs errors with
 the configured `SEED` and zero-valued correction trims, then continues directly into
-threading and correction. The global stages run with radiation off and unchanged cavity settings.
+threading and correction. RF and mean radiation are active from the first track.
 The shared preparation function does not compute Twiss or perform correction;
 the script selects the initial optics through `OpticsScan`.
 Second-order chromaticity knobs are not installed in this workflow.
@@ -389,6 +390,15 @@ to install the same correction trims with ideal BPMs. This path draws no
 machine errors and needs no seed. Both paths identify physical sextupoles
 and BPMs in lattice order before cycling. Only `prepare_machine(..., seed=...)`
 installs the commissioning errors and their switches.
+
+`100b` compensates the energy loss once on the ideal ring at nominal beta*.
+It saves magnet tapers and cavity phase offsets by element name in
+`global_responses_5d/taper.json`. Every seed and every squeeze point uses
+these settings. Each clean 6D Twiss supplies the local `delta0` for that
+point. Periodic correction measurements use `method='5d'` with
+`radiation_method='kick_as_co'`. They close the transverse orbit and
+momentum while allowing a one-turn shift in zeta. There is no delay element
+or seeded compensation. The separate `101b` error ramp still uses 4D optics.
 
 The response cache can be reused across seeds. After changing the nominal
 IP model, run `100c_prepare_ip_responses.py` to prepare the IP matrices for
@@ -404,7 +414,7 @@ python -u 101_correct.py
 
 `100a` sets the desired tune in the clean reference. If the global matrices
 are already compatible, set `REFERENCES_ONLY = True` in `100b` to add the
-4D tables without rebuilding the matrices. `100c` and `100d` reuse matching
+6D tables using the saved taper without rebuilding the matrices. `100c` and `100d` reuse matching
 raw responses. Missing or incompatible prepared data stop `101`. An adaptive
 squeeze step outside the saved grid can still compute its own global model.
 
@@ -469,7 +479,7 @@ correction and draws no measurement noise. `OPTICS_INDICES` selects scan points
 plus the nominal endpoint. The eleven points have about 15.1% reductions
 in beta* (12.3% for the last interval). Raw matrices and SVD factors occupy
 about **12.5 GiB**
-in `experiments/minimal_reference/global_responses/`. `101` loads all eleven
+in `experiments/minimal_reference/global_responses_5d/`. `101` loads all eleven
 reference tables upfront and opens the matrices for the current point only.
 The factors are read-only memory maps. The cache contains numerical arrays and
 JSON, not machine snapshots or pickled optimizers, and is shared across seeds.
@@ -505,17 +515,20 @@ The same scan supplies all subsequent squeeze settings; no initial optics
 filename is hard-coded.
 It threads in successive 2 km sections, corrects the turn boundary,
 checks the closed orbit, then continues through orbit cleanup, coupling/optics
-correction and the beta squeeze. Before threading, it computes clean
-reference optics with errors and orbit trims temporarily off and `chrom=False`,
-restores both switches, and then tracks
-one particle from zero. Acquisitions suppress RF kicks; aperture checks are off
+correction and the beta squeeze. Each acquisition launches one particle with
+the six nominal coordinates at injection from the initial 6D reference.
+The transverse targets remain zero BPM readings. Tracking continues across
+the turn boundary without resetting the particle. The one-turn changes
+in zeta and delta are diagnostics at injection after threading and at the first
+BPM during closure. They are available in `report['one_turn_change']`.
+Aperture checks are off
 for local threading and on for turn-boundary correction. They apply the installed BPM offsets and rolls to the
 readings. The `threading_result` and `closure_result` objects retain the trajectories, readings
 and correction histories in memory. Script-level exceptions propagate directly.
 Each invocation prepares a fresh machine with the script's configured error seed.
 
 For repeated acquisitions, build a measurement once with
-`TrajectoryMeasurement(line, bpm_names, end=stop)`, then call
+`TrajectoryMeasurement(line, bpm_names, reference=reference_twiss, end=stop)`, then call
 `trajectory = measurement.run()`. The measurement is an `xt.Action`; its result
 contains BPM-reading columns `bx`, `by` and the final `trajectory.particle` as
 metadata. Geometry and BPM indices are prepared once; every call launches a fresh particle and reads
@@ -587,7 +600,7 @@ down to 1/1024. An unmet goal retains the best accepted settings; invalid readin
 stop the run after restoring a failed trial's baseline.
 
 After threading and clean model preparation, `OrbitCleanup.run(co_guess=...)`
-acquires the initial orbit using `twiss4d(only_orbit=True, chrom=False)`.
+acquires the initial orbit using 5D Twiss with `only_orbit=True, chrom=False`.
 An orbit-search failure stops the workflow. `101` computes full Twiss
 after orbit cleanup; if it fails, it tries the tune grid described below before
 starting combined correction. The present sequence does not yet include the
@@ -708,7 +721,10 @@ then runs the configured radiating corrections and exports the retained machine.
 Optional post-checks run independently on the export.
 
 After `%run 101_correct.py`, `line` is `workflow.line` and `twiss` is
-`workflow.accepted_twiss`. Inspect `global_twiss` for the state before radiation.
+`workflow.accepted_twiss`. Inspect `global_twiss` for the state before the IP fits.
+`workflow.stage_seconds` and `report['stage_seconds']` give wall times by stage,
+including checkpoint writes. The logged `101 total` also includes preflight
+and machine preparation.
 The default run also exposes `waist_correction`, `joint_skew_correction` and
 `normal_optics_correction`. Each retains its evaluation and, when a fit ran,
 its `.optimizer`. The optimizers share the live line. Use the stage reports
@@ -723,7 +739,7 @@ strengths remain fixed.
 The orbit weight comes from the initial cleanup's selected state, falling back
 to `settings.orbit.corrector_strength_weight = 1e-3` if that state has no selected weight. All six
 response SVDs are prepared before cleanup and reused for the initial correction.
-If the first periodic `twiss4d(chrom=False)` fails, `find_stable_twiss` tries the
+If the first periodic 5D Twiss fails, `find_stable_twiss` tries the
 nine-point tune scan with spacing `settings.tunes.scan_step = .05`.
 Commissioning passes `require_stable=True`: if no point has valid full Twiss,
 the search restores its input trims and raises `ValueError`, stopping before squeezing.
@@ -816,7 +832,7 @@ measured_tunes = acquisition.get(combined_correction.tune_measurement)
 measured_orbit = acquisition.get(combined_correction.orbit_measurement)
 ```
 
-`run(co_guess=...)` computes an explicit `twiss4d()` and starts a new acquisition;
+`run(co_guess=...)` computes periodic optics and starts a new acquisition.
 `from_twiss(twiss)` starts one using existing optics. `acquisition.get(...)`
 reuses that acquisition's retained readings. Acquisition is lazy: reading orbit
 or tunes does not draw phase noise. Request readings that depend on live BPM
@@ -914,7 +930,7 @@ advance and plane. Tune, dispersion and clean-reference values remain
 noise-free. Advance errors are not constrained to sum to zero. Call
 `from_twiss(twiss)` once for an acquisition and reuse the returned snapshot for
 the direction, metrics and stopping checks. `run(co_guess=...)` acquires a new
-explicit `twiss4d(chrom=False)` and snapshot. Evaluations never redraw noise;
+periodic Twiss with `chrom=False` and a snapshot. Evaluations never redraw noise;
 rollback must retain the baseline snapshot and leave the RNG stream advancing.
 
 `build_phase_optics_corr_optimizer` in `corr_optics.py` takes the prepared
@@ -946,7 +962,7 @@ errors below `1e-5`.
 Each stage skips an already satisfied goal. Otherwise it cleans its baseline
 at the retained orbit weight and attempts one direction with backtracking.
 Coupling uses gains 1/2 through 1/512; optics and inner tunes use 1 through 1/256.
-A trial computes explicit `twiss4d(chrom=False)`, corrects orbit to the
+A trial computes periodic optics with `chrom=False`, corrects orbit to the
 fixed-weight endpoint, remeasures, and optionally adjusts tunes. The complete
 endpoint must pass the BPM bounds. Coupling requires strict decrease of its
 unscaled RDT/Dy objective; optics uses the noisy phase/Dx/tune objective and
@@ -965,7 +981,7 @@ the inner correction steps.
 rescue when full Twiss is unavailable. It tries all nine combinations
 of predicted tune offsets `{-0.05, 0, +0.05}` in the two planes, using the prepared
 tune response/SVD to convert them to family trims. Each trial starts from the
-same original trims and closed-orbit guess and calls `twiss4d(chrom=False)`.
+same original trims and closed-orbit guess and computes optics with `chrom=False`.
 Among successful trials it retains the one minimizing the squared tune distance
 from the nominal reference. This scan performs no orbit cleanup or separate BPM
 gate. If every point fails, it restores the original trims and returns
@@ -1230,7 +1246,7 @@ The experiment log and checkpoint are in `experiments/squeeze_no_chroma/`.
 ## Closed-orbit correction interface
 
 `corr_orbit.OrbitMeasurement` is a shared action for both planes. Its `run()`
-uses `line.twiss4d(only_orbit=True, chrom=False)` and returns an `xt.Table`
+uses `only_orbit=True, chrom=False` and returns an `xt.Table`
 with `name`, `bx`, `by` columns, scalar correction-trim readbacks and a
 closed-orbit particle as metadata. BPM
 offsets and rolls are applied inside the simulated readout, without noise.
@@ -1281,7 +1297,7 @@ comes directly from analytic formulas, with no tracking probe or discrepancy
 gate. Model preparation and restoration of errors and trims belong to the caller.
 
 After restoring the erroneous machine and measuring it with
-`twiss4d(chrom=False, co_guess=...)`:
+`correction_twiss(line, reference=reference, chrom=False, co_guess=...)`:
 
 ```python
 measured = optimizer.measurement.from_twiss(twiss)

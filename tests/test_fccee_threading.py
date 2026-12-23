@@ -69,6 +69,29 @@ def test_trajectory_turns_apertures_and_rf(threading):
     assert trajectory.particle.state[0] > 0 and trajectory.valid.all()
 
 
+def test_radiating_trajectory_uses_nominal_launch_and_keeps_rf(threading):
+    line = xt.Line(elements={'bpm': xt.Marker(),
+        'rf': xt.Cavity(voltage=1e6, frequency=400e6, phase=np.pi/2),
+        'drift': xt.Drift(length=1.)})
+    line.particle_ref = xt.Particles(p0c=1e9)
+    line.build_tracker()
+    line.configure_radiation(model='mean')
+    install_zero_bpm_alignment(line, ['bpm'])
+    ref = dict(x=[2e-5], px=[3e-6], y=[-4e-5], py=[-2e-6], zeta=[.001], delta=[.002])
+    with pytest.raises(ValueError, match='synchronous reference'):
+        threading.TrajectoryMeasurement(line, ['bpm'])
+    measurement = threading.TrajectoryMeasurement(line, ['bpm'], reference=ref, num_turns=2)
+    trajectory = measurement.run()
+    for key in ref:
+        assert trajectory[key][0] == pytest.approx(ref[key][0])
+    assert trajectory.bx[0] == pytest.approx(ref['x'][0])
+    assert trajectory.delta[1] > trajectory.delta[0]
+    change = threading._one_turn_change(measurement, trajectory)
+    assert change['ddelta'] == pytest.approx(np.diff(trajectory.delta)[0])
+    assert change['dzeta'] == pytest.approx(np.diff(trajectory.zeta)[0])
+    np.testing.assert_array_equal(measurement.run().delta, trajectory.delta)
+
+
 def test_bpm_offsets_rolls_and_missing_readings(threading):
     line = xt.Line(elements={'bpm': xt.Marker()})
     line.particle_ref = xt.Particles(p0c=1e9)

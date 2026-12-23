@@ -10,6 +10,7 @@ from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
 from beam_measurements import ChromaticityMeasurement
 from correction_knobs import install_correction_knob
+from commissioning_radiation import correction_twiss
 
 
 DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
@@ -34,6 +35,7 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measure
     knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
     measurement = measurement or ChromaticityMeasurement(
         line, delta_chrom=twiss_kwargs['delta_chrom'])
+    measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
     targets = [
         measurement.target(key, value=target_values[key], tol=settings.chromaticity_tol, tag=key)
@@ -79,14 +81,16 @@ def build_chromaticity_response(line, reference, *, knobs, step, **twiss_kwargs)
     """Numerical d(dqx,dqy)/d(family offset), restoring every probe."""
     twiss_kwargs.setdefault('delta_chrom', 2e-4)
     baseline = np.array(line.get(knobs))
+    if getattr(line, '_radiation_model', None) != 'mean':
+        twiss_kwargs.setdefault('delta0', 0.)
     response = np.empty((2, len(knobs)))
     try:
         for column, knob in enumerate(knobs):
             line[knob] = baseline[column] + step
-            plus = line.twiss4d(delta0=0., chrom=True, radiation_integrals=False,
+            plus = correction_twiss(line, reference=reference, chrom=True, radiation_integrals=False,
                                co_guess=reference.particle_on_co, **twiss_kwargs)
             line[knob] = baseline[column] - step
-            minus = line.twiss4d(delta0=0., chrom=True, radiation_integrals=False,
+            minus = correction_twiss(line, reference=reference, chrom=True, radiation_integrals=False,
                                co_guess=reference.particle_on_co, **twiss_kwargs)
             response[:, column] = np.array([plus.dqx - minus.dqx,
                                              plus.dqy - minus.dqy]) / (2 * step)

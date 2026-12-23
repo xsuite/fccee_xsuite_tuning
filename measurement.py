@@ -1,6 +1,7 @@
 """One acquisition, retained observable readings, and common readout hooks."""
 
 import xtrack as xt
+from commissioning_radiation import correction_twiss
 
 
 class Acquisition:
@@ -35,8 +36,9 @@ class Measurement(xt.Action):
     perturbation hooks.
     """
 
-    def __init__(self, line, *, rng=None, **twiss_kwargs):
+    def __init__(self, line, *, reference=None, rng=None, **twiss_kwargs):
         self.line = line
+        self.reference_twiss = reference
         self.rng = rng
         self.twiss_kwargs = dict(twiss_kwargs, chrom=False)
 
@@ -44,7 +46,7 @@ class Measurement(xt.Action):
         kwargs = self.twiss_kwargs.copy()
         if co_guess is not None:
             kwargs['co_guess'] = co_guess
-        return self.from_twiss(self.line.twiss4d(**kwargs))
+        return self.from_twiss(correction_twiss(self.line, reference=self.reference_twiss, **kwargs))
 
     def from_twiss(self, twiss, *, ideal=False):
         """Start a new acquisition; use its get() method to share other readings."""

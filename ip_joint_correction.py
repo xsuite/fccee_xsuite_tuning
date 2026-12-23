@@ -46,8 +46,8 @@ class JointEvaluation(Evaluation):
         self.last_vector = None
 
     def off_twiss(self, sync):
-        return {d: self.model.line.twiss(method='5d', delta0=float(sync.delta[0])+d,
-            co_guess=sync.particle_on_co, radiation_method='full', chrom=False,
+        return {d: self.model.line.twiss(method='5d', delta0=self.model.kw['delta0']+d,
+            co_guess=sync.particle_on_co, radiation_method=self.model.kw['radiation_method'], chrom=False,
             coupling_edw_teng=True, steps_R_matrix=self.model.kw['steps_R_matrix'])
             for d in self.settings.momentum_offsets}
 

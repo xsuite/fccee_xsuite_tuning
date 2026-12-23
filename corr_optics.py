@@ -20,6 +20,7 @@ def build_phase_optics_corr_optimizer(line, reference, *, measurement,
     noise draws. All evaluations take a retained measurement snapshot.
     """
     names = measurement.bpm_names
+    measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
     start_s = reference.s[measurement.indices]
     end_s = np.roll(start_s, -1).copy()

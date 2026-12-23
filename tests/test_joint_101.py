@@ -64,7 +64,8 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     monkeypatch.setattr(runner, 'OpticsScan', lambda *a: SimpleNamespace(
         beta_star_scales=np.array([1.]), strengths=lambda *a: {}, knob_names=[]))
     monkeypatch.setattr(runner, 'OpticsResponseCache', lambda *a: SimpleNamespace(
-        load_references=lambda *a: None, references={1.: reference}))
+        load_references=lambda *a: None, references={1.: reference}, lattice_digest='test'))
+    monkeypatch.setattr(runner, 'apply_fixed_taper', lambda line, *a: line.build_tracker())
     monkeypatch.setattr(runner, 'start_progress_log', lambda *a, **kw: None)
     monkeypatch.setattr(runner, 'load_ip_references', lambda *a, **kw: ('clean', {}, {}))
     monkeypatch.setattr(runner, 'load_normal_references', lambda *a: 'preloaded')
@@ -163,7 +164,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev.issues=lambda actual:[]
     def forbidden(*a,**kw):
         pytest.fail('A joint fit must not retaper or rerun IP correction')
-    for name in ('prepare_radiating_line','run_ip_correction'):
+    for name in ('load_correction_line','run_ip_correction'):
         monkeypatch.setattr(normal,name,forbidden)
     monkeypatch.setattr(normal,'load_radiating_checkpoint',lambda *a:model)
     monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
@@ -222,7 +223,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
     monkeypatch.setattr(corr_ip, 'prepare_ip_responses',lambda *a,**kw:
                         (nominal,{'waist':{},'joint_skew':{}},{'waist':spec,'joint_skew':{}}))
-    monkeypatch.setattr(corr_ip, 'prepare_radiating_line',lambda *a,**kw:(line,None))
+    monkeypatch.setattr(corr_ip, 'load_correction_line',lambda *a,**kw:line)
     monkeypatch.setattr(corr_ip, 'Model',lambda *a:model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data',lambda *a:{})
     monkeypatch.setattr(corr_ip, 'Feedback',lambda *a:None)

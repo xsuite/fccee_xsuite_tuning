@@ -3,7 +3,7 @@
 Edit constants and run with Python or IPython's %run. Models and correction
 objects remain available in the script namespace. Prepare the global, IP and
 normal optics with 100b, 100c and 100d respectively. After a run, line and
-twiss describe the retained machine. global_twiss is the pre-radiation result.
+twiss describe the retained machine. global_twiss is the pre-IP result.
 """
 
 import logging
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from commissioning_run import CommissioningRunConfig, run_commissioning
+from commissioning_radiation import GLOBAL_RESPONSES
 from machine_preparation import prepare_machine
 from corr_threading import thread_trajectory, close_trajectory
 from commissioning_settings import make_commissioning_settings
@@ -32,7 +33,7 @@ INPUT = REFERENCE_DIR / 'optics' / 'fccee_z_lcc_nominal.json'
 SEED = 132504
 START = 'septum.p'
 OPTICS_DIR = REFERENCE_DIR / 'optics'
-RESPONSE_DIR = REFERENCE_DIR / 'global_responses'
+RESPONSE_DIR = REFERENCE_DIR / GLOBAL_RESPONSES
 OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
 RUN_IP_CORRECTION = True
 # False selects the original sequential IP procedure for comparison.

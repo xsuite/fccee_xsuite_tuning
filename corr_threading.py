@@ -24,10 +24,12 @@ class TrajectoryMeasurement(xt.Action):
     Parameters
     ----------
     line : xtrack.Line
-        Machine with a built CPU tracker, radiation disabled and installed BPM
+        Machine with a built CPU tracker and installed BPM
         alignment variables in its tuning metadata.
     bpm_names : sequence of str
         BPM element names, in the desired output order within each turn.
+    reference : xtrack.TwissTable, optional
+        Synchronous nominal launch at injection. Required with mean radiation.
     end : int or str or None, optional
         Exclusive element index or name on the last turn. None means ring end.
     num_turns : int, optional
@@ -46,7 +48,7 @@ class TrajectoryMeasurement(xt.Action):
     Corrector strengths, aperture policy and BPM alignment values may change.
     """
 
-    def __init__(self, line, bpm_names, *, end=None, num_turns=1,
+    def __init__(self, line, bpm_names, *, reference=None, end=None, num_turns=1,
                  enable_apertures=False, noise_std=0., rng=None):
         if num_turns < 1 or int(num_turns) != num_turns:
             raise ValueError('num_turns must be a positive integer')
@@ -64,7 +66,13 @@ class TrajectoryMeasurement(xt.Action):
             line.element_names.index(end) if isinstance(end, str) else int(end))
         if not 0 < self.stop <= self.n_elements:
             raise ValueError('end must be after the start and within the ring')
-        self.init_particle = line.build_particles(x=0., px=0., y=0., py=0., zeta=0., delta=0.)
+        self.radiating = getattr(line, '_radiation_model', None) == 'mean'
+        launch = dict.fromkeys(COORDINATES, 0.)
+        if self.radiating:
+            if reference is None:
+                raise ValueError('Radiating trajectories require a synchronous reference')
+            launch = {key: float(reference[key][0]) for key in COORDINATES}
+        self.init_particle = line.build_particles(**launch)
 
         table = line.get_table()
         indices = table.rows.indices[list(self.bpm_names)]
@@ -79,7 +87,7 @@ class TrajectoryMeasurement(xt.Action):
         self.alignment_refs = None
 
     def run(self, allow_failure=False):
-        """Track a fresh copy of the zero-coordinate launch particle.
+        """Track a fresh copy of the injection particle.
 
         Parameters
         ----------
@@ -104,14 +112,14 @@ class TrajectoryMeasurement(xt.Action):
 
         Notes
         -----
-        Coordinates remain continuous across turns. RF kicks are disabled and
+        Coordinates remain continuous across turns. RF kicks follow radiation and
         aperture flags follow ``self.enable_apertures``; these settings remain in place
-        after tracking. Radiation must already be disabled.
+        after tracking.
         """
         if self.line.tracker is not self.tracker:
             raise ValueError('Tracker changed; rebuild the trajectory measurement')
         flags = self.tracker.track_flags
-        flags.XS_FLAG_KILL_CAVITY_KICK = True
+        flags.XS_FLAG_KILL_CAVITY_KICK = not self.radiating
         flags.XS_FLAG_IGNORE_GLOBAL_APERTURE = not self.enable_apertures
         flags.XS_FLAG_IGNORE_LOCAL_APERTURE = not self.enable_apertures
         particle = self.init_particle.copy()
@@ -453,7 +461,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
         names = list(table.name[bpm_indices[:count]])
         if not names:
             continue
-        measurement = TrajectoryMeasurement(line, names, end=int(stop),
+        measurement = TrajectoryMeasurement(line, names, reference=reference, end=int(stop),
             enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
         logger.info(f'Threading to s={table.s[stop]:.3f} m / {circumference:.3f} m; '
             f'{count - previous_count} new BPMs, {count} total')
@@ -485,6 +493,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
     logger.info(f'Threading completed: {len(sections)} sections; '
         f'{sum(section["converged"] for section in sections)} met the RMS goal; {perf_counter()-started:.1f} s')
     return SimpleNamespace(trajectory=trajectory, sections=sections,
+                           longitudinal=_one_turn_change(measurement, trajectory),
                            corrector_knobs=varied_knobs, before_bx=before_bx, before_by=before_by,
                            mask_correctable=mask_correctable, status='completed', converged=converged)
 
@@ -551,7 +560,7 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     circuits = line.metadata['correction_knobs']['orbit']
     installed = set(circuits['x']['monitors']) | set(circuits['y']['monitors'])
     names = [name for name in line.element_names if name in installed]
-    measurement = TrajectoryMeasurement(line, names, end=stop, num_turns=2,
+    measurement = TrajectoryMeasurement(line, names, reference=reference, end=stop, num_turns=2,
         enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
     trajectory = measurement.run()
     _section_rms(measurement, trajectory)
@@ -591,7 +600,27 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     return SimpleNamespace(initial_trajectory=initial, trajectory=trajectory,
                            optimizers=optimizers, target_mask=target_mask, history=history,
                            iterations=iterations, converged=converged, status=status,
-                           window_rms=window_rms)
+                           window_rms=window_rms, longitudinal=_one_turn_change(measurement, trajectory))
+
+
+def _one_turn_change(measurement, trajectory):
+    """Report slip without an extra track or a longitudinal correction target."""
+    if not measurement.radiating:
+        return None
+    if measurement.num_turns == 1:
+        start, end = measurement.init_particle, trajectory.particle
+        location = measurement.line.element_names[0]
+        dzeta = end.zeta[0] - start.zeta[0]
+        ddelta = end.delta[0] - start.delta[0]
+    else:
+        # The closure track continues past injection. Compare visits to the same BPM.
+        index = np.flatnonzero(trajectory.turn == 1)[0]
+        location = trajectory.name[index]
+        dzeta = trajectory.zeta[index] - trajectory.zeta[0]
+        ddelta = trajectory.delta[index] - trajectory.delta[0]
+    logger.info('One turn at %s: change in zeta %.6g m, change in delta %.6g',
+                location, dzeta, ddelta)
+    return dict(location=str(location), dzeta=float(dzeta), ddelta=float(ddelta))
 
 
 def _boundary_rms(optimizers, trajectory):

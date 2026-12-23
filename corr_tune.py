@@ -12,6 +12,7 @@ from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
 from beam_measurements import TuneMeasurement
 from correction_knobs import install_correction_knob
+from commissioning_radiation import correction_twiss
 
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=Non
         response = build_tune_response(
             reference, line=line, tune_knobs=knobs, **twiss_kwargs)
     measurement = measurement or TuneMeasurement(line)
+    measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
     targets = [
         measurement.target(key, value=target_values[key], tol=settings.tune_tol, tag=key)
@@ -95,13 +97,19 @@ def print_metrics(optimizer, tw, *, log=print):
 def build_tune_response(tw, *, line, tune_knobs, **twiss_kwargs):
     """Numerical two-family tune response, with all probe settings restored."""
     baseline = np.array(line.get(tune_knobs))
+    central = tw
+    if getattr(line, '_radiation_model', None) == 'mean':
+        central = correction_twiss(line, reference=tw, chrom=False,
+                                   co_guess=tw.particle_on_co, **twiss_kwargs)
+    else:
+        twiss_kwargs.setdefault('delta0', 0.)
     jac = np.empty((2, 2))
     try:
         for j in range(2):
             line[tune_knobs[j]] = baseline[j] + 1e-7
-            probe = line.twiss4d(delta0=0., chrom=False, radiation_integrals=False,
-                                 co_guess=tw.particle_on_co, **twiss_kwargs)
-            jac[:, j] = (np.array([probe.qx, probe.qy]) - np.array([tw.qx, tw.qy])) / 1e-7
+            probe = correction_twiss(line, reference=tw, chrom=False, radiation_integrals=False,
+                                     co_guess=tw.particle_on_co, **twiss_kwargs)
+            jac[:, j] = (np.array([probe.qx, probe.qy]) - np.array([central.qx, central.qy])) / 1e-7
             line.set(tune_knobs, baseline)
     finally:
         line.set(tune_knobs, baseline)
@@ -135,7 +143,8 @@ class TuneCorrection(CorrectionWithOrbit):
         started = perf_counter()
         logger.info('Finding full optics, scanning tune trims if needed.')
         try:
-            twiss = self.line.twiss4d(chrom=False, co_guess=co_guess)
+            twiss = correction_twiss(self.line, reference=self.measurement.reference_twiss,
+                                     chrom=False, co_guess=co_guess)
         except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
             logger.info(f'Initial full Twiss failed: {error}. Scanning tune trims.')
             result = self.scan(co_guess=co_guess, tune_step=tune_step)

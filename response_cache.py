@@ -80,11 +80,15 @@ class OpticsResponseCache:
     def load_references(self, input_file, start, optics_scan, settings):
         """Check the small reference tables upfront. Keep the large matrices on disk."""
         digest = lattice_digest(input_file)
+        self.lattice_digest = digest
+        taper = self.directory/'taper.json'
+        taper_digest = lattice_digest(taper) if taper.is_file() else None
         references = {}
         for point in self.points:
             beta = point['beta_star_scale']
             directory = self.directory / point['directory']
-            metadata = global_metadata(digest, start, optics_scan.strengths(beta), settings)
+            metadata = global_metadata(digest, start, optics_scan.strengths(beta), settings,
+                                       taper_digest=taper_digest)
             path = directory / 'optics.npz'
             if not path.is_file():
                 raise FileNotFoundError(f'Missing {path}. Run 100b_prepare_responses.py first.')
