@@ -459,44 +459,49 @@ def test_accepted_optional_stage_keeps_solver_reason_in_diagnostics(tmp_path,set
         assert stage['message']==expected
 
 
-def test_normal_optics_does_not_overwrite_ip_and_retention_is_accepted(tmp_path,settings):
+def test_chromatic_optics_does_not_overwrite_ip_and_retention_is_accepted(tmp_path,settings):
     path=tmp_path/'progress.jsonl'
     with closing(ProgressLog(path,workflow='squeeze',settings=settings,input_file='ref')) as log:
         feed=RunFeed(path)
         emit(log,'ip_planned',dict(stage_names=['waist']))
-        emit(log,'normal_optics_planned',{})
-        emit(log,'normal_optics_progress',dict(status='cached',message='Loaded cache'))
+        emit(log,'chromatic_optics_planned',{})
+        emit(log,'chromatic_optics_progress',dict(status='cached',message='Loaded cache'))
         emit(log,'ip_finished',dict(status='completed',after={'c_minus':.0002}))
         state=feed.snapshot()
         assert state['status']=='in_progress'
-        emit(log,'normal_optics_progress',dict(status='correcting',iteration=0,objective=1.,accepted=True))
-        emit(log,'normal_optics_progress',dict(status='restoring',message='Restore waist'))
+        emit(log,'chromatic_optics_progress',dict(status='correcting',iteration=0,objective=1.,accepted=True))
+        emit(log,'chromatic_optics_progress',dict(status='restoring',message='Restore waist'))
         state=feed.snapshot()
         assert state['ip_result']['after']=={'c_minus':.0002}
-        assert len(state['normal_optics']['history'])==1
-        emit(log,'normal_optics_finished',dict(status='retained',retained_input=True))
+        assert len(state['chromatic_optics']['history'])==1
+        emit(log,'chromatic_optics_finished',dict(status='retained',retained_input=True))
         state=feed.snapshot()
         assert state['status']=='completed'
-        assert state['normal_optics']['retained_input']
+        assert state['chromatic_optics']['retained_input']
 
 
-def test_joint_fit_context_and_waist_baseline(tmp_path,settings):
+@pytest.mark.parametrize('stage', ['joint_skew', 'chromatic_dy_and_coupling'])
+def test_joint_fit_context_and_waist_baseline(tmp_path,settings,stage):
     folder=tmp_path/'ip_correction'
     folder.mkdir()
     path=tmp_path/'progress.jsonl'
     with closing(ProgressLog(path,workflow='squeeze',settings=settings,input_file='global')) as log:
-        emit(log,'ip_planned',dict(stage_names=['waist','joint_skew']))
-        emit(log,'ip_progress',dict(stage='joint_skew',message='Joint skew trial',status='correcting',
+        emit(log,'ip_planned',dict(stage_names=['waist',stage]))
+        emit(log,'ip_progress',dict(stage=stage,message='Chromatic Dy and coupling trial',status='correcting',
                                     iteration=0,objective=1.,accepted=True,metrics={'dy_rms_m':.002}))
         waist=dict(off_momentum={'-0.0060':dict(beta_error_rms={'bety':.02})})
         limits=dict(bpm_rdt_limits=[[0,.0028,.0028]])
         (folder/'progress.json').write_text(json.dumps(dict(input='global',joint_fit=limits,
-            history=[dict(stage='waist'),dict(stage='joint_skew',before=waist)])))
+            history=[dict(stage='waist'),dict(stage=stage,before=waist)])))
+        if stage == 'joint_skew':
+            emit(log, 'normal_optics_finished', dict(status='retained'))
         snap=RunFeed(path).snapshot()
-        assert list(snap['ip_stages'])==['waist','joint_skew']
-        assert snap['ip_stages']['joint_skew']['history'][0]['accepted']
-        assert snap['ip_context']['stage_before']['joint_skew']==waist
+        assert list(snap['ip_stages'])==['waist','chromatic_dy_and_coupling']
+        assert snap['ip_stages']['chromatic_dy_and_coupling']['history'][0]['accepted']
+        assert snap['ip_context']['stage_before']['chromatic_dy_and_coupling']==waist
         assert snap['ip_context']['joint_fit']==limits
+        if stage == 'joint_skew':
+            assert snap['chromatic_optics']['status'] == 'retained'
 
 
 def test_quality_survives_optional_checks_and_distinguishes_failure(tmp_path, settings):
@@ -505,7 +510,7 @@ def test_quality_survives_optional_checks_and_distinguishes_failure(tmp_path, se
     with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input.json')) as log:
         emit(log, 'checks_planned', dict(checks=[]))
         emit(log, 'correction_quality', dict(status='completed', targets_met=False, tracking_ready=True,
-            issues=[dict(stage='joint_skew', observable='bpm_f1001_rms', delta=.003, value=.00421, limit=.0042)]))
+            issues=[dict(stage='chromatic_dy_and_coupling', observable='bpm_f1001_rms', delta=.003, value=.00421, limit=.0042)]))
         assert feed.snapshot()['status']=='in_progress'
         emit(log, 'checks_started', dict(correction_status='completed'))
         emit(log, 'checks_finished', dict(status='completed'))
@@ -522,18 +527,18 @@ def test_recovery_displays_the_retained_machine(tmp_path, settings, accept):
     feed = RunFeed(path)
     with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input.json')) as log:
         emit(log, 'ip_finished', dict(status='completed', after={'c_minus': .002}))
-        emit(log, 'normal_optics_finished', dict(status='retained'))
+        emit(log, 'chromatic_optics_finished', dict(status='retained'))
         emit(log, 'recovery_started')
         assert feed.snapshot()['phase'] == 'Coupling recovery'
         emit(log, 'ip_finished', dict(status='completed', after={'c_minus': .0002}))
-        emit(log, 'normal_optics_finished', dict(status='completed'))
+        emit(log, 'chromatic_optics_finished', dict(status='completed'))
         emit(log, 'recovery_finished', dict(accepted=accept))
         warnings = [dict(observable='c_minus', value=.002)]
         emit(log, 'correction_quality', dict(status='completed', targets_met=False, tracking_ready=True,
             warnings=warnings, final_warnings=[] if accept else warnings))
         state = feed.snapshot()
         assert state['ip_result']['after']['c_minus'] == (.0002 if accept else .002)
-        assert state['normal_optics']['status'] == ('completed' if accept else 'retained')
+        assert state['chromatic_optics']['status'] == ('completed' if accept else 'retained')
         assert state['status'] == ('completed' if accept else 'completed_with_warnings')
 
 
@@ -541,7 +546,7 @@ def test_small_misses_are_visible_without_warning_status(tmp_path, settings):
     path = tmp_path/'progress.jsonl'
     feed = RunFeed(path)
     with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input.json')) as log:
-        issue = dict(stage='joint_skew', observable='max_ip_beta_relative_error',
+        issue = dict(stage='chromatic_dy_and_coupling', observable='max_ip_beta_relative_error',
                      delta=0., value=.0056, limit=.005, warning_limit=.01)
         result = dict(status='completed', targets_met=False, tracking_ready=True, issues=[issue], warnings=[])
         emit(log, 'correction_quality', result)

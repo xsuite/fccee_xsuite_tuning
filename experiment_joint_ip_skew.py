@@ -16,11 +16,12 @@ import xtrack as xt
 
 from commissioning_settings import make_commissioning_settings
 from corr_ip import Feedback, IPSettings, Model, nominal_model, orbit_response_data
-from corr_off_momentum_optics import report_json
+from corr_chromatic_optics import report_json
 from ip_joint_correction import JointEvaluation
 import ip_response_cache as cache
-from joint_ip_skew import (JointFitSettings, JointSkewEvaluation, JointOrbitTuneFeedback,
-                           RetryTuneFeedback, correct_skew, rdt_response)
+from corr_chromatic_dy_and_coupling import (
+    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingEvaluation, JointOrbitTuneFeedback,
+    RetryTuneFeedback, fit_chromatic_dy_and_coupling, rdt_response)
 from radiation_tools import save_json
 
 ROOT = Path(__file__).resolve().parent
@@ -31,7 +32,7 @@ IP = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
                 cached_restart=False, allow_measured_fallback=False)
 # Separate complex BPM RMS bounds at each |delta|, shared by all seeds.
 RDT_LIMITS = ((0., .0028, .0028), (.003, .0042, .0039), (.006, .0081, .0067))
-FIT = JointFitSettings(check_after_tune=True, joint_repair=True, bpm_rdt_limits=RDT_LIMITS,
+FIT = ChromaticDyAndCouplingSettings(check_after_tune=True, joint_repair=True, bpm_rdt_limits=RDT_LIMITS,
                        phase_margin=.03,
                        dy_limit_m=make_commissioning_settings().coupling.dispersion_rms_tol)
 
@@ -78,12 +79,12 @@ def run(seed, clean, orbit, ref, response, *, source=None, output=None):
             feedback = JointOrbitTuneFeedback
         tune_limit = feedback.tune_tolerance if FIT.check_after_tune else 1e-7
         record['tune_tolerance'] = tune_limit
-        ev = JointSkewEvaluation(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
+        ev = ChromaticDyAndCouplingEvaluation(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
         if ev.spec != ref.spec:
             raise ValueError('Joint response metadata mismatch')
         record['before'] = ev.metrics()
         save()
-        outcome = correct_skew(ev, response, report)
+        outcome = fit_chromatic_dy_and_coupling(ev, response, report)
         record.update(fit=outcome, skew_s=perf_counter() - fit_start)
         candidate = folder / 'candidate.json.gz'
         model.line.to_json(candidate)

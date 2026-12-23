@@ -1,4 +1,4 @@
-"""Test cached normal optics directly after the joint skew fit, preserving taper.
+"""Test cached chromatic optics directly after the chromatic Dy and coupling fit, preserving taper.
 
 Only the normal quadrupoles and inner orbit/tune correctors may move. Keep the
 input if a reloaded candidate needs IP restoration or fails any final guard.
@@ -17,11 +17,11 @@ if __name__ == '__main__':
 
 import numpy as np
 
-import corr_off_momentum_optics as normal
+import corr_chromatic_optics as normal
 import experiment_joint_ip_skew as skew
 from experiment_joint_ip_holdout import digest, read
-from joint_ip_skew import JointOrbitTuneFeedback
-from corr_off_momentum_optics import JointNormalEvaluation, joint_failures, validation
+from corr_chromatic_dy_and_coupling import JointOrbitTuneFeedback
+from corr_chromatic_optics import ChromaticOpticsEvaluation, joint_failures, validation
 from radiation_tools import save_json
 
 ROOT = skew.ROOT / 'experiments'
@@ -29,7 +29,7 @@ OUTPUT = ROOT / 'joint_normal_v1'
 # Dispersion outlier, bounded recovery, control, and a large-response-error case.
 SOURCES = {132607: 'joint_ip_phase_holdout_v1', 132618: 'joint_ip_bounded_v1',
            132616: 'joint_ip_phase_holdout_v1', 132613: 'joint_ip_phase_v1'}
-SETTINGS = normal.NormalOpticsSettings()
+SETTINGS = normal.ChromaticOpticsSettings()
 
 
 def run(seed, source, folder, prepared, orbit):
@@ -60,7 +60,7 @@ def run(seed, source, folder, prepared, orbit):
     try:
         model = skew.load_model(machine, clean)
         feedback = JointOrbitTuneFeedback(model, model.twiss(), orbit)
-        ev = JointNormalEvaluation(model, clean, feedback, SETTINGS, skew.IP, spec,
+        ev = ChromaticOpticsEvaluation(model, clean, feedback, SETTINGS, skew.IP, spec,
                                    waist=previous['before'], joint_fit=skew.FIT)
         before = ev.metrics()
         if ev.failures():
@@ -68,7 +68,7 @@ def run(seed, source, folder, prepared, orbit):
         for k in ('qx', 'qy', 'max_ip_beta_relative_error', 'max_ip_dy_m', 'c_minus'):
             np.testing.assert_allclose(before[k], previous['after'][k], rtol=1e-6, atol=1e-12)
         save(before=before)
-        fit = normal.fit_normal_optics(ev, response, SETTINGS, report)
+        fit = normal.fit_chromatic_optics(ev, response, SETTINGS, report)
         u = fit.pop('u')
         values = fit.pop('values')
         save(fit=fit, fitted=ev.metrics())
@@ -107,7 +107,7 @@ def run(seed, source, folder, prepared, orbit):
 def main():
     start = perf_counter()
     OUTPUT.mkdir(exist_ok=False)
-    prepared = normal.prepare_normal_responses(skew.REF, settings=SETTINGS, ip_settings=skew.IP,
+    prepared = normal.prepare_chromatic_optics_responses(skew.REF, settings=SETTINGS, ip_settings=skew.IP,
                                                allow_build=False)
     orbit = skew.orbit_response_data(skew.REF)
     save_json(OUTPUT / 'setup.json', dict(sources=SOURCES, settings=asdict(SETTINGS),

@@ -1,22 +1,22 @@
 """Prepare reusable normal-quadrupole off-momentum responses (three workers).
 
-The default 101 workflow uses this cache after joint skew correction.
+The default 101 workflow uses this cache after chromatic Dy and coupling correction.
 No error seeds or beam-beam lenses are used to build these matrices.
 """
 from pathlib import Path
 import logging
 from time import perf_counter
 from corr_joint_ip import commissioning_ip_settings
-from corr_off_momentum_optics import NormalOpticsSettings,prepare_normal_responses
-from ip_references import save_normal_references
+from corr_chromatic_optics import ChromaticOpticsSettings, prepare_chromatic_optics_responses
+from ip_references import save_chromatic_optics_references
 
 REFERENCE_DIR=Path(__file__).resolve().parent/'experiments/minimal_reference'
-SETTINGS=NormalOpticsSettings(response_workers=3)
+SETTINGS=ChromaticOpticsSettings(response_workers=3)
 IP_SETTINGS=commissioning_ip_settings()
 logging.basicConfig(level=logging.INFO,format='%(asctime)s %(name)s: %(message)s')
 logging.getLogger('xdeps').setLevel(logging.WARNING)
 started = perf_counter()
-clean, spec, response, path = prepare_normal_responses(
+clean, spec, response, path = prepare_chromatic_optics_responses(
     REFERENCE_DIR, settings=SETTINGS, ip_settings=IP_SETTINGS)
-save_normal_references(clean, spec, settings=SETTINGS, ip_settings=IP_SETTINGS)
-logging.info('Normal response ready in %.1f s', perf_counter()-started)
+save_chromatic_optics_references(clean, spec, settings=SETTINGS, ip_settings=IP_SETTINGS)
+logging.info('Chromatic optics response ready in %.1f s', perf_counter()-started)

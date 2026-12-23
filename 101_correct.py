@@ -1,8 +1,8 @@
-"""Commission one machine from threading through radiating IP and normal optics.
+"""Commission one machine from threading through radiating IP and chromatic optics.
 
 Edit constants and run with Python or IPython's %run. Models and correction
 objects remain available in the script namespace. Prepare the global, IP and
-normal optics with 100b, 100c and 100d respectively. After a run, line and
+chromatic optics with 100b, 100c and 100d respectively. After a run, line and
 twiss describe the retained machine. global_twiss is the pre-IP result.
 """
 
@@ -23,7 +23,7 @@ from commissioning_workflow import CommissioningWorkflow
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
 from corr_joint_ip import commissioning_ip_settings
-from corr_off_momentum_optics import NormalOpticsSettings
+from corr_chromatic_optics import ChromaticOpticsSettings
 from post_correction_checks import CheckSettings, plan_checks, run_checks
 
 
@@ -38,9 +38,9 @@ OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
 RUN_IP_CORRECTION = True
 # False selects the original sequential IP procedure for comparison.
 USE_JOINT_IP = True
-# Keep the verified skew machine if the normal candidate fails validation.
-RUN_OFF_MOMENTUM_OPTICS = True
-normal_optics_settings = NormalOpticsSettings(response_workers=3)
+# Keep the verified IP machine if the chromatic optics trial fails validation.
+RUN_CHROMATIC_OPTICS = True
+chromatic_optics_settings = ChromaticOpticsSettings(response_workers=3)
 ip_settings = commissioning_ip_settings(joint=USE_JOINT_IP)
 RUN_CHECKS = False  # Optional independent post-checks; transmission has its own script.
 check_settings = CheckSettings()  # ±1.5% scan and a 50-particle, 500-turn cooling check.
@@ -68,13 +68,13 @@ state = run_commissioning(CommissioningRunConfig(
     input_file=INPUT, optics_dir=OPTICS_DIR, response_dir=RESPONSE_DIR,
     run_ip_correction=RUN_IP_CORRECTION, run_checks=RUN_CHECKS,
     use_joint_ip=USE_JOINT_IP,
-    run_off_momentum_optics=RUN_IP_CORRECTION and RUN_OFF_MOMENTUM_OPTICS,
+    run_chromatic_optics=RUN_IP_CORRECTION and RUN_CHROMATIC_OPTICS,
     section_length=SECTION_LENGTH, bpm_tol=BPM_TOL,
     threading_max_iterations=THREADING_MAX_ITERATIONS,
     threading_max_backtracks=THREADING_MAX_BACKTRACKS,
     boundary_window=BOUNDARY_WINDOW, boundary_max_iterations=BOUNDARY_MAX_ITERATIONS,
     boundary_max_backtracks=BOUNDARY_MAX_BACKTRACKS, boundary_rcond=BOUNDARY_RCOND),
     settings=settings, ip_settings=ip_settings, check_settings=check_settings,
-    normal_optics_settings=normal_optics_settings)
+    chromatic_optics_settings=chromatic_optics_settings)
 # quality tracks missed targets and tracking readiness separately from the global report.
 globals().update(vars(state))

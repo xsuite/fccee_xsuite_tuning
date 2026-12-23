@@ -47,9 +47,9 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     import json
     from dataclasses import replace
     from corr_joint_ip import commissioning_ip_settings
-    from corr_off_momentum_optics import NormalOpticsSettings
-    from ip_references import (ip_directory, load_ip_references, load_normal_references,
-                               normal_directory, save_normal_references)
+    from corr_chromatic_optics import ChromaticOpticsSettings
+    from ip_references import (ip_directory, load_ip_references, load_chromatic_optics_references,
+                               chromatic_optics_directory, save_chromatic_optics_references)
     from ip_response_cache import fingerprint, save
     from reference_optics import lattice_digest
 
@@ -58,7 +58,7 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     lattice.write_text('{}')
     (tmp_path/'reference.json').write_text(json.dumps(dict(reference_sha256=lattice_digest(lattice))))
     ip = commissioning_ip_settings()
-    normal = NormalOpticsSettings()
+    normal = ChromaticOpticsSettings()
     taper = tmp_path/'global_responses_5d/taper.json'
     taper.parent.mkdir()
     taper.write_text('{}')
@@ -70,18 +70,18 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
         load_ip_references(tmp_path, ip, joint=True)
 
     clean = SimpleNamespace(reference_dir=tmp_path, off_momentum=dict.fromkeys(ip.momentum_offsets))
-    _, inputs = normal_directory(tmp_path, normal, ip)
+    _, inputs = chromatic_optics_directory(tmp_path, normal, ip)
     clean.kw = dict(delta0=.0017)
     spec = dict(inputs, knobs=['k'], delta0=.0017)
-    save_normal_references(clean, spec, settings=normal, ip_settings=ip)
+    save_chromatic_optics_references(clean, spec, settings=normal, ip_settings=ip)
     matrix = np.array([[1.], [2.]])
     save(tmp_path/'normal_off_momentum_responses'/fingerprint(spec)/'response.npz', spec, matrix)
-    loaded, _, response, _ = load_normal_references(tmp_path, normal, ip, clean)
+    loaded, _, response, _ = load_chromatic_optics_references(tmp_path, normal, ip, clean)
     assert loaded is clean
     np.testing.assert_array_equal(response['matrix'], matrix)
     clean.off_momentum.pop(.003)
     with pytest.raises(ValueError, match='grids differ'):
-        load_normal_references(tmp_path, normal, ip, clean)
+        load_chromatic_optics_references(tmp_path, normal, ip, clean)
     lattice.write_text('{"changed": true}')
     with pytest.raises(ValueError, match='lattice changed'):
         load_ip_references(tmp_path, ip, joint=True)

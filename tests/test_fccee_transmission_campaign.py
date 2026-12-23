@@ -67,7 +67,7 @@ def test_admission_uses_tracking_readiness_independently_of_targets(tmp_path):
 def test_campaign_labels_only_warning_level_misses(tmp_path):
     c,_=campaign(tmp_path)
     row=dict(kind='correction',status='completed',output_dir=str(tmp_path),targets_met=False,
-             tracking_ready=True, issues=[dict(stage='joint_skew')])
+             tracking_ready=True, issues=[dict(stage='chromatic_dy_and_coupling')])
     c.snapshot([dict(row,seed=1,warnings=[]),dict(row,seed=2,warnings=row['issues'])], 'running')
     summary=(c.directory/'status.md').read_text()
     assert 'Seed 1: **completed**' in summary
@@ -79,12 +79,12 @@ def test_worker_exports_warning_and_requests_joint_101(tmp_path,monkeypatch):
     from campaign_worker import run_job
     import commissioning_run
     def run(config):
-        assert config.use_joint_ip and config.run_off_momentum_optics and not config.run_checks
+        assert config.use_joint_ip and config.run_chromatic_optics and not config.run_checks
         config.output_dir.mkdir()
         (config.output_dir/'final_machine.json.gz').write_bytes(b'joint')
         return SimpleNamespace(report=dict(status='polishing_incomplete'),
-            ip_report=dict(status='completed',after={}), normal_optics_report=dict(status='retained'),
-            quality=dict(tracking_ready=True,targets_met=False,issues=[dict(stage='joint_skew')]))
+            ip_report=dict(status='completed',after={}), chromatic_optics_report=dict(status='retained'),
+            quality=dict(tracking_ready=True,targets_met=False,issues=[dict(stage='chromatic_dy_and_coupling')]))
     monkeypatch.setattr(commissioning_run,'run_commissioning',run)
     path=tmp_path/'config.json'
     write_json(path,dict(kind='correction',seed=1,reference_dir=str(tmp_path),
@@ -92,4 +92,4 @@ def test_worker_exports_warning_and_requests_joint_101(tmp_path,monkeypatch):
     run_job(path)
     state=json.loads((tmp_path/'state.json').read_text())
     assert state['status']=='completed' and state['tracking_ready']
-    assert not state['targets_met'] and state['issues']==[dict(stage='joint_skew')]
+    assert not state['targets_met'] and state['issues']==[dict(stage='chromatic_dy_and_coupling')]

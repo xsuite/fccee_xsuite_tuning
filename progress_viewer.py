@@ -15,6 +15,11 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent
 
 
+def stage_name(name):
+    """Read historical progress records using the current stage names."""
+    return {'joint_skew': 'chromatic_dy_and_coupling', 'normal_optics': 'chromatic_optics'}.get(name, name)
+
+
 class RunFeed:
     """Follow complete JSONL records; retain bounded chart and log histories."""
 
@@ -52,7 +57,7 @@ class RunFeed:
         self.ip_status = None
         self.ip_stages = {}
         self.ip_result = None
-        self.normal_optics = None
+        self.chromatic_optics = None
         self.before_recovery = None
         self.use_recovery = False
 
@@ -61,6 +66,14 @@ class RunFeed:
             self.reset()
             self.run_id = record['run_id']
         event, data, timestamp = record['event'], record.get('data', {}), record['time']
+        if event.startswith('normal_optics_'):
+            event = event.replace('normal_optics_', 'chromatic_optics_', 1)
+        if 'stage' in data:
+            data['stage'] = stage_name(data['stage'])
+        for field in ('issues', 'warnings', 'final_issues', 'final_warnings'):
+            for issue in data.get(field, ()):
+                if 'stage' in issue:
+                    issue['stage'] = stage_name(issue['stage'])
         self.updated = timestamp
         display_message = record.get('message')
         if (event == 'ip_progress' and data.get('stage') == 'chromatic_coupling_dispersion'
@@ -155,22 +168,23 @@ class RunFeed:
             self.metadata['pid'] = data['pid']
             self.status, self.phase, self.stage = 'in_progress', 'Resuming correction', None
         elif event == 'recovery_started':
-            self.before_recovery = (self.ip_status, self.ip_stages, self.ip_result, self.normal_optics)
+            self.before_recovery = (self.ip_status, self.ip_stages, self.ip_result, self.chromatic_optics)
             self.use_recovery = True
             self.status, self.phase, self.stage = 'in_progress', 'Coupling recovery', None
             self.ip_status, self.ip_stages, self.ip_result = 'in_progress', {}, None
-            if self.normal_optics:
-                self.normal_optics = dict(status='planned', history=[])
+            if self.chromatic_optics:
+                self.chromatic_optics = dict(status='planned', history=[])
         elif event == 'recovery_finished':
             self.use_recovery = data['accepted']
             if not self.use_recovery and self.before_recovery:
-                self.ip_status, self.ip_stages, self.ip_result, self.normal_optics = self.before_recovery
+                self.ip_status, self.ip_stages, self.ip_result, self.chromatic_optics = self.before_recovery
             self.before_recovery = None
             self.status, self.phase, self.stage = 'in_progress', 'Exporting machine', None
         elif event == 'ip_planned':
             self.ip_status = 'planned'
             self.ip_result = None
-            self.ip_stages = {name: dict(status='pending') for name in data.get('stage_names', data.get('stages', []))}
+            names = data.get('stage_names', data.get('stages', []))
+            self.ip_stages = {stage_name(name): dict(status='pending') for name in names}
         elif event == 'ip_progress':
             self.ip_status = 'in_progress'
             self.status, self.phase = 'in_progress', 'IP correction'
@@ -187,21 +201,21 @@ class RunFeed:
         elif event == 'ip_finished':
             self.ip_status = data['status']
             self.ip_result = data
-            pending_normal = self.normal_optics and self.normal_optics.get('status') in ('planned','cached')
+            pending_normal = self.chromatic_optics and self.chromatic_optics.get('status') in ('planned','cached')
             self.status = ('in_progress' if self.checks_status == 'planned' or pending_normal else 'completed') if data['status'] == 'completed' else data['status'] if data['status'] == 'incomplete' else 'failed'
-            self.phase = 'Preparing off-momentum optics' if pending_normal and self.status == 'in_progress' else 'Preparing post-correction checks' if self.status == 'in_progress' else 'Finished'
+            self.phase = 'Preparing chromatic optics' if pending_normal and self.status == 'in_progress' else 'Preparing post-correction checks' if self.status == 'in_progress' else 'Finished'
             self.stage = None
-        elif event == 'normal_optics_planned':
-            self.normal_optics = dict(status='planned',history=[])
-        elif event in ('normal_optics_progress','normal_optics_finished'):
-            if self.normal_optics is None:self.normal_optics = dict(history=[])
-            self.normal_optics.update(data)
-            if event == 'normal_optics_progress' and 'iteration' in data:
-                self.normal_optics['history'].append({k:data.get(k) for k in
+        elif event == 'chromatic_optics_planned':
+            self.chromatic_optics = dict(status='planned',history=[])
+        elif event in ('chromatic_optics_progress','chromatic_optics_finished'):
+            if self.chromatic_optics is None:self.chromatic_optics = dict(history=[])
+            self.chromatic_optics.update(data)
+            if event == 'chromatic_optics_progress' and 'iteration' in data:
+                self.chromatic_optics['history'].append({k:data.get(k) for k in
                     ('iteration','objective','accepted','metrics','accepted_steps')})
-                self.normal_optics['history'] = self.normal_optics['history'][-200:]
-            if event == 'normal_optics_progress':
-                self.status,self.phase,self.stage = 'in_progress','Off-momentum optics',data.get('message')
+                self.chromatic_optics['history'] = self.chromatic_optics['history'][-200:]
+            if event == 'chromatic_optics_progress':
+                self.status,self.phase,self.stage = 'in_progress','Chromatic optics',data.get('message')
             else:
                 self.stage=None
                 accepted=data.get('status') in ('completed','retained')
@@ -301,7 +315,7 @@ class RunFeed:
                 previous = before
                 baselines = {}
                 for row in report.get('history', []):
-                    baselines[row['stage']] = row.get('before', previous)
+                    baselines[stage_name(row['stage'])] = row.get('before', previous)
                     iterations = row.get('iterations', [])
                     previous = row.get('metrics') or (iterations[-1].get('metrics') if iterations else None) or previous
                 context = dict(before=before, settings=report.get('settings', {}), stage_before=baselines)
@@ -368,7 +382,7 @@ class RunFeed:
                 correction_status=self.correction_status, quality=self.quality, checks_status=self.checks_status,
                 checks_output=self.checks_output, checks=self.checks,
                 ip_status=self.ip_status, ip_stages=self.ip_stages, ip_result=self.ip_result,
-                ip_context=self.ip_context(),normal_optics=self.normal_optics)
+                ip_context=self.ip_context(),chromatic_optics=self.chromatic_optics)
 
 
 def make_handler(feeds):

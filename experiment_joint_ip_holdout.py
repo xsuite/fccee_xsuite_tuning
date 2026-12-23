@@ -55,7 +55,7 @@ def manifest():
                 raise ValueError(f'Incompatible {k} for {seed}')
         inputs[str(seed)] = dict(folder=str(folder), waist_passed=waist['target_met'],
             sha256=digest(folder / 'after_waist.json.gz'), original_sha256=digest(folder / 'progress.json'))
-    files = ['experiment_joint_ip_skew.py', 'joint_ip_skew.py', 'joint_ip_cminus.py',
+    files = ['experiment_joint_ip_skew.py', 'corr_chromatic_dy_and_coupling.py', 'joint_ip_cminus.py',
              'ip_joint_correction.py', 'corr_ip.py', 'ip_response_cache.py', Path(__file__).name]
     return dict(holdout=list(HOLDOUT), stress=list(STRESS), pilot=setup['seeds'],
                 inputs=inputs, cache=setup['cache'], cache_sha256=digest(Path(setup['cache'])),

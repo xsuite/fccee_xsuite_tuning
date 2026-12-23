@@ -33,14 +33,14 @@ def run_job(config_path):
                 raise FileExistsError(f'Refusing to overwrite correction: {output}')
             result = run_commissioning(CommissioningRunConfig(seed=job['seed'],
                 reference_dir=Path(job['reference_dir']), output_dir=output,
-                use_joint_ip=True, run_off_momentum_optics=True, run_checks=False))
+                use_joint_ip=True, run_chromatic_optics=True, run_checks=False))
             state['global_status'] = result.report['status']
             state['ip_status'] = (result.ip_report or {}).get('status')
             state.update(tracking_ready=result.quality['tracking_ready'],
                          targets_met=result.quality['targets_met'], issues=result.quality['issues'],
                          warnings=result.quality.get('warnings', result.quality['issues']),
                          final_warnings=result.quality.get('final_warnings', []),
-                         normal_status=(result.normal_optics_report or {}).get('status'))
+                         normal_status=(result.chromatic_optics_report or {}).get('status'))
             if not state['tracking_ready']:
                 raise RuntimeError('No usable correction checkpoint for transmission')
             if not (output / 'final_machine.json.gz').is_file():

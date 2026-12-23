@@ -4,7 +4,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import xtrack as xt
-import corr_off_momentum_optics as normal
+import corr_chromatic_optics as normal
 from corr_ip import IPSettings
 from ip_joint_correction import constrained_step
 
@@ -45,13 +45,13 @@ class Toy:
 
 def test_backtracking_uses_actual_optics_and_restores_retained_machine():
     evaluation=Toy(.3);rows=[]
-    result=normal.fit_normal_optics(evaluation,dict(matrix=np.ones((1,1))),
-        normal.NormalOpticsSettings(max_iterations=1),rows.append)
+    result=normal.fit_chromatic_optics(evaluation,dict(matrix=np.ones((1,1))),
+        normal.ChromaticOpticsSettings(max_iterations=1),rows.append)
     assert result['accepted_steps']==1
     assert .24<evaluation.value<.26
     assert [row['gain'] for row in rows[0]['trials']]==[1.,.5,.25]
     evaluation=Toy(0.);rows=[]
-    result=normal.fit_normal_optics(evaluation,dict(matrix=np.ones((1,1))),normal.NormalOpticsSettings(),rows.append)
+    result=normal.fit_chromatic_optics(evaluation,dict(matrix=np.ones((1,1))),normal.ChromaticOpticsSettings(),rows.append)
     assert result['accepted_steps']==0 and evaluation.value==0.
     assert result['stop_reason']=='no_improving_trial'
 
@@ -63,14 +63,14 @@ def test_missing_normal_cache_never_builds_on_seed(tmp_path,monkeypatch):
     monkeypatch.setattr(normal,'Feedback',lambda *a:None)
     monkeypatch.setattr(normal,'NormalEvaluation',lambda *a:SimpleNamespace(spec={'reference':'test'}))
     with pytest.raises(FileNotFoundError,match='100d_prepare_off_momentum_responses'):
-        normal.prepare_normal_responses(tmp_path,allow_build=False)
+        normal.prepare_chromatic_optics_responses(tmp_path,allow_build=False)
 
 
 def test_optional_failure_retains_exact_input(tmp_path,monkeypatch):
     source=tmp_path/'input.json.gz';source.write_bytes(b'accepted machine')
     def failure(*a,**k):raise RuntimeError('unstable optics')
-    monkeypatch.setattr(normal,'prepare_normal_responses',failure)
-    output,report=normal.run_normal_optics(source,tmp_path/'out',tmp_path)
+    monkeypatch.setattr(normal,'prepare_chromatic_optics_responses',failure)
+    output,report=normal.run_chromatic_optics(source,tmp_path/'out',tmp_path)
     assert output==source and source.read_bytes()==b'accepted machine'
     assert report['retained_input'] and report['status']=='retained'
     assert not (tmp_path/'out/corrected_machine.json.gz').exists()
@@ -88,9 +88,9 @@ def test_restoration_failure_does_not_release_candidate(tmp_path,monkeypatch):
     metrics=dict(max_ip_alpha=0.,max_ip_beta_relative_error=0.,c_minus=0.,max_ip_f1001=0.,max_ip_f1010=0.,max_ip_dy_m=0.)
     evaluation=SimpleNamespace(metrics=lambda:metrics,evaluate=lambda:np.ones(1),target=np.zeros(1),knobs=['q'],fit=np.ones(1,dtype=bool),scales=np.ones(1))
     monkeypatch.setattr(normal,'NormalEvaluation',lambda *a:evaluation)
-    monkeypatch.setattr(normal,'fit_normal_optics',lambda *a:dict(initial_objective=1.,objective=.5,accepted_steps=1,stop_reason='iteration_limit',u=np.ones(1),values=np.zeros(1)))
+    monkeypatch.setattr(normal,'fit_chromatic_optics',lambda *a:dict(initial_objective=1.,objective=.5,accepted_steps=1,stop_reason='iteration_limit',u=np.ones(1),values=np.zeros(1)))
     monkeypatch.setattr(normal,'run_ip_correction',lambda *a,**k:(tmp_path/'rejected',dict(status='incomplete',acceptance_failures=['alpha'])))
-    result,report=normal.run_normal_optics(source,tmp_path/'out',tmp_path,prepared=(clean,{}, {},tmp_path/'cache'))
+    result,report=normal.run_chromatic_optics(source,tmp_path/'out',tmp_path,prepared=(clean,{}, {},tmp_path/'cache'))
     assert result==source and report['stop_reason']=='restoration_failed'
     assert report['after']==metrics and report['retained_input']
     assert source.read_bytes()==b'accepted machine'
@@ -98,7 +98,7 @@ def test_restoration_failure_does_not_release_candidate(tmp_path,monkeypatch):
 
 def test_normal_offsets_follow_sawtooth_and_phase_includes_wrap():
     evaluation=normal.NormalEvaluation.__new__(normal.NormalEvaluation)
-    evaluation.settings=normal.NormalOpticsSettings(momentum_offsets=(-.003,.003))
+    evaluation.settings=normal.ChromaticOpticsSettings(momentum_offsets=(-.003,.003))
     evaluation.line=SimpleNamespace(twiss=lambda **kw:kw['delta0'])
     evaluation.model=SimpleNamespace(kw=dict(steps_R_matrix={}, delta0=.0017, radiation_method='kick_as_co'))
     result=evaluation.off(SimpleNamespace(delta=[.0019],particle_on_co=None))
@@ -122,12 +122,12 @@ def test_reload_guard_failure_rolls_back_after_successful_ip_restore(tmp_path,mo
         knobs=['q'],fit=np.ones(1,dtype=bool),scales=np.ones(1),off=lambda tw:{},
         failures=lambda:['Off-momentum coupling after restoration'],vector=lambda *a:np.array([.5]))
     monkeypatch.setattr(normal,'NormalEvaluation',lambda *a:evaluation)
-    monkeypatch.setattr(normal,'fit_normal_optics',lambda *a:dict(initial_objective=1.,objective=.5,
+    monkeypatch.setattr(normal,'fit_chromatic_optics',lambda *a:dict(initial_objective=1.,objective=.5,
         accepted_steps=1,stop_reason='iteration_limit',u=np.ones(1),values=np.zeros(1)))
     monkeypatch.setattr(normal,'run_ip_correction',lambda *a,**k:(tmp_path/'candidate',dict(status='completed')))
     monkeypatch.setattr(normal.xt,'load',lambda *a,**k:line)
-    result,report=normal.run_normal_optics(source,tmp_path/'out',tmp_path,
-        settings=normal.NormalOpticsSettings(validation_offsets=()),prepared=(clean,{}, {},tmp_path/'cache'))
+    result,report=normal.run_chromatic_optics(source,tmp_path/'out',tmp_path,
+        settings=normal.ChromaticOpticsSettings(validation_offsets=()),prepared=(clean,{}, {},tmp_path/'cache'))
     assert result==source and report['stop_reason']=='validation_failed'
     assert report['retained_input'] and source.read_bytes()==b'accepted machine'
     assert not (tmp_path/'out/corrected_machine.json.gz').exists()
@@ -149,10 +149,10 @@ def test_101_missing_normal_cache_stops_before_installing_errors(tmp_path,monkey
         raise FileNotFoundError('Run 100d_prepare_off_momentum_responses.py first')
     def forbidden(*a,**kw):pytest.fail('Must not start a seed before checking cache availability')
     monkeypatch.setattr(workflow,'load_ip_references',lambda *a, **kw: ('clean', {}, {}))
-    monkeypatch.setattr(workflow,'load_normal_references',missing)
+    monkeypatch.setattr(workflow,'load_chromatic_optics_references',missing)
     monkeypatch.setattr(workflow,'prepare_machine',forbidden)
     monkeypatch.setattr(workflow,'start_progress_log',lambda *a,**kw:None)
-    config=workflow.CommissioningRunConfig(seed=123,reference_dir=tmp_path,output_dir=tmp_path/'out',run_off_momentum_optics=True)
+    config=workflow.CommissioningRunConfig(seed=123,reference_dir=tmp_path,output_dir=tmp_path/'out',run_chromatic_optics=True)
     with pytest.raises(FileNotFoundError,match='100d_prepare'):
         workflow.run_commissioning(config)
     with pytest.raises(ValueError,match='requires IP'):
@@ -182,7 +182,7 @@ def test_normal_optimizer_matches_cached_problem_after_partial_step():
         slices=dict(phase=(slice(0, 1), .01), off_dy=(slice(1, 3), .003),
                     on_dx=(slice(3, 5), .0002), ip_alfx=(slice(5, 6), .01),
                     f1001=(slice(6, 8), .0003)))
-    opt = normal.build_normal_corr_optimizer(ev, response, settings=normal.NormalOpticsSettings(),
+    opt = normal.build_chromatic_optics_optimizer(ev, response, settings=normal.ChromaticOpticsSettings(),
                                              vector=reading)
     assert [c.kind for c in opt.constraints] == ['rms', 'rms', 'bounds', 'norm']
     assert len(opt.targets) == len(target)

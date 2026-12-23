@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from joint_ip_skew import (JointFitSettings, JointSkewEvaluation, correct_skew,
+from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingEvaluation, fit_chromatic_dy_and_coupling,
                            improves, propose)
 
 
@@ -19,7 +19,7 @@ def test_first_proposal_sees_both_momenta():
     # Merely preserving the off-energy state would split the correction equally.
     a = cached([[1., 1.], [1., -1.]])
     step, info = propose(a, np.array([-2., 1.]), np.zeros(2), np.zeros(2),
-                         [], JointFitSettings())
+                         [], ChromaticDyAndCouplingSettings())
     assert info['success']
     np.testing.assert_allclose(step, [.5, 1.5], atol=.002)
 
@@ -27,7 +27,7 @@ def test_first_proposal_sees_both_momenta():
 def test_infeasible_linear_step_still_makes_bounded_joint_repair():
     group = dict(name='ip_dy', center=np.zeros(1), radius=.1, indices=np.array([0]))
     step, info = propose(cached([[1.], [1.]]), np.array([-10., -2.]),
-                         np.zeros(2), np.zeros(1), [group], JointFitSettings(step_limit=1.))
+                         np.zeros(2), np.zeros(1), [group], ChromaticDyAndCouplingSettings(step_limit=1.))
     assert info['fallback'] == 'cached ridge'
     np.testing.assert_allclose(step, [1.])
     assert group['radius'] == .1
@@ -51,7 +51,7 @@ class Toy:
         self.model = SimpleNamespace(line=self)
         self.knobs = ['skew']
         self.feedback = SimpleNamespace(names=['orbit', 'tune'])
-        self.fit = JointFitSettings(max_iterations=3)
+        self.fit = ChromaticDyAndCouplingSettings(max_iterations=3)
         self.spec = dict(scales=[1.])
         self.constraints = []
         self.target = np.zeros(2)
@@ -96,7 +96,7 @@ class Toy:
 def test_rejected_trials_restore_feedback_and_optics():
     ev = Toy()
     rows = []
-    result = correct_skew(ev, cached([[1.], [1.]]), rows.append)
+    result = fit_chromatic_dy_and_coupling(ev, cached([[1.], [1.]]), rows.append)
     assert result['stop_reason'] == 'stalled'
     assert result['accepted_steps'] == 1 and not result['failures']
     assert ev.values['skew'] == pytest.approx(3., abs=.002)
@@ -109,9 +109,9 @@ def test_rejected_trials_restore_feedback_and_optics():
 
 @pytest.mark.parametrize('failure', [False, True])
 def test_repair_only_changes_violated_bpm_predictions(monkeypatch, failure):
-    import joint_ip_skew as skew
+    import corr_chromatic_dy_and_coupling as skew
     ev = Toy()
-    ev.fit = JointFitSettings(bpm_rdt_limits=((0., .003, .003),),
+    ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),),
                               bpm_repair_fractions=(.5, .75, 1.))
     ev.slices = {'skew': (slice(0, 2), .01)}
     ev.constraints = [
@@ -119,7 +119,7 @@ def test_repair_only_changes_violated_bpm_predictions(monkeypatch, failure):
         for name, idx in [('off_+0.0030_bpm_f1001', 0), ('bpm_f1010', 1), ('ip_dy', 0)]]
     ev.last_vector = np.array([4., .5])
     response = cached([[1.], [1.]])
-    ev.optimizer = skew.build_skew_corr_optimizer(ev, response)
+    ev.optimizer = skew.build_chromatic_dy_and_coupling_optimizer(ev, response)
     original = [c.limit for c in ev.optimizer.constraints]
     attempts = []
     def check(response, vector, target, total, groups, fit, *, optimizer):
@@ -132,7 +132,7 @@ def test_repair_only_changes_violated_bpm_predictions(monkeypatch, failure):
         return (None if len(attempts) == 1 else np.array([-1.])), {}
     monkeypatch.setattr(skew, 'propose', check)
     def retry():
-        return JointSkewEvaluation.repair_proposal(ev, response, ev.last_vector, np.zeros(1), {})
+        return ChromaticDyAndCouplingEvaluation.repair_proposal(ev, response, ev.last_vector, np.zeros(1), {})
     if failure:
         with pytest.raises(RuntimeError, match='solver failed'):
             retry()
@@ -148,10 +148,10 @@ def test_nonfinite_and_misassigned_modes_are_rejected():
                          clean_off={-.006: dict(qx=170.1, qy=138.2)},
                          last_off={-.006: dict(qx=-44., qy=-.88)})
     with pytest.raises(ValueError, match='modes'):
-        JointSkewEvaluation.validate(ev)
+        ChromaticDyAndCouplingEvaluation.validate(ev)
     ev.last_vector[:] = np.nan
     with pytest.raises(ValueError, match='Nonfinite'):
-        JointSkewEvaluation.validate(ev)
+        ChromaticDyAndCouplingEvaluation.validate(ev)
 
 
 def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
@@ -164,18 +164,18 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
     metrics = dict(dy_rms_m=.002, c_minus=.0002, max_ip_f1001=.0001,
                    max_ip_f1010=.0001, max_ip_dy_m=.5e-6, max_ip_alpha=.003,
                    max_ip_beta_relative_error=.002, off_momentum={'-0.0060': row})
-    ev = SimpleNamespace(fit=JointFitSettings(), settings=ip, metrics=lambda: metrics,
+    ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(), settings=ip, metrics=lambda: metrics,
                          base_off={-.006: SimpleNamespace(c_minus=.001)},
                          beta_limits={(-.006, k): .11 for k in ('betx', 'bety')})
-    assert JointSkewEvaluation.acceptance(ev) == []
+    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == []
     row['beta_error_rms']['bety'] = .12
-    assert JointSkewEvaluation.acceptance(ev) == ['Off-momentum bety error -0.0060']
+    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == ['Off-momentum bety error -0.0060']
     row['beta_error_rms']['bety'] = .03
     metrics['dy_rms_m'] = .0031
-    assert JointSkewEvaluation.acceptance(ev) == ['On-momentum BPM Dy']
+    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == ['On-momentum BPM Dy']
     metrics['dy_rms_m'] = .002
     row['c_minus'] = .00121
-    assert JointSkewEvaluation.acceptance(ev) == ['Off-momentum C- -0.0060']
+    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == ['Off-momentum C- -0.0060']
 
 
 def test_exception_rolls_back_unaccepted_trial(monkeypatch):
@@ -186,7 +186,7 @@ def test_exception_rolls_back_unaccepted_trial(monkeypatch):
 
     monkeypatch.setattr(ev, 'evaluate', interrupted)
     with pytest.raises(KeyboardInterrupt):
-        correct_skew(ev, cached([[1.], [1.]]), lambda row: None)
+        fit_chromatic_dy_and_coupling(ev, cached([[1.], [1.]]), lambda row: None)
     assert ev.values == dict(skew=1., orbit=2., tune=3.)
     assert ev.last_twiss == 1. and ev.last_off == {} and ev.last_feedback is None
 
@@ -194,7 +194,7 @@ def test_exception_rolls_back_unaccepted_trial(monkeypatch):
 def test_joint_cache_shape_checked_before_changing_line():
     ev = Toy()
     with pytest.raises(ValueError, match='response shape'):
-        correct_skew(ev, cached([[1.]]), lambda row: None)
+        fit_chromatic_dy_and_coupling(ev, cached([[1.]]), lambda row: None)
     assert ev.calls == 0
     assert ev.values == dict(skew=1., orbit=2., tune=3.)
 
@@ -213,7 +213,7 @@ def test_joint_repair_only_trades_skew_violations_before_feasibility():
 @pytest.mark.parametrize('first_error, calls', [(1e-9, 1), (2e-7, 2)])
 def test_tune_retry_is_bounded_and_does_not_reset(monkeypatch, first_error, calls):
     from corr_ip import Feedback
-    from joint_ip_skew import RetryTuneFeedback
+    from corr_chromatic_dy_and_coupling import RetryTuneFeedback
 
     ev = object.__new__(RetryTuneFeedback)
     ev.count = 0
@@ -232,14 +232,14 @@ def test_predictive_margin_does_not_change_actual_off_momentum_guard():
     group = dict(name='off_+0.0030_cminus', center=np.zeros(2), radius=1.,
                  indices=np.arange(2))
     step, info = propose(cached(np.eye(2)), np.zeros(2), np.array([2., 0.]),
-                         np.zeros(2), [group], JointFitSettings(off_coupling_margin=.2))
+                         np.zeros(2), [group], ChromaticDyAndCouplingSettings(off_coupling_margin=.2))
     assert info['success'] or info['fallback'] == 'feasible descent'
     assert np.linalg.norm(step) == pytest.approx(.8, abs=1e-6)
     assert group['radius'] == 1.
 
 
 def feedback_example(drift):
-    from joint_ip_skew import JointOrbitTuneFeedback
+    from corr_chromatic_dy_and_coupling import JointOrbitTuneFeedback
 
     fb = object.__new__(JointOrbitTuneFeedback)
     fb.base = SimpleNamespace(qx=170., qy=138.)
@@ -306,7 +306,7 @@ def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, 
     fb.base = SimpleNamespace(qx=0., qy=0.)
     fb.values[:] = [8e-7, -8e-7]
     fb.values[plane] = sign * error
-    ev = object.__new__(JointSkewEvaluation)
+    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
     ev.feedback = fb
     ev.fit_rows = slice(None)
     ev.off_twiss = lambda tw: {'qx': tw.qx}
@@ -319,7 +319,7 @@ def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, 
 def test_joint_feedback_rejects_unconverged_tunes_after_five_adjustments():
     fb = feedback_example(0.)
     fb.tune_jac *= 10.
-    ev = object.__new__(JointSkewEvaluation)
+    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
     ev.feedback = fb
     with pytest.raises(RuntimeError, match='Inner correction failed'):
         ev.evaluate()
@@ -335,18 +335,18 @@ def test_joint_feedback_rejects_persistent_orbit_error():
 
 def test_feedback_options_are_mutually_exclusive():
     with pytest.raises(ValueError, match='only one'):
-        JointFitSettings(retry_tunes=True, check_after_tune=True)
+        ChromaticDyAndCouplingSettings(retry_tunes=True, check_after_tune=True)
 
 
 def test_bpm_coupling_prediction_reanchors_without_changing_physical_limits():
-    from joint_ip_skew import proposal_constraints
+    from corr_chromatic_dy_and_coupling import proposal_constraints
 
     names = ('f1001_real', 'f1001_imag', 'f1010_real', 'f1010_imag')
     slices = {'bpm_' + name: (slice(2*i, 2*i+2), .002) for i, name in enumerate(names)}
     global_limit = dict(name='global_cminus', indices=np.array([8, 9]),
                         radius=5e-4 / 3e-4, center=np.zeros(2))
     off = dict(name='off_+0.0030_cminus', radius=1.)
-    ev = SimpleNamespace(fit=JointFitSettings(bpm_coupling_margin=.05),
+    ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(bpm_coupling_margin=.05),
                          settings=SimpleNamespace(c_minus_tolerance=5e-4),
                          last_twiss=SimpleNamespace(c_minus=6e-4),
                          slices=slices, constraints=[global_limit, off])
@@ -365,21 +365,21 @@ def test_bpm_coupling_prediction_reanchors_without_changing_physical_limits():
     ev.last_twiss.c_minus = 0.
     assert proposal_constraints(ev, v) == ev.constraints
     ev.last_twiss.c_minus = 6e-4
-    ev.fit = JointFitSettings()
+    ev.fit = ChromaticDyAndCouplingSettings()
     assert proposal_constraints(ev, v) == ev.constraints
 
 
 @pytest.mark.parametrize('margin', [-.01, 1., np.nan])
 def test_invalid_bpm_coupling_margin(margin):
     with pytest.raises(ValueError, match='Invalid joint fit'):
-        JointFitSettings(bpm_coupling_margin=margin)
+        ChromaticDyAndCouplingSettings(bpm_coupling_margin=margin)
 
 
 def test_good_bpm_prediction_cannot_override_measured_c_minus(monkeypatch):
-    import joint_ip_skew
+    import corr_chromatic_dy_and_coupling
 
     ev = Toy()
-    ev.fit = JointFitSettings(bpm_coupling_margin=.05, gains=(1., .5))
+    ev.fit = ChromaticDyAndCouplingSettings(bpm_coupling_margin=.05, gains=(1., .5))
     ev.settings = SimpleNamespace(c_minus_tolerance=5e-4)
     ev.last_twiss = SimpleNamespace(c_minus=4e-4)
     ev.slices = {f'bpm_{rdt}_{part}': (slice(j, j+1), 1.)
@@ -393,9 +393,9 @@ def test_good_bpm_prediction_cannot_override_measured_c_minus(monkeypatch):
         return ev.last_vector
 
     ev.evaluate = trial
-    monkeypatch.setattr(joint_ip_skew, 'propose', lambda *args, **kwargs: (np.array([2.]), {}))
+    monkeypatch.setattr(corr_chromatic_dy_and_coupling, 'propose', lambda *args, **kwargs: (np.array([2.]), {}))
     rows = []
-    result = correct_skew(ev, cached([[1.], [1.]]), rows.append)
+    result = fit_chromatic_dy_and_coupling(ev, cached([[1.], [1.]]), rows.append)
     assert result['accepted_steps'] == 0
     assert ev.last_twiss.c_minus == 4e-4
     full, half = rows[0]['trials']
@@ -405,7 +405,7 @@ def test_good_bpm_prediction_cannot_override_measured_c_minus(monkeypatch):
 
 
 def test_off_momentum_prediction_uses_local_rdts_and_fixed_waist_limit():
-    from joint_ip_skew import proposal_constraints
+    from corr_chromatic_dy_and_coupling import proposal_constraints
 
     names = ('f1001_real', 'f1001_imag', 'f1010_real', 'f1010_imag')
     slices = {}
@@ -414,7 +414,7 @@ def test_off_momentum_prediction_uses_local_rdts_and_fixed_waist_limit():
             k = 4*i + j
             slices[prefix + 'bpm_' + name] = (slice(k, k+1), .003 if i else .002)
     settings = SimpleNamespace(c_minus_tolerance=5e-4, off_coupling_growth=1.2)
-    ev = SimpleNamespace(fit=JointFitSettings(bpm_coupling_margin=.05, bpm_coupling_off_momentum=True),
+    ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(bpm_coupling_margin=.05, bpm_coupling_off_momentum=True),
         settings=settings, last_twiss=SimpleNamespace(c_minus=.0004), slices=slices,
         base_off={-.003: SimpleNamespace(c_minus=.0001), .003: SimpleNamespace(c_minus=.0006)},
         last_off={-.003: SimpleNamespace(c_minus=.0003), .003: SimpleNamespace(c_minus=.0007)},
@@ -427,11 +427,11 @@ def test_off_momentum_prediction_uses_local_rdts_and_fixed_waist_limit():
     assert plus['radius'] == pytest.approx(np.linalg.norm(v[8:]) * .95 * 1.2 * 6 / 7)
     assert ev.constraints[2]['name'] == 'off_+0.0030_cminus'
     with pytest.raises(ValueError, match='bpm_coupling_margin'):
-        JointFitSettings(bpm_coupling_off_momentum=True)
+        ChromaticDyAndCouplingSettings(bpm_coupling_off_momentum=True)
 
 
 def test_fixed_rdt_fit_drops_cminus_from_response_and_ridge_fallback():
-    from joint_ip_skew import rdt_response
+    from corr_chromatic_dy_and_coupling import rdt_response
     from ip_response_cache import solve
 
     slices = {'global_cminus': (slice(1, 3), 3e-4),
@@ -442,14 +442,14 @@ def test_fixed_rdt_fit_drops_cminus_from_response_and_ridge_fallback():
     np.testing.assert_array_equal(reduced['matrix'], np.eye(2))
     residual = np.array([2., -1.])
     np.testing.assert_allclose(solve(reduced, residual, np.zeros(2)), -residual / (1 + .03**2))
-    ev = object.__new__(JointSkewEvaluation)
-    from joint_ip_skew import rdt_fit_rows
+    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
+    from corr_chromatic_dy_and_coupling import rdt_fit_rows
     ev.fit_rows = rdt_fit_rows(slices, 6)
     np.testing.assert_array_equal(ev.fit_vector([('x', np.arange(6.), 1.)]), [0., 3.])
 
 
 def test_fixed_rdt_bounds_remap_rows_and_combine_real_and_imaginary_parts():
-    from joint_ip_skew import rdt_constraints, rdt_fit_rows
+    from corr_chromatic_dy_and_coupling import rdt_constraints, rdt_fit_rows
 
     slices = {'global_cminus': (slice(0, 2), 3e-4)}
     start = 2
@@ -476,9 +476,9 @@ def test_fixed_rdt_bounds_remap_rows_and_combine_real_and_imaginary_parts():
 def test_cminus_only_decides_final_verification_with_fixed_rdts():
     from corr_ip import IPSettings
 
-    ev = object.__new__(JointSkewEvaluation)
+    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
     ev.settings = IPSettings(c_minus_tolerance=5e-4)
-    ev.fit = JointFitSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
+    ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
     ev.constraints = [dict(name='bpm_f1001', indices=np.array([0, 1]), radius=1.)]
     ev.last_vector = np.array([.6, .8])
     ev.base_off = {.003: SimpleNamespace(c_minus=.0006)}
@@ -499,7 +499,7 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
 
 def test_cminus_failure_is_reported_only_after_last_trial():
     ev = Toy()
-    ev.fit = JointFitSettings(bpm_rdt_limits=((0., .003, .003),), max_iterations=1)
+    ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),), max_iterations=1)
     checks = []
 
     def acceptance(*, verify_c_minus=True):
@@ -509,7 +509,7 @@ def test_cminus_failure_is_reported_only_after_last_trial():
         return [] if abs(ev.last_twiss - 3.) < .1 else ['skew']
 
     ev.acceptance = acceptance
-    result = correct_skew(ev, cached([[1.], [1.]]), lambda row: None)
+    result = fit_chromatic_dy_and_coupling(ev, cached([[1.], [1.]]), lambda row: None)
     assert checks == [False, False, True]
     assert result['accepted_steps'] == 1
     assert not result['fit_failures']

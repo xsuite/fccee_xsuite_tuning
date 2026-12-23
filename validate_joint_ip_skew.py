@@ -19,9 +19,9 @@ import numpy as np
 import xtrack as xt
 
 from corr_ip import IPS
-from corr_off_momentum_optics import report_json
+from corr_chromatic_optics import report_json
 from experiment_joint_ip_skew import OUTPUT, ROOT, SEEDS
-from joint_ip_skew import rms
+from corr_chromatic_dy_and_coupling import rms
 from radiation_tools import STEPS_R_MATRIX, save_json
 
 OFFSETS = (-.006, .006, -.008, -.009, .009)

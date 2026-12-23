@@ -185,7 +185,7 @@ function renderChecks(data) {
 }
 const ipStages = [
   {key:'waist', title:'IP waist', chart:'ip-waist-chart', value:'ip-waist-objective'},
-  {key:'joint_skew', title:'Joint skew correction', chart:'ip-coupling-chart', value:'ip-coupling-objective'},
+  {key:'chromatic_dy_and_coupling', title:'Chromatic Dy and coupling correction', chart:'ip-coupling-chart', value:'ip-coupling-objective'},
   {key:'coupling_dispersion', title:'On-momentum coupling / dispersion', chart:'ip-coupling-chart', value:'ip-coupling-objective'},
   {key:'chromatic_coupling_dispersion', title:'Off-momentum improvement', chart:'ip-chromatic-chart', value:'ip-chromatic-objective'}
 ];
@@ -288,8 +288,8 @@ function renderIP(data) {
   badge('ip-status',ipWarning?'Completed with warnings':ipMiss?'Completed with target misses':data.ip_status==='completed'?'Accepted':data.ip_status==='incomplete'?'Targets not met':statusNames[data.ip_status]||data.ip_status.replaceAll('_',' '),ipWarning?'warn':ipMiss?'':data.ip_status==='completed'?'good':['failed','incomplete'].includes(data.ip_status)?'bad':'');
   const stages=data.ip_stages||{}, result=data.ip_result, context=data.ip_context||{};
   const ipSettings=context.settings||{};
-  const joint='joint_skew' in stages;
-  $('ip-coupling-chart').closest('article').querySelector('h4').textContent=joint?'Joint skew convergence':'Coupling / dispersion convergence';
+  const joint='chromatic_dy_and_coupling' in stages;
+  $('ip-coupling-chart').closest('article').querySelector('h4').textContent=joint?'Chromatic Dy and coupling convergence':'Coupling / dispersion convergence';
   const activeStages=ipStages.filter(spec=>spec.key in stages);
   const finished=activeStages.filter(spec=>['completed','incomplete'].includes(stages[spec.key]?.status)).length;
   $('ip-chromatic-chart').closest('article').hidden=!('chromatic_coupling_dispersion' in stages);
@@ -330,7 +330,7 @@ function renderIP(data) {
     else if(stage.stop_reason)ipNode(article,'small',ipStopNames[stage.stop_reason]||stage.stop_reason.replaceAll('_',' '));
     const stageBaseline=context.stage_before?.[spec.key]||(index===0?context.before||result?.before:stages[activeStages[index-1].key]?.metrics);
     const stageMetrics=stage.metrics||history.at(-1)?.metrics;
-    if(spec.key==='joint_skew'){
+    if(spec.key==='chromatic_dy_and_coupling'){
       ipNode(article,'p','Fit BPM resonance driving terms and dispersion together. Verify |C−| on the reloaded lattice.','hint');
       const guard=stage.waist_preservation_limits;
       if(guard)ipNode(article,'small',`Skew preservation limits · β error ≤ ${(100*guard.max_ip_beta_relative_error).toFixed(4)}% · |α| ≤ ${guard.max_ip_alpha.toFixed(5)}`);
@@ -358,11 +358,11 @@ function renderIP(data) {
     }else ipNode(detail,'p','Directional validation has not been recorded.');
   }
   const before=context.before||result?.before, waist=stages.waist?.metrics;
-  const current=result?.after||stages.joint_skew?.metrics||stages.chromatic_coupling_dispersion?.metrics||stages.coupling_dispersion?.metrics||waist;
-  $('ip-current-heading').textContent=result?.status==='completed'?(data.normal_optics?'After IP stages':'Final'):'Current';
+  const current=result?.after||stages.chromatic_dy_and_coupling?.metrics||stages.chromatic_coupling_dispersion?.metrics||stages.coupling_dispersion?.metrics||waist;
+  $('ip-current-heading').textContent=result?.status==='completed'?(data.chromatic_optics?'After IP stages':'Final'):'Current';
   $('ip-values-context').textContent=before?'Comparison with the globally corrected input':'Starting values have not been published yet.';
   const body=$('ip-metrics');body.replaceChildren();
-  const skewIssues=stages.joint_skew?.issues;
+  const skewIssues=stages.chromatic_dy_and_coupling?.issues;
   for(const spec of ipMetrics){
     const tr=ipNode(body,'tr',''), name=ipNode(tr,'th',spec.name);name.scope='row';
     if(spec.unit!=='—')ipNode(name,'span',` [${spec.unit}]`,'ip-mobile-unit');
@@ -380,7 +380,7 @@ function renderIP(data) {
   const off=current?.off_momentum||{};
   $('ip-off-momentum').hidden=!Object.keys(off).length;
   const offBody=$('ip-off-metrics');offBody.replaceChildren();
-  const startOff=context.stage_before?.joint_skew?.off_momentum;
+  const startOff=context.stage_before?.chromatic_dy_and_coupling?.off_momentum;
   $('ip-off-description').textContent=joint
     ? 'Waist → joint fit. Each β error is relative to clean optics. The limit applies to its increase from the waist.'
     : 'Before the off-momentum stage → retained machine. Momentum offsets include the local radiation sawtooth.';
@@ -427,8 +427,8 @@ function renderIP(data) {
 
 }
 
-function renderNormalOptics(data) {
-  const state=data.normal_optics;
+function renderChromaticOptics(data) {
+  const state=data.chromatic_optics;
   $('normal-panel').hidden=!state;
   if(!state)return;
   const done=state.status==='completed', retained=state.status==='retained';
@@ -475,7 +475,7 @@ function renderNormalOptics(data) {
 
 function render(data) {
   renderIP(data);
-  renderNormalOptics(data);
+  renderChromaticOptics(data);
   latest=data;
   $('empty').hidden=data.available; $('dashboard').hidden=!data.available;
   if(!data.available){$('empty-detail').textContent=data.path;return;}

@@ -19,13 +19,13 @@ def warning_issues(issues):
             or issue['value'] > issue['warning_limit']]
 
 
-def final_issues(ip_report, normal_report):
+def final_issues(ip_report, chromatic_optics_report):
     """Use the last retained optics, excluding warnings from earlier stages."""
     skew = ((ip_report or {}).get('history') or [{}])[-1]
-    return (normal_report or {}).get('issues', skew.get('issues', []))
+    return (chromatic_optics_report or {}).get('issues', skew.get('issues', []))
 
 
-def needs_skew_recovery(warnings):
+def needs_coupling_recovery(warnings):
     observables = {'max_ip_f1001', 'max_ip_f1010', 'bpm_f1001_rms', 'bpm_f1010_rms',
                    'c_minus', 'max_ip_dy_m', 'dy_rms_m'}
     return any(issue.get('observable') in observables for issue in warnings)

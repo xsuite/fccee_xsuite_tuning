@@ -14,7 +14,7 @@ from commissioning_radiation import reference_twiss
 
 
 def worker(directory,index,count):
-    from corr_off_momentum_optics import NormalEvaluation,NormalOpticsSettings
+    from corr_chromatic_optics import NormalEvaluation,ChromaticOpticsSettings
     directory=Path(directory);job=json.loads((directory/'job.json').read_text())
     spec=json.loads((directory/'spec.json').read_text())
     line=xt.load(directory/'nominal.json.gz',with_progress=False);line.build_tracker()
@@ -23,7 +23,7 @@ def worker(directory,index,count):
     # Off-momentum probes need the actual closed-orbit particle as a starting guess.
     model=Model(line,reference_twiss(line),kw,reference)
     evaluation=NormalEvaluation(model,model,Feedback(model,model.twiss(),orbit_response_data(reference)),
-        NormalOpticsSettings(**job['settings']),IPSettings(**job['ip_settings']),spec)
+        ChromaticOpticsSettings(**job['settings']),IPSettings(**job['ip_settings']),spec)
     values=np.array(line.get(evaluation.knobs),float);columns=[];indices=[]
     for j in range(index,len(values),count):
         dv=np.zeros(len(values));dv[j]=.25*evaluation.scales[j]
@@ -51,7 +51,7 @@ def measure_parallel(evaluation,directory,settings,ip_settings,report):
                 (directory/f'worker_{i}.json').unlink(missing_ok=True)
                 (directory/f'worker_{i}.npz').unlink(missing_ok=True)
                 with (directory/f'worker_{i}.log').open('w') as stream:
-                    code=f'from normal_optics_workers import worker; worker({str(directory.resolve())!r},{i},{count})'
+                    code=f'from chromatic_optics_workers import worker; worker({str(directory.resolve())!r},{i},{count})'
                     env=dict(os.environ,OPENBLAS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='1',OMP_NUM_THREADS='1')
                     children.append(subprocess.Popen([sys.executable,'-u','-c',code],
                         cwd=Path(__file__).resolve().parent,env=env,stdout=stream,stderr=subprocess.STDOUT))

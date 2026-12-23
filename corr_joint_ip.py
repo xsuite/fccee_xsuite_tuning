@@ -1,4 +1,4 @@
-"""Commissioning path from a finite waist checkpoint to a joint skew fit."""
+"""Commissioning path from a finite waist checkpoint to a chromatic Dy and coupling fit."""
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -10,8 +10,9 @@ from corr_ip import IPSettings, Model
 from commissioning_radiation import load_correction_line
 from correction_quality import require_finite
 from ip_response_cache import fingerprint
-from joint_ip_skew import (JointFitSettings, JointOrbitTuneFeedback, JointSkewEvaluation,
-                           correct_skew)
+from corr_chromatic_dy_and_coupling import (
+    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingEvaluation,
+    JointOrbitTuneFeedback, fit_chromatic_dy_and_coupling)
 from radiation_tools import save_json
 
 
@@ -21,7 +22,7 @@ def commissioning_ip_settings(*, joint=True):
 
 
 def commissioning_joint_fit(settings):
-    return JointFitSettings(
+    return ChromaticDyAndCouplingSettings(
         check_after_tune=True, joint_repair=True, phase_margin=.03,
         dy_limit_m=settings.coupling.dispersion_rms_tol,
         bpm_rdt_limits=((0., .003, .003), (.003, .004, .004), (.006, .008, .008)))
@@ -43,23 +44,23 @@ def load_radiating_checkpoint(path, clean):
     return Model(line, clean.ref, clean.kw, clean.reference_dir)
 
 
-def run_joint_skew(waist, output, clean, orbit, response, spec, settings, fit, report,
-                   correction=None):
+def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, settings,
+                                  fit, report, correction=None):
     """Apply the nominal response once, then check the serialized machine independently."""
     started = perf_counter()
     model = correction.model if correction is not None else load_radiating_checkpoint(waist, clean)
     baseline = model.twiss()
     feedback = JointOrbitTuneFeedback(model, baseline, orbit)
     guard = skew_preservation_settings(settings, model.metrics(baseline))
-    ev = JointSkewEvaluation(model, feedback, guard, response['clean_off'], fit)
+    ev = ChromaticDyAndCouplingEvaluation(model, feedback, guard, response['clean_off'], fit)
     if correction is not None:
-        correction.joint_skew_correction = ev
+        correction.chromatic_dy_and_coupling_correction = ev
     if ev.spec != spec:
         keys = sorted(k for k in set(spec) | set(ev.spec) if ev.spec.get(k) != spec.get(k))
-        raise ValueError(f'Joint skew response metadata mismatch: {keys}')
+        raise ValueError(f'Chromatic Dy and coupling response metadata mismatch: {keys}')
     before = ev.metrics()
     values = np.array(model.line.get(ev.knobs), float)
-    result = correct_skew(ev, response, report)
+    result = fit_chromatic_dy_and_coupling(ev, response, report)
     u = result.pop('u')
     candidate = Path(output) / 'after_joint_skew.json.gz'
     model.line.to_json(candidate)

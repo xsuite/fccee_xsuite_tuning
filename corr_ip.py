@@ -75,7 +75,7 @@ def event(stage, status, message, **data):
 
 def stage_names(settings, *, joint=False):
     if joint:
-        return ['waist', 'joint_skew']
+        return ['waist', 'chromatic_dy_and_coupling']
     return STAGES if settings.momentum_offsets else STAGES[:2]
 
 
@@ -314,7 +314,7 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
     responses, definitions = {}, {}
     for stage in stage_names(settings, joint=joint):
         # The chromatic matrix already contains all on- and off-momentum rows.
-        cache_stage = 'chromatic_coupling_dispersion' if stage == 'joint_skew' else stage
+        cache_stage = 'chromatic_coupling_dispersion' if stage == 'chromatic_dy_and_coupling' else stage
         feedback = Feedback(nominal, nominal.twiss(), orbit_data)
         evaluator = make_evaluation(nominal, cache_stage, feedback, settings)
         spec = evaluator.spec
@@ -338,8 +338,8 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
             matrix = measure_response(evaluator,values,np.array(spec['scales']),path.parent/'workers',settings,progress)
             responses[stage] = ip_response.save(path,spec,matrix)
             save_json(path.with_suffix('.json'),spec)
-        if stage == 'joint_skew':
-            from joint_ip_skew import rdt_response
+        if stage == 'chromatic_dy_and_coupling':
+            from corr_chromatic_dy_and_coupling import rdt_response
             responses[stage] = dict(rdt_response(responses[stage], evaluator.slices),
                                     clean_off=evaluator.base_off)
     return nominal,responses,definitions
@@ -348,7 +348,7 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
 def reloaded_feedback_issues(skew):
     """Check both feedback loops on the independently loaded skew checkpoint."""
     if not skew.get('reload_checked'):
-        raise ValueError('Joint skew checkpoint was not verified after reload')
+        raise ValueError('Chromatic Dy and coupling checkpoint was not verified after reload')
     require_finite(skew['reloaded_orbit_rms_m'], 'reloaded orbit')
     require_finite(skew['reloaded_tune_errors'], 'reloaded tunes')
     issues = []
@@ -356,7 +356,7 @@ def reloaded_feedback_issues(skew):
             ('orbit_rms_m', max(skew['reloaded_orbit_rms_m'].values()), skew.get('orbit_tolerance_m')),
             ('tune_error', max(map(abs, skew['reloaded_tune_errors'])), skew.get('tune_tolerance'))):
         if limit is not None and value > limit:
-            issues.append(dict(stage='joint_skew', observable=name, delta=0.,
+            issues.append(dict(stage='chromatic_dy_and_coupling', observable=name, delta=0.,
                 value=value, limit=limit, relative_excess=value / limit - 1))
     return issues
 
@@ -366,7 +366,7 @@ def record_joint_quality(progress, settings, joint_fit):
     waist, skew = progress['history']
     feedback = reloaded_feedback_issues(skew)
     waist['issues'] = target_issues('waist', waist['metrics'], settings)
-    skew['issues'] = target_issues('joint_skew', skew['metrics'], settings, joint_fit,
+    skew['issues'] = target_issues('chromatic_dy_and_coupling', skew['metrics'], settings, joint_fit,
                                    progress.get('waist_reference', skew['before']))
     skew['issues'].extend(feedback)
     for row in (waist, skew):
@@ -376,44 +376,6 @@ def record_joint_quality(progress, settings, joint_fit):
         row['warnings'] = warning_issues(row['issues'])
     progress['issues'] = waist['issues'] + skew['issues']
     progress['warnings'] = waist['warnings'] + skew['warnings']
-
-
-def finish_joint_ip(output, progress, nominal, orbit_data, responses, definitions, settings, joint_fit, event, correction=None):
-    """Continue from the best finite waist checkpoint, including an unmet waist."""
-    result = output/'corrected_machine.json.gz'
-    from corr_joint_ip import run_joint_skew
-    stage = 'joint_skew'
-    row = dict(stage=stage, iterations=[], response_source='nominal cache')
-    progress['history'].append(row)
-    candidate = output/'after_waist.json.gz'
-    waist = progress['history'][0]
-    require_finite(waist['metrics'], 'waist')
-    if 'objective' in waist:
-        require_finite(waist['objective'], 'waist objective')
-    event(stage, 'correcting', 'Fitting joint skew correction', response_source=row['response_source'],
-          response_check=dict(skipped=True, reason='Nominal BPM RDT response'))
-    def joint_iteration(item):
-        item = report_json(item)
-        item['accepted'] = item['accepted_steps'] > row.get('accepted_steps', 0)
-        row['accepted_steps'] = item['accepted_steps']
-        row['iterations'].append(item)
-        save_json(output/'progress.json', progress)
-        event(stage, 'correcting', 'Joint skew trial evaluated',
-              response_source=row['response_source'], **item)
-    candidate, outcome = run_joint_skew(candidate, output, nominal, orbit_data,
-        responses[stage], definitions[stage], settings, joint_fit, joint_iteration, correction)
-    require_finite(outcome['metrics'], stage)
-    if 'objective' in outcome:
-        require_finite(outcome['objective'], 'joint skew objective')
-    row.update(report_json(outcome))
-    record_joint_quality(progress, settings, joint_fit)
-    final_metrics = row['metrics']
-    failures = row['acceptance_failures']
-    event(stage, 'completed' if row['target_met'] else 'incomplete',
-          'Joint skew correction accepted' if row['target_met'] else 'Joint skew targets unmet',
-          **{k:v for k,v in row.items() if k not in ('stage','iterations')})
-    shutil.copy2(candidate, result)
-    return final_metrics, failures
 
 
 def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, progress_callback=None,
@@ -426,33 +388,78 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, p
 class IPCorrection:
     """Run the radiating IP stages on a single line and retain their evaluations."""
 
-    def retry_joint_skew(self, output, fit):
+    def correct_ip_waist(self):
+        self.waist_correction = self.correct_stage('waist')
+
+    def correct_chromatic_dy_and_coupling(self, joint_fit):
+        """Continue from the best finite waist checkpoint, including an unmet waist."""
+        output, progress, event = self.output, self.progress, self.event
+        result = output/'corrected_machine.json.gz'
+        from corr_joint_ip import run_chromatic_dy_and_coupling
+        stage = 'chromatic_dy_and_coupling'
+        row = dict(stage=stage, iterations=[], response_source='nominal cache')
+        progress['history'].append(row)
+        candidate = output/'after_waist.json.gz'
+        waist = progress['history'][0]
+        require_finite(waist['metrics'], 'waist')
+        if 'objective' in waist:
+            require_finite(waist['objective'], 'waist objective')
+        event(stage, 'correcting', 'Fitting chromatic Dy and coupling', response_source=row['response_source'],
+              response_check=dict(skipped=True, reason='Nominal BPM RDT response'))
+
+        def record_iteration(item):
+            item = report_json(item)
+            item['accepted'] = item['accepted_steps'] > row.get('accepted_steps', 0)
+            row['accepted_steps'] = item['accepted_steps']
+            row['iterations'].append(item)
+            save_json(output/'progress.json', progress)
+            event(stage, 'correcting', 'Chromatic Dy and coupling trial evaluated',
+                  response_source=row['response_source'], **item)
+
+        candidate, outcome = run_chromatic_dy_and_coupling(
+            candidate, output, self.prepared[0], self.orbit_data, self.responses[stage],
+            self.definitions[stage], self.settings, joint_fit, record_iteration, self)
+        require_finite(outcome['metrics'], stage)
+        if 'objective' in outcome:
+            require_finite(outcome['objective'], 'chromatic Dy and coupling objective')
+        row.update(report_json(outcome))
+        record_joint_quality(progress, self.settings, joint_fit)
+        final_metrics = row['metrics']
+        failures = row['acceptance_failures']
+        event(stage, 'completed' if row['target_met'] else 'incomplete',
+              'Chromatic Dy and coupling correction accepted' if row['target_met'] else 'Chromatic Dy and coupling targets unmet',
+              **{k:v for k,v in row.items() if k not in ('stage','iterations')})
+        shutil.copy2(candidate, result)
+        return final_metrics, failures
+
+    def retry_chromatic_dy_and_coupling(self, output, fit):
         """Start from the saved waist on a separate line, keeping the original pass intact."""
-        from corr_joint_ip import run_joint_skew
+        from corr_joint_ip import run_chromatic_dy_and_coupling
         output.mkdir(parents=True, exist_ok=True)
+        stage = 'chromatic_dy_and_coupling'
         iterations = []
 
         def report(row):
             iterations.append(report_json(row))
             save_json(output/'progress.json', dict(status='running', iterations=iterations))
-            self.event('joint_skew', 'correcting', 'Recovery skew trial evaluated', **iterations[-1])
+            self.event(stage, 'correcting', 'Recovery chromatic Dy and coupling trial evaluated', **iterations[-1])
 
-        candidate, row = run_joint_skew(self.output/'after_waist.json.gz', output,
-            self.prepared[0], self.orbit_data, self.responses['joint_skew'],
-            self.definitions['joint_skew'], self.settings, fit, report)
+        candidate, row = run_chromatic_dy_and_coupling(self.output/'after_waist.json.gz', output,
+            self.prepared[0], self.orbit_data, self.responses[stage],
+            self.definitions[stage], self.settings, fit, report)
         save_json(output/'progress.json', report_json(dict(row, iterations=iterations,
             joint_fit=asdict(fit), input=str(self.output/'after_waist.json.gz'), output=str(candidate))))
-        require_finite(row['metrics'], 'recovery skew')
-        require_finite(row['objective'], 'recovery skew objective')
+        require_finite(row['metrics'], 'recovery chromatic Dy and coupling')
+        require_finite(row['objective'], 'recovery chromatic Dy and coupling objective')
         if reloaded_feedback_issues(row):
-            raise ValueError('Recovery skew failed orbit or tune validation after reload')
+            raise ValueError('Recovery chromatic Dy and coupling failed orbit or tune validation after reload')
         return candidate
 
     def run(self, input_file, output_dir, reference_dir, *, settings=None,
             progress_callback=None, joint_fit=None, line=None, prepared=None, waist_reference=None):
         self.sequential_corrections = {}
-        self.joint_skew_correction = None
-        self.normal_optics_correction = None
+        self.chromatic_dy_and_coupling_correction = None
+        self.chromatic_optics_correction = None
         event = self.event = progress_callback or globals()['event']
         self.input_file = Path(input_file)
         settings = self.settings = settings or IPSettings()
@@ -466,7 +473,7 @@ class IPCorrection:
         if joint_fit is not None:
             if not joint_fit.bpm_rdt_limits or not joint_fit.check_after_tune:
                 raise ValueError('Joint commissioning requires BPM RDT limits and joint orbit/tune checks')
-            progress.update(scope='Waist and simultaneous on- and off-momentum skew correction',
+            progress.update(scope='Waist and simultaneous on- and off-momentum Dy and coupling correction',
                             joint_fit=asdict(joint_fit))
         save_json(output/'progress.json',progress)
         try:
@@ -486,18 +493,16 @@ class IPCorrection:
             progress['before'] = model.metrics(self.initial)
             self.orbit_data = orbit_response_data(reference_dir)
 
-            self.waist_correction = self.correct_stage('waist')
-            if joint_fit is None:
+            self.correct_ip_waist()
+            result = output/'corrected_machine.json.gz'
+            if joint_fit is not None:
+                final_metrics, failures = self.correct_chromatic_dy_and_coupling(joint_fit)
+            else:
                 for stage in stage_names(settings)[1:]:
                     evaluation = self.correct_stage(stage)
                     if evaluation is None:
                         break
                     self.sequential_corrections[stage] = evaluation
-            result=output/'corrected_machine.json.gz'
-            if joint_fit is not None:
-                final_metrics, failures = finish_joint_ip(output, progress, nominal, self.orbit_data,
-                    self.responses, self.definitions, settings, joint_fit, event, self)
-            else:
                 line.to_json(result)
                 check=xt.load(result,with_progress=False);check.build_tracker()
                 check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False

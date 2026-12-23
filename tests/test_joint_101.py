@@ -11,8 +11,16 @@ import commissioning_workflow as workflow
 from commissioning_settings import make_commissioning_settings
 import corr_ip
 from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit, skew_preservation_settings
-import corr_off_momentum_optics as normal
+import corr_chromatic_optics as normal
 import ip_response_cache as cache
+
+
+def test_previous_campaign_switch_survives_recovery_config_copy(tmp_path):
+    from dataclasses import replace
+    config = runner.CommissioningRunConfig(seed=1, reference_dir=tmp_path, output_dir=tmp_path,
+                                           run_off_momentum_optics=True)
+    assert config.run_chromatic_optics
+    assert replace(config, output_dir=tmp_path/'recovery').run_chromatic_optics
 
 
 def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
@@ -37,9 +45,9 @@ def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
         cache.save(path, spec, matrix)
     _, responses, definitions = corr_ip.prepare_ip_responses(tmp_path, joint=True, allow_build=False)
     assert stages == ['waist', 'chromatic_coupling_dispersion']
-    np.testing.assert_array_equal(responses['joint_skew']['matrix'], matrix[[0, 3]])
-    assert responses['joint_skew']['clean_off'][.003] is ref
-    assert definitions['joint_skew']['stage'] == 'chromatic_coupling_dispersion'
+    np.testing.assert_array_equal(responses['chromatic_dy_and_coupling']['matrix'], matrix[[0, 3]])
+    assert responses['chromatic_dy_and_coupling']['clean_off'][.003] is ref
+    assert definitions['chromatic_dy_and_coupling']['stage'] == 'chromatic_coupling_dispersion'
     with pytest.raises(FileNotFoundError, match='coupling_dispersion.npz'):
         corr_ip.prepare_ip_responses(tmp_path, allow_build=False)
 
@@ -50,7 +58,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     calls = []
     waist = {'off_momentum': {}}
     retry = case in ('recovered', 'rejected', 'recovery_failed')
-    warnings = [dict(stage='joint_skew', observable='max_ip_f1001', delta=0.,
+    warnings = [dict(stage='chromatic_dy_and_coupling', observable='max_ip_f1001', delta=0.,
                      value=.001, warning_limit=.0006)] if retry or case == 'resolved' else []
     # Exercise the real workflow and rollback on a single mutable machine.
     trims = dict(orbit=0., tune=0., normal=0.)
@@ -72,7 +80,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     monkeypatch.setattr(runner, 'apply_fixed_taper', lambda line, *a: line.build_tracker())
     monkeypatch.setattr(runner, 'start_progress_log', lambda *a, **kw: None)
     monkeypatch.setattr(runner, 'load_ip_references', lambda *a, **kw: ('clean', {}, {}))
-    monkeypatch.setattr(runner, 'load_normal_references', lambda *a: 'preloaded')
+    monkeypatch.setattr(runner, 'load_chromatic_optics_references', lambda *a: 'preloaded')
     monkeypatch.setattr(workflow, 'load_radiating_checkpoint', lambda *a: model)
     monkeypatch.setattr(workflow.xt, 'load', lambda *a, **kw: machine)
     for name in ('thread_trajectory','close_trajectory'):
@@ -89,7 +97,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         target = out/'after_joint_skew.json.gz'
         target.write_bytes(b'retry')
         return target
-    monkeypatch.setattr(workflow.IPCorrection, 'retry_joint_skew', retry_skew)
+    monkeypatch.setattr(workflow.IPCorrection, 'retry_chromatic_dy_and_coupling', retry_skew)
     def ip(self, source, out, ref, *, settings, joint_fit, line, prepared, waist_reference=None):
         if waist_reference is not None:
             calls.append('refit')
@@ -97,15 +105,15 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
             assert joint_fit.bpm_repair_fractions
             trial = SimpleNamespace(get=lambda names: [6.]*len(names))
             self.model = SimpleNamespace(line=trial, twiss=lambda: dict(orbit=6.))
-            self.waist_correction = self.joint_skew_correction = 'recovered'
+            self.waist_correction = self.chromatic_dy_and_coupling_correction = 'recovered'
             out.mkdir()
             target = out/'corrected_machine.json.gz'
             target.write_bytes(b'refit')
             return target, dict(status='completed', after={}, waist_reference=waist,
-                                history=[dict(stage='joint_skew', before={})])
+                                history=[dict(stage='chromatic_dy_and_coupling', before={})])
         assert line is machine and prepared[0] == 'clean'
         self.model = model
-        self.waist_correction = self.joint_skew_correction = None
+        self.waist_correction = self.chromatic_dy_and_coupling_correction = None
         trims.update(orbit=1., tune=2.)
         calls.append('ip')
         assert source.read_bytes() == b'global'
@@ -119,15 +127,15 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         target = out/'corrected_machine.json.gz'
         target.write_bytes(b'skew')
         return target, dict(status='incomplete' if case=='skew_failed' else 'completed',
-                            after={}, issues=[dict(stage='joint_skew',message='RDT')] if case=='warning' else [],
-                            history=[dict(stage='waist'),dict(stage='joint_skew',before=waist,issues=warnings)])
+                            after={}, issues=[dict(stage='chromatic_dy_and_coupling',message='RDT')] if case=='warning' else [],
+                            history=[dict(stage='waist'),dict(stage='chromatic_dy_and_coupling',before=waist,issues=warnings)])
     def improve(source, out, ref, **kw):
         calls.append('normal')
         if source.read_bytes() == b'refit':
             assert kw['waist_metrics'] is waist
             if case == 'recovery_failed':
                 raise RuntimeError('Invalid trial')
-            kw['correction'].normal_optics_correction = 'recovered'
+            kw['correction'].chromatic_optics_correction = 'recovered'
             out.mkdir()
             target = out/'trial'
             target.write_bytes(b'recovered')
@@ -135,7 +143,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         assert source.read_bytes() == b'skew'
         assert kw['prepared']=='preloaded'
         assert kw['correction'].model.line is machine
-        kw['correction'].normal_optics_correction = None
+        kw['correction'].chromatic_optics_correction = None
         trims.update(orbit=3., tune=4., normal=5.)
         if case == 'normal_failed':
             raise RuntimeError('Normal trial failed')
@@ -146,7 +154,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         trial.write_bytes(b'normal')
         return trial, dict(after={}, retained_input=case=='retained', issues=warnings if retry else [])
     monkeypatch.setattr(workflow.IPCorrection, 'run', ip)
-    monkeypatch.setattr(workflow, 'run_normal_optics', improve)
+    monkeypatch.setattr(workflow, 'run_chromatic_optics', improve)
     entry = Path(runner.__file__).with_name('101_correct.py')
     script = tmp_path/entry.name
     source = entry.read_text()
@@ -161,7 +169,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         return
     ns = runpy.run_path(str(script))
     assert ns['USE_JOINT_IP'] == (case!='legacy')
-    assert ns['RUN_OFF_MOMENTUM_OPTICS']
+    assert ns['RUN_CHROMATIC_OPTICS']
     final = ns['OUTPUT_DIR']/'final_machine.json.gz'
     if case=='skew_failed':
         assert calls==['ip'] and not final.exists()
@@ -176,10 +184,12 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
             assert ns['quality']['final_warnings'] == ([] if recovery.accepted else warnings)
             if case == 'recovered':
                 assert ns['line'] is not machine and ns['twiss'] == dict(orbit=6.)
-                assert ns['normal_optics_correction'] == ns['waist_correction'] == 'recovered'
+                assert ns['chromatic_optics_correction'] == ns['waist_correction'] == 'recovered'
+                assert ns['chromatic_dy_and_coupling_correction'] == 'recovered'
+                assert ns['chromatic_optics_report'] is ns['workflow'].chromatic_optics_report
                 assert final.read_bytes() == b'recovered'
                 return
-            assert ns['normal_optics_correction'] is None
+            assert ns['chromatic_optics_correction'] is None
         else:
             assert recovery is None
         assert ns['line'] is machine and ns['twiss'] == trims
@@ -215,24 +225,24 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     monkeypatch.setattr(normal,'load_radiating_checkpoint',lambda *a:model)
     monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
     monkeypatch.setattr(normal,'JointOrbitTuneFeedback',lambda *a:None)
-    monkeypatch.setattr(normal,'JointNormalEvaluation',lambda *a,**kw:ev)
+    monkeypatch.setattr(normal,'ChromaticOpticsEvaluation',lambda *a,**kw:ev)
     monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
     def optimize(*args):
         if case=='exception':raise RuntimeError('unstable')
         return dict(initial_objective=1.,objective=.5,accepted_steps=int(case!='no_step'),
                     stop_reason='test',u=np.ones(1),values=np.zeros(1))
-    monkeypatch.setattr(normal,'fit_normal_optics',optimize)
+    monkeypatch.setattr(normal,'fit_chromatic_optics',optimize)
     validations=iter([case=='invalid_input',case=='grid'])
     monkeypatch.setattr(normal,'validation',lambda ev:{'+0.0090':dict(error='mode') if next(validations) else dict(qx=170.13)})
     if case in ('exception','invalid_input'):
         import json
         with pytest.raises((RuntimeError,ValueError), match='unstable|Invalid input optics'):
-            normal.run_normal_optics(source,out,tmp_path,ip_settings=ip,joint_fit=fit,
+            normal.run_chromatic_optics(source,out,tmp_path,ip_settings=ip,joint_fit=fit,
                                      waist_metrics={},prepared=(None,{}, {},'cache'))
         assert json.loads((out/'progress.json').read_text())['status']=='failed'
         assert not (out/'corrected_machine.json.gz').exists()
         return
-    result,report=normal.run_normal_optics(source,out,tmp_path,ip_settings=ip,joint_fit=fit,
+    result,report=normal.run_chromatic_optics(source,out,tmp_path,ip_settings=ip,joint_fit=fit,
                                            waist_metrics={},prepared=(None,{}, {},'cache'))
     assert source.read_bytes()==b'accepted skew'
     assert report['retained_input']==(case!='pass')
@@ -251,7 +261,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
 def test_incompatible_joint_settings_fail_before_global_work(tmp_path, offsets, reason):
     from dataclasses import replace
     config = runner.CommissioningRunConfig(123, tmp_path, tmp_path/'out',
-                                            use_joint_ip=True, run_off_momentum_optics=True)
+                                            use_joint_ip=True, run_chromatic_optics=True)
     ip = replace(commissioning_ip_settings(), momentum_offsets=offsets)
     with pytest.raises(ValueError, match=reason):
         runner.run_commissioning(config, ip_settings=ip)
@@ -268,7 +278,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     spec = dict(knobs=['q'],scales=[.1])
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
     monkeypatch.setattr(corr_ip, 'prepare_ip_responses',lambda *a,**kw:
-                        (nominal,{'waist':{},'joint_skew':{}},{'waist':spec,'joint_skew':{}}))
+                        (nominal,{'waist':{},'chromatic_dy_and_coupling':{}},{'waist':spec,'chromatic_dy_and_coupling':{}}))
     monkeypatch.setattr(corr_ip, 'load_correction_line',lambda *a,**kw:line)
     monkeypatch.setattr(corr_ip, 'Model',lambda *a:model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data',lambda *a:{})
@@ -284,7 +294,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         return candidate,dict(before=m,metrics=m,reload_checked=True,
             reloaded_orbit_rms_m={'x':0.,'y':0.},reloaded_tune_errors=[0.,0.],
             accepted_steps=1,acceptance_failures=[],target_met=True)
-    monkeypatch.setattr(corr_joint_ip, 'run_joint_skew',skew)
+    monkeypatch.setattr(corr_joint_ip, 'run_chromatic_dy_and_coupling',skew)
     candidate, report = corr_ip.run_ip_correction(tmp_path/'global',tmp_path/'out',tmp_path,
                                                    settings=ip,joint_fit=fit)
     assert candidate.read_bytes()==b'skew'
@@ -307,7 +317,7 @@ def test_inherited_misses_do_not_allow_other_or_larger_misses():
     waist=joint_metrics(ip)
     metrics=joint_metrics(ip)
     def issues():
-        return target_issues('normal_optics',metrics,ip,fit,waist)
+        return target_issues('chromatic_optics',metrics,ip,fit,waist)
     metrics['max_ip_alpha']=.04
     metrics['off_momentum']['-0.0030']['bpm_rdt_rms']['f1001']=.00421
     initial=issues()
@@ -324,11 +334,11 @@ def test_inherited_misses_do_not_allow_other_or_larger_misses():
 
 
 def test_skew_recovery_requires_fewer_warnings_without_regression():
-    from correction_quality import needs_skew_recovery, recovery_improves, warning_issues
+    from correction_quality import needs_coupling_recovery, recovery_improves, warning_issues
     warning = dict(observable='bpm_f1001_rms', delta=.003, value=.009, warning_limit=.008)
     beta = dict(warning, observable='max_ip_beta_relative_error', delta=0.)
-    assert not needs_skew_recovery(warning_issues([beta, dict(warning, value=.008)]))
-    assert needs_skew_recovery([warning])
+    assert not needs_coupling_recovery(warning_issues([beta, dict(warning, value=.008)]))
+    assert needs_coupling_recovery([warning])
     assert recovery_improves([warning, beta], [warning])
     assert not recovery_improves([warning], [warning])
     assert not recovery_improves([warning, beta], [dict(warning, value=.010)])
@@ -371,7 +381,7 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
     fit=commissioning_joint_fit(make_commissioning_settings())
     metrics=joint_metrics(ip)
     metrics.update(max_ip_alpha=.045,tune_change=0.)
-    ev=object.__new__(normal.JointNormalEvaluation)
+    ev=object.__new__(normal.ChromaticOpticsEvaluation)
     ev.ip_settings,ev.joint_fit,ev.waist=ip,fit,joint_metrics(ip)
     ev.metrics=lambda:metrics
     ev.last_off,ev.last={},None
@@ -425,7 +435,7 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
         value = .008 if abs(float(d)) == .003 else .016
         row['bpm_rdt_rms'] = dict(f1001=value, f1010=value)
     def score():
-        return target_issues('joint_skew', metrics, ip, fit, waist)
+        return target_issues('chromatic_dy_and_coupling', metrics, ip, fit, waist)
     issues = score()
     assert len(issues) == 13 and not warning_issues(issues)
     final = tmp_path/'final_machine.json.gz'
@@ -446,8 +456,8 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
 
 @pytest.mark.parametrize('incoming_beta', [.003, .00574, 1.2])
 def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
-    from joint_ip_skew import JointSkewEvaluation
-    ev = object.__new__(JointSkewEvaluation)
+    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingEvaluation
+    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
     ev.settings = skew_preservation_settings(commissioning_ip_settings(),
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
     ev.model = SimpleNamespace(ii=np.array([0]), ref=dict(betx=np.array([.4]), bety=np.array([.0008])))

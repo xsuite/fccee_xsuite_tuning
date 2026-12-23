@@ -74,9 +74,9 @@ Input and output paths are resolved relative to the scripts.
 | --- | --- |
 | [`100a_prepare_reference.py`](100a_prepare_reference.py) | Set the desired bare tune in the reference machine and squeeze optics. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py) | Set the fixed taper and save clean 6D optics, global responses and SVDs across the squeeze. |
-| [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Save radiating 6D and 5D optics and the waist and skew responses and SVDs. |
-| [`100d_prepare_off_momentum_responses.py`](100d_prepare_off_momentum_responses.py) | Prepare the optional normal-quadrupole off-momentum response once, with three workers. |
-| [`101_correct.py`](101_correct.py) | Global correction, IP waist, joint skew correction and normal optics with reload validation. |
+| [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Save radiating 6D and 5D optics and the responses and SVDs for the waist and chromatic Dy and coupling fits. |
+| [`100d_prepare_off_momentum_responses.py`](100d_prepare_off_momentum_responses.py) | Prepare the chromatic optics response once, with three workers. |
+| [`101_correct.py`](101_correct.py) | Global correction, IP waist, chromatic Dy and coupling correction and chromatic optics with reload validation. |
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
 | [`110_transmission.py`](110_transmission.py) | Track pure-energy, pure-betatron or hybrid injection with configurable optics, clearances and strong bunch. |
 
@@ -206,10 +206,11 @@ output directory's previous feed, and the viewer detects the new run automatical
 Use separate `OUTPUT_DIR` values for concurrent runs. The progress file is a
 monitoring record, not a machine checkpoint or a reload mechanism.
 
-### Joint IP correction and normal optics in 101
+### Joint IP correction and chromatic optics in 101
 
-The default `101_correct.py` sequence is global correction → IP waist → joint skew
-correction → normal optics. The local stages use mean radiation without beam–beam.
+The default `101_correct.py` sequence is global correction → IP waist →
+chromatic Dy and coupling → chromatic optics → conditional coupling recovery.
+The local stages use mean radiation without beam–beam.
 The workflow cycles the live line to `inj_kick1.1.p` before the waist fit,
 keeping the magnet taper and cavity phases from injection. The nominal 6D
 reference at this origin supplies the local momentum for the on-momentum 5D
@@ -217,8 +218,19 @@ Twiss and for the ±0.3% and ±0.6% offsets. Independent
 reloads check the saved candidates without changing the live line.
 
 Run `100b`, `100c` and `100d` once per compatible reference. The default
-`101` loads the reference tables and checks the IP and normal responses
+`101` loads the reference tables and checks the IP and chromatic optics responses
 before installing the machine errors and correction knobs.
+
+| Stage | Method | Object after `%run 101_correct.py` |
+| --- | --- | --- |
+| [IP waist](corr_waist.py) | `IPCorrection.correct_ip_waist` | `waist_correction` |
+| [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) | `IPCorrection.correct_chromatic_dy_and_coupling` | `chromatic_dy_and_coupling_correction` |
+| [Chromatic optics](corr_chromatic_optics.py) | `CommissioningWorkflow.correct_chromatic_optics` | `chromatic_optics_correction` |
+| [Conditional recovery](commissioning_workflow.py) | `CommissioningWorkflow.recover_coupling` | `workflow.recovery` |
+
+The viewer reads both old and new progress logs. The cache and checkpoint
+paths stay unchanged, including `ip_correction/after_joint_skew.json.gz`
+and `normal_optics/`. Renaming these stages requires no response preparation.
 
 The waist fit matches α and β at the four IPs while preserving the incoming
 BPM-to-BPM phase advances in both planes, orbit, dispersion and tunes.
@@ -234,7 +246,7 @@ with one target per fitted observable and one `Vary` per quadrupole trim.
 It converts the normalized cache back to physical derivatives before Xdeps
 applies the target weights and knob scales. The waist penalty is
 `0.03**2 * sum(((new_values - values) / scales)**2)`, where `values` holds
-the trims at the start of the waist stage. The joint skew ridge fallback
+the trims at the start of the waist stage. The chromatic Dy and coupling ridge fallback
 also penalizes total trim changes from its own starting point.
 
 To inspect a waist step, pause in [`correct_stage`](ip_correction_steps.py)
@@ -279,26 +291,26 @@ IPs for each quantity. It fixes these two limits once at the waist checkpoint.
 
 The skew proposal and its Twiss trials use these preservation limits. The
 objective, independent target report and subsequent normal quadrupole fit
-keep the original targets. The joint skew history records both limits in
+keep the original targets. The chromatic Dy and coupling history records both limits in
 `waist_preservation_limits`.
 
-Set `RUN_OFF_MOMENTUM_OPTICS = False` to stop after skew correction.
+Set `RUN_CHROMATIC_OPTICS = False` to skip chromatic optics, including during recovery.
 Set `USE_JOINT_IP = False` to compare with the sequential IP workflow,
-including its separate IP restoration after normal fitting. Select the same
+including its separate IP restoration after chromatic optics. Select the same
 `USE_JOINT_IP` setting in `100c` and `101`. Existing callers of
 `CommissioningRunConfig` keep their previous defaults. To reproduce the full
-101 sequence, pass `use_joint_ip=True, run_off_momentum_optics=True`.
+101 sequence, pass `use_joint_ip=True, run_chromatic_optics=True`.
 
-The normal stage uses 200 existing IR quadrupole trims and targets consecutive
+Chromatic optics uses 200 existing IR quadrupole trims and targets consecutive
 BPM phase advances (including the ring boundary), horizontal dispersion and
 tunes at ±0.3% and ±0.6%, relative to the clean reference at the same local
 momentum. The radiation sawtooth is included. Every actual trial restores the
 BPM orbit and tunes using cached feedback. Coupling, Dy, beta beating and the
 on-momentum IP limits are independently checked before accepting a trial.
-`NormalOpticsSettings` exposes the preservation limits. The default validation
+`ChromaticOpticsSettings` exposes the preservation limits. The default validation
 also checks stable optics out to ±0.9%.
 
-The chromatic and normal constrained solvers use smooth quadratic norm bounds
+Both chromatic fits use smooth quadratic norm bounds
 and up to 1000 **matrix-only optimizer iterations**. These iterations do not
 call Twiss. Actual lattice evaluations occur only for proposed steps and their
 backtracking. A solver failure is recorded separately from an unsuccessful
@@ -307,11 +319,11 @@ lattice trial. Neither triggers response measurement on the error seed.
 ### Machine quality and tracking eligibility
 
 Production 101 continues from a finite nominal machine when polishing stalls
-or reaches its iteration limit. A waist miss still proceeds to joint skew.
+or reaches its iteration limit. A waist miss still proceeds to chromatic Dy and coupling.
 After independent reload, a missed IP, dispersion, coupling or BPM RDT target
-is recorded and the verified machine proceeds to normal optics.
+is recorded and the verified machine proceeds to chromatic optics.
 
-Normal optics must improve its objective without introducing a new target
+Chromatic optics must improve its objective without introducing a new target
 violation or increasing an existing one at any momentum. The original
 waist-relative limits and the orbit, tune and optics change guards still apply.
 A rejected trial leaves the best verified machine in place. A missing closed
@@ -322,10 +334,10 @@ as `squeeze_incomplete`. Neither case exports a tracking machine.
 Before export, `CommissioningWorkflow` checks the final joint optics for
 warnings in IP or BPM RDTs, C⁻ or vertical dispersion. Any such warning
 triggers one recovery attempt on a separate line. The workflow reloads
-`ip_correction/after_waist.json.gz`, retries joint skew, refits the waist and
-joint skew, then repeats normal optics if enabled.
+`ip_correction/after_waist.json.gz` and retries chromatic Dy and coupling.
+It then repeats the IP waist and both enabled chromatic fits.
 
-Both recovery skew fits first try the standard and expanded endpoint searches.
+Both coupling fits during recovery first try the standard and expanded endpoint searches.
 If both fail, the solver tries intermediate limits for each BPM RDT group
 using `max(target, fraction * measured RMS)` with fractions 0.5, 0.75 and 1
 in order. Only the proposal uses these limits. The workflow checks the result
@@ -745,9 +757,9 @@ After `%run 101_correct.py`, `line` is `workflow.line` and `twiss` is
 `workflow.stage_seconds` and `report['stage_seconds']` give wall times by stage,
 including checkpoint writes. The logged `101 total` also includes preflight
 and machine preparation.
-The default run also exposes `waist_correction`, `joint_skew_correction` and
-`normal_optics_correction`. Each retains its evaluation and, when a fit ran,
-its `.optimizer`. The retained IP and normal optics optimizers share the live
+The default run also exposes `waist_correction`, `chromatic_dy_and_coupling_correction` and
+`chromatic_optics_correction`. Each retains its evaluation and, when a fit ran,
+its `.optimizer`. The retained IP and chromatic optics optimizers share the live
 line. After an accepted recovery the global correction still refers to the
 original line. Use the stage reports
 and saved checkpoints to inspect earlier machine states.
@@ -1428,7 +1440,8 @@ transmission workflow and the optional post-correction diagnostics above.
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
 | [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | IP waist, sequential correction and reusable responses. |
-| [`corr_joint_ip.py`](corr_joint_ip.py), [`joint_ip_skew.py`](joint_ip_skew.py), [`joint_ip_cminus.py`](joint_ip_cminus.py) | Joint IP fit, orbit and tune feedback, and phase-sensitive C− prediction. |
+| [`corr_joint_ip.py`](corr_joint_ip.py), [`corr_chromatic_dy_and_coupling.py`](corr_chromatic_dy_and_coupling.py), [`joint_ip_cminus.py`](joint_ip_cminus.py) | Chromatic Dy and coupling fit, orbit and tune feedback, and phase-sensitive C− prediction. |
+| [`corr_chromatic_optics.py`](corr_chromatic_optics.py) | Chromatic optics fit with normal quadrupoles and independent validation. |
 | [`transmission.py`](transmission.py), [`transmission_tracking.py`](transmission_tracking.py), [`transmission_plots.py`](transmission_plots.py) | Injection geometry, tracking, checkpoints and plots. |
 | [`commissioning_settings.py`](commissioning_settings.py) | Shared 100b/101 response weights and correction settings. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
