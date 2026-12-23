@@ -3,6 +3,8 @@
 import logging
 import gc
 import shutil
+from copy import copy
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -15,7 +17,9 @@ from corr_threading import thread_trajectory, close_trajectory
 from corr_ip import IPCorrection
 from corr_joint_ip import load_radiating_checkpoint
 from corr_off_momentum_optics import run_normal_optics
-from correction_quality import require_finite
+from correction_quality import (final_issues, needs_skew_recovery, recovery_improves,
+                                require_finite, warning_issues)
+from radiation_tools import report_json, save_json
 from commissioning_radiation import correction_twiss
 
 
@@ -80,6 +84,7 @@ class CommissioningWorkflow:
         self.threading_result = self.closure_result = self.reference_twiss = None
         self.ip_correction = self.waist_correction = self.joint_skew_correction = None
         self.normal_optics_correction = self.ip_report = self.normal_optics_report = None
+        self.recovery = None
         self.output = None
         self.line.set(self.optics_scan.strengths(self.beta_star_scale))
         if self.config is not None:
@@ -101,6 +106,10 @@ class CommissioningWorkflow:
                 self._timed(self.correct_ip)
             if self.config.run_off_momentum_optics:
                 self._timed(self.correct_off_momentum_optics)
+            if self.ready and self.joint_fit is not None and self.ip_report:
+                warnings = warning_issues(final_issues(self.ip_report, self.normal_optics_report))
+                if needs_skew_recovery(warnings):
+                    self._timed(self.recover_coupling, warnings)
             self._timed(self.export_machine)
         self.report['total_seconds'] = perf_counter() - self.run_started
         logger.info('Workflow timing [s]: %s', ', '.join(
@@ -323,18 +332,19 @@ class CommissioningWorkflow:
         self.line.to_json(self.output)
         logger.info('Saved %s (%s)', self.output, self.report['status'])
 
-    def correct_ip(self):
+    def correct_ip(self, *, waist_reference=None):
         """Cycle the radiating machine and retain the waist and skew evaluations."""
         ip = self.ip_correction = IPCorrection()
         candidate, self.ip_report = ip.run(
             self.output, Path(self.config.output_dir)/'ip_correction', self.config.reference_dir,
             settings=self.ip_settings, joint_fit=self.joint_fit, prepared=self.ip_prepared,
-            line=self.line)
+            line=self.line, waist_reference=waist_reference)
         self.waist_correction = ip.waist_correction
         self.joint_skew_correction = ip.joint_skew_correction
         self.ready = self.ip_report['status'] == 'completed'
         if self.ready:
             self.output = candidate
+            self.line = ip.model.line
             self.accepted_twiss = ip.model.twiss()
             self.accepted_metrics = self.ip_report['after']
             self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
@@ -358,7 +368,8 @@ class CommissioningWorkflow:
                 self.output, Path(self.config.output_dir)/'normal_optics', self.config.reference_dir,
                 settings=self.normal_optics_settings, ip_settings=self.ip_settings,
                 prepared=self.normal_prepared, joint_fit=self.joint_fit,
-                waist_metrics=self.ip_report['history'][-1]['before'] if joint else None,
+                waist_metrics=self.ip_report.get('waist_reference',
+                    self.ip_report['history'][-1]['before']) if joint else None,
                 correction=self.ip_correction)
             self.normal_optics_report = report
             self.normal_optics_correction = self.ip_correction.normal_optics_correction
@@ -383,6 +394,43 @@ class CommissioningWorkflow:
                 evaluation = self.normal_optics_correction
                 if evaluation is not None:
                     evaluation.last, evaluation.last_off = evaluation.base, evaluation.base_off
+
+    def recover_coupling(self, warnings):
+        """Try one independent skew, waist, skew and optional normal optics pass."""
+        directory = Path(self.config.output_dir)/'recovery'
+        recovery = self.recovery = SimpleNamespace(before=warnings, after=None, accepted=False)
+        logger.info('Retrying joint skew from the saved waist with %d final warnings.', len(warnings),
+                    extra={'event': 'recovery_started'})
+        # Share prepared responses, but never use the retained line for a trial.
+        trial = copy(self)
+        trial.config = replace(self.config, output_dir=directory)
+        trial.joint_fit = replace(self.joint_fit, bpm_repair_fractions=(.5, .75, 1.))
+        trial.line = trial.normal_optics_correction = trial.normal_optics_report = None
+        try:
+            trial.output = self.ip_correction.retry_joint_skew(directory/'initial_skew', trial.joint_fit)
+            trial.correct_ip(waist_reference=self.ip_report['history'][-1]['before'])
+            if not trial.ready:
+                raise ValueError('Recovery IP correction incomplete')
+            skew = trial.ip_report['history'][-1]
+            if any(i.get('observable') in ('orbit_rms_m', 'tune_error') for i in skew.get('issues', [])):
+                raise ValueError('Recovery refit failed orbit or tune validation after reload')
+            if self.config.run_off_momentum_optics:
+                trial.correct_off_momentum_optics()
+            recovery.after = warning_issues(final_issues(trial.ip_report, trial.normal_optics_report))
+            recovery.accepted = recovery_improves(warnings, recovery.after)
+        except Exception as error:
+            recovery.error = repr(error)
+            logger.exception('Coupling recovery failed, retaining the original machine.')
+        if recovery.accepted:
+            for name in ('line', 'output', 'accepted_twiss', 'accepted_metrics', 'accepted_knob_values',
+                         'ip_correction', 'waist_correction', 'joint_skew_correction',
+                         'normal_optics_correction', 'ip_report', 'normal_optics_report'):
+                setattr(self, name, getattr(trial, name))
+        self.report['recovery'] = report_json(vars(recovery))
+        directory.mkdir(parents=True, exist_ok=True)
+        save_json(directory/'progress.json', self.report['recovery'])
+        logger.info('Coupling recovery %s.', 'accepted' if recovery.accepted else 'discarded',
+                    extra={'event': 'recovery_finished', 'progress': self.report['recovery']})
 
     def export_machine(self):
         final = Path(self.config.output_dir)/'final_machine.json.gz'

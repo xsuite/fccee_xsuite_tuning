@@ -516,6 +516,27 @@ def test_quality_survives_optional_checks_and_distinguishes_failure(tmp_path, se
         assert feed.snapshot()['status']=='failed'
 
 
+@pytest.mark.parametrize('accept', [True, False])
+def test_recovery_displays_the_retained_machine(tmp_path, settings, accept):
+    path = tmp_path/'progress.jsonl'
+    feed = RunFeed(path)
+    with closing(ProgressLog(path, workflow='squeeze', settings=settings, input_file='input.json')) as log:
+        emit(log, 'ip_finished', dict(status='completed', after={'c_minus': .002}))
+        emit(log, 'normal_optics_finished', dict(status='retained'))
+        emit(log, 'recovery_started')
+        assert feed.snapshot()['phase'] == 'Coupling recovery'
+        emit(log, 'ip_finished', dict(status='completed', after={'c_minus': .0002}))
+        emit(log, 'normal_optics_finished', dict(status='completed'))
+        emit(log, 'recovery_finished', dict(accepted=accept))
+        warnings = [dict(observable='c_minus', value=.002)]
+        emit(log, 'correction_quality', dict(status='completed', targets_met=False, tracking_ready=True,
+            warnings=warnings, final_warnings=[] if accept else warnings))
+        state = feed.snapshot()
+        assert state['ip_result']['after']['c_minus'] == (.0002 if accept else .002)
+        assert state['normal_optics']['status'] == ('completed' if accept else 'retained')
+        assert state['status'] == ('completed' if accept else 'completed_with_warnings')
+
+
 def test_small_misses_are_visible_without_warning_status(tmp_path, settings):
     path = tmp_path/'progress.jsonl'
     feed = RunFeed(path)

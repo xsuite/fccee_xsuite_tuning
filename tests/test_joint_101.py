@@ -44,10 +44,14 @@ def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
         corr_ip.prepare_ip_responses(tmp_path, allow_build=False)
 
 
-@pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'warning', 'legacy'])
+@pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'warning',
+                                  'legacy', 'resolved', 'recovered', 'rejected', 'recovery_failed'])
 def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     calls = []
     waist = {'off_momentum': {}}
+    retry = case in ('recovered', 'rejected', 'recovery_failed')
+    warnings = [dict(stage='joint_skew', observable='max_ip_f1001', delta=0.,
+                     value=.001, warning_limit=.0006)] if retry or case == 'resolved' else []
     # Exercise the real workflow and rollback on a single mutable machine.
     trims = dict(orbit=0., tune=0., normal=0.)
     circuits = dict(orbit=dict(x=dict(knobs=['orbit']), y=dict(knobs=[])),
@@ -78,7 +82,27 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         self.report['status'] = 'completed'
         self.accepted_twiss, self.accepted_metrics = model.twiss(), {}
     monkeypatch.setattr(workflow.CommissioningWorkflow, 'polish', polish)
-    def ip(self, source, out, ref, *, settings, joint_fit, line, prepared):
+    def retry_skew(self, out, fit):
+        calls.append('retry')
+        assert fit.bpm_repair_fractions == (.5, .75, 1.)
+        out.mkdir(parents=True)
+        target = out/'after_joint_skew.json.gz'
+        target.write_bytes(b'retry')
+        return target
+    monkeypatch.setattr(workflow.IPCorrection, 'retry_joint_skew', retry_skew)
+    def ip(self, source, out, ref, *, settings, joint_fit, line, prepared, waist_reference=None):
+        if waist_reference is not None:
+            calls.append('refit')
+            assert line is None and waist_reference is waist and source.read_bytes() == b'retry'
+            assert joint_fit.bpm_repair_fractions
+            trial = SimpleNamespace(get=lambda names: [6.]*len(names))
+            self.model = SimpleNamespace(line=trial, twiss=lambda: dict(orbit=6.))
+            self.waist_correction = self.joint_skew_correction = 'recovered'
+            out.mkdir()
+            target = out/'corrected_machine.json.gz'
+            target.write_bytes(b'refit')
+            return target, dict(status='completed', after={}, waist_reference=waist,
+                                history=[dict(stage='joint_skew', before={})])
         assert line is machine and prepared[0] == 'clean'
         self.model = model
         self.waist_correction = self.joint_skew_correction = None
@@ -96,9 +120,18 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         target.write_bytes(b'skew')
         return target, dict(status='incomplete' if case=='skew_failed' else 'completed',
                             after={}, issues=[dict(stage='joint_skew',message='RDT')] if case=='warning' else [],
-                            history=[dict(stage='waist'),dict(stage='joint_skew',before=waist)])
+                            history=[dict(stage='waist'),dict(stage='joint_skew',before=waist,issues=warnings)])
     def improve(source, out, ref, **kw):
         calls.append('normal')
+        if source.read_bytes() == b'refit':
+            assert kw['waist_metrics'] is waist
+            if case == 'recovery_failed':
+                raise RuntimeError('Invalid trial')
+            kw['correction'].normal_optics_correction = 'recovered'
+            out.mkdir()
+            target = out/'trial'
+            target.write_bytes(b'recovered')
+            return target, dict(after={}, retained_input=False, issues=[] if case=='recovered' else warnings)
         assert source.read_bytes() == b'skew'
         assert kw['prepared']=='preloaded'
         assert kw['correction'].model.line is machine
@@ -111,7 +144,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         out.mkdir()
         trial = out/'trial'
         trial.write_bytes(b'normal')
-        return trial, dict(after={}, retained_input=case=='retained')
+        return trial, dict(after={}, retained_input=case=='retained', issues=warnings if retry else [])
     monkeypatch.setattr(workflow.IPCorrection, 'run', ip)
     monkeypatch.setattr(workflow, 'run_normal_optics', improve)
     entry = Path(runner.__file__).with_name('101_correct.py')
@@ -134,8 +167,21 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         assert calls==['ip'] and not final.exists()
         assert ns['output'].read_bytes()==b'global'
     else:
-        assert calls==['ip','normal'] and ns['output']==final
+        assert calls == ['ip', 'normal'] + (['retry', 'refit', 'normal'] if retry else [])
+        assert ns['output']==final
         assert ns['quality']['tracking_ready']
+        recovery = ns['workflow'].recovery
+        if retry:
+            assert recovery.before == warnings and recovery.accepted == (case == 'recovered')
+            assert ns['quality']['final_warnings'] == ([] if recovery.accepted else warnings)
+            if case == 'recovered':
+                assert ns['line'] is not machine and ns['twiss'] == dict(orbit=6.)
+                assert ns['normal_optics_correction'] == ns['waist_correction'] == 'recovered'
+                assert final.read_bytes() == b'recovered'
+                return
+            assert ns['normal_optics_correction'] is None
+        else:
+            assert recovery is None
         assert ns['line'] is machine and ns['twiss'] == trims
         assert trims == (dict(orbit=1., tune=2., normal=0.) if case=='retained'
                          else dict(orbit=3., tune=4., normal=5.))
@@ -275,6 +321,30 @@ def test_inherited_misses_do_not_allow_other_or_larger_misses():
     metrics['c_minus']=np.nan
     with pytest.raises(ValueError,match='Invalid numerical result'):
         issues()
+
+
+def test_skew_recovery_requires_fewer_warnings_without_regression():
+    from correction_quality import needs_skew_recovery, recovery_improves, warning_issues
+    warning = dict(observable='bpm_f1001_rms', delta=.003, value=.009, warning_limit=.008)
+    beta = dict(warning, observable='max_ip_beta_relative_error', delta=0.)
+    assert not needs_skew_recovery(warning_issues([beta, dict(warning, value=.008)]))
+    assert needs_skew_recovery([warning])
+    assert recovery_improves([warning, beta], [warning])
+    assert not recovery_improves([warning], [warning])
+    assert not recovery_improves([warning, beta], [dict(warning, value=.010)])
+    assert not recovery_improves([warning, beta], [dict(warning, delta=-.003)])
+
+
+def test_refit_cannot_move_the_original_waist_reference():
+    ip = commissioning_ip_settings()
+    fit = commissioning_joint_fit(make_commissioning_settings())
+    original, refit = joint_metrics(ip), joint_metrics(ip)
+    refit['off_momentum']['+0.0030']['c_minus'] = .002
+    skew = dict(metrics=refit, before=refit, target_met=True, reload_checked=True,
+                reloaded_orbit_rms_m={'x': 0., 'y': 0.}, reloaded_tune_errors=[0., 0.])
+    progress = dict(waist_reference=original, history=[dict(metrics=refit, target_met=True), skew])
+    corr_ip.record_joint_quality(progress, ip, fit)
+    assert [(w['observable'], w['delta']) for w in skew['warnings']] == [('c_minus', .003)]
 
 
 def test_polishing_miss_requires_valid_nominal_optics():

@@ -37,8 +37,13 @@ class JointFitSettings:
     retry_tunes: bool = False
     check_after_tune: bool = False
     joint_repair: bool = False
+    # Recovery only, after both standard endpoint searches fail.
+    bpm_repair_fractions: tuple = ()
 
     def __post_init__(self):
+        if self.bpm_repair_fractions and (not self.bpm_rdt_limits or
+                not all(0 < f <= 1 for f in self.bpm_repair_fractions)):
+            raise ValueError('BPM repair requires fixed RDT limits and fractions in (0, 1]')
         if self.phase_margin is not None:
             if not 0 <= self.phase_margin < 1 or not self.bpm_rdt_limits:
                 raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
@@ -218,6 +223,38 @@ class JointSkewEvaluation(JointEvaluation):
 
     def fit_vector(self, blocks):
         return np.concatenate([v / scale for _, v, scale in blocks])[self.fit_rows]
+
+    def repair_proposal(self, response, vector, total, failure):
+        """Retry with intermediate BPM RDT radii only for the endpoint prediction."""
+        opt = self.optimizer
+        # The endpoint feasibility check uses scaled groups. The optimizer
+        # uses the same radii in physical units on the complex BPM rows.
+        for fraction in self.fit.bpm_repair_fractions:
+            groups = self.constraints.copy()
+            original = {}
+            try:
+                for i, group in enumerate(self.constraints):
+                    if not group['name'].endswith(('bpm_f1001', 'bpm_f1010')):
+                        continue
+                    indices = group['indices']
+                    radius = fraction * np.linalg.norm(vector[indices] - group['center'])
+                    if radius <= group['radius']:
+                        continue
+                    constraint = opt.constraints[group['name'] + '@' + str(indices[0])]
+                    original[constraint] = constraint.limit
+                    constraint.limit = radius * opt.measurement.scales[indices[0]]
+                    groups[i] = dict(group, radius=radius)
+                if not original:
+                    continue
+                step, info = propose(response, vector, self.target, total, groups, self.fit,
+                                     optimizer=opt)
+            finally:
+                for constraint, limit in original.items():
+                    constraint.limit = limit
+            if step is not None:
+                info.update(bpm_repair_fraction=fraction, standard_failure=failure)
+                return step, info
+        return None, failure
 
     def evaluate(self):
         if not isinstance(self.feedback, JointOrbitTuneFeedback):
@@ -524,6 +561,8 @@ def correct_skew(ev, response, report):
                     phase[f'{d:+.4f}'].function.update_tunes(tw)
             step, info = propose(response, vector, ev.target, total, groups, fit,
                                  optimizer=optimizer)
+            if step is None and fit.bpm_repair_fractions:
+                step, info = ev.repair_proposal(response, vector, total, info)
             if step is None:
                 stop = 'no_feasible_proposal'
                 report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted,

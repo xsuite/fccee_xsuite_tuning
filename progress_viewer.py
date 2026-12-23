@@ -53,6 +53,8 @@ class RunFeed:
         self.ip_stages = {}
         self.ip_result = None
         self.normal_optics = None
+        self.before_recovery = None
+        self.use_recovery = False
 
     def apply(self, record):
         if record['run_id'] != self.run_id:
@@ -136,7 +138,7 @@ class RunFeed:
         elif event == 'correction_quality':
             self.quality = data
             status = data['status']
-            if status == 'completed' and data.get('warnings', not data['targets_met']):
+            if status == 'completed' and data.get('final_warnings', data.get('warnings', not data['targets_met'])):
                 status = 'completed_with_warnings'
             self.correction_status = status
             checking = data['tracking_ready'] and self.checks_status == 'planned'
@@ -152,6 +154,19 @@ class RunFeed:
             self.quality = None
             self.metadata['pid'] = data['pid']
             self.status, self.phase, self.stage = 'in_progress', 'Resuming correction', None
+        elif event == 'recovery_started':
+            self.before_recovery = (self.ip_status, self.ip_stages, self.ip_result, self.normal_optics)
+            self.use_recovery = True
+            self.status, self.phase, self.stage = 'in_progress', 'Coupling recovery', None
+            self.ip_status, self.ip_stages, self.ip_result = 'in_progress', {}, None
+            if self.normal_optics:
+                self.normal_optics = dict(status='planned', history=[])
+        elif event == 'recovery_finished':
+            self.use_recovery = data['accepted']
+            if not self.use_recovery and self.before_recovery:
+                self.ip_status, self.ip_stages, self.ip_result, self.normal_optics = self.before_recovery
+            self.before_recovery = None
+            self.status, self.phase, self.stage = 'in_progress', 'Exporting machine', None
         elif event == 'ip_planned':
             self.ip_status = 'planned'
             self.ip_result = None
@@ -267,14 +282,16 @@ class RunFeed:
         """
         if not self.ip_status or self.started is None:
             return {}
-        for directory in ('correction', 'ip_correction'):
+        directories = ('recovery/ip_correction',) if self.use_recovery else ('correction', 'ip_correction')
+        for directory in directories:
             path = self.path.parent / directory / 'progress.json'
             try:
                 if path.stat().st_mtime < self.started:
                     continue
                 report = json.loads(path.read_text())
                 same_input = report.get('input') == self.metadata.get('input')
-                local_input = self.path.parent / 'global_machine.json.gz'
+                local_input = self.path.parent / ('recovery/initial_skew/after_joint_skew.json.gz'
+                                                   if self.use_recovery else 'global_machine.json.gz')
                 if not same_input:
                     same_input = (Path(report.get('input', '')).resolve() == local_input.resolve()
                                   and local_input.stat().st_mtime >= self.started)

@@ -345,21 +345,30 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
     return nominal,responses,definitions
 
 
-def record_joint_quality(progress, settings, joint_fit):
-    """Only a successfully reloaded, finite checkpoint can continue with misses."""
-    waist, skew = progress['history']
+def reloaded_feedback_issues(skew):
+    """Check both feedback loops on the independently loaded skew checkpoint."""
     if not skew.get('reload_checked'):
         raise ValueError('Joint skew checkpoint was not verified after reload')
     require_finite(skew['reloaded_orbit_rms_m'], 'reloaded orbit')
     require_finite(skew['reloaded_tune_errors'], 'reloaded tunes')
-    waist['issues'] = target_issues('waist', waist['metrics'], settings)
-    skew['issues'] = target_issues('joint_skew', skew['metrics'], settings, joint_fit, skew['before'])
+    issues = []
     for name, value, limit in (
             ('orbit_rms_m', max(skew['reloaded_orbit_rms_m'].values()), skew.get('orbit_tolerance_m')),
             ('tune_error', max(map(abs, skew['reloaded_tune_errors'])), skew.get('tune_tolerance'))):
         if limit is not None and value > limit:
-            skew['issues'].append(dict(stage='joint_skew', observable=name, delta=0.,
+            issues.append(dict(stage='joint_skew', observable=name, delta=0.,
                 value=value, limit=limit, relative_excess=value / limit - 1))
+    return issues
+
+
+def record_joint_quality(progress, settings, joint_fit):
+    """Only a successfully reloaded, finite checkpoint can continue with misses."""
+    waist, skew = progress['history']
+    feedback = reloaded_feedback_issues(skew)
+    waist['issues'] = target_issues('waist', waist['metrics'], settings)
+    skew['issues'] = target_issues('joint_skew', skew['metrics'], settings, joint_fit,
+                                   progress.get('waist_reference', skew['before']))
+    skew['issues'].extend(feedback)
     for row in (waist, skew):
         if not row['target_met'] and not row['issues']:
             row['issues'] = [dict(stage=row['stage'], message=reason)
@@ -417,8 +426,30 @@ def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, p
 class IPCorrection:
     """Run the radiating IP stages on a single line and retain their evaluations."""
 
+    def retry_joint_skew(self, output, fit):
+        """Start from the saved waist on a separate line, keeping the original pass intact."""
+        from corr_joint_ip import run_joint_skew
+        output.mkdir(parents=True, exist_ok=True)
+        iterations = []
+
+        def report(row):
+            iterations.append(report_json(row))
+            save_json(output/'progress.json', dict(status='running', iterations=iterations))
+            self.event('joint_skew', 'correcting', 'Recovery skew trial evaluated', **iterations[-1])
+
+        candidate, row = run_joint_skew(self.output/'after_waist.json.gz', output,
+            self.prepared[0], self.orbit_data, self.responses['joint_skew'],
+            self.definitions['joint_skew'], self.settings, fit, report)
+        save_json(output/'progress.json', report_json(dict(row, iterations=iterations,
+            joint_fit=asdict(fit), input=str(self.output/'after_waist.json.gz'), output=str(candidate))))
+        require_finite(row['metrics'], 'recovery skew')
+        require_finite(row['objective'], 'recovery skew objective')
+        if reloaded_feedback_issues(row):
+            raise ValueError('Recovery skew failed orbit or tune validation after reload')
+        return candidate
+
     def run(self, input_file, output_dir, reference_dir, *, settings=None,
-            progress_callback=None, joint_fit=None, line=None, prepared=None):
+            progress_callback=None, joint_fit=None, line=None, prepared=None, waist_reference=None):
         self.sequential_corrections = {}
         self.joint_skew_correction = None
         self.normal_optics_correction = None
@@ -430,6 +461,8 @@ class IPCorrection:
         started = time.perf_counter()
         progress = self.progress = dict(status='running',input=str(input_file),history=[],settings=asdict(settings),
             scope='Cached responses: on-momentum waist, on-momentum IP coupling/dispersion, then chromatic improvement; no beam-beam')
+        if waist_reference is not None:
+            progress['waist_reference'] = waist_reference
         if joint_fit is not None:
             if not joint_fit.bpm_rdt_limits or not joint_fit.check_after_tune:
                 raise ValueError('Joint commissioning requires BPM RDT limits and joint orbit/tune checks')

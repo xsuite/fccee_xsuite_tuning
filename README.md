@@ -319,6 +319,26 @@ orbit, unstable optics or invalid numerical result on the retained machine
 fails the run. Exhausting the squeeze before nominal β* is recorded separately
 as `squeeze_incomplete`. Neither case exports a tracking machine.
 
+Before export, `CommissioningWorkflow` checks the final joint optics for
+warnings in IP or BPM RDTs, C⁻ or vertical dispersion. Any such warning
+triggers one recovery attempt on a separate line. The workflow reloads
+`ip_correction/after_waist.json.gz`, retries joint skew, refits the waist and
+joint skew, then repeats normal optics if enabled.
+
+Both recovery skew fits first try the standard and expanded endpoint searches.
+If both fail, the solver tries intermediate limits for each BPM RDT group
+using `max(target, fraction * measured RMS)` with fractions 0.5, 0.75 and 1
+in order. Only the proposal uses these limits. The workflow checks the result
+against the original targets and the original waist reference. It accepts
+the retry only if there are fewer final warnings and no new or larger
+warning at any offset. A failure or a tie retains the original machine.
+
+`workflow.recovery` is `None` when no retry ran. Otherwise, `.before` and
+`.after` hold the two warning lists and `.accepted` records the selection.
+If the trial failed, `.after` is `None` and `.error` gives the reason.
+The decision is saved in `recovery/progress.json`. Trial checkpoints stay
+under `recovery/` and the selected machine is exported to `final_machine.json.gz`.
+
 `correction_quality.json` records execution status, `targets_met` and
 `tracking_ready`. The `issues` list records every missed stage target.
 `warnings` selects the subset above the warning level. The corresponding
@@ -328,7 +348,7 @@ above twice the target. Orbit, tune and waist-relative off-momentum
 preservation checks retain their original limits. Polishing and other
 ungraded issues still raise warnings. The viewer shows all misses in the
 correction history and labels a usable run **Completed with warnings** only
-when the history contains a warning.
+when the retained machine has a final warning.
 The campaign can track these machines using `final_machine.json.gz`.
 A standalone 101 run performs correction only by default. To track separately,
 use `110_transmission.py`. The comparison workflow with `USE_JOINT_IP = False`
@@ -727,7 +747,9 @@ including checkpoint writes. The logged `101 total` also includes preflight
 and machine preparation.
 The default run also exposes `waist_correction`, `joint_skew_correction` and
 `normal_optics_correction`. Each retains its evaluation and, when a fit ran,
-its `.optimizer`. The optimizers share the live line. Use the stage reports
+its `.optimizer`. The retained IP and normal optics optimizers share the live
+line. After an accepted recovery the global correction still refers to the
+original line. Use the stage reports
 and saved checkpoints to inspect earlier machine states.
 
 There is no separate initial coupling pass. At every global optics point,

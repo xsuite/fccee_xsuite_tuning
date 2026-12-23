@@ -14,7 +14,7 @@ from commissioning_settings import make_commissioning_settings
 from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete, global_ready
 from radiation_tools import save_json, report_json
-from correction_quality import warning_issues
+from correction_quality import final_issues, warning_issues
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
 from corr_ip import IPSettings, plan_ip_correction
@@ -177,8 +177,7 @@ def publish_quality(directory, report, ip_report, normal_report, output):
         return publish_failure(directory, RuntimeError('Correction failed on the retained machine'))
     return write_quality(directory, dict(status=status, tracking_ready=ready,
         targets_met=ready and not issues, issues=issues,
-        final_issues=(normal_report or {}).get('issues',
-            ((ip_report or {}).get('history') or [{}])[-1].get('issues', [])),
+        final_issues=final_issues(ip_report, normal_report),
         output=str(output) if ready else None))
 
 

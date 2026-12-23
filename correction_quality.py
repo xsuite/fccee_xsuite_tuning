@@ -19,6 +19,25 @@ def warning_issues(issues):
             or issue['value'] > issue['warning_limit']]
 
 
+def final_issues(ip_report, normal_report):
+    """Use the last retained optics, excluding warnings from earlier stages."""
+    skew = ((ip_report or {}).get('history') or [{}])[-1]
+    return (normal_report or {}).get('issues', skew.get('issues', []))
+
+
+def needs_skew_recovery(warnings):
+    observables = {'max_ip_f1001', 'max_ip_f1010', 'bpm_f1001_rms', 'bpm_f1010_rms',
+                   'c_minus', 'max_ip_dy_m', 'dy_rms_m'}
+    return any(issue.get('observable') in observables for issue in warnings)
+
+
+def recovery_improves(before, after):
+    """Require fewer final warnings and no new or worse warning at any offset."""
+    return (len(after) < len(before)
+            and all('observable' in issue for issue in [*before, *after])
+            and not regressions(before, after))
+
+
 def target_issues(stage, metrics, ip, fit=None, waist=None):
     """Score the absolute targets independently of the skew preservation bounds."""
     require_finite(metrics, stage)

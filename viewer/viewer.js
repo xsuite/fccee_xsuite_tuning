@@ -495,7 +495,6 @@ function render(data) {
   if(!$('quality-issues').hidden){
     $('quality-summary').textContent=`Correction history · ${issues.length} missed target${issues.length===1?'':'s'} · ${warnings.length} warning${warnings.length===1?'':'s'}`;
     $('quality-list').replaceChildren();
-    if(warnings.length)notices.push('Ready for tracking with correction warnings. See the correction history below.');
     for(const issue of issues){
       const name=issue.stage.replaceAll('_',' ');
       const offset=finite(issue.delta)?` at ${(100*issue.delta).toFixed(1)}%`:'';
@@ -507,6 +506,8 @@ function render(data) {
       ipNode($('quality-list'),'li',(warning?'Warning · ':'')+detail);
     }
   }
+  const finalWarnings=quality?.final_warnings??warnings;
+  if(quality?.tracking_ready&&finalWarnings.length)notices.push(`Final machine has ${finalWarnings.length} correction warning${finalWarnings.length===1?'':'s'}.`);
   if(quality?.error)notices.push(quality.error);
   if(data.status==='polishing_incomplete'||data.correction_status==='polishing_incomplete')notices.push('The final machine setting was reached, but final polishing did not satisfy every target.');
   if(data.checks_status==='needs_attention')notices.push('Post-correction checks need attention. Inspect each result; the saved corrected machine is retained.');

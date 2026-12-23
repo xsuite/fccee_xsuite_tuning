@@ -107,6 +107,42 @@ def test_rejected_trials_restore_feedback_and_optics():
     assert len(rows[-1]['trials']) == len(ev.fit.gains)
 
 
+@pytest.mark.parametrize('failure', [False, True])
+def test_repair_only_changes_violated_bpm_predictions(monkeypatch, failure):
+    import joint_ip_skew as skew
+    ev = Toy()
+    ev.fit = JointFitSettings(bpm_rdt_limits=((0., .003, .003),),
+                              bpm_repair_fractions=(.5, .75, 1.))
+    ev.slices = {'skew': (slice(0, 2), .01)}
+    ev.constraints = [
+        dict(name=name, center=np.zeros(1), radius=1., indices=np.array([idx]))
+        for name, idx in [('off_+0.0030_bpm_f1001', 0), ('bpm_f1010', 1), ('ip_dy', 0)]]
+    ev.last_vector = np.array([4., .5])
+    response = cached([[1.], [1.]])
+    ev.optimizer = skew.build_skew_corr_optimizer(ev, response)
+    original = [c.limit for c in ev.optimizer.constraints]
+    attempts = []
+    def check(response, vector, target, total, groups, fit, *, optimizer):
+        attempts.append(groups[0]['radius'])
+        assert [g['radius'] for g in groups[1:]] == [1., 1.]
+        assert [c.limit for c in optimizer.constraints] == [attempts[-1]*.01, .01, .0085]
+        assert ev.constraints[0]['radius'] == 1.
+        if failure:
+            raise RuntimeError('solver failed')
+        return (None if len(attempts) == 1 else np.array([-1.])), {}
+    monkeypatch.setattr(skew, 'propose', check)
+    def retry():
+        return JointSkewEvaluation.repair_proposal(ev, response, ev.last_vector, np.zeros(1), {})
+    if failure:
+        with pytest.raises(RuntimeError, match='solver failed'):
+            retry()
+    else:
+        step, info = retry()
+        assert attempts == [2., 3.] and step[0] == -1.
+        assert info['bpm_repair_fraction'] == .75
+    assert [c.limit for c in ev.optimizer.constraints] == original
+
+
 def test_nonfinite_and_misassigned_modes_are_rejected():
     ev = SimpleNamespace(last_vector=np.array([1.]),
                          clean_off={-.006: dict(qx=170.1, qy=138.2)},
