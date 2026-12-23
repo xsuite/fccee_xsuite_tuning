@@ -19,6 +19,7 @@ from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correc
 from optics_scan import OpticsScan
 import ip_response_cache as ip_response
 from ip_correction_steps import correct_stage
+from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_targets_met
 from correction_quality import require_finite, target_issues, warning_issues
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
@@ -53,9 +54,9 @@ class IPSettings:
     response_workers: int = 3
 
     def targets_met(self, stage, metrics):
-        waist = (metrics['max_ip_alpha'] <= self.waist_alpha_tolerance
-                 and metrics['max_ip_beta_relative_error'] <= self.waist_beta_relative_tolerance)
-        return waist if stage == 'waist' else not self.acceptance_failures(metrics)
+        if stage == 'waist':
+            return waist_targets_met(metrics, self)
+        return not self.acceptance_failures(metrics)
 
     def limits(self):
         return dict(max_ip_alpha=self.waist_alpha_tolerance,
@@ -83,6 +84,8 @@ def plan_ip_correction(settings=None, *, joint=False):
     logger.info('IP correction planned', extra={'event':'ip_planned','progress':dict(stage_names=stage_names(settings or IPSettings(), joint=joint))})
 
 
+# The raw waist blocks below describe historical IP studies. For the commissioning
+# waist fit, edit build_waist_targets and build_waist_vary in corr_waist.py.
 class Model:
     def __init__(self, line, reference, kw, reference_dir):
         self.reference_dir = Path(reference_dir)
@@ -316,6 +319,12 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
         # The chromatic matrix already contains all on- and off-momentum rows.
         cache_stage = 'chromatic_coupling_dispersion' if stage == 'chromatic_dy_and_coupling' else stage
         feedback = Feedback(nominal, nominal.twiss(), orbit_data)
+        if stage == 'waist':
+            from ip_references import prepare_waist_response
+            optimizer = build_waist_corr_optimizer(nominal, feedback, feedback.base, settings=settings)
+            responses[stage], definitions[stage] = prepare_waist_response(
+                optimizer, settings=settings, joint=joint, allow_build=allow_build, event=event)
+            continue
         evaluator = make_evaluation(nominal, cache_stage, feedback, settings)
         spec = evaluator.spec
         if cache_stage == 'chromatic_coupling_dispersion':
@@ -556,16 +565,36 @@ class IPCorrection:
         spec = self.definitions[stage]
         stage_baseline = model.twiss()
         feedback = Feedback(model,stage_baseline,self.orbit_data)
-        evaluation = make_evaluation(model,stage,feedback,settings)
-        if evaluation.spec != spec:
-            raise ValueError(f'Actual machine and cache definitions differ: {stage}')
+        response = self.responses[stage]
+        if stage == 'waist':
+            optimizer = build_waist_corr_optimizer(model, feedback, self.initial, settings=settings)
+            optimizer.set_response(response)
+            if ([v.step for v in optimizer.vary] != spec['steps']
+                    or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
+                    or model.kw['delta0'] != spec['delta0']
+                    or model.kw['radiation_method'] != spec['radiation_method']):
+                raise ValueError('Actual waist probe settings differ from the cache')
+            evaluation = optimizer.measurement
+            evaluation.spec = spec
+            target = None  # The optimizer owns the physical targets.
+        else:
+            evaluation = make_evaluation(model,stage,feedback,settings)
+            if evaluation.spec != spec:
+                raise ValueError(f'Actual machine and cache definitions differ: {stage}')
+            target = evaluation.target if hasattr(evaluation,'target') else model.target(self.initial,stage)
         knobs,scales = spec['knobs'],np.asarray(spec['scales'])
         values = np.array(line.get(knobs),float)
-        target = evaluation.target if hasattr(evaluation,'target') else model.target(self.initial,stage)
-        response = self.responses[stage]
-        check = (ip_response.check(response['matrix'],evaluation.set,evaluation.evaluate,values,scales,
-            directions=settings.check_directions,tolerance=settings.response_tolerance)
-            if settings.check_directions else dict(skipped=True, reason='Cached-only mode: no directional probes', passed=None))
+        check = dict(skipped=True, reason='Cached-only mode: no directional probes', passed=None)
+        if settings.check_directions:
+            # Compare both directions in the same units used by the fit.
+            matrix = response['matrix']
+            evaluate = evaluation.evaluate
+            if stage == 'waist':
+                matrix = optimizer.response.svd.matrix
+                def evaluate():
+                    return optimizer.weighted_residual(evaluation.run())
+            check = ip_response.check(matrix,evaluation.set,evaluate,values,scales,
+                directions=settings.check_directions,tolerance=settings.response_tolerance)
         row = dict(stage=stage,nominal_response_check=check,response_source='nominal cache',iterations=[])
         progress['history'].append(row)
         event(stage,'correcting','IP response check complete',response_check=check,response_source=row['response_source'])
@@ -582,12 +611,17 @@ class IPCorrection:
             def notify(message):
                 count[0]+=1
                 event(stage,'calibrating',message,completed=count[0],total=len(knobs),response_source='measured on seed')
-            matrix=measure_response(evaluation,current,scales,output/f'{stage}_workers',settings,notify)
+            if stage == 'waist':
+                matrix = measure_waist_response(optimizer)
+            else:
+                matrix=measure_response(evaluation,current,scales,output/f'{stage}_workers',settings,notify)
             metadata=dict(spec,provenance=dict(reason=reason,values=current.tolist(),
                 input_sha256=hashlib.sha256(self.input_file.read_bytes()).hexdigest()))
             return ip_response.save(output/f'{stage}_measured_response.npz',metadata,matrix)
         if check.get('passed') is False and settings.allow_measured_fallback:
             response=fallback(values,'Nominal directional check failed');measured=True
+            if stage == 'waist':
+                optimizer.set_response(response['matrix'])
         def report_iteration(item):
             item.setdefault('fit_method', 'standard')
             row['iterations'].append(item)

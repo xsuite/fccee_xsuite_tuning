@@ -235,16 +235,20 @@ and `normal_optics/`. Renaming these stages requires no response preparation.
 The waist fit matches α and β at the four IPs while preserving the incoming
 BPM-to-BPM phase advances in both planes, orbit, dispersion and tunes.
 The last advance is μ(first) + Q − μ(last). Each plane has an RMS phase
-weight of 10⁻³ turns. `100c` differences the phase rows, drops the BPM β rows
-and saves the 15,900 × 48 response and its weighted SVD. The fit applies
-the same differences to the measured residuals.
+weight of 10⁻³ turns. The same action computes the advances during nominal
+probes and correction. `100c` saves the 15,900 × 48 physical response and
+its weighted SVD. Run `100c_prepare_ip_responses.py` again when moving from
+the previous projected waist response.
 The waist metrics record the RMS relative change of β at the BPMs in
 `bpm_beta_change_rms` for diagnostics only.
 
 [`build_waist_corr_optimizer`](corr_waist.py) builds a `CorrectionOptimizer`
 with one target per fitted observable and one `Vary` per quadrupole trim.
-It converts the normalized cache back to physical derivatives before Xdeps
-applies the target weights and knob scales. The waist penalty is
+`build_waist_targets` and `build_waist_vary` define the fit for both `100c`
+and `101`. Xdeps uses centered differences at each `Vary.step` during
+preparation. During correction, the target values can follow the incoming
+machine while the row order, weights, knob scales and probe steps stay fixed.
+The waist penalty is
 `0.03**2 * sum(((new_values - values) / scales)**2)`, where `values` holds
 the trims at the start of the waist stage. The chromatic Dy and coupling ridge fallback
 also penalizes total trim changes from its own starting point.
@@ -816,6 +820,29 @@ It computes one tune-rescaled skew direction per iteration and tries gains from
 <=100 um per plane, peak <=2 mm, and a strictly lower unscaled RDT/Dy objective
 after the enabled inner corrections. Rejection restores all participating trims.
 C- is a stopping criterion and need not decrease on every accepted step.
+
+## Requirements for correction modules
+
+Each correction module should declare its targets and varies once. Adding,
+removing or reordering a target for an available observable should require
+one edit to the fit definition and regeneration of the responses. The same
+rule applies to an installed knob. The declarations must determine the
+readings used in the fit, the order of response rows and columns, the weights,
+the saved layout and the residuals used to propose and evaluate a step.
+Reject incompatible cached layouts before correction.
+
+Numerical responses should probe the declared varies and read the declared
+targets. Analytical builders should select derivatives by observable and
+knob in that same order. A new observable may need a measurement and an
+analytical derivative. Stopping goals, safety limits and diagnostics remain
+explicit decisions. A term that preserves the incoming optics, for example,
+can contribute to the fit without becoming a stopping condition.
+
+The [IP waist](corr_waist.py) follows this rule. Earlier modules still have
+separate definitions in places, including the phase-optics analytical
+response and the chromaticity probes. When updating a module, test that
+adding a target in one place changes both the regenerated response and the
+step computed from a saved measurement.
 
 ## Shared observable measurements
 
@@ -1439,7 +1466,7 @@ transmission workflow and the optional post-correction diagnostics above.
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
-| [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | IP waist, sequential correction and reusable responses. |
+| [`corr_waist.py`](corr_waist.py), [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | IP waist, sequential correction and reusable responses. |
 | [`corr_joint_ip.py`](corr_joint_ip.py), [`corr_chromatic_dy_and_coupling.py`](corr_chromatic_dy_and_coupling.py), [`joint_ip_cminus.py`](joint_ip_cminus.py) | Chromatic Dy and coupling fit, orbit and tune feedback, and phase-sensitive C− prediction. |
 | [`corr_chromatic_optics.py`](corr_chromatic_optics.py) | Chromatic optics fit with normal quadrupoles and independent validation. |
 | [`transmission.py`](transmission.py), [`transmission_tracking.py`](transmission_tracking.py), [`transmission_plots.py`](transmission_plots.py) | Injection geometry, tracking, checkpoints and plots. |

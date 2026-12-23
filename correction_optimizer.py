@@ -106,6 +106,11 @@ class CorrectionOptimizer(OptimizeLine):
             raise ValueError('Nonfinite measurement or residual')
         return values, residual
 
+    def weighted_residual(self, measured):
+        """Return the objective rows for a retained measurement without rerunning feedback."""
+        _, residual = self._read_snapshot({self.measurement: measured})
+        return residual[:self.n_objectives]
+
     def constraint_status(self, *, action_results, knob_changes=None):
         """Show constraint values and limits in unweighted observable units.
 

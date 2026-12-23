@@ -2,14 +2,6 @@
 import numpy as np
 
 import ip_response_cache as ip_response
-from corr_waist import build_waist_corr_optimizer, waist_fit_rows
-
-
-def waist_response(response, blocks):
-    """Return standalone factors for diagnostics. The optimizer factors its own response."""
-    matrix = waist_fit_rows(response['matrix'], blocks)
-    u, s, vh = np.linalg.svd(matrix, full_matrices=False)
-    return dict(matrix=matrix, U=u, s=s, Vh=vh)
 
 
 def correct_stage(evaluation, response, values, scales, target, *, settings,
@@ -25,13 +17,12 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
     waist = getattr(evaluation, 'stage', None) == 'waist'
     ridge = .03
     if waist:
-        optimizer = build_waist_corr_optimizer(
-            evaluation, response, scales, target, settings=settings, target_met=target_met)
-        evaluation.optimizer = optimizer
+        optimizer = evaluation.optimizer
 
     def evaluate_trial():
         if waist:
             snapshot = optimizer.measurement.run()
+            snapshot['residual'] = optimizer.weighted_residual(snapshot)
             return snapshot, snapshot.residual
         return None, evaluation.evaluate() - target
 
@@ -105,7 +96,7 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             response = fallback(values + u * scales,
                                 'Nominal response stalled before physical targets were met')
             if waist:
-                optimizer.set_response(optimizer.measurement.physical_response(response, scales))
+                optimizer.set_response(response['matrix'])
             measured = True
             # The replacement must get correction attempts, even if the nominal
             # response stalled on its last allowed iteration.

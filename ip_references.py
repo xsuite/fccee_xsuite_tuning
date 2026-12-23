@@ -10,9 +10,8 @@ import numpy as np
 import xtrack as xt
 
 import ip_response_cache as cache
-from corr_ip import (IPS, Evaluation, Feedback, Model, make_evaluation, nominal_model,
-                     orbit_response_data, stage_names)
-from corr_waist import WaistMeasurement, build_waist_corr_optimizer, waist_fit_rows
+from corr_ip import IPS, Evaluation, Feedback, Model, make_evaluation, nominal_model, stage_names
+from corr_waist import prepare_waist_matrix
 from ip_joint_correction import JointEvaluation
 from corr_chromatic_dy_and_coupling import rdt_fit_rows, rdt_response
 from radiation_tools import STEPS_R_MATRIX, save_json
@@ -37,13 +36,51 @@ def reference_inputs(directory, settings):
 def ip_directory(directory, settings, joint):
     inputs = reference_inputs(directory, settings)
     sources = [Model, Feedback, Evaluation, nominal_model, make_evaluation, cache.measure,
-               JointEvaluation, waist_fit_rows, WaistMeasurement, build_waist_corr_optimizer,
-               rdt_fit_rows, rdt_response]
+               JointEvaluation, rdt_fit_rows, rdt_response]
+    inputs['waist'] = lattice_digest(Path(__file__).with_name('corr_waist.py'))
     inputs.update(joint=joint, ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
                   implementation=[hashlib.sha256(inspect.getsource(f).encode()).hexdigest()
                                   for f in sources],
                   workers=lattice_digest(Path(__file__).with_name('ip_response_workers.py')))
     return directory/'ip_responses'/cache.fingerprint(inputs), inputs
+
+
+def waist_spec(response):
+    """Compare physical row and knob definitions independently of target values."""
+    layout = response['layout']
+    return dict(stage='waist', knobs=layout['columns'], scales=layout['knob_weights'],
+                layout_sha256=cache.fingerprint(layout), **response['metadata'])
+
+
+def prepare_waist_response(optimizer, *, settings, joint, allow_build, event):
+    """Prepare the actual Xdeps response, including the factors used during correction."""
+    model = optimizer.measurement.model
+    directory, inputs = ip_directory(model.reference_dir, settings, joint)
+    steps = [v.step for v in optimizer.vary]
+    metadata = dict(steps=steps, reference_sha256=inputs['reference_sha256'],
+                    taper=model.line.metadata['commissioning']['fixed_taper_sha256'],
+                    radiation_method=model.kw['radiation_method'], delta0=model.kw['delta0'],
+                    reference_tunes=[model.ref.qx, model.ref.qy, model.ref.qs])
+    if (directory/'responses.json').is_file():
+        response = CachedResponses(directory)['waist']
+        if response['metadata'] != metadata:
+            raise ValueError('Waist probe settings differ. Run 100c_prepare_ip_responses.py.')
+        optimizer.set_response(response)
+        event('waist', 'cached', 'Loaded nominal IP waist response', response_source='nominal cache')
+    else:
+        if not allow_build:
+            raise FileNotFoundError('Missing waist response. Run 100c_prepare_ip_responses.py first.')
+        def report(completed):
+            event('waist', 'calibrating', 'Preparing nominal IP waist response',
+                  completed=completed, total=len(steps))
+        report(0)
+        optimizer.set_response(prepare_waist_matrix(optimizer, settings, report))
+        optimizer.response.metadata.update(metadata)
+        directory.mkdir(parents=True, exist_ok=True)
+        save_optimizer_responses(directory, {'waist': optimizer})
+        response = optimizer.response.to_dict(include_svd=True)
+        event('waist', 'cached', 'Prepared nominal IP waist response', completed=len(steps), total=len(steps))
+    return response, waist_spec(response)
 
 
 def save_ip_references(clean, responses, definitions, *, settings, joint):
@@ -55,13 +92,7 @@ def save_ip_references(clean, responses, definitions, *, settings, joint):
         save_twiss(directory/f'offset_{index}.npz', clean.off_momentum[delta],
                    metadata=dict(inputs, delta=delta))
 
-    # Preserve the exact Xdeps scaling and SVD of the adjacent-phase fit.
-    evaluation = Evaluation(clean, 'waist', Feedback(clean, clean.ref, orbit_response_data(clean.reference_dir)))
-    optimizer = build_waist_corr_optimizer(
-        evaluation, responses['waist'], np.asarray(evaluation.spec['scales']),
-        clean.target(clean.ref, 'waist'), settings=settings,
-        target_met=lambda metrics: settings.targets_met('waist', metrics))
-    save_optimizer_responses(directory, {'waist': optimizer})
+    # The waist matrix, target/vary layout and weighted SVD were saved together.
     if joint:
         # The joint fit omits the C- rows, which enter as nonlinear constraints.
         response = responses['chromatic_dy_and_coupling']
@@ -105,13 +136,16 @@ def load_ip_references(reference_dir, settings, *, joint):
                 or spec['reference_tunes'] != [ref.qx, ref.qy, ref.qs]
                 or spec.get('offsets', inputs['offsets']) != inputs['offsets']):
             raise ValueError(f'Inconsistent {stage} reference. Run 100c_prepare_ip_responses.py.')
-        if stage == 'chromatic_dy_and_coupling':
+        if stage == 'waist':
+            responses[stage] = CachedResponses(directory)[stage]
+            if spec != waist_spec(responses[stage]):
+                raise ValueError('Inconsistent waist response. Run 100c_prepare_ip_responses.py.')
+        elif stage == 'chromatic_dy_and_coupling':
             responses[stage] = cache.load(directory/'joint_skew.npz', spec)
             responses[stage]['clean_off'] = off
         else:
             raw = root/'ip_responses'/cache.fingerprint(spec)/f'{stage}.npz'
             responses[stage] = cache.load(raw, spec)
-    responses['waist']['optimizer_response'] = CachedResponses(directory)['waist']
     return clean, responses, definitions
 
 

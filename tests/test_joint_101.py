@@ -24,12 +24,19 @@ def test_previous_campaign_switch_survives_recovery_config_copy(tmp_path):
 
 
 def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
+    import ip_references
     ref = object()
     model = SimpleNamespace(ref=ref, twiss=lambda: ref)
     monkeypatch.setattr(corr_ip, 'nominal_model', lambda *args: model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data', lambda *args: {})
-    monkeypatch.setattr(corr_ip, 'Feedback', lambda *args: None)
+    monkeypatch.setattr(corr_ip, 'Feedback', lambda *args: SimpleNamespace(base=ref))
     stages = []
+    monkeypatch.setattr(corr_ip, 'build_waist_corr_optimizer', lambda *a, **kw: object())
+    def cached_waist(optimizer, **kwargs):
+        assert not kwargs['allow_build']
+        stages.append('waist')
+        return {}, dict(stage='waist')
+    monkeypatch.setattr(ip_references, 'prepare_waist_response', cached_waist)
     def evaluation(model, stage, feedback, settings):
         stages.append(stage)
         return SimpleNamespace(spec=dict(stage=stage), base_off={.003: ref},
@@ -39,10 +46,10 @@ def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
         pytest.fail('Correction must use the prepared matrices')
     monkeypatch.setattr(corr_ip, 'measure_response', forbidden)
     matrix = np.arange(8.).reshape(4, 2)
-    for name in ('waist', 'chromatic_coupling_dispersion'):
-        spec = dict(stage=name)
-        path = tmp_path/'ip_responses'/cache.fingerprint(spec)/f'{name}.npz'
-        cache.save(path, spec, matrix)
+    name = 'chromatic_coupling_dispersion'
+    spec = dict(stage=name)
+    path = tmp_path/'ip_responses'/cache.fingerprint(spec)/f'{name}.npz'
+    cache.save(path, spec, matrix)
     _, responses, definitions = corr_ip.prepare_ip_responses(tmp_path, joint=True, allow_build=False)
     assert stages == ['waist', 'chromatic_coupling_dispersion']
     np.testing.assert_array_equal(responses['chromatic_dy_and_coupling']['matrix'], matrix[[0, 3]])
@@ -275,7 +282,12 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
     line = SimpleNamespace(get=lambda names: [0.], to_json=lambda p: p.write_bytes(b'waist'))
     model = SimpleNamespace(line=line, twiss=lambda:None, metrics=lambda tw:metrics, target=lambda *a:np.zeros(1))
-    spec = dict(knobs=['q'],scales=[.1])
+    model.kw = dict(delta0=0., radiation_method='kick_as_co')
+    line.metadata = dict(commissioning=dict(fixed_taper_sha256='fixed'))
+    spec = dict(knobs=['q'], scales=[.1], steps=[.025], taper='fixed', **model.kw)
+    monkeypatch.setattr(corr_ip, 'build_waist_corr_optimizer', lambda *a, **kw:
+        SimpleNamespace(measurement=SimpleNamespace(), vary=[SimpleNamespace(step=.025)],
+                        set_response=lambda response: None))
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
     monkeypatch.setattr(corr_ip, 'prepare_ip_responses',lambda *a,**kw:
                         (nominal,{'waist':{},'chromatic_dy_and_coupling':{}},{'waist':spec,'chromatic_dy_and_coupling':{}}))
