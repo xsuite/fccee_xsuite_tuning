@@ -9,6 +9,7 @@ import xtrack as xt
 from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
 from beam_measurements import CouplingMeasurement
+from machine_layout import sextupole_groups
 from response_builders import skew_quadrupole_response
 
 
@@ -95,21 +96,18 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
     return optimizer
 
 
-def install_coupling_knobs(line):
+def install_coupling_knobs(line, *, groups=None):
     """Install new integrated skew trims, preserving existing sextupole expressions.
 
-    The error metadata groups lattice elements belonging to the same physical
+    The lattice inventory groups pieces belonging to the same physical
     magnet. A sextupole can have several pieces, so each group gets one knob
     for the total integrated skew-quadrupole strength, rather than one knob per
     piece. Each piece receives a fraction of that ksl[1] trim proportional to
     its length; summing over the group recovers the full trim. The contribution
     is outside on_nonlinear, so the skew trim remains active when k2 is off.
     """
-    table = line.get_table()
-    sextupoles = set(table.rows.match(element_type='Sextupole').env_name)
-    groups = [record['names']
-              for record in line.metadata['tuning_errors']['magnets'].values()
-              if record['names'][0] in sextupoles]
+    if groups is None:
+        groups = sextupole_groups(line)
     knobs = [f'dk1sl_coupling_{names[0]}' for names in groups]
     switch = 'on_coupling_corr'
     assert all(knob not in line.vars for knob in knobs), 'Coupling correction knobs already exist'

@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 
-from machine_preparation import prepare_machine
+from machine_preparation import prepare_nominal_machine
 from commissioning_correction import CommissioningCorrection
 from commissioning_settings import make_commissioning_settings
 from optics_scan import OpticsScan
@@ -22,7 +22,6 @@ from response_cache import save_responses
 HERE = Path(__file__).resolve().parent
 REFERENCE_DIR = HERE / 'experiments' / 'minimal_reference'
 INPUT = REFERENCE_DIR / 'optics' / 'fccee_z_lcc_nominal.json'
-SEED = 12345
 START = 'septum.p'
 OPTICS_DIR = REFERENCE_DIR / 'optics'
 OUTPUT_DIR = REFERENCE_DIR / 'global_responses'
@@ -35,7 +34,7 @@ measurement_rngs = SimpleNamespace(orbit=None, coupling=None, phase=None)
 
 # Prepare the lattice and load the matched nominal strengths.
 started = perf_counter()
-line = prepare_machine(INPUT, seed=SEED, start=START)
+line = prepare_nominal_machine(INPUT, start=START)
 optics_scan = OpticsScan(OPTICS_DIR)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 # Publish the point index only after every point has been saved successfully.

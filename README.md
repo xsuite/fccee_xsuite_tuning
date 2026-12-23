@@ -378,16 +378,22 @@ Existing feeds without check events continue to display normally.
 
 The commissioning workflow starts with full errors and nonlinear
 strengths. `101_correct.py` loads the nominal lattice, installs errors with
-`SEED = 12345` and zero-valued correction trims, then continues directly into
+the configured `SEED` and zero-valued correction trims, then continues directly into
 threading and correction. The global stages run with radiation off and unchanged cavity settings.
 The shared preparation function does not compute Twiss or perform correction;
 the script selects the initial optics through `OpticsScan`.
 Second-order chromaticity knobs are not installed in this workflow.
 The line is cycled to `START = 'septum.p'` before correction.
 
-`100b_prepare_responses.py` remains separate: it prepares its own machine and
-computes the response cache once, before `101`. The cache is independent of the
-machine-error seed and can be reused for subsequent runs. Prepare a new reference with
+`100b`, `100c` and `100d` use `machine_preparation.prepare_nominal_machine()`
+to install the same correction trims with ideal BPMs. This path draws no
+machine errors and needs no seed. Both paths identify physical sextupoles
+and BPMs in lattice order before cycling. Only `prepare_machine(..., seed=...)`
+installs the commissioning errors and their switches.
+
+The response cache can be reused across seeds. After changing the nominal
+IP model, run `100c_prepare_ip_responses.py` to prepare the IP matrices for
+the new source fingerprint. To prepare a new reference from scratch, run
 
 ```sh
 python -u 100a_prepare_reference.py

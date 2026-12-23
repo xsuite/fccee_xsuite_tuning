@@ -9,7 +9,7 @@ from bpm_readout import alignment_refs, aligned_positions
 from measurement import Measurement
 from correction_optimizer import CorrectionOptimizer
 from response_builders import orbit_response
-from error_recipe import get_bpm_alignment
+from machine_layout import bpm_names
 
 
 DEFAULT_ORBIT_CORR_SETTINGS = SimpleNamespace(
@@ -25,7 +25,7 @@ class OrbitMeasurement(Measurement):
     Parameters
     ----------
     line : xtrack.Line
-        Machine with installed orbit knobs and BPM alignment metadata.
+        Machine with installed orbit knobs and optional BPM alignment errors.
     noise_std : float, optional
         Independent Gaussian RMS per BPM and plane, in metres. Default is zero.
     rng : numpy.random.Generator, optional
@@ -203,7 +203,7 @@ def install_orbit_knobs(line):
     print(
         'Added', len(added_correctors), 'H/V correctors to complete the quadrupole layout'
     )
-    monitor_names = list(get_bpm_alignment(line))
+    monitor_names = bpm_names(layout)
     corrector_names = [
         [n for n in line.element_names if n.startswith(prefix)]
         for prefix in ('hcor_', 'vcor_')

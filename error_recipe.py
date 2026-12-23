@@ -25,6 +25,8 @@ from math import factorial
 
 import numpy as np
 
+from machine_layout import bpm_names, magnet_inventory as _inventory, set_multipole_orders
+
 
 SOURCE = ('https://indico.cern.ch/event/1704042/contributions/7166876/'
           'attachments/3307462/5918024/LCC_tuning02072026.pdf')
@@ -69,48 +71,6 @@ def relative_coefficient(units, n, main_order):
     """n and main_order are zero based; result multiplies main_strength."""
     return (1e-4 * units * R_REF**(main_order - n)
             * factorial(n) / factorial(main_order))
-
-
-def _inventory(line):
-    """Group touching magnet pieces across thin inserts, keeping inserts separate."""
-    tt = line.get_table()
-    groups = []
-    previous_thick = None
-    for name, kind, s, end in zip(tt.env_name, tt.element_type, tt.s_start, tt.s_end):
-        if kind not in ('Bend', 'RBend', 'Quadrupole', 'Sextupole', 'Octupole', 'Multipole'):
-            continue
-        if name.startswith(('hcor_', 'vcor_', 'inj_kick')):
-            continue
-        el = line.get(name)
-        if kind == 'Multipole':
-            # Include installed higher-order IR magnets, including zero settings.
-            if not name.startswith(('oc', 'dec')):
-                raise ValueError(f'Unclassified multipole {name}')
-            order = 4 if name.startswith('dec') else 3
-        else:
-            order = {'Bend': 0, 'RBend': 0, 'Quadrupole': 1, 'Sextupole': 2,
-                     'Octupole': 3}[kind]
-        # Beam suffixes follow the piece index in the combined lattice.
-        family = name.removesuffix('.p').removesuffix('.e').rsplit('.', 1)[0]
-        strength = float(el.main_strength) / (float(el.length) or 1.0)
-        signature = (family, kind, strength)
-        # An octupole/decapole at the centre of an IR sextupole is a separate
-        # error source, but does not divide the sextupole's alignment or trim
-        # circuit. Keep the last finite-length magnet across such thin inserts.
-        if (previous_thick is not None and previous_thick['signature'] == signature
-                and np.isclose(s, previous_thick['end'], atol=1e-8, rtol=0)
-                and end > s):
-            previous_thick['names'].append(name)
-            previous_thick['end'] = float(end)
-        else:
-            group = dict(names=[name], kind=kind, order=order,
-                         s=float(s), end=float(end), signature=signature)
-            groups.append(group)
-            if end > s:
-                previous_thick = group
-    for group in groups:
-        group['centre'] = (group['s'] + group['end']) / 2
-    return tt, groups
 
 
 def _classify(tt, groups):
@@ -174,6 +134,7 @@ def install_errors(line, seed=12345):
     _classify(tt, groups)
     names = [name for group in groups for name in group['names']]
     line.extend_knl_rel_ksl_rel(order=4, element_names=names)
+    set_multipole_orders(line, groups)
     knob_names = set()
 
     def knob(name):
@@ -245,8 +206,6 @@ def install_errors(line, seed=12345):
                 old = getattr(env.ref[name], attr)
                 baseline = old._expr if old._expr is not None else old._get_value()
                 setattr(env.ref[name], attr, baseline + expr)
-            if group['kind'] == 'Multipole':
-                env[name].main_order = order
 
         if category == 'arc_dipole':
             harmonics = ARC_DIPOLE
@@ -284,9 +243,7 @@ def install_errors(line, seed=12345):
 
     bpm_variables = {}
     bpm_samples = {}
-    for name in tt.env_name:
-        if not name.startswith('bpm_'):
-            continue
+    for name in bpm_names(tt):
         parent = name.removeprefix('bpm_')
         if parent not in group_by_name or group_by_name[parent]['order'] != 1:
             raise ValueError(f'Cannot identify BPM parent: {name}')

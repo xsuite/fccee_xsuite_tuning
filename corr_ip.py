@@ -12,7 +12,7 @@ import time
 import numpy as np
 import xtrack as xt
 
-from machine_preparation import prepare_machine
+from machine_preparation import prepare_nominal_machine
 from radiation_tools import prepare_radiating_line, STEPS_R_MATRIX, report_json, save_json
 import ip_response_cache as ip_response
 from ip_correction_steps import correct_stage
@@ -251,8 +251,7 @@ def nominal_model(reference_dir, settings):
     manifest = json.loads((reference_dir/'reference.json').read_text())
     if hashlib.sha256(reference.read_bytes()).hexdigest() != manifest['reference_sha256']:
         raise ValueError('Reference lattice changed; rebuild the reference and response caches')
-    line = prepare_machine(reference, seed=12345, start=settings.start)
-    line['on_errors'] = 0.
+    line = prepare_nominal_machine(reference, start=settings.start)
     line.build_tracker()
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
     orbit = line.twiss4d(chrom=False)

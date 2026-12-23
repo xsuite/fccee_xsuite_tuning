@@ -9,16 +9,18 @@ def alignment_refs(line, names):
     Parameters
     ----------
     line : xtrack.Line
-        Machine with BPM alignment variable names in its tuning metadata.
+        Machine with optional BPM alignment errors.
     names : sequence of str
         BPM names in trajectory order, possibly repeated across turns.
 
     Returns
     -------
-    refs : list of list
+    refs : list of list or None
         Live variable accessors grouped by horizontal offset, vertical offset
-        and roll, with each group ordered like ``names``.
+        and roll, or None for a nominal machine with ideal BPMs.
     """
+    if 'tuning_errors' not in line.metadata:
+        return None
     alignment = line.metadata['tuning_errors']['bpm_alignment_variables']
     variables = line.vars
     return [[variables[alignment[name][key]].xdeps for name in names]
@@ -32,7 +34,7 @@ def aligned_positions(trajectory, alignment_refs):
     ----------
     trajectory : xtrack.Table
         Trajectory containing horizontal and vertical positions in metres.
-    alignment_refs : list of list
+    alignment_refs : list of list or None
         Live accessors for offsets in metres and rolls in radians, grouped by
         horizontal offset, vertical offset and roll in trajectory order.
 
@@ -43,6 +45,8 @@ def aligned_positions(trajectory, alignment_refs):
     y : numpy.ndarray
         Vertical BPM readings in metres.
     """
+    if alignment_refs is None:
+        return trajectory.x, trajectory.y
     dx, dy, roll = np.array([[ref.value for ref in row] for row in alignment_refs])
     x, y = trajectory.x - dx, trajectory.y - dy
     return x * np.cos(roll) + y * np.sin(roll), -x * np.sin(roll) + y * np.cos(roll)
