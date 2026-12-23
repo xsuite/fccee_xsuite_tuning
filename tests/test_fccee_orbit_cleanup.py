@@ -476,17 +476,37 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         def run(self, **kwargs):
             calls.append(kwargs)
             return SimpleNamespace(twiss=None, beta_star_scale=1., report=dict(status='completed'))
-    monkeypatch.setattr(importlib.import_module('commissioning_workflow'),
-                        'CommissioningWorkflow', Workflow)
     monkeypatch.setattr(importlib.import_module('error_ramp_workflow'),
                         'ErrorRampWorkflow', Workflow)
 
     monkeypatch.setattr(importlib.import_module('machine_preparation'),
                         'prepare_machine', lambda input_file, **kwargs: xt.load(input_file))
     if squeeze:
-        # The shared runner imports these names before the script is executed.
+        # Exercise real threading/closure and export. Stub only the fits missing
+        # from the toy ring and provide its saved initial optics.
+        for name in ('coupling', 'optics', 'chromaticity'):
+            line.metadata['correction_knobs'][name] = dict(knobs=[])
+        line.to_json(prepared)
         runner = importlib.import_module('commissioning_run')
-        monkeypatch.setattr(runner, 'CommissioningWorkflow', Workflow)
+        from response_cache import OpticsResponseCache
+        def load_references(self, *args):
+            self.references = {5.: line.twiss4d(chrom=False)}
+        monkeypatch.setattr(OpticsResponseCache, 'load_references', load_references)
+        class TestWorkflow(runner.CommissioningWorkflow):
+            def __init__(self, current_line, **kwargs):
+                calls.append(kwargs)
+                super().__init__(current_line, **kwargs)
+
+            def initial_correction(self, co_guess):
+                calls.append(dict(beta_star_scale=self.beta_star_scale, co_guess=co_guess))
+
+            def squeeze(self):
+                self.beta_star_scale = 1.
+
+            def polish(self):
+                self.report['status'] = 'completed'
+                self.accepted_metrics = {}
+        monkeypatch.setattr(runner, 'CommissioningWorkflow', TestWorkflow)
         monkeypatch.setattr(runner, 'prepare_machine', lambda input_file, **kwargs: xt.load(input_file))
     first = execute(prepared)
     assert first['workflow'].line is first['line']

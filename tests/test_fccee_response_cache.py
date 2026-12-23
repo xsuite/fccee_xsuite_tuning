@@ -9,6 +9,80 @@ from test_fccee_orbit_cleanup import cleanup_problem
 from test_fccee_orbit import orbit_problem
 
 
+def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
+    import json
+    from commissioning_settings import make_commissioning_settings
+    from reference_optics import global_metadata, lattice_digest, save_twiss
+    from response_cache import OpticsResponseCache, save_responses
+
+    _, line, reference, _, _, optimizers, _ = cleanup_problem
+    lattice = tmp_path/'lattice.json'
+    lattice.write_text('{}')
+    settings = make_commissioning_settings()
+    scan = SimpleNamespace(strengths=lambda beta: {'k1': beta})
+    (tmp_path/'points.json').write_text(json.dumps([dict(beta_star_scale=1., directory='nominal')]))
+    point = tmp_path/'nominal'
+    save_responses(point, SimpleNamespace(reference_twiss=reference, optimizers={'orbit_x': optimizers[0]}))
+    grid = OpticsResponseCache(tmp_path)
+    with pytest.raises(FileNotFoundError, match='100b'):
+        grid.load_references(lattice, 'start', scan, settings)
+    metadata = global_metadata(lattice_digest(lattice), 'start', scan.strengths(1.), settings)
+    save_twiss(point/'optics.npz', reference, metadata=metadata,
+               chromaticity=SimpleNamespace(dqx=1., dqy=2.))
+    monkeypatch.setattr(line, 'twiss4d', lambda **kw: pytest.fail('Unexpected reference Twiss'))
+    grid.load_references(lattice, 'start', scan, settings)
+    restored = grid.at(1.).reference
+    assert restored is grid.references[1.]
+    assert (restored.dqx, restored.dqy) == (1., 2.)
+    np.testing.assert_array_equal(restored.f1001, reference.f1001)
+    assert restored['betx', reference.name[0]] == reference.betx[0]
+    with pytest.raises(ValueError, match='Incompatible'):
+        grid.load_references(lattice, 'other', scan, settings)
+    lattice.write_text('{"changed": true}')
+    with pytest.raises(ValueError, match='Incompatible'):
+        grid.load_references(lattice, 'start', scan, settings)
+
+
+def test_ip_reference_selection_and_normal_grid(tmp_path):
+    import json
+    from dataclasses import replace
+    from corr_joint_ip import commissioning_ip_settings
+    from corr_off_momentum_optics import NormalOpticsSettings
+    from ip_references import (ip_directory, load_ip_references, load_normal_references,
+                               normal_directory, save_normal_references)
+    from ip_response_cache import fingerprint, save
+    from reference_optics import lattice_digest
+
+    lattice = tmp_path/'optics/fccee_z_lcc_nominal.json'
+    lattice.parent.mkdir()
+    lattice.write_text('{}')
+    (tmp_path/'reference.json').write_text(json.dumps(dict(reference_sha256=lattice_digest(lattice))))
+    ip = commissioning_ip_settings()
+    normal = NormalOpticsSettings()
+    path, _ = ip_directory(tmp_path, ip, True)
+    assert ip_directory(tmp_path, replace(ip, max_iterations=2), True)[0] == path
+    assert ip_directory(tmp_path, ip, False)[0] != path
+    assert ip_directory(tmp_path, replace(ip, momentum_offsets=(.003,)), True)[0] != path
+    with pytest.raises(FileNotFoundError, match='100c'):
+        load_ip_references(tmp_path, ip, joint=True)
+
+    clean = SimpleNamespace(reference_dir=tmp_path, off_momentum=dict.fromkeys(ip.momentum_offsets))
+    _, inputs = normal_directory(tmp_path, normal, ip)
+    spec = dict(inputs, knobs=['k'])
+    save_normal_references(clean, spec, settings=normal, ip_settings=ip)
+    matrix = np.array([[1.], [2.]])
+    save(tmp_path/'normal_off_momentum_responses'/fingerprint(spec)/'response.npz', spec, matrix)
+    loaded, _, response, _ = load_normal_references(tmp_path, normal, ip, clean)
+    assert loaded is clean
+    np.testing.assert_array_equal(response['matrix'], matrix)
+    clean.off_momentum.pop(.003)
+    with pytest.raises(ValueError, match='grids differ'):
+        load_normal_references(tmp_path, normal, ip, clean)
+    lattice.write_text('{"changed": true}')
+    with pytest.raises(ValueError, match='lattice changed'):
+        load_ip_references(tmp_path, ip, joint=True)
+
+
 def test_roundtrip_reuses_factors_and_preserves_weight_invalidation(cleanup_problem, tmp_path, monkeypatch):
     from response_cache import CachedResponses, save_responses
     module, line, reference, measurement, orbit, optimizers, settings = cleanup_problem

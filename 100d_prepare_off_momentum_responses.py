@@ -7,10 +7,13 @@ from pathlib import Path
 import logging
 from corr_joint_ip import commissioning_ip_settings
 from corr_off_momentum_optics import NormalOpticsSettings,prepare_normal_responses
+from ip_references import save_normal_references
 
 REFERENCE_DIR=Path(__file__).resolve().parent/'experiments/minimal_reference'
 SETTINGS=NormalOpticsSettings(response_workers=3)
 IP_SETTINGS=commissioning_ip_settings()
 logging.basicConfig(level=logging.INFO,format='%(asctime)s %(name)s: %(message)s')
 logging.getLogger('xdeps').setLevel(logging.WARNING)
-prepare_normal_responses(REFERENCE_DIR,settings=SETTINGS,ip_settings=IP_SETTINGS)
+clean, spec, response, path = prepare_normal_responses(
+    REFERENCE_DIR, settings=SETTINGS, ip_settings=IP_SETTINGS)
+save_normal_references(clean, spec, settings=SETTINGS, ip_settings=IP_SETTINGS)

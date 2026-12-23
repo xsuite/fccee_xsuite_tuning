@@ -3,6 +3,7 @@
 Responses are prepared on the clean reference only. Actual trials restore the
 BPM orbit and tunes and must pass independently evaluated optics guards.
 """
+from copy import copy
 from dataclasses import dataclass, asdict, replace
 from pathlib import Path
 import hashlib
@@ -79,7 +80,13 @@ class NormalEvaluation:
         self.line=model.line
         self.base=feedback.base
         self.base_off=self.off(self.base)
-        self.clean_off=self.off(clean.ref,line=clean.line)
+        # Only offline preparation needs to track a clean line. Commissioning
+        # receives the reference tables for the same local momentum offsets.
+        self.clean_off = getattr(clean, 'off_momentum', None)
+        if self.clean_off is None:
+            self.clean_off = self.off(clean.ref, line=clean.line)
+        if tuple(self.clean_off) != tuple(settings.momentum_offsets):
+            raise ValueError('Nominal off-momentum reference offsets differ')
         layout=self.blocks(self.base,self.base_off)
         self.slices={};cursor=0
         for name,values,scale in layout:
@@ -390,6 +397,7 @@ def fit_normal_optics(evaluation,response,settings,report):
     values=np.array(evaluation.line.get(evaluation.knobs),float);u=np.zeros(len(values))
     vector=evaluation.evaluate();residual=vector-evaluation.target
     optimizer = build_normal_corr_optimizer(evaluation, response, settings=settings, vector=vector)
+    evaluation.optimizer = optimizer
     measurement = optimizer.measurement
     current=initial=objective(evaluation,residual,u)
     accepted_steps=0;stop='iteration_limit'
@@ -426,7 +434,7 @@ def fit_normal_optics(evaluation,response,settings,report):
 
 
 def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_settings=None,prepared=None,
-                      joint_fit=None, waist_metrics=None):
+                      joint_fit=None, waist_metrics=None, correction=None):
     """Return the accepted candidate or the unchanged input, never a failed trial.
 
     Joint correction keeps the incoming taper and checks the waist-relative
@@ -453,7 +461,7 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
         clean,spec,response,path=prepared or prepare_normal_responses(reference_dir,settings=settings,ip_settings=ip_settings,allow_build=False)
         report['cache']=str(path)
         if joint_fit is not None:
-            model = load_radiating_checkpoint(source, clean)
+            model = correction.model if correction is not None else load_radiating_checkpoint(source, clean)
             line = model.line
             feedback = JointOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir))
             evaluation = JointNormalEvaluation(model, clean, feedback, settings, ip_settings, spec,
@@ -463,6 +471,8 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
             line,_=prepare_radiating_line(source,'Accepted IP-corrected input',start=ip_settings.start)
             model=Model(line,clean.ref,clean.kw,reference_dir)
             evaluation=NormalEvaluation(model,clean,Feedback(model,model.twiss(),orbit_response_data(reference_dir)),settings,ip_settings,spec)
+        if correction is not None:
+            correction.normal_optics_correction = evaluation
         baseline=evaluation.metrics();report['before']=baseline
         if joint_fit is not None:
             # This input may become the final machine if the optional fit stalls.
@@ -510,7 +520,8 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
                     restoration_status=status,restoration_metrics=data.get('metrics'))
             restored,ip_report=run_ip_correction(candidate,output/'ip_restore',reference_dir,
                 settings=replace(ip_settings,momentum_offsets=(),allow_measured_fallback=False,check_directions=0),
-                progress_callback=restore_progress)
+                progress_callback=restore_progress,
+                prepared=correction.prepared if correction is not None else None)
             if ip_report['status']!='completed':
                 publish('retained','Input retained: IP restoration did not meet limits',
                     stop_reason='restoration_failed',candidate=str(restored),after=baseline,
@@ -519,6 +530,10 @@ def run_normal_optics(input_file,output_dir,reference_dir,*,settings=None,ip_set
             publish('validating','Reloading and checking the restored candidate')
         check=xt.load(restored,with_progress=False);check.build_tracker()
         check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False;check.configure_radiation(model='mean')
+        # Isolate reload checks from the in-memory model and the retained optimizer.
+        model = copy(model)
+        evaluation = copy(evaluation)
+        evaluation.model = model
         model.line=check;evaluation.line=check
         evaluation.last=model.twiss();evaluation.last_off=evaluation.off(evaluation.last)
         failures=evaluation.failures()

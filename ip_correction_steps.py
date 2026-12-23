@@ -27,6 +27,7 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
     if waist:
         optimizer = build_waist_corr_optimizer(
             evaluation, response, scales, target, settings=settings, target_met=target_met)
+        evaluation.optimizer = optimizer
 
     def evaluate_trial():
         if waist:

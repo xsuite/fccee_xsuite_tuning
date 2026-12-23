@@ -1,9 +1,9 @@
-"""Prepare the machine, thread it, and commission it through the beta squeeze.
+"""Commission one machine from threading through radiating IP and normal optics.
 
 Edit constants and run with Python or IPython's %run. Models and correction
-objects remain available in the script namespace. Prepare the nominal caches
-once with 100b and 100d. Use 100c for IP-only preparation. Q' is corrected
-during squeezing and final refinement.
+objects remain available in the script namespace. Prepare the global, IP and
+normal optics with 100b, 100c and 100d respectively. After a run, line and
+twiss describe the retained machine. global_twiss is the pre-radiation result.
 """
 
 import logging

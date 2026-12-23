@@ -513,6 +513,7 @@ def correct_skew(ev, response, report):
     # iteration. The commissioning path has a fixed set of observable rows.
     optimizer = (build_skew_corr_optimizer(ev, response)
                  if fit.bpm_coupling_margin is None else None)
+    ev.optimizer = optimizer
     phase = ({c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
              if optimizer is not None else {})
     try:

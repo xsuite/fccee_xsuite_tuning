@@ -1,4 +1,5 @@
 """Commissioning path from a finite waist checkpoint to a joint skew fit."""
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
@@ -45,14 +46,17 @@ def load_radiating_checkpoint(path, clean):
     return Model(line, clean.ref, clean.kw, clean.reference_dir)
 
 
-def run_joint_skew(waist, output, clean, orbit, response, spec, settings, fit, report):
+def run_joint_skew(waist, output, clean, orbit, response, spec, settings, fit, report,
+                   correction=None):
     """Apply the nominal response once, then check the serialized machine independently."""
     started = perf_counter()
-    model = load_radiating_checkpoint(waist, clean)
+    model = correction.model if correction is not None else load_radiating_checkpoint(waist, clean)
     baseline = model.twiss()
     feedback = JointOrbitTuneFeedback(model, baseline, orbit)
     guard = skew_preservation_settings(settings, model.metrics(baseline))
     ev = JointSkewEvaluation(model, feedback, guard, response['clean_off'], fit)
+    if correction is not None:
+        correction.joint_skew_correction = ev
     if ev.spec != spec:
         keys = sorted(k for k in set(spec) | set(ev.spec) if ev.spec.get(k) != spec.get(k))
         raise ValueError(f'Joint skew response metadata mismatch: {keys}')
@@ -65,6 +69,8 @@ def run_joint_skew(waist, output, clean, orbit, response, spec, settings, fit, r
     save_json(output/'joint_skew_trims.json', {
         k: dict(before=float(a), after=float(b))
         for k, a, b in zip(ev.knobs, values, values + u*np.asarray(spec['scales']))})
+    # The live evaluation and its optimizer stay bound to the commissioning line.
+    ev = copy(ev)
     ev.model = load_radiating_checkpoint(candidate, clean)
     ev.last_twiss = ev.model.twiss()
     ev.last_off = ev.off_twiss(ev.last_twiss)

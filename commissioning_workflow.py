@@ -1,7 +1,9 @@
-"""Orbit cleanup, beta squeeze and final coupling polishing with Q' correction."""
+"""Commission the prepared machine from injection through radiating IP optics."""
 
 import logging
 import gc
+import shutil
+from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -9,6 +11,11 @@ import numpy as np
 import xtrack as xt
 
 from commissioning_correction import CommissioningCorrection
+from corr_threading import thread_trajectory, close_trajectory
+from corr_ip import IPCorrection
+from corr_joint_ip import load_radiating_checkpoint
+from corr_off_momentum_optics import run_normal_optics
+from correction_quality import require_finite
 
 
 logger = logging.getLogger(__name__)
@@ -25,7 +32,15 @@ class CommissioningWorkflow:
     proposal to an untried cached point within 10% of its target.
     """
 
-    def __init__(self, line, *, optics_scan, measurement_rngs, settings, response_cache=None):
+    def __init__(self, line, *, optics_scan, measurement_rngs, settings, response_cache=None,
+                 config=None, ip_settings=None, joint_fit=None, normal_optics_settings=None,
+                 ip_prepared=None, normal_prepared=None):
+        self.config = config
+        self.ip_settings = ip_settings
+        self.joint_fit = joint_fit
+        self.normal_optics_settings = normal_optics_settings
+        self.ip_prepared = ip_prepared
+        self.normal_prepared = normal_prepared
         self.line = line
         self.optics_scan = optics_scan
         self.measurement_rngs = measurement_rngs
@@ -43,7 +58,7 @@ class CommissioningWorkflow:
         self.machine_knob_names = optics_scan.knob_names + self.correction_knob_names
 
     def run(self, *, beta_star_scale, co_guess):
-        """Clean the orbit, squeeze, then polish coupling while correcting Q'.
+        """Run all configured stages. With no run config, use the global stages alone.
 
         Startup failures propagate. Squeeze attempts restore the accepted
         machine before retrying expected failures or propagating other errors.
@@ -51,7 +66,6 @@ class CommissioningWorkflow:
         self.run_started = perf_counter()
         self.beta_star_scale = float(beta_star_scale)
         self.next_log_beta_step = self.initial_log_beta_step
-        attempted_beta_star_scales = set()
         self.squeeze_history = []
         self.status = 'running'
         self.accepted_knob_values = None
@@ -60,11 +74,51 @@ class CommissioningWorkflow:
         self.polishing_result = None
         self.report = dict(initial_beta_factor=self.beta_star_scale, initial={}, attempts=self.squeeze_history)
 
-        logger.info('Starting commissioning at beta scale %g.', self.beta_star_scale,
-                    extra={'event': 'workflow_started', 'progress': {'value': self.beta_star_scale}})
-
-        # Set the initial optics and prepare the shared correction models.
+        self.threading_result = self.closure_result = self.reference_twiss = None
+        self.ip_correction = self.waist_correction = self.joint_skew_correction = None
+        self.normal_optics_correction = self.ip_report = self.normal_optics_report = None
+        self.output = None
         self.line.set(self.optics_scan.strengths(self.beta_star_scale))
+        if self.config is not None:
+            self.reference_twiss = self.response_cache.references[self.beta_star_scale]
+            self.thread_trajectory()
+            self.close_trajectory()
+
+        self.initial_correction(co_guess)
+        self.squeeze()
+        self.polish()
+        self.global_twiss = self.accepted_twiss
+        self.global_metrics = self.accepted_metrics
+        if self.config is not None:
+            self.save_global_checkpoint()
+            if self.ready and self.config.run_ip_correction:
+                self.correct_ip()
+            if self.config.run_off_momentum_optics:
+                self.correct_off_momentum_optics()
+            self.export_machine()
+        self.report['total_seconds'] = perf_counter() - self.run_started
+        return SimpleNamespace(twiss=self.accepted_twiss, beta_star_scale=self.beta_star_scale,
+            report=self.report, ip_report=self.ip_report, normal_optics_report=self.normal_optics_report,
+            output=self.output)
+
+    def thread_trajectory(self):
+        cfg = self.config
+        self.threading_result = thread_trajectory(
+            self.line, self.reference_twiss, section_length=cfg.section_length, bpm_tol=cfg.bpm_tol,
+            max_iterations=cfg.threading_max_iterations, max_backtracks=cfg.threading_max_backtracks,
+            noise_std=self.settings.orbit.noise_std, rng=self.measurement_rngs.orbit)
+
+    def close_trajectory(self):
+        cfg = self.config
+        self.closure_result = close_trajectory(
+            self.line, self.reference_twiss, window_length=cfg.boundary_window, bpm_tol=cfg.bpm_tol,
+            max_iterations=cfg.boundary_max_iterations, max_backtracks=cfg.boundary_max_backtracks,
+            rcond=cfg.boundary_rcond, enable_apertures=True,
+            noise_std=self.settings.orbit.noise_std, rng=self.measurement_rngs.orbit)
+
+    def initial_correction(self, co_guess):
+        logger.info('Starting global correction at beta scale %g.', self.beta_star_scale,
+                    extra={'event': 'workflow_started', 'progress': {'value': self.beta_star_scale}})
 
         # Release previous response cycles before allocating new models.
         self.combined_correction = None
@@ -112,7 +166,9 @@ class CommissioningWorkflow:
             self.accepted_metrics = self.combined_correction.evaluate(self.initial_correction_result.measurement)
             self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
 
-        # Squeeze to nominal beta star, adapting the step after each destination.
+    def squeeze(self):
+        """Adapt the step after each attempt, restoring the last accepted knobs."""
+        attempted_beta_star_scales = set()
         while self.beta_star_scale > 1.:
             log_beta = np.log(self.beta_star_scale)
             log_beta_step = min(self.next_log_beta_step, log_beta)
@@ -202,7 +258,8 @@ class CommissioningWorkflow:
                 self.next_log_beta_step = log_beta_step / 2
         self.status = 'completed'
 
-        # Polish coupling and Q', leaving an orbit already at its target untouched.
+    def polish(self):
+        """Tighten the coupling and chromaticity targets at nominal beta star."""
         logger.info('Polishing coupling with Q-prime correction.', extra={'event': 'polishing_started'})
         self.combined_correction.enabled.chromaticity = True
         self.combined_correction.coupling_optimizer.c_minus_tol = self.settings.polishing.c_minus_tol
@@ -235,7 +292,96 @@ class CommissioningWorkflow:
             accepted_steps=sum(step_report['accepted'] for step_report in self.squeeze_history),
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
             settings=self.settings)
-        logger.info('Commissioning %s: beta* scale %g, %.1f s.',
+        logger.info('Global correction %s: beta* scale %g, %.1f s.',
                     self.status, self.beta_star_scale, self.report['total_seconds'],
                     extra={'event': 'run_finished', 'progress': self.report})
-        return SimpleNamespace(twiss=self.accepted_twiss, beta_star_scale=self.beta_star_scale, report=self.report)
+
+    def save_global_checkpoint(self):
+        for key in ('orbit', 'coupling', 'phase_optics', 'chromaticity'):
+            values = self.global_metrics.get(key)
+            if values is not None:
+                require_finite(values, f'global.{key}')
+        self.ready = global_ready(self.report, self.joint_fit is not None)
+        name = 'global_machine.json.gz' if self.ready else 'partial_machine.json.gz'
+        self.output = Path(self.config.output_dir) / name
+        self.line.to_json(self.output)
+        logger.info('Saved %s (%s)', self.output, self.report['status'])
+
+    def correct_ip(self):
+        """Enable radiation once and retain the waist and skew evaluations."""
+        ip = self.ip_correction = IPCorrection()
+        candidate, self.ip_report = ip.run(
+            self.output, Path(self.config.output_dir)/'ip_correction', self.config.reference_dir,
+            settings=self.ip_settings, joint_fit=self.joint_fit, prepared=self.ip_prepared,
+            line=self.line)
+        self.waist_correction = ip.waist_correction
+        self.joint_skew_correction = ip.joint_skew_correction
+        self.ready = self.ip_report['status'] == 'completed'
+        if self.ready:
+            self.output = candidate
+            self.accepted_twiss = ip.model.twiss()
+            self.accepted_metrics = self.ip_report['after']
+            self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+        else:
+            # A rejected sequential IP pass must also undo cycling and tapering.
+            logger.warning('IP acceptance failed. Retaining %s', self.output)
+            self.line = xt.load(self.output, with_progress=False)
+            self.accepted_twiss = self.global_twiss
+
+    def correct_off_momentum_optics(self):
+        """Keep the accepted skew machine unless the optional candidate passes revalidation."""
+        if not self.ready:
+            logger.info('Normal optics skipped: earlier correction incomplete', extra={
+                'event': 'normal_optics_finished', 'progress': dict(
+                    status='not_run', message='Skipped: preceding correction incomplete', retained_input=True)})
+            return
+        joint = self.joint_fit is not None
+        retained = True
+        try:
+            candidate, report = run_normal_optics(
+                self.output, Path(self.config.output_dir)/'normal_optics', self.config.reference_dir,
+                settings=self.normal_optics_settings, ip_settings=self.ip_settings,
+                prepared=self.normal_prepared, joint_fit=self.joint_fit,
+                waist_metrics=self.ip_report['history'][-1]['before'] if joint else None,
+                correction=self.ip_correction)
+            self.normal_optics_report = report
+            self.normal_optics_correction = self.ip_correction.normal_optics_correction
+            if report.get('status') == 'failed':
+                raise RuntimeError('Normal optics failed')
+            if not report['retained_input']:
+                if not joint:
+                    # The sequential comparison includes an independent IP restoration.
+                    model = load_radiating_checkpoint(candidate, self.ip_prepared[0])
+                    self.line = model.line
+                else:
+                    model = self.ip_correction.model
+                self.accepted_twiss = model.twiss()
+                self.accepted_metrics = report['after']
+                self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+                self.output = candidate
+                retained = False
+        finally:
+            if joint and retained:
+                # Include the orbit and tune changes made by the inner feedback.
+                self.line.set(self.machine_knob_names, self.accepted_knob_values)
+                evaluation = self.normal_optics_correction
+                if evaluation is not None:
+                    evaluation.last, evaluation.last_off = evaluation.base, evaluation.base_off
+
+    def export_machine(self):
+        final = Path(self.config.output_dir)/'final_machine.json.gz'
+        if self.ready:
+            shutil.copy2(self.output, final)
+            self.output = final
+        else:
+            final.unlink(missing_ok=True)
+
+
+def global_ready(report, joint):
+    if report.get('polishing', {}).get('status') in ('failed', 'not_ready'):
+        return False
+    if report['status'] == 'completed':
+        return report.get('nominal_reached', True)
+    return (joint and report['status'] == 'polishing_incomplete'
+            and report.get('nominal_reached', False)
+            and report['polishing']['status'] in ('iteration_limit', 'stalled'))

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import commissioning_run as runner
+import commissioning_workflow as workflow
 from commissioning_settings import make_commissioning_settings
 import corr_ip
 from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit, skew_preservation_settings
@@ -43,25 +44,44 @@ def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
         corr_ip.prepare_ip_responses(tmp_path, allow_build=False)
 
 
-@pytest.mark.parametrize('case', ['accepted', 'retained', 'skew_failed', 'warning', 'legacy'])
+@pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'warning', 'legacy'])
 def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     calls = []
     waist = {'off_momentum': {}}
-    line = SimpleNamespace(set=lambda *a: None, twiss4d=lambda **kw: None,
-                           to_json=lambda p: p.write_bytes(b'global'))
-    result = SimpleNamespace(twiss=None, report={'status':'completed'})
-    workflow = SimpleNamespace(combined_correction=None, run=lambda **kw: result)
-    monkeypatch.setattr(runner, 'prepare_machine', lambda *a, **kw: line)
+    # Exercise the real workflow and rollback on a single mutable machine.
+    trims = dict(orbit=0., tune=0., normal=0.)
+    circuits = dict(orbit=dict(x=dict(knobs=['orbit']), y=dict(knobs=[])),
+                    optics=dict(knobs=['normal']), tunes=dict(knobs=['tune']),
+                    coupling=dict(knobs=[]), chromaticity=dict(knobs=[]))
+    reference = SimpleNamespace(name=np.array(['bpm']))
+    def set_values(names, values=None):
+        trims.update(names if values is None else zip(names, values))
+    machine = SimpleNamespace(build_tracker=lambda: None, set=set_values, get=lambda names: [trims[k] for k in names],
+        metadata=dict(correction_knobs=circuits), get_table=lambda: reference,
+        to_json=lambda p: p.write_bytes(b'global'))
+    model = SimpleNamespace(line=machine, twiss=lambda: trims.copy())
+    monkeypatch.setattr(runner, 'prepare_machine', lambda *a, **kw: machine)
     monkeypatch.setattr(runner, 'OpticsScan', lambda *a: SimpleNamespace(
-        beta_star_scales=np.array([1.]), strengths=lambda *a: {}))
-    monkeypatch.setattr(runner, 'CommissioningWorkflow', lambda *a, **kw: workflow)
-    for name in ('OpticsResponseCache','thread_trajectory','close_trajectory','start_progress_log'):
-        monkeypatch.setattr(runner, name, lambda *a, **kw: None)
-    def prepare(*a, **kw):
-        assert kw['allow_build'] is False
-        return 'preloaded'
-    monkeypatch.setattr(runner, 'prepare_normal_responses', prepare)
-    def ip(source, out, ref, *, settings, joint_fit):
+        beta_star_scales=np.array([1.]), strengths=lambda *a: {}, knob_names=[]))
+    monkeypatch.setattr(runner, 'OpticsResponseCache', lambda *a: SimpleNamespace(
+        load_references=lambda *a: None, references={1.: reference}))
+    monkeypatch.setattr(runner, 'start_progress_log', lambda *a, **kw: None)
+    monkeypatch.setattr(runner, 'load_ip_references', lambda *a, **kw: ('clean', {}, {}))
+    monkeypatch.setattr(runner, 'load_normal_references', lambda *a: 'preloaded')
+    monkeypatch.setattr(workflow, 'load_radiating_checkpoint', lambda *a: model)
+    monkeypatch.setattr(workflow.xt, 'load', lambda *a, **kw: machine)
+    for name in ('thread_trajectory','close_trajectory'):
+        monkeypatch.setattr(workflow, name, lambda *a, **kw: None)
+    monkeypatch.setattr(workflow.CommissioningWorkflow, 'initial_correction', lambda *a: None)
+    def polish(self):
+        self.report['status'] = 'completed'
+        self.accepted_twiss, self.accepted_metrics = model.twiss(), {}
+    monkeypatch.setattr(workflow.CommissioningWorkflow, 'polish', polish)
+    def ip(self, source, out, ref, *, settings, joint_fit, line, prepared):
+        assert line is machine and prepared[0] == 'clean'
+        self.model = model
+        self.waist_correction = self.joint_skew_correction = None
+        trims.update(orbit=1., tune=2.)
         calls.append('ip')
         assert source.read_bytes() == b'global'
         assert settings == commissioning_ip_settings(joint=case!='legacy')
@@ -74,26 +94,37 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         target = out/'corrected_machine.json.gz'
         target.write_bytes(b'skew')
         return target, dict(status='incomplete' if case=='skew_failed' else 'completed',
-                            issues=[dict(stage='joint_skew',message='RDT')] if case=='warning' else [],
+                            after={}, issues=[dict(stage='joint_skew',message='RDT')] if case=='warning' else [],
                             history=[dict(stage='waist'),dict(stage='joint_skew',before=waist)])
     def improve(source, out, ref, **kw):
         calls.append('normal')
         assert source.read_bytes() == b'skew'
         assert kw['prepared']=='preloaded'
+        assert kw['correction'].model.line is machine
+        kw['correction'].normal_optics_correction = None
+        trims.update(orbit=3., tune=4., normal=5.)
+        if case == 'normal_failed':
+            raise RuntimeError('Normal trial failed')
         assert kw['waist_metrics'] is (None if case=='legacy' else waist)
         assert (kw['joint_fit'] is None) == (case=='legacy')
         out.mkdir()
         trial = out/'trial'
         trial.write_bytes(b'normal')
-        return trial, dict(retained_input=case=='retained')
-    monkeypatch.setattr(runner, 'run_ip_correction', ip)
-    monkeypatch.setattr(runner, 'run_normal_optics', improve)
+        return trial, dict(after={}, retained_input=case=='retained')
+    monkeypatch.setattr(workflow.IPCorrection, 'run', ip)
+    monkeypatch.setattr(workflow, 'run_normal_optics', improve)
     entry = Path(runner.__file__).with_name('101_correct.py')
     script = tmp_path/entry.name
     source = entry.read_text()
     if case=='legacy':
         source = source.replace('USE_JOINT_IP = True', 'USE_JOINT_IP = False')
     script.write_text(source)
+    if case == 'normal_failed':
+        with pytest.raises(RuntimeError, match='Normal trial failed'):
+            runpy.run_path(str(script))
+        assert trims == dict(orbit=1., tune=2., normal=0.)
+        assert not (tmp_path/'experiments/commissioning_132504/final_machine.json.gz').exists()
+        return
     ns = runpy.run_path(str(script))
     assert ns['USE_JOINT_IP'] == (case!='legacy')
     assert ns['RUN_OFF_MOMENTUM_OPTICS']
@@ -104,6 +135,9 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     else:
         assert calls==['ip','normal'] and ns['output']==final
         assert ns['quality']['tracking_ready']
+        assert ns['line'] is machine and ns['twiss'] == trims
+        assert trims == (dict(orbit=1., tune=2., normal=0.) if case=='retained'
+                         else dict(orbit=3., tune=4., normal=5.))
         assert ns['quality']['targets_met'] == (case!='warning')
         assert final.read_bytes()==(b'skew' if case=='retained' else b'normal')
 
@@ -183,7 +217,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     fit = commissioning_joint_fit(make_commissioning_settings())
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
     line = SimpleNamespace(get=lambda names: [0.], to_json=lambda p: p.write_bytes(b'waist'))
-    model = SimpleNamespace(twiss=lambda:None, metrics=lambda tw:metrics, target=lambda *a:np.zeros(1))
+    model = SimpleNamespace(line=line, twiss=lambda:None, metrics=lambda tw:metrics, target=lambda *a:np.zeros(1))
     spec = dict(knobs=['q'],scales=[.1])
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
     monkeypatch.setattr(corr_ip, 'prepare_ip_responses',lambda *a,**kw:

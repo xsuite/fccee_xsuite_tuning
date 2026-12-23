@@ -48,17 +48,47 @@ class CommissioningCorrection:
         line = self.line
         circuits = line.metadata['correction_knobs']
 
-        # Save the machine settings before building the clean reference models.
-        switches = {name: float(line[name]) for key, name in circuits['switches'].items()
-                    if key != 'nonlinear'}
-        tune_knobs = circuits['tunes']['knobs']
-        saved_tune_values = line.get(tune_knobs)
+        reference = getattr(responses, 'reference', None)
+        if reference is not None:
+            # No probes or changes to the seeded machine for a prepared point.
+            self.reference_twiss = reference
+            self._make_optimizers(settings, measurement_rngs, responses, reference)
+        else:
+            # Standalone use and adaptive destinations outside the response grid.
+            switches = {name: float(line[name]) for key, name in circuits['switches'].items()
+                        if key != 'nonlinear'}
+            trims = circuits['tunes']['knobs'] + circuits['chromaticity']['knobs']
+            saved = line.get(trims)
+            try:
+                line.set(dict.fromkeys(switches, 0.))
+                self.reference_twiss = line.twiss4d(chrom=False)
+                if responses is not None:
+                    responses.check_reference(self.reference_twiss)
+                chromaticity_reference = line.twiss4d(
+                    chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
+                self._make_optimizers(settings, measurement_rngs, responses, chromaticity_reference)
+            finally:
+                line.set(trims, saved)
+                line.set(switches)
 
-        # Compute nominal optics with errors and correction trims off.
-        line.set(dict.fromkeys(switches, 0.))
-        self.reference_twiss = line.twiss4d(chrom=False)
-        if responses is not None:
-            responses.check_reference(self.reference_twiss)
+        # Connect coupling and optics stages to their inner orbit/tune correction.
+        self.tune_correction = corr_tune.TuneCorrection(line,
+            tune_optimizer=self.tune_optimizer, orbit_correction=self.orbit_cleanup)
+        self.coupling_correction = corr_coupling.CouplingCorrection(line,
+            coupling_optimizer=self.coupling_optimizer, orbit_correction=self.orbit_cleanup,
+            tune_correction=self.tune_correction)
+        self.optics_correction = corr_optics.OpticsCorrection(line,
+            optics_optimizer=self.optics_optimizer, orbit_correction=self.orbit_cleanup,
+            tune_correction=self.tune_correction)
+        self.chromaticity_correction = corr_chromaticity.ChromaticityCorrection(line,
+            chromaticity_optimizer=self.chromaticity_optimizer)
+        self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
+            + self.optics_correction.knob_names + self.chromaticity_correction.knob_names))
+        logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
+
+    def _make_optimizers(self, settings, measurement_rngs, responses, chromaticity_reference):
+        line = self.line
+        circuits = line.metadata['correction_knobs']
         bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
                                       + circuits['orbit']['y']['monitors']))
 
@@ -92,22 +122,20 @@ class CommissioningCorrection:
             interaction_points=settings.optics.interaction_points, settings=settings.optics,
             response=None if responses is None else responses['optics'])
 
-        # Build Q' targets and the four-family response at nominal nonlinear strength.
-        chromaticity_reference = line.twiss4d(chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
-        chromaticity_knobs = circuits['chromaticity']['knobs']
-        saved_chromaticity_values = line.get(chromaticity_knobs)
-        line.set(chromaticity_knobs, np.zeros(len(chromaticity_knobs)))
-        line[circuits['switches']['chromaticity']] = 1.
+        # Only a new numerical response needs to probe the trim families.
+        if responses is None:
+            chromaticity_knobs = circuits['chromaticity']['knobs']
+            line.set(chromaticity_knobs, np.zeros(len(chromaticity_knobs)))
+            line[circuits['switches']['chromaticity']] = 1.
         self.chromaticity_optimizer = corr_chromaticity.build_chromaticity_corr_optimizer(
             line=line, reference=chromaticity_reference, settings=settings.chromaticity,
             delta_chrom=settings.chromaticity.delta_chrom,
             response=None if responses is None else responses['chromaticity'])
-        line[circuits['switches']['chromaticity']] = 0.
-        line.set(chromaticity_knobs, saved_chromaticity_values)
-
-        # Enable tune knobs at zero trim to compute their response.
-        line.set(tune_knobs, np.zeros(len(tune_knobs)))
-        line[circuits['switches']['tunes']] = 1.
+        if responses is None:
+            line[circuits['switches']['chromaticity']] = 0.
+            tune_knobs = circuits['tunes']['knobs']
+            line.set(tune_knobs, np.zeros(len(tune_knobs)))
+            line[circuits['switches']['tunes']] = 1.
         self.tune_optimizer = corr_tune.build_tune_corr_optimizer(
             line=line, reference=self.reference_twiss, settings=settings.tunes,
             measurement=self.tune_measurement,
@@ -120,25 +148,6 @@ class CommissioningCorrection:
             chromaticity=self.chromaticity_optimizer)
         for optimizer in self.optimizers.values():
             _ = optimizer.response.svd
-
-        # Restore the machine after preparing the models.
-        line.set(tune_knobs, saved_tune_values)
-        line.set(switches)
-
-        # Connect coupling and optics stages to their inner orbit/tune correction.
-        self.tune_correction = corr_tune.TuneCorrection(line,
-            tune_optimizer=self.tune_optimizer, orbit_correction=self.orbit_cleanup)
-        self.coupling_correction = corr_coupling.CouplingCorrection(line,
-            coupling_optimizer=self.coupling_optimizer, orbit_correction=self.orbit_cleanup,
-            tune_correction=self.tune_correction)
-        self.optics_correction = corr_optics.OpticsCorrection(line,
-            optics_optimizer=self.optics_optimizer, orbit_correction=self.orbit_cleanup,
-            tune_correction=self.tune_correction)
-        self.chromaticity_correction = corr_chromaticity.ChromaticityCorrection(line,
-            chromaticity_optimizer=self.chromaticity_optimizer)
-        self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
-            + self.optics_correction.knob_names + self.chromaticity_correction.knob_names))
-        logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
     def evaluate(self, measured_optics):
         """Return correction metrics and readiness for one measured machine state.

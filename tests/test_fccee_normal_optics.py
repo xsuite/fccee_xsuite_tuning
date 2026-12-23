@@ -145,10 +145,11 @@ def test_101_missing_normal_cache_stops_before_installing_errors(tmp_path,monkey
     import commissioning_run as workflow
     calls=[]
     def missing(*a,**kw):
-        assert kw['allow_build'] is False
+        assert a[-1] == 'clean'
         raise FileNotFoundError('Run 100d_prepare_off_momentum_responses.py first')
     def forbidden(*a,**kw):pytest.fail('Must not start a seed before checking cache availability')
-    monkeypatch.setattr(workflow,'prepare_normal_responses',missing)
+    monkeypatch.setattr(workflow,'load_ip_references',lambda *a, **kw: ('clean', {}, {}))
+    monkeypatch.setattr(workflow,'load_normal_references',missing)
     monkeypatch.setattr(workflow,'prepare_machine',forbidden)
     monkeypatch.setattr(workflow,'start_progress_log',lambda *a,**kw:None)
     config=workflow.CommissioningRunConfig(seed=123,reference_dir=tmp_path,output_dir=tmp_path/'out',run_off_momentum_optics=True)

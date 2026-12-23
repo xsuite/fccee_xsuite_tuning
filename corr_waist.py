@@ -102,5 +102,8 @@ def build_waist_corr_optimizer(evaluation, response, scales, target, *, settings
     optimizer.measurement = measurement
     optimizer.reference_measurement = reference
     optimizer.rcond = 0.
-    optimizer.set_response(measurement.physical_response(response, scales))
+    if 'optimizer_response' in response:
+        optimizer.set_response(response['optimizer_response'])
+    else:
+        optimizer.set_response(measurement.physical_response(response, scales))
     return optimizer

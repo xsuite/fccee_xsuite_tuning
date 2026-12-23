@@ -73,8 +73,8 @@ Input and output paths are resolved relative to the scripts.
 | Script | Result |
 | --- | --- |
 | [`100a_prepare_reference.py`](100a_prepare_reference.py) | Set the desired bare tune in the reference machine and squeeze optics. |
-| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Prepare reusable global and IP response matrices/SVDs. |
-| [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Prepare only the shared IP responses; no global response rebuild. |
+| [`100b_prepare_responses.py`](100b_prepare_responses.py) | Save clean 4D optics and global responses and SVDs across the squeeze. |
+| [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Save radiating 6D and 5D optics and the waist and skew responses and SVDs. |
 | [`100d_prepare_off_momentum_responses.py`](100d_prepare_off_momentum_responses.py) | Prepare the optional normal-quadrupole off-momentum response once, with three workers. |
 | [`101_correct.py`](101_correct.py) | Global correction, IP waist, joint skew correction and normal optics with reload validation. |
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
@@ -211,21 +211,20 @@ monitoring record, not a machine checkpoint or a reload mechanism.
 The default `101_correct.py` sequence is global correction → IP waist → joint skew
 correction → normal optics. The local stages use mean radiation without beam–beam.
 A synchronous 6D Twiss anchors the 5D optics at ±0.3% and ±0.6% relative to the
-local synchronous momentum. The skew and normal fits reload the saved taper
-without compensating energy loss again.
+local synchronous momentum. The workflow cycles and tapers the live line once
+before the waist fit. The skew and normal fits keep that taper. Independent
+reloads check the saved candidates without changing the live line.
 
-Prepare the shared responses once. `100b_prepare_responses.py` already includes
-the IP matrices. Use `100c_prepare_ip_responses.py` to prepare just the IP
-matrices. Run `100d_prepare_off_momentum_responses.py` for the normal matrix.
-The default 101 run checks the normal cache before installing errors and never
-builds nominal matrices on an error seed.
+Run `100b`, `100c` and `100d` once per compatible reference. The default
+`101` loads the reference tables and checks the IP and normal responses
+before installing the machine errors and correction knobs.
 
 The waist fit matches α and β at the four IPs while preserving the incoming
 BPM-to-BPM phase advances in both planes, orbit, dispersion and tunes.
 The last advance is μ(first) + Q − μ(last). Each plane has an RMS phase
-weight of 10⁻³ turns. The fit applies the same differences to the cached
-response and the measured residuals, drops the BPM β rows and factors the
-resulting 15,900 × 48 matrix in memory. Existing response files remain valid.
+weight of 10⁻³ turns. `100c` differences the phase rows, drops the BPM β rows
+and saves the 15,900 × 48 response and its weighted SVD. The fit applies
+the same differences to the measured residuals.
 The waist metrics record the RMS relative change of β at the BPMs in
 `bpm_beta_change_rms` for diagnostics only.
 
@@ -253,12 +252,12 @@ direction = optimizer.correction_direction(
 
 `direction` is in physical k1 units. The trial loop divides by `scales`,
 limits the normalized step, and tests decreasing gains with orbit and tune
-feedback. The optimizer and snapshot are local to the stage. After `%run`,
-`ip_report['history'][0]` contains the waist metrics and trial history.
+feedback. After `%run`, inspect `waist_correction.optimizer` and
+`ip_report['history'][0]` for the waist response, metrics and trial history.
 
-The joint fit starts directly from `ip_correction/after_waist.json.gz`. It reuses
-the chromatic response, removing the direct complex C− rows and using the
-complex BPM resonance driving terms for the coupling constraints. The fit
+The joint fit continues on the line saved as `ip_correction/after_waist.json.gz`.
+`100c` removes the direct complex C− rows from the chromatic response.
+The coupling constraints use the complex BPM resonance driving terms. The fit
 uses their phases to predict C− and checks C− independently on the saved
 machine. See [the derivation](doc/rdt_cminus.tex). Each plane must recover the
 incoming orbit to 1 nm RMS and the tune to 10⁻⁶. Both |f₁₀₀₁| and |f₁₀₁₀|
@@ -284,8 +283,8 @@ keep the original targets. The joint skew history records both limits in
 
 Set `RUN_OFF_MOMENTUM_OPTICS = False` to stop after skew correction.
 Set `USE_JOINT_IP = False` to compare with the sequential IP workflow,
-including its separate IP restoration after normal fitting. If preparing only
-the IP cache with 100c, select the same setting there. Existing callers of
+including its separate IP restoration after normal fitting. Select the same
+`USE_JOINT_IP` setting in `100c` and `101`. Existing callers of
 `CommissioningRunConfig` keep their previous defaults. To reproduce the full
 101 sequence, pass `use_joint_ip=True, run_off_momentum_optics=True`.
 
@@ -398,16 +397,16 @@ the new source fingerprint. To prepare a new reference from scratch, run
 ```sh
 python -u 100a_prepare_reference.py
 python -u 100b_prepare_responses.py
+python -u 100c_prepare_ip_responses.py
 python -u 100d_prepare_off_momentum_responses.py
 python -u 101_correct.py
 ```
 
-The minimal workflow first sets the desired tune in the clean reference with
-`100a`, then prepares global and IP response caches with `100b`.
-Use `100c_prepare_ip_responses.py` to prepare only the shared IP matrices.
-`101` strictly loads those caches: a missing or incompatible cache stops the
-run with instructions to prepare it separately, without building a response
-on the fly.
+`100a` sets the desired tune in the clean reference. If the global matrices
+are already compatible, set `REFERENCES_ONLY = True` in `100b` to add the
+4D tables without rebuilding the matrices. `100c` and `100d` reuse matching
+raw responses. Missing or incompatible prepared data stop `101`. An adaptive
+squeeze step outside the saved grid can still compute its own global model.
 
 With `USE_JOINT_IP = False`, the IP sequence is waist → on-momentum coupling/dispersion → off-momentum
 improvement. The last stage runs only after on-momentum acceptance passes.
@@ -470,7 +469,8 @@ correction and draws no measurement noise. `OPTICS_INDICES` selects scan points
 plus the nominal endpoint. The eleven points have about 15.1% reductions
 in beta* (12.3% for the last interval). Raw matrices and SVD factors occupy
 about **12.5 GiB**
-in `experiments/minimal_reference/global_responses/`; only the current point is loaded by `101`.
+in `experiments/minimal_reference/global_responses/`. `101` loads all eleven
+reference tables upfront and opens the matrices for the current point only.
 The factors are read-only memory maps. The cache contains numerical arrays and
 JSON, not machine snapshots or pickled optimizers, and is shared across seeds.
 
@@ -701,9 +701,20 @@ and every coupling trial.
 
 ## High-beta combined correction
 
-`101_correct.py` creates a `CommissioningWorkflow` that owns initial
-orbit cleanup, correction at the starting beta, and the adaptive squeeze to
-nominal. There is no separate initial coupling pass. At every optics point,
+`101_correct.py` calls `run_commissioning` to load the prepared data and install
+the machine errors and knobs. `CommissioningWorkflow.run` threads and closes
+the trajectory, corrects the initial orbit and optics, squeezes and polishes,
+then runs the configured radiating corrections and exports the retained machine.
+Optional post-checks run independently on the export.
+
+After `%run 101_correct.py`, `line` is `workflow.line` and `twiss` is
+`workflow.accepted_twiss`. Inspect `global_twiss` for the state before radiation.
+The default run also exposes `waist_correction`, `joint_skew_correction` and
+`normal_optics_correction`. Each retains its evaluation and, when a fit ran,
+its `.optimizer`. The optimizers share the live line. Use the stage reports
+and saved checkpoints to inspect earlier machine states.
+
+There is no separate initial coupling pass. At every global optics point,
 `CommissioningCorrection` alternates coupling and phase-optics correction, with
 inner orbit and tune correction enabled from the first coupling iteration.
 Both C- and vertical-dispersion goals apply from the start. Errors and nonlinear
@@ -725,7 +736,7 @@ The code has three levels:
 | --- | --- |
 | `correction_with_orbit.py` and the `corr_*` classes | One correction stage: gain trials, inner orbit/tunes and joint trim rollback. |
 | `commissioning_correction.py`: `CommissioningCorrection` | Alternate stages at fixed nominal optics and check all goals on one retained state. Construction builds the responses and SVDs. |
-| `commissioning_workflow.py`: `CommissioningWorkflow` | Initial cleanup and correction, then propose beta destinations, accept or retry, and retain the last accepted point. |
+| `commissioning_workflow.py`: `CommissioningWorkflow` | Thread, close, correct, squeeze, polish, apply radiating corrections and retain the last accepted machine. |
 
 `optics_scan.py` interpolates nominal strengths. The `run()` method shows the
 initial orbit cleanup, tune rescue, initial correction and adaptive beta loop
@@ -1044,8 +1055,8 @@ was needed on pass nine. All goals passed together: Q' errors
 Logs, report and saved machine are under
 `experiments/final_chromaticity_20261205/seed_12398/`.
 
-After threading, `101` runs orbit cleanup, initial correction, the full squeeze
-and coupling polishing in one `CommissioningWorkflow.run(...)` call. A failed initial correction
+After threading and closure, the workflow runs orbit cleanup, initial correction,
+the full squeeze and coupling polishing. A failed initial correction
 stops before squeezing. The initial correction uses exactly the same coordinator
 as later points, with a larger iteration budget and optional startup tune rescue.
 Q' is corrected at each squeeze destination, after the on-momentum goals pass.

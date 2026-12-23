@@ -52,9 +52,15 @@ def prepare_radiating_line(path, label="Machine", *, start="septum.p"):
     notify_progress(f'Loading {label} lattice')
     loaded = xt.load(path, with_progress=False)
     line = loaded if isinstance(loaded, xt.Line) else loaded.z_p
+    return line, enable_radiation(line, label, start=start)
+
+
+def enable_radiation(line, label="Machine", *, start="septum.p"):
+    """Cycle, compensate and taper the live corrected machine once."""
     line.twiss_default.clear()
     line.cycle(name_first_element=start, inplace=True)
-    line.build_tracker()
+    if line.tracker is None:
+        line.build_tracker()
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
     line.configure_radiation(model=None)
     orbit = line.twiss4d(chrom=False)
@@ -64,7 +70,7 @@ def prepare_radiating_line(path, label="Machine", *, start="septum.p"):
     notify_progress(f'{label}: computing synchronous radiation optics')
     tw = line.twiss(method='6d', radiation_method='full', chrom=False,
                     steps_R_matrix=STEPS_R_MATRIX)
-    return line, tw
+    return tw
 
 def snapshot(particles):
     """Keep all coordinates and losses in launch order despite reordering."""

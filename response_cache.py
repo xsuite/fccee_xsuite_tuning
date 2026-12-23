@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 from xdeps import ResponseMismatchError as CacheMismatchError
+from reference_optics import global_metadata, lattice_digest, load_twiss
 
 
 REFERENCE_COLUMNS = ('s', 'betx', 'bety', 'alfx', 'alfy', 'mux', 'muy', 'dx', 'dpx', 'dy', 'dpy')
@@ -22,8 +23,13 @@ def save_responses(directory, correction):
     reference = correction.reference_twiss
     np.savez(directory / 'reference.npz', name=np.asarray(reference.name, dtype=str),
         **{key: np.asarray(reference[key]) for key in (*REFERENCE_COLUMNS, 'qx', 'qy')})
+    save_optimizer_responses(directory, correction.optimizers)
+
+
+def save_optimizer_responses(directory, optimizers):
+    """Publish the physical matrices, layouts and weighted Xdeps factors."""
     metadata = {}
-    for name, optimizer in correction.optimizers.items():
+    for name, optimizer in optimizers.items():
         data = optimizer.response.to_dict(include_svd=True)
         np.save(directory / f'{name}_matrix.npy', data.pop('matrix'))
         for key in ('U', 's', 'Vh'):
@@ -35,8 +41,9 @@ def save_responses(directory, correction):
 class CachedResponses:
     """Responses at one optics point, checked against the caller's clean model."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, reference=None):
         self.directory = Path(directory)
+        self.reference = reference
         self.metadata = json.loads((self.directory / 'responses.json').read_text())
 
     def __getitem__(self, name):
@@ -62,6 +69,7 @@ class OpticsResponseCache:
 
     def __init__(self, directory):
         self.directory = Path(directory)
+        self.references = {}
         self.points = json.loads((self.directory / 'points.json').read_text())
         self.beta_star_scales = np.array([point['beta_star_scale'] for point in self.points])
         if (not len(self.beta_star_scales) or self.beta_star_scales[-1] != 1.
@@ -69,11 +77,28 @@ class OpticsResponseCache:
                 or not np.all(np.diff(self.beta_star_scales) < 0)):
             raise CacheMismatchError('Cache points must descend to nominal beta* scale 1; rerun 100b.')
 
+    def load_references(self, input_file, start, optics_scan, settings):
+        """Check the small reference tables upfront. Keep the large matrices on disk."""
+        digest = lattice_digest(input_file)
+        references = {}
+        for point in self.points:
+            beta = point['beta_star_scale']
+            directory = self.directory / point['directory']
+            metadata = global_metadata(digest, start, optics_scan.strengths(beta), settings)
+            path = directory / 'optics.npz'
+            if not path.is_file():
+                raise FileNotFoundError(f'Missing {path}. Run 100b_prepare_responses.py first.')
+            reference = load_twiss(path, metadata=metadata)
+            CachedResponses(directory).check_reference(reference)
+            references[beta] = reference
+        self.references = references
+
     def at(self, beta_star_scale):
         """Return saved responses at this exact beta*, or None if it is not cached."""
         for point in self.points:
             if beta_star_scale == point['beta_star_scale']:
-                return CachedResponses(self.directory / point['directory'])
+                return CachedResponses(self.directory / point['directory'],
+                                       reference=self.references.get(beta_star_scale))
         return None
 
     def snap(self, target, *, current_beta_star_scale, exclude=(), relative_tolerance=.1):
