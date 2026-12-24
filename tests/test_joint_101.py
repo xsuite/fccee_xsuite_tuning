@@ -223,7 +223,8 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     model=SimpleNamespace(line=line,twiss=lambda:None)
     ev=SimpleNamespace(knobs=['q'],scales=np.ones(1),fit=np.ones(1,dtype=bool),target=np.zeros(1),
         last=None,last_off={},off=lambda tw:{},metrics=lambda:metrics,
-        vector=lambda *a:np.array([2. if case=='objective' else .1]))
+        entrance=SimpleNamespace(vector=np.array([1.])),
+        readback=lambda:np.array([2. if case=='objective' else .1]))
     checks=iter([[], ['Waist C-'] if case=='guard' else []])
     ev.failures=lambda:next(checks)
     ev.incoming_issues=[]
@@ -398,14 +399,14 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
     metrics.update(max_ip_alpha=.045,tune_change=0.)
     ev=object.__new__(normal.ChromaticOpticsEvaluation)
     ev.ip_settings,ev.joint_fit,ev.waist=ip,fit,joint_metrics(ip)
-    ev.metrics=lambda:metrics
-    ev.last_off,ev.last={},None
+    ev.metrics=lambda measured:metrics
+    ev.clean_off,ev.measured={},{0.:None}
     ev.feedback=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9,
                                 errors=lambda tw:dict(x=0.,y=0.))
     ev.incoming_issues=ev.issues(metrics)
     extra=[]
-    monkeypatch.setattr(normal.NormalEvaluation,'failures',
-                        lambda self:ip.acceptance_failures(self.metrics())+extra)
+    monkeypatch.setattr(normal.NormalEvaluation,'change_failures',
+                        lambda self, metrics:list(extra))
     assert ev.failures()==[]
     metrics['max_ip_alpha']=.04
     assert ev.failures()==[]

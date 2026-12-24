@@ -74,6 +74,10 @@ def test_reload_and_retention(tmp_path, monkeypatch, failure):
         target=np.zeros(1), off=lambda tw: {}, last=incoming,
         vector=lambda *args: np.array([2. if failure == 'objective' else .5]))
     ev.metrics = lambda: ev.last
+    def readback():
+        ev.last = ev.model.twiss()
+        return ev.vector()
+    ev.readback = readback
     ev.failures = lambda: IP.acceptance_failures(ev.last)
     monkeypatch.setattr(experiment.skew, 'load_model', load)
     monkeypatch.setattr(experiment, 'JointOrbitTuneFeedback', lambda *args: None)

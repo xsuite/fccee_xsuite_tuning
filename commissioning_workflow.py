@@ -393,7 +393,7 @@ class CommissioningWorkflow:
                 self.line.set(self.machine_knob_names, self.accepted_knob_values)
                 evaluation = self.chromatic_optics_correction
                 if evaluation is not None:
-                    evaluation.last, evaluation.last_off = evaluation.base, evaluation.base_off
+                    evaluation.retain(evaluation.entrance)
 
     def recover_coupling(self, warnings):
         """Retry coupling, refit the IP and repeat chromatic optics if enabled."""

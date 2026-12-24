@@ -1,5 +1,6 @@
 """Common interface for the independently defined corrections."""
 
+from copy import copy
 from functools import partial, wraps
 
 import numpy as np
@@ -92,12 +93,20 @@ class CorrectionOptimizer(OptimizeLine):
         """Apply a correction without evaluating or tagging its outcome by default."""
         return super().run_lstsq(*args, tag_outcome=tag_outcome, **kwargs)
 
-    def _read_snapshot(self, action_results):
+    def _read_snapshot(self, action_results, *, knob_values=None):
         if action_results is None:
             raise ValueError('Supply action_results for the current knobs')
-        residual = self._err(return_scalar=False, zero_if_met=False,
-                             action_results=action_results)
-        values = self._err.last_res_values
+        err = self._err
+        if knob_values is not None:
+            # Xdeps checks Vary limits even for supplied action results. Bind
+            # those checks to the captured values without touching the line.
+            err = copy(err)
+            err.vary = [copy(v) for v in self.vary]
+            for v, value in zip(err.vary, knob_values, strict=True):
+                v.container = {v.name: value}
+        residual = err(return_scalar=False, zero_if_met=False,
+                       action_results=action_results)
+        values = err.last_res_values
         if not np.all(np.isfinite(values)) or not np.all(np.isfinite(residual)):
             raise ValueError('Nonfinite measurement or residual')
         return values, residual
@@ -139,11 +148,12 @@ class CorrectionOptimizer(OptimizeLine):
 
     def compute_constrained_lstsq_step(self, *, action_results,
             knob_regularization_weight=0., knob_regularization_target=None,
-            max_scaled_step=np.inf, return_info=False):
+            max_scaled_step=np.inf, return_info=False, knob_values=None):
         """Propose physical increments without running actions or changing knobs.
 
         Response rows are objective targets followed by constraint-only targets
         in first-use order. Target activation affects only the objective.
+        Supply knob_values in full Vary order to replay an earlier acquisition.
         With return_info=True the caller receives (step, solver) and must check
         solver['success']. Otherwise an unsuccessful solve raises RuntimeError.
         """
@@ -152,13 +162,18 @@ class CorrectionOptimizer(OptimizeLine):
         ridge = knob_regularization_weight
         if not np.isfinite(ridge) or ridge < 0 or not max_scaled_step > 0:
             raise ValueError('Expected nonnegative regularization and a positive step bound')
-        vector, residual = self._read_snapshot(action_results)
+        if knob_values is not None:
+            knob_values = np.asarray(knob_values, dtype=float)
+            if knob_values.shape != (len(self.vary),) or not np.isfinite(knob_values).all():
+                raise ValueError('Expected finite knob values in full vary order')
+        vector, residual = self._read_snapshot(action_results, knob_values=knob_values)
         fit = self._err.mask_output
         fit[self.n_objectives:] = False
         inputs = self._err.mask_input
         if not inputs.any() or not fit.any():
             raise ValueError('Need an active knob and objective')
-        knobs = np.array(self._extract_knob_values(), dtype=float)
+        knobs = (np.array(self._extract_knob_values(), dtype=float)
+                 if knob_values is None else knob_values)
         reference = knob_regularization_target
         total = np.zeros_like(knobs)
         if ridge and reference is not None:

@@ -75,6 +75,24 @@ def test_knob_limits_regularization_and_solver_guards():
     assert opt.get_knob_values() == {'a': 1., 'b': -2.}
 
 
+def test_saved_knobs_control_bounds_and_regularization_without_live_reads(monkeypatch):
+    opt, data = make_optimizer()
+    opt.vary[1].active = False
+    opt.targets['left'].active = False
+    opt.targets['phase'].weight = 1.
+    opt.vary[0].limits = (.5, 1.4)
+    for vary in opt.vary:
+        monkeypatch.setattr(vary, 'container', {})
+    saved = dict(action_results=data, knob_values=[1., -2.])
+    assert opt.compute_constrained_lstsq_step(**saved) == pytest.approx([.4, 0.])
+    step = opt.compute_constrained_lstsq_step(**saved,
+        knob_regularization_weight=1., knob_regularization_target=[.8, -2.])
+    assert step == pytest.approx([-1/26, 0.])
+    for invalid in ([1.], [1., np.nan]):
+        with pytest.raises(ValueError, match='knob values'):
+            opt.compute_constrained_lstsq_step(action_results=data, knob_values=invalid)
+
+
 def test_infeasible_and_missing_measurements():
     opt, data = make_optimizer()
     opt.set_response(np.zeros((3, 2)))
