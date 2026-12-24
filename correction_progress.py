@@ -3,12 +3,36 @@
 from contextlib import contextmanager
 from dataclasses import asdict
 import hashlib
+import logging
 from time import perf_counter
 
-from corr_chromatic_optics import event as optics_event, logger as optics_logger
-from corr_ip import IP_STAGES, event as ip_event, logger as ip_logger
 from correction_quality import warning_issues
 from radiation_tools import report_json, save_json
+
+
+IP_STAGES = ['waist', 'chromatic_dy_and_coupling']
+ip_logger = logging.getLogger('corr_ip')
+optics_logger = logging.getLogger('corr_chromatic_optics')
+
+
+def ip_event(stage, status, message, **data):
+    progress = dict(stage=stage, status=status, message=message, **data)
+    ip_logger.info(message, extra={'event': 'ip_progress', 'progress': progress})
+
+
+def plan_ip_correction():
+    ip_logger.info('IP correction planned', extra={
+        'event': 'ip_planned', 'progress': dict(stage_names=IP_STAGES)})
+
+
+def optics_event(status, message, **data):
+    progress = dict(status=status, message=message, **data)
+    optics_logger.info(message, extra={'event': 'chromatic_optics_progress', 'progress': progress})
+
+
+def plan_chromatic_optics():
+    optics_logger.info('Optional chromatic optics planned', extra={
+        'event': 'chromatic_optics_planned', 'progress': {}})
 
 
 class CorrectionProgress:

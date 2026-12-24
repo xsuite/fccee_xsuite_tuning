@@ -1,25 +1,82 @@
 """Offline radiating reference optics and the response definitions used by 101."""
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 import inspect
 import json
 from multiprocessing import get_context
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import xtrack as xt
 
 import ip_response_cache as cache
-from corr_ip import (IPS, IP_STAGES, FEEDBACK_SOURCES, IPOrbitTuneFeedback, Model,
-                     nominal_model, orbit_response_data)
-from corr_waist import prepare_waist_matrix
-from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
-from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
+from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
+from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix
+from corr_orbit import build_orbit_corr_optimizer
+from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
+from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
+from correction_progress import IP_STAGES, ip_event
+from ip_acquisition import (IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement,
+                            ChromaticOpticsReading, check_inner_feedback)
+from machine_preparation import prepare_nominal_machine
+from optics_scan import OpticsScan
 from radiation_tools import STEPS_R_MATRIX, save_json
 from reference_optics import lattice_digest, load_twiss, save_twiss
 from response_cache import CachedResponses, save_optimizer_responses
-from commissioning_radiation import GLOBAL_RESPONSES, RADIATION_METHOD, correction_kwargs
+from commissioning_radiation import (GLOBAL_RESPONSES, RADIATION_METHOD, apply_fixed_taper,
+                                     correction_kwargs, ip_twiss, reference_twiss)
+
+IPS = ['ipa', 'ipd', 'ipg', 'ipj']
+
+
+@dataclass(eq=False)
+class IPReference:
+    """Nominal optics and observation locations shared by all lines at the IP stages."""
+    twiss: xt.TwissTable
+    reference_dir: Path
+    off_momentum: dict | None = None
+
+    def __post_init__(self):
+        self.reference_dir = Path(self.reference_dir)
+        names = list(self.twiss.name)
+        self.ip_indices = np.array([names.index(ip) for ip in IPS])
+        self.bpm_indices = np.array([i for i, name in enumerate(names) if name.startswith('bpm')])
+        if not len(self.bpm_indices):
+            raise ValueError('No BPMs found')
+        self.bpm_norm = np.sqrt(len(self.bpm_indices))
+        self.twiss_kwargs = dict(correction_kwargs(self.twiss.delta[0]), chrom=False)
+
+
+def nominal_ip_line(reference_dir, settings):
+    directory = Path(reference_dir)
+    inputs = reference_inputs(directory, settings)
+    line = prepare_nominal_machine(directory/'optics/fccee_z_lcc_nominal.json', start=settings.start)
+    line.set(OpticsScan(directory/'optics').strengths(1.))
+    apply_fixed_taper(line, directory/GLOBAL_RESPONSES, inputs['reference_sha256'])
+    return line, IPReference(reference_twiss(line), directory)
+
+
+def nominal_feedback(line, reference, responses=None):
+    if responses is None:
+        responses = orbit_response_data(reference.reference_dir)
+    return IPOrbitTuneFeedback(line, reference, ip_twiss(line, reference), responses)
+
+
+def orbit_response_data(reference_dir):
+    """Bind both inner corrections to the nominal beta-star cache from 100b."""
+    cache = CachedResponses(Path(reference_dir) / GLOBAL_RESPONSES / 'optics_000')
+    return {key: cache[key] for key in ('orbit_x', 'orbit_y', 'tunes')}
+
+
+# These declarations also affect every nominal IP response probe.
+FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback,
+                    orbit_response_data, build_orbit_corr_optimizer,
+                    build_tune_corr_optimizer, build_tune_preservation_targets)
+
+IP_SOURCES = (IPReference, ip_twiss, correction_kwargs, reference_twiss,
+              nominal_ip_line, nominal_feedback, *FEEDBACK_SOURCES,
+              IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement, ChromaticOpticsReading)
 
 
 def reference_inputs(directory, settings):
@@ -51,9 +108,8 @@ def waist_implementation():
 
 def ip_directory(directory, settings):
     inputs = reference_inputs(directory, settings)
-    sources = (Model, *FEEDBACK_SOURCES, nominal_model, cache.measure,
-               ChromaticDyAndCouplingCorrection, MultiMomentumCorrection,
-               nominal_chromatic_evaluation, measure_chromatic_columns, _chromatic_columns)
+    sources = (*IP_SOURCES, cache.measure, *skew_sources(), nominal_chromatic_evaluation,
+               measure_chromatic_columns, _chromatic_columns)
     inputs.update(ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
                   waist=waist_implementation(),
                   implementation=cache.fingerprint([inspect.getsource(f) for f in sources]))
@@ -69,13 +125,13 @@ def waist_spec(response):
 
 def prepare_waist_response(optimizer, *, settings, allow_build, event):
     """Prepare the actual Xdeps response, including the factors used during correction."""
-    model = optimizer.measurement.model
-    directory, inputs = ip_directory(model.reference_dir, settings)
+    reference = optimizer.measurement.reference
+    directory, inputs = ip_directory(reference.reference_dir, settings)
     steps = [v.step for v in optimizer.vary]
     metadata = dict(steps=steps, reference_sha256=inputs['reference_sha256'],
-                    taper=model.line.metadata['commissioning']['fixed_taper_sha256'],
-                    radiation_method=model.kw['radiation_method'], delta0=model.kw['delta0'],
-                    reference_tunes=[model.ref.qx, model.ref.qy, model.ref.qs])
+                    taper=optimizer.measurement.line.metadata['commissioning']['fixed_taper_sha256'],
+                    radiation_method=reference.twiss_kwargs['radiation_method'], delta0=reference.twiss_kwargs['delta0'],
+                    reference_tunes=[reference.twiss.qx, reference.twiss.qy, reference.twiss.qs])
     if (directory/'responses.json').is_file():
         response = CachedResponses(directory)['waist']
         if response['metadata'] != metadata:
@@ -98,16 +154,25 @@ def prepare_waist_response(optimizer, *, settings, allow_build, event):
     return response, waist_spec(response)
 
 
-def nominal_chromatic_evaluation(model, feedback, settings):
-    from commissioning_settings import make_commissioning_settings
-    from corr_joint_ip import commissioning_joint_fit
-    fit = commissioning_joint_fit(make_commissioning_settings())
-    return ChromaticDyAndCouplingCorrection(model, feedback, settings, clean_off=None, fit=fit)
+def skew_sources():
+    from corr_chromatic_dy_and_coupling import (
+        ChromaticDyAndCouplingCorrection, ChromaticDyAndCouplingMeasurement,
+        build_chromatic_dy_and_coupling_targets, build_chromatic_dy_and_coupling_vary,
+        build_chromatic_dy_and_coupling_constraints)
+    return (ChromaticDyAndCouplingCorrection, ChromaticDyAndCouplingMeasurement,
+            build_chromatic_dy_and_coupling_targets, build_chromatic_dy_and_coupling_vary,
+            build_chromatic_dy_and_coupling_constraints)
+
+
+def nominal_chromatic_evaluation(line, reference, feedback, settings):
+    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
+    return ChromaticDyAndCouplingCorrection(line, reference, feedback, settings,
+                                           commissioning_joint_fit(make_commissioning_settings()), nominal=True)
 
 
 def measure_chromatic_columns(ev, columns, report):
     """Probe physical Vary steps, returning normalized rows per unit scaled trim."""
-    values = np.array(ev.model.line.get(ev.knobs), float)
+    values = np.array(ev.line.get(ev.knobs), float)
     selected = ev.measurement.vary[columns]
     steps = np.array([v.step for v in selected])
     if not np.all(np.isfinite(steps) & (steps > 0)):
@@ -123,16 +188,16 @@ def measure_chromatic_columns(ev, columns, report):
 
 
 def _chromatic_columns(reference_dir, settings, columns):
-    model = nominal_model(reference_dir, settings)
-    feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir))
-    ev = nominal_chromatic_evaluation(model, feedback, settings)
+    line, reference = nominal_ip_line(reference_dir, settings)
+    feedback = nominal_feedback(line, reference)
+    ev = nominal_chromatic_evaluation(line, reference, feedback, settings)
     return ev.spec, measure_chromatic_columns(ev, columns, lambda message: None)
 
 
-def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, allow_build, event):
-    ev = nominal_chromatic_evaluation(model, feedback, settings)
+def prepare_chromatic_dy_and_coupling_response(line, reference, feedback, settings, *, allow_build, event):
+    ev = nominal_chromatic_evaluation(line, reference, feedback, settings)
     stage = 'chromatic_dy_and_coupling'
-    directory = model.reference_dir/'ip_responses'/cache.fingerprint(ev.spec)
+    directory = reference.reference_dir/'ip_responses'/cache.fingerprint(ev.spec)
     path = directory/f'{stage}.npz'
     if path.exists():
         response = cache.load(path, ev.spec)
@@ -154,7 +219,7 @@ def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, all
         else:
             matrix = np.empty((len(ev.target), total))
             with ProcessPoolExecutor(count, mp_context=get_context('spawn')) as pool:
-                jobs = {pool.submit(_chromatic_columns, model.reference_dir, settings,
+                jobs = {pool.submit(_chromatic_columns, reference.reference_dir, settings,
                                     slice(i, None, count)): i for i in range(count)}
                 for job in as_completed(jobs):
                     spec, data = job.result()
@@ -165,16 +230,15 @@ def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, all
         response = cache.save(path, ev.spec, matrix)
         save_json(path.with_suffix('.json'), ev.spec)
     event(stage, 'cached', 'Loaded nominal IP response', response_source='nominal cache')
-    # Reference files also need the full nominal Twiss, including s and delta.
-    clean_off = {d: getattr(tw, 'twiss', tw) for d, tw in ev.base_off.items()}
-    return dict(response, clean_off=clean_off), ev.spec
+    reference.off_momentum = {d: ev.entrance.acquisition[d].twiss for d in ev.base_off}
+    return response, ev.spec
 
 
 def save_ip_references(clean, responses, definitions, *, settings):
     """Publish synchronous and off-energy optics and both projected responses."""
     directory, inputs = ip_directory(clean.reference_dir, settings)
     directory.mkdir(parents=True, exist_ok=True)
-    save_twiss(directory/'synchronous.npz', clean.ref, metadata=inputs)
+    save_twiss(directory/'synchronous.npz', clean.twiss, metadata=inputs)
     for index, delta in enumerate(settings.momentum_offsets):
         save_twiss(directory/f'offset_{index}.npz', clean.off_momentum[delta],
                    metadata=dict(inputs, delta=delta))
@@ -183,7 +247,7 @@ def save_ip_references(clean, responses, definitions, *, settings):
     stage = 'chromatic_dy_and_coupling'
     spec = definitions[stage]
     cache.save(directory/f'{stage}.npz', spec, responses[stage]['matrix'])
-    save_json(directory/'references.json', dict(inputs=inputs, kw=clean.kw, definitions=definitions))
+    save_json(directory/'references.json', dict(inputs=inputs, kw=clean.twiss_kwargs, definitions=definitions))
 
 
 def load_ip_references(reference_dir, settings):
@@ -204,7 +268,7 @@ def load_ip_references(reference_dir, settings):
            for i, d in enumerate(settings.momentum_offsets)}
     if any(not np.array_equal(table.name, ref.name) for table in off.values()):
         raise ValueError('Prepared off-momentum element order differs from synchronous optics')
-    clean = SimpleNamespace(ref=ref, kw=saved['kw'], reference_dir=root, off_momentum=off)
+    clean = IPReference(ref, root, off)
     responses = {}
     for stage, spec in definitions.items():
         if (spec['stage'] != stage or spec['reference_sha256'] != inputs['reference_sha256']
@@ -219,7 +283,6 @@ def load_ip_references(reference_dir, settings):
                 raise ValueError('Inconsistent waist response. Run 100c_prepare_ip_responses.py.')
         else:
             responses[stage] = cache.load(directory/f'{stage}.npz', spec)
-            responses[stage]['clean_off'] = off
     return clean, responses, definitions
 
 
@@ -253,7 +316,59 @@ def load_chromatic_optics_references(reference_dir, settings, ip_settings, clean
         raise ValueError('Chromatic optics response inputs differ. Run 100d_prepare_off_momentum_responses.py.')
     if tuple(clean.off_momentum) != tuple(settings.momentum_offsets):
         raise ValueError('Prepared IP and chromatic optics momentum grids differ')
-    if clean.kw['delta0'] != spec['delta0']:
+    if clean.twiss_kwargs['delta0'] != spec['delta0']:
         raise ValueError('Normal and IP reference momenta differ')
     path = root/'normal_off_momentum_responses'/cache.fingerprint(spec)/'response.npz'
     return clean, spec, cache.load(path, spec), path
+
+
+def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, progress_callback=None):
+    """Prepare the waist and simultaneous chromatic Dy and coupling responses."""
+    event = progress_callback or ip_event
+    settings = settings or IPSettings()
+    if not settings.momentum_offsets:
+        raise ValueError('Chromatic Dy and coupling requires off-momentum response rows')
+    line, reference = nominal_ip_line(reference_dir, settings)
+    responses, definitions = {}, {}
+    orbit_data = orbit_response_data(reference_dir)
+
+    feedback = nominal_feedback(line, reference, orbit_data)
+    optimizer = build_waist_corr_optimizer(line, reference, feedback, feedback.base, settings=settings, ideal=True)
+    responses['waist'], definitions['waist'] = prepare_waist_response(
+        optimizer, settings=settings, allow_build=allow_build, event=event)
+
+    feedback = nominal_feedback(line, reference, orbit_data)
+    stage = 'chromatic_dy_and_coupling'
+    responses[stage], definitions[stage] = prepare_chromatic_dy_and_coupling_response(
+        line, reference, feedback, settings, allow_build=allow_build, event=event)
+    return reference, responses, definitions
+
+
+def skew_response_spec(ev):
+    """Fingerprint the declared physical rows, trim scales and actual probe steps."""
+    ref, settings, measurement = ev.reference, ev.settings, ev.measurement
+    reference = json.loads((ref.reference_dir/'reference.json').read_text())
+    scales = [float(v.weight) for v in measurement.vary]
+    steps = [float(v.step) for v in measurement.vary]
+    if not all(np.isfinite(s) and s > 0 for s in scales + steps):
+        raise ValueError('Expected positive finite skew weights and probe steps')
+    layout = dict(rows=[row.tag for row in measurement.readings], scales=measurement.scales.tolist(),
+                  objectives=ev.n_objectives, steps=steps)
+    coupling = ev.line.metadata['correction_knobs']['coupling']
+    magnets = dict(zip(coupling['knobs'], coupling['magnet_groups'], strict=True))
+    kw, tw = ref.twiss_kwargs, ref.twiss
+    return dict(version=3, inner_feedback='restore baseline BPM orbit and tunes',
+        stage='chromatic_dy_and_coupling', reference_sha256=reference['reference_sha256'],
+        implementation_sha256=cache.fingerprint([inspect.getsource(item) for item in
+            (*IP_SOURCES, cache.measure, check_inner_feedback)]),
+        joint_implementation_sha256=cache.fingerprint([inspect.getsource(f) for f in skew_sources()]),
+        xtrack_version=xt.__version__, radiation='mean', method='5d',
+        radiation_method=kw['radiation_method'], delta0=kw['delta0'],
+        taper=ev.line.metadata['commissioning']['fixed_taper_sha256'],
+        reference_tunes=[float(tw.qx), float(tw.qy), float(tw.qs)],
+        ips=IPS, bpm_names=list(tw.name[ref.bpm_indices]), steps_R_matrix=kw['steps_R_matrix'],
+        ridge=ev.knob_regularization_weight, delta='local synchronous momentum plus fixed offsets',
+        offsets=list(settings.momentum_offsets), vertical_reference_emittance=settings.vertical_reference_emittance,
+        knobs=ev.knobs, scales=scales, projection_sha256=cache.fingerprint(layout),
+        n_objectives=ev.n_objectives, probe_steps=steps, blocks=measurement.layout,
+        magnets=[magnets[k][0] if k in magnets else None for k in ev.knobs])

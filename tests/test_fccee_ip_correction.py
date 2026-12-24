@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from corr_ip import IPOrbitTuneFeedback, IPSettings
+from orbit_tune_feedback import IPOrbitTuneFeedback
+from commissioning_settings import IPSettings
 import corr_waist
 from corr_waist import build_waist_corr_optimizer
 from correction_optimizer import CorrectionOptimizer
@@ -41,13 +42,14 @@ def waist_problem(monkeypatch, *, settings=None):
         return twiss(*total), [dict(orbit=dict(after={'x': 0., 'y': 0.}), tune_error=[0., 0.])]
 
     base = twiss(0., 0.)
-    model = SimpleNamespace(line=line, ref=base, obs=np.arange(3), ii=np.array([3]), names=names,
-        kw=dict(delta0=0., radiation_method='kick_as_co'), reference_dir=None,
-        metrics=lambda tw: dict(max_ip_alpha=abs(tw.alfx[-1]), max_ip_beta_relative_error=0.))
+    reference = SimpleNamespace(twiss=base, bpm_indices=np.arange(3), ip_indices=np.array([3]),
+        bpm_norm=np.sqrt(3), twiss_kwargs=dict(delta0=0., radiation_method='kick_as_co'), reference_dir=None)
+    monkeypatch.setattr(corr_waist, 'ip_metrics', lambda tw, ref: dict(
+        max_ip_alpha=abs(tw.alfx[-1]), max_ip_beta_relative_error=0.))
     feedback = SimpleNamespace(base=base, names=['orbit', 'tune'],
                                reset=lambda: line.set(['orbit', 'tune'], [0., 0.]), correct=evaluate)
     settings = settings or IPSettings(waist_alpha_tolerance=1e-4, response_workers=1)
-    opt = build_waist_corr_optimizer(model, feedback, base, settings=settings)
+    opt = build_waist_corr_optimizer(line, reference, feedback, base, settings=settings)
     return opt, initial, scales, readings
 
 
@@ -55,12 +57,12 @@ def test_waist_builder_checks_cache_and_reports_physical_trims(monkeypatch):
     nominal, initial, _, readings = waist_problem(monkeypatch)
     response = corr_waist.measure_waist_response(nominal)
     readings.clear()
-    model, feedback = nominal.correction.model, nominal.correction.feedback
-    spec = dict(steps=[v.step for v in nominal.vary], taper='fixed', **model.kw)
+    reference, feedback = nominal.correction.reference, nominal.correction.feedback
+    spec = dict(steps=[v.step for v in nominal.vary], taper='fixed', **reference.twiss_kwargs)
 
     def build(**overrides):
         return corr_waist.build_waist_correction(
-            model, feedback, feedback.base, settings=nominal.settings,
+            nominal.correction.line, reference, feedback, feedback.base, settings=nominal.settings,
             response=response, spec=dict(spec, **overrides))
 
     for mismatch in [dict(steps=[.1, .2]), dict(taper='other'), dict(delta0=.01),
@@ -191,7 +193,7 @@ def test_gain_scan_restores_trims_on_interruption(monkeypatch):
 
 def test_waist_phase_advances_include_wrap_and_ignore_common_phase(monkeypatch):
     opt, _, _, _ = waist_problem(monkeypatch)
-    tw = opt.measurement.model.ref
+    tw = opt.measurement.reference.twiss
     tw.mux[:] = [3., 5., 9., 0.]
     tw.muy[:] = [6., 5., 9., 0.]
     for shift in (0., 7.):
@@ -273,7 +275,7 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
     assert result['accepted_steps'] == 2
     assert result['objective'] == opt.correction.objective(opt.correction.measured)
     np.testing.assert_allclose(readings[2], .5 * readings[1], atol=1e-12)
-    np.testing.assert_allclose(ev.model.line.get(ev.knobs), initial + readings[1] * scales)
+    np.testing.assert_allclose(ev.line.get(ev.knobs), initial + readings[1] * scales)
 
 
 def test_waist_probes_reset_feedback_and_rollback_never_runs_it(monkeypatch):
@@ -397,7 +399,7 @@ def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypat
     assert opt.correction.last_feedback is opt.correction.measured.acquisition.iterations[-1]
     assert opt.correction.measured['value', 'ip_alfx@ip'] == pytest.approx(-.01+1e-6)
     assert result['metrics']['max_ip_alpha'] == pytest.approx(.01-1e-6)
-    np.testing.assert_array_equal(opt.correction.model.line.get(opt.correction.knobs), initial)
+    np.testing.assert_array_equal(opt.correction.line.get(opt.correction.knobs), initial)
 
 
 def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tmp_path):
@@ -405,7 +407,7 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
     original = corr_waist.build_waist_targets
     def extra(m, initial, reference):
         return [*original(m, initial, reference),
-                *m.targets('px', at=m.model.ii, value=0., weight=1.)]
+                *m.targets('px', at=m.reference.ip_indices, value=0., weight=1.)]
 
     ordinary, *_ = waist_problem(monkeypatch)
     monkeypatch.setattr(corr_waist, 'build_waist_targets', extra)
@@ -485,14 +487,14 @@ def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch):
 
     monkeypatch.setattr(line, 'twiss', twiss)
     baseline = twiss()
-    model = SimpleNamespace(line=line, kw={'coupling_edw_teng': True}, twiss=twiss)
+    reference = SimpleNamespace(twiss_kwargs={'coupling_edw_teng': True}, twiss=baseline)
     responses = {'orbit_'+p: build_orbit_corr_optimizer(
         line, baseline, plane=p, response=np.eye(1), bpm_weight=2e4, kick_weight=1e-4
         ).response.to_dict(include_svd=True) for p in 'xy'}
     responses['tunes'] = build_tune_corr_optimizer(
         line, baseline, response=np.eye(2)).response.to_dict(include_svd=True)
     monkeypatch.setattr(np.linalg, 'svd', lambda *a, **kw: pytest.fail('Unexpected SVD'))
-    feedback = IPOrbitTuneFeedback(model, baseline, responses)
+    feedback = IPOrbitTuneFeedback(line, reference, baseline, responses)
     line['skew'] = .001
     raw = line.twiss()
     corrected, rows = feedback.correct()
@@ -580,6 +582,25 @@ def test_joint_impossible_constraints_report_failure():
     assert not result['success']
 
 
+def test_ip_reference_is_shared_by_independent_lines(tmp_path):
+    from commissioning_radiation import ip_twiss
+    from ip_references import IPReference
+
+    names = np.array(['bpm1', 'ipj', 'ipd', 'ipa', 'bpm2', 'ipg'])
+    reference = IPReference(SimpleNamespace(name=names, delta=[.0017]), tmp_path)
+    np.testing.assert_array_equal(reference.ip_indices, [3, 2, 5, 1])
+    np.testing.assert_array_equal(reference.bpm_indices, [0, 4])
+    for qx in (170.12, 170.13):
+        def twiss(**kwargs):
+            assert kwargs['method'] == '5d' and kwargs['delta0'] == .0017
+            return SimpleNamespace(name=names, qx=qx)
+        assert ip_twiss(SimpleNamespace(twiss=twiss), reference).qx == qx
+
+    reordered = SimpleNamespace(twiss=lambda **kw: SimpleNamespace(name=names[::-1]))
+    with pytest.raises(ValueError, match='ordering'):
+        ip_twiss(reordered, reference)
+
+
 def test_off_momentum_offsets_follow_local_synchronous_momentum():
     from ip_acquisition import MultiMomentumCorrection
     calls=[]
@@ -587,11 +608,11 @@ def test_off_momentum_offsets_follow_local_synchronous_momentum():
         calls.append(kwargs)
         return kwargs['delta0']
     evaluation = object.__new__(MultiMomentumCorrection)
-    evaluation.model=SimpleNamespace(line=SimpleNamespace(twiss=twiss),
-        kw=dict(steps_R_matrix={'dx':1e-6}, delta0=.0017, radiation_method='kick_as_co'))
+    evaluation.line = SimpleNamespace(twiss=twiss)
+    evaluation.reference = SimpleNamespace(twiss_kwargs=dict(steps_R_matrix={'dx':1e-6}, delta0=.0017, radiation_method='kick_as_co'))
     evaluation.settings=IPSettings()
     sync=SimpleNamespace(delta=np.array([.0019]),particle_on_co=object())
-    result=evaluation.off(sync, line=evaluation.model.line)
+    result=evaluation.off(sync)
     np.testing.assert_allclose(list(result.values()),np.array(evaluation.settings.momentum_offsets)+.0017)
     assert all(call['method']=='5d' and call['co_guess'] is sync.particle_on_co for call in calls)
     assert all(call['radiation_method']=='kick_as_co' for call in calls)
@@ -608,22 +629,19 @@ def test_ip_acceptance_does_not_relax_global_coupling():
 
 
 def test_missing_cache_does_not_build_during_correction(tmp_path,monkeypatch):
-    import corr_ip
     import ip_references
     opt, *_ = waist_problem(monkeypatch)
-    model = opt.measurement.model
-    model.twiss = lambda: model.ref
-    monkeypatch.setattr(corr_ip,'nominal_model',lambda *args:model)
-    monkeypatch.setattr(corr_ip,'orbit_response_data',lambda *args:{})
-    monkeypatch.setattr(corr_ip,'IPOrbitTuneFeedback',lambda *args:opt.measurement.feedback)
+    monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda *args: (opt.correction.line, opt.measurement.reference))
+    monkeypatch.setattr(ip_references, 'orbit_response_data', lambda *a: {})
+    monkeypatch.setattr(ip_references, 'nominal_feedback', lambda *args: opt.measurement.feedback)
     monkeypatch.setattr(ip_references,'ip_directory',lambda *_:(tmp_path, dict(reference_sha256='test')))
     def forbidden(*args,**kwargs):pytest.fail('Missing caches must not cause on-the-fly preparation')
     monkeypatch.setattr(ip_references,'prepare_waist_matrix',forbidden)
     with pytest.raises(FileNotFoundError,match='100c_prepare_ip_responses'):
-        corr_ip.prepare_ip_responses(tmp_path,allow_build=False)
+        ip_references.prepare_ip_responses(tmp_path,allow_build=False)
 
 
 def test_ip_response_preparation_requires_off_momentum_rows(tmp_path):
-    from corr_ip import prepare_ip_responses
+    from ip_references import prepare_ip_responses
     with pytest.raises(ValueError, match='off-momentum'):
         prepare_ip_responses(tmp_path, settings=IPSettings(momentum_offsets=()))

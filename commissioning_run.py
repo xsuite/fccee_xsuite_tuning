@@ -10,16 +10,15 @@ import numpy as np
 from machine_preparation import prepare_machine
 from commissioning_radiation import GLOBAL_RESPONSES, apply_fixed_taper
 from reference_optics import lattice_digest
-from commissioning_settings import make_commissioning_settings
+from commissioning_settings import make_commissioning_settings, commissioning_ip_settings, commissioning_joint_fit
 from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete
 from radiation_tools import save_json, report_json
 from correction_quality import final_issues, warning_issues
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
-from corr_ip import plan_ip_correction
-from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit
-from corr_chromatic_optics import ChromaticOpticsSettings, plan_chromatic_optics
+from correction_progress import plan_ip_correction, plan_chromatic_optics
+from corr_chromatic_optics import ChromaticOpticsSettings
 from ip_references import load_ip_references, load_chromatic_optics_references
 
 

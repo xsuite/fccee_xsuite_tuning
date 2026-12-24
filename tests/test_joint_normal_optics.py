@@ -7,7 +7,7 @@ import pytest
 
 import corr_chromatic_optics as normal
 from commissioning_settings import make_commissioning_settings
-from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit
+from commissioning_settings import commissioning_ip_settings, commissioning_joint_fit
 from correction_quality import joint_limits
 
 
@@ -53,7 +53,7 @@ def test_validation_reuses_fitted_momenta_and_records_invalid_modes():
 
     ev = SimpleNamespace(settings=SimpleNamespace(validation_offsets=(0., -.006, .009)),
                          last=good, last_off={-.006: good}, off=off,
-                         model=SimpleNamespace(obs=np.array([0])))
+                         reference=SimpleNamespace(bpm_indices=np.array([0])))
     rows = normal.validation(ev)
     assert calls == [(.009,)]
     assert rows['-0.0060']['dy_rms_m'] == pytest.approx(.002)

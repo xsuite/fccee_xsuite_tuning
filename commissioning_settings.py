@@ -1,11 +1,14 @@
 """Shared configuration for response preparation (100b) and correction (101)."""
 
 from copy import copy
+from dataclasses import dataclass
 from types import SimpleNamespace
+
+import numpy as np
 
 import corr_coupling
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
-from orbit_tune_feedback import FeedbackSettings
+from orbit_tune_feedback import FeedbackSettings, IPFeedbackSettings
 
 
 def make_commissioning_settings():
@@ -42,3 +45,49 @@ def make_commissioning_settings():
     settings.coupling.gains = tuple(2.**-i for i in range(1, 10))
     settings.coupling.rescale_tunes = True
     return settings
+
+
+@dataclass(frozen=True)
+class IPSettings:
+    start: str = 'inj_kick1.1.p'
+    max_iterations: int = 12
+    minimum_relative_improvement: float = 1e-4
+    # Live feedback only. Nominal calibration uses the fixed IPFeedbackSettings defaults.
+    waist_feedback: IPFeedbackSettings = IPFeedbackSettings()
+    waist_alpha_tolerance: float = .01
+    waist_beta_relative_tolerance: float = .005
+
+    c_minus_tolerance: float = 3e-4
+    ip_rdt_tolerance: float = 3e-4
+    ip_dy_tolerance: float = 1e-6
+    momentum_offsets: tuple = (-.003, .003, -.006, .006)
+    vertical_reference_emittance: float = 2.842828e-12
+    off_coupling_growth: float = 1.2
+    off_beta_rms_tolerance: float = .01
+    response_workers: int = 3
+
+    def targets_met(self, stage, metrics):
+        if stage == 'waist':
+            return (metrics['max_ip_alpha'] <= self.waist_alpha_tolerance
+                    and metrics['max_ip_beta_relative_error'] <= self.waist_beta_relative_tolerance)
+        return not self.acceptance_failures(metrics)
+
+    def limits(self):
+        return dict(max_ip_alpha=self.waist_alpha_tolerance,
+            max_ip_beta_relative_error=self.waist_beta_relative_tolerance,
+            c_minus=self.c_minus_tolerance, max_ip_f1001=self.ip_rdt_tolerance,
+            max_ip_f1010=self.ip_rdt_tolerance, max_ip_dy_m=self.ip_dy_tolerance)
+
+    def acceptance_failures(self, metrics):
+        limits = self.limits()
+        return [f'{key}={metrics[key]:.6g} exceeds {limit:.6g}'
+                for key,limit in limits.items() if not np.isfinite(metrics[key]) or metrics[key] > limit*(1+1e-7)]
+
+
+def commissioning_ip_settings():
+    return IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4)
+
+
+def commissioning_joint_fit(settings):
+    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
+    return ChromaticDyAndCouplingSettings(dy_limit_m=settings.coupling.dispersion_rms_tol)

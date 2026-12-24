@@ -224,7 +224,7 @@ their own search policies.
 [`OrbitTuneFeedback.correct()`](orbit_tune_feedback.py) runs the same
 orbit and tune loop for global and IP trials. It returns the final reading
 and one history row per pass. `GlobalOrbitTuneFeedback` and
-[`IPOrbitTuneFeedback`](corr_ip.py) supply the measurements and correction
+[`IPOrbitTuneFeedback`](orbit_tune_feedback.py) supply the measurements and correction
 steps. Both use the same orbit and tune optimizer builders.
 
 | | Global coupling and optics | IP stages |
@@ -289,7 +289,7 @@ before installing the machine errors and correction knobs.
 
 | Stage | Workflow method | Object after `%run 101_correct.py` |
 | --- | --- | --- |
-| [IP preparation](commissioning_workflow.py) | `CommissioningWorkflow.prepare_ip` | `workflow.ip_model` |
+| [IP preparation](commissioning_workflow.py) | `CommissioningWorkflow.prepare_ip` | `workflow.line`, `workflow.ip_reference` |
 | [IP waist](corr_waist.py) | `CommissioningWorkflow.correct_waist` | `waist_correction` |
 | [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) | `CommissioningWorkflow.correct_chromatic_dy_and_coupling` | `chromatic_dy_and_coupling_correction` |
 | [Chromatic optics](corr_chromatic_optics.py) | `CommissioningWorkflow.correct_chromatic_optics` | `chromatic_optics_correction` |
@@ -302,12 +302,19 @@ The waist and chromatic Dy and coupling stages share `ip_report` and the
 and the files under `normal_optics/`. Recovery starts with a separate line
 loaded from the saved waist. It reuses the same stage methods for the refit.
 
+[`IPReference`](ip_references.py) holds the nominal synchronous Twiss table,
+off-momentum tables, BPM and IP indices and the 5D Twiss settings. The live
+line and the independently reloaded checkpoints share this reference. Use
+`workflow.ip_reference.twiss` for nominal optics and `workflow.accepted_twiss`
+for the last accepted machine.
+
 All three correction objects have the same entry point. For example, the waist
 stage runs as follows.
 
 ```python
 correction = build_waist_correction(
-    model, feedback, initial, settings=settings, response=response, spec=spec)
+    self.line, self.ip_reference, feedback, initial,
+    settings=settings, response=response, spec=spec)
 progress = CorrectionProgress('waist', self.ip_dir, self.ip_report)
 result = correction.correct(report=progress.record_iteration)
 ```
@@ -501,6 +508,22 @@ explicit value preserves its reading at entry to the stage. The cache stores
 each momentum's objectives followed by readings needed only for constraints.
 `build_chromatic_optics_vary` selects the quadrupoles, weights and probe steps.
 Run `100d_prepare_off_momentum_responses.py` after editing these declarations.
+
+Both chromatic stages use [`MultiMomentumMeasurement`](ip_acquisition.py).
+Each target declaration supplies a function that reads the optics tables
+keyed by momentum offset. For example, the chromatic optics fit preserves
+on-momentum horizontal dispersion at the BPMs with
+
+```python
+bpm = measurement.evaluation.reference.bpm_indices
+norm = measurement.evaluation.reference.bpm_norm
+targets = measurement.targets('on_dx', lambda t: t[0.].dx[bpm], scale=.0002*norm)
+```
+
+The same declaration supplies the response rows and their weights during
+preparation and correction. A constraint can reuse `measurement.rows('on_dx')`
+or declare its own reading with a function and scale. The shared
+`on_momentum_targets` method defines the observables common to both fits.
 
 Both chromatic fits use smooth quadratic norm bounds
 and up to 1000 **matrix-only optimizer iterations**. These iterations do not
@@ -1640,18 +1663,19 @@ requires an OpenMP-capable compiler, e.g. `export CC="$CONDA_PREFIX/bin/clang"`.
 | [`error_recipe.py`](error_recipe.py) | Error specifications, sampling, installation, and BPM alignment. |
 | [`correction_knobs.py`](correction_knobs.py) | Family offsets that survive optics loading, and the nonlinear-strength switch. |
 | [`correction.py`](correction.py) | Common iteration, gain selection and rollback for the global and IP controllers. |
-| [`orbit_tune_feedback.py`](orbit_tune_feedback.py) | Common orbit and tune loop, convergence settings and global correction steps. |
+| [`orbit_tune_feedback.py`](orbit_tune_feedback.py) | Global and IP orbit and tune feedback and convergence settings. |
 | [`correction_with_orbit.py`](correction_with_orbit.py) | Global baseline, optional feedback, trial reporting and failure budgets. |
 | [`ip_acquisition.py`](ip_acquisition.py) | IP measurements, retained trims and off-momentum scans. |
 | [`commissioning_correction.py`](commissioning_correction.py) | Clean-model preparation and coupling/optics correction at one nominal optics setting. |
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
-| [`corr_waist.py`](corr_waist.py), [`corr_ip.py`](corr_ip.py), [`ip_acquisition.py`](ip_acquisition.py), [`ip_response_cache.py`](ip_response_cache.py) | IP waist, chromatic Dy and coupling coordination, and reusable responses. |
-| [`corr_joint_ip.py`](corr_joint_ip.py), [`corr_chromatic_dy_and_coupling.py`](corr_chromatic_dy_and_coupling.py), [`joint_ip_cminus.py`](joint_ip_cminus.py) | Chromatic Dy and coupling fit, orbit and tune feedback, and phase-sensitive C− prediction. |
+| [`ip_references.py`](ip_references.py), [`ip_response_cache.py`](ip_response_cache.py) | Nominal IP optics and reusable responses. |
+| [`corr_waist.py`](corr_waist.py) | Waist targets, probes and correction. |
+| [`corr_chromatic_dy_and_coupling.py`](corr_chromatic_dy_and_coupling.py), [`joint_ip_cminus.py`](joint_ip_cminus.py) | Chromatic Dy and coupling fit, phase-sensitive C− prediction and checkpoint checks. |
 | [`corr_chromatic_optics.py`](corr_chromatic_optics.py) | Chromatic optics fit with normal quadrupoles and independent validation. |
 | [`transmission.py`](transmission.py), [`transmission_tracking.py`](transmission_tracking.py), [`transmission_plots.py`](transmission_plots.py) | Injection geometry, tracking, checkpoints and plots. |
-| [`commissioning_settings.py`](commissioning_settings.py) | Shared 100b/101 response weights and correction settings. |
+| [`commissioning_settings.py`](commissioning_settings.py) | Shared global and IP commissioning settings. |
 | [`correction_optimizer.py`](correction_optimizer.py) | Shared optimizer interface with module-specific metrics and goals. |
 | [`machine_preparation.py`](machine_preparation.py) | Shared lattice loading, seeded errors and correction-knob installation for `100b`, `101` and `101b`. |
 | [`measurement.py`](measurement.py), [`beam_measurements.py`](beam_measurements.py) | Shared acquisitions, observable readouts and instrument-error hooks. |

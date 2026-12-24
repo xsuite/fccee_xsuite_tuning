@@ -116,7 +116,7 @@ def test_ip_plan_survives_progress_serialization(tmp_path, settings):
     path = tmp_path / 'progress.jsonl'
     with closing(ProgressLog(path, workflow='squeeze', settings=settings,
                              input_file='input.json')) as log:
-        from corr_ip import IP_STAGES
+        from correction_progress import IP_STAGES
         emit(log, 'ip_planned', dict(stage_names=IP_STAGES))
         snapshot = RunFeed(path).snapshot()
         assert snapshot['ip_status'] == 'planned'

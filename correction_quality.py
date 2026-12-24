@@ -89,3 +89,48 @@ def regressions(incoming, trial):
     previous = {(i['observable'], i['delta']): i['value'] for i in incoming}
     return [i for i in trial if i['value'] > previous.get(
         (i['observable'], i['delta']), 0.) * (1 + 1e-10)]
+
+
+def ip_metrics(tw, reference):
+    """Common IP diagnostics of a Twiss table or a measured optics reading."""
+    ip = reference.ip_indices
+    return dict(qx=float(tw.qx), qy=float(tw.qy), qs=float(tw.qs), c_minus=float(tw.c_minus),
+                max_ip_f1001=float(max(abs(tw.f1001[ip]))),
+                max_ip_f1010=float(max(abs(tw.f1010[ip]))),
+                max_ip_dy_m=float(max(abs(tw.dy[ip]))),
+                max_ip_alpha=float(max(max(abs(tw[k][ip])) for k in ('alfx', 'alfy'))),
+                max_ip_beta_relative_error=float(max(
+                    max(abs(tw[k][ip]/reference.twiss[k][ip]-1)) for k in ('betx', 'bety'))))
+
+
+def reloaded_feedback_issues(skew):
+    """Check both feedback loops on the independently loaded skew checkpoint."""
+    if not skew.get('reload_checked'):
+        raise ValueError('Chromatic Dy and coupling checkpoint was not verified after reload')
+    require_finite(skew['reloaded_orbit_rms_m'], 'reloaded orbit')
+    require_finite(skew['reloaded_tune_errors'], 'reloaded tunes')
+    issues = []
+    for name, value, limit in (
+            ('orbit_rms_m', max(skew['reloaded_orbit_rms_m'].values()), skew.get('orbit_tolerance_m')),
+            ('tune_error', max(map(abs, skew['reloaded_tune_errors'])), skew.get('tune_tolerance'))):
+        if limit is not None and value > limit:
+            issues.append(dict(stage='chromatic_dy_and_coupling', observable=name, delta=0.,
+                value=value, limit=limit, relative_excess=value / limit - 1))
+    return issues
+
+
+def record_joint_quality(progress, settings, joint_fit):
+    """Only a successfully reloaded, finite checkpoint can continue with misses."""
+    waist, skew = progress['history']
+    feedback = reloaded_feedback_issues(skew)
+    waist['issues'] = target_issues('waist', waist['metrics'], settings)
+    skew['issues'] = target_issues('chromatic_dy_and_coupling', skew['metrics'], settings, joint_fit,
+                                   progress.get('waist_reference', skew['before']))
+    skew['issues'].extend(feedback)
+    for row in (waist, skew):
+        if not row['target_met'] and not row['issues']:
+            row['issues'] = [dict(stage=row['stage'], message=reason)
+                             for reason in row.get('acceptance_failures') or [row['stop_reason']]]
+        row['warnings'] = warning_issues(row['issues'])
+    progress['issues'] = waist['issues'] + skew['issues']
+    progress['warnings'] = waist['warnings'] + skew['warnings']

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from corr_ip import CHROMATIC_FEEDBACK, IPOrbitTuneFeedback
+from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPOrbitTuneFeedback
 from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings,
                                              ChromaticDyAndCouplingCorrection, improves)
 
@@ -31,7 +31,7 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
         right, left = line.get(knobs)
         readings.append((right, left))
         return np.array([right + 3*left])
-    ev = SimpleNamespace(model=SimpleNamespace(line=line), knobs=knobs,
+    ev = SimpleNamespace(line=line, knobs=knobs,
                          measurement=SimpleNamespace(vary=vary),
                          evaluate=evaluate, set=lambda values: line.set(knobs, values))
     matrix = measure_chromatic_columns(ev, slice(None), lambda message: None)
@@ -59,7 +59,7 @@ def test_nonfinite_and_misassigned_modes_are_rejected():
 
 
 def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
-    from corr_ip import IPSettings
+    from commissioning_settings import IPSettings
 
     ip = IPSettings()
     # The entrance has 10% beta error. A change to 3% is welcome even
@@ -118,8 +118,9 @@ def feedback_example(drift):
         return dict(iterations=1)
 
     fb.line = SimpleNamespace(get=lambda names: fb.values, set=adjust)
-    fb.model = SimpleNamespace(twiss=lambda: SimpleNamespace(
-        qx=fb.base.qx + fb.values[0], qy=fb.base.qy + fb.values[1], drift=fb.drift))
+    fb.reference = SimpleNamespace(twiss_kwargs={}, twiss=SimpleNamespace(name=['bpm']))
+    fb.line.twiss = lambda: SimpleNamespace(name=['bpm'],
+        qx=fb.base.qx + fb.values[0], qy=fb.base.qy + fb.values[1], drift=fb.drift)
     fb.orbit = orbit
     fb.errors = lambda tw: dict(x=tw.drift, y=0.)
     return fb
@@ -185,7 +186,7 @@ def test_joint_feedback_rejects_persistent_orbit_error():
 
 
 def test_cminus_only_decides_final_verification_with_fixed_rdts():
-    from corr_ip import IPSettings
+    from commissioning_settings import IPSettings
 
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.settings = IPSettings(c_minus_tolerance=5e-4)

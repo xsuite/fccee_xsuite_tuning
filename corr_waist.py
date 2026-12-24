@@ -8,15 +8,16 @@ import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
 from correction_optimizer import CorrectionOptimizer
+from correction_quality import ip_metrics
 from ip_acquisition import IPCorrectionBase, check_inner_feedback
 from measurement import Acquisition, Measurement
 
 
 def build_waist_targets(measurement, initial, reference):
     """Match the four IPs and preserve the optics at entry to this pass."""
-    ips = measurement.model.ii
-    bpms = measurement.model.obs
-    norm = np.sqrt(len(bpms))
+    ips = measurement.reference.ip_indices
+    bpms = measurement.reference.bpm_indices
+    norm = measurement.reference.bpm_norm
     targets = measurement.targets
     return [
         # Keep tunes and BPM orbit.
@@ -53,22 +54,17 @@ def build_waist_vary(line, reference):
     return vary
 
 
-def waist_targets_met(metrics, settings):
-    return (metrics['max_ip_alpha'] <= settings.waist_alpha_tolerance
-            and metrics['max_ip_beta_relative_error'] <= settings.waist_beta_relative_tolerance)
-
-
 def waist_goal(optimizer, measured, *, metrics=None):
     if metrics is None:
         metrics = optimizer.compute_metrics(measured)
-    return waist_targets_met(metrics, optimizer.settings)
+    return optimizer.settings.targets_met('waist', metrics)
 
 
 def waist_metrics(optimizer, measured):
     measurement = optimizer.measurement
     optics = measured.acquisition.get(measurement.optics)
-    metrics = measurement.model.metrics(optics)
-    obs = measurement.model.obs
+    metrics = ip_metrics(optics, measurement.reference)
+    obs = measurement.reference.bpm_indices
     base = measurement.entrance
     metrics['bpm_beta_change_rms'] = {
         k: float(np.sqrt(np.mean((optics[k][obs] / base[k][obs] - 1.)**2)))
@@ -81,12 +77,12 @@ class WaistMeasurement(Measurement):
 
     stage = 'waist'
 
-    def __init__(self, model, feedback, *, optics=None):
-        super().__init__(model.line, reference=model.ref)
-        self.model = model
+    def __init__(self, line, reference, feedback, *, optics=None):
+        super().__init__(line, reference=reference.twiss)
+        self.reference = reference
         self.feedback = feedback
-        self.optics = optics or IPOpticsMeasurement(model.line, model.ref,
-            observation_names=model.ref.name[model.obs])
+        self.optics = optics or IPOpticsMeasurement(line, reference.twiss,
+            observation_names=reference.twiss.name[reference.bpm_indices])
         self.groups = []
         self.names = []
 
@@ -96,9 +92,9 @@ class WaistMeasurement(Measurement):
         if at is None:
             names = [quantity]
         else:
-            prefix = 'ip_' if np.array_equal(at, self.model.ii) else (
-                'bpm_' if np.array_equal(at, self.model.obs) else '')
-            names = [f'{prefix}{quantity}@{self.model.names[i]}' for i in at]
+            prefix = 'ip_' if np.array_equal(at, self.reference.ip_indices) else (
+                'bpm_' if np.array_equal(at, self.reference.bpm_indices) else '')
+            names = [f'{prefix}{quantity}@{self.reference.twiss.name[i]}' for i in at]
         first = len(self.names)
         self.names.extend(names)
         values = np.broadcast_to(value, (len(names),))
@@ -127,7 +123,7 @@ class WaistMeasurement(Measurement):
                 part = np.log(part)
             parts.append(part)
             errors.append(np.broadcast_to(sigma, part.shape))
-        return dict(name=self.reference.name, value=np.concatenate(parts),
+        return dict(name=self.reference_measurement.name, value=np.concatenate(parts),
                     uncertainty=dict(value=np.concatenate(errors))), ['name', 'value']
 
     def run(self, allow_failure=False):
@@ -142,8 +138,8 @@ class WaistCorrection(IPCorrectionBase):
 
     def __init__(self, measurement):
         self.measurement = measurement
-        self.model = measurement.model
-        self.line = self.model.line
+        self.reference = measurement.reference
+        self.line = measurement.line
         self.feedback = measurement.feedback
         self.knobs = measurement.knobs
 
@@ -213,24 +209,24 @@ class WaistCorrection(IPCorrectionBase):
         self.last_feedback = rows[-1] if rows else None
 
 
-def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=slice(None),
+def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, columns=slice(None),
                                optics=None, ideal=False):
     """Use identical targets and varies for clean probes and correction on a seed."""
-    measurement = WaistMeasurement(model, feedback, optics=optics)
-    vary = build_waist_vary(model.line, model.ref)[columns]
+    measurement = WaistMeasurement(line, reference, feedback, optics=optics)
+    vary = build_waist_vary(line, reference.twiss)[columns]
     measurement.knobs = [v.name for v in vary]
     correction = WaistCorrection(measurement)
     entrance = correction.capture_settings(Acquisition(initial, ideal=ideal))
     measurement.entrance = measurement.optics.from_acquisition(entrance)
-    targets = build_waist_targets(measurement, measurement.entrance, model.ref)
-    reference = measurement.reference = xt.Table(dict(
+    targets = build_waist_targets(measurement, measurement.entrance, reference.twiss)
+    target_values = measurement.reference_measurement = xt.Table(dict(
         name=np.array(measurement.names), value=np.array([t.value for t in targets])))
     optimizer = CorrectionOptimizer(
-        line=model.line, reference_twiss=model.ref, settings=settings, name='IP waist',
-        vary=vary, targets=targets, action_results={measurement: reference},
+        line=line, reference_twiss=reference.twiss, settings=settings, name='IP waist',
+        vary=vary, targets=targets, action_results={measurement: target_values},
         compute_metrics=waist_metrics, goal=waist_goal)
     optimizer.measurement = measurement
-    optimizer.reference_measurement = reference
+    optimizer.reference_measurement = target_values
     optimizer.rcond = 0.
     measurement.optimizer = optimizer
     optimizer.correction = correction
@@ -239,14 +235,14 @@ def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=sl
     return optimizer
 
 
-def build_waist_correction(model, feedback, initial, *, settings, response, spec):
+def build_waist_correction(line, reference, feedback, initial, *, settings, response, spec):
     """Bind the nominal response to the incoming waist and check the probe settings."""
-    optimizer = build_waist_corr_optimizer(model, feedback, initial, settings=settings)
+    optimizer = build_waist_corr_optimizer(line, reference, feedback, initial, settings=settings)
     optimizer.set_response(response)
     if ([v.step for v in optimizer.vary] != spec['steps']
-            or model.line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
-            or model.kw['delta0'] != spec['delta0']
-            or model.kw['radiation_method'] != spec['radiation_method']):
+            or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
+            or reference.twiss_kwargs['delta0'] != spec['delta0']
+            or reference.twiss_kwargs['radiation_method'] != spec['radiation_method']):
         raise ValueError('Actual waist probe settings differ from the cache')
     optimizer.correction.spec = spec
     return optimizer.correction
@@ -262,11 +258,11 @@ def measure_waist_response(optimizer):
 
 
 def _nominal_columns(reference_dir, settings, columns):
-    from corr_ip import IPOrbitTuneFeedback, nominal_model, orbit_response_data
-    model = nominal_model(reference_dir, settings)
-    initial = model.twiss()
-    feedback = IPOrbitTuneFeedback(model, initial, orbit_response_data(reference_dir))
-    opt = build_waist_corr_optimizer(model, feedback, initial, settings=settings, columns=columns, ideal=True)
+    from ip_references import nominal_ip_line, nominal_feedback
+    line, reference = nominal_ip_line(reference_dir, settings)
+    feedback = nominal_feedback(line, reference)
+    opt = build_waist_corr_optimizer(line, reference, feedback, feedback.base,
+                                     settings=settings, columns=columns, ideal=True)
     matrix = measure_waist_response(opt)
     return tuple(t.tag for t in opt.targets), [(v.name, v.step) for v in opt.vary], matrix
 
@@ -276,12 +272,12 @@ def prepare_waist_matrix(optimizer, settings, report):
     count = min(settings.response_workers, len(optimizer.vary))
     if count == 1:
         return measure_waist_response(optimizer)
-    model = optimizer.measurement.model
+    reference = optimizer.measurement.reference
     rows = tuple(t.tag for t in optimizer.targets)
     probes = [(v.name, v.step) for v in optimizer.vary]
     matrix = np.empty((len(rows), len(probes)))
     with ProcessPoolExecutor(count, mp_context=get_context('spawn')) as pool:
-        jobs = {pool.submit(_nominal_columns, model.reference_dir, settings, slice(i, None, count)): i
+        jobs = {pool.submit(_nominal_columns, reference.reference_dir, settings, slice(i, None, count)): i
                 for i in range(count)}
         completed = 0
         for job in as_completed(jobs):

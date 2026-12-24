@@ -87,3 +87,11 @@ def correction_twiss(line, *, reference=None, **kwargs):
     # separate Edwards-Teng matrix calculation at every element.
     options.pop('coupling_edw_teng')
     return line.twiss(**options, **kwargs)
+
+
+def ip_twiss(line, reference):
+    """Use the local synchronous momentum and preserve the IP response row order."""
+    tw = line.twiss(**reference.twiss_kwargs)
+    if not np.array_equal(tw.name, reference.twiss.name):
+        raise ValueError('Observation ordering differs from nominal IP response')
+    return tw

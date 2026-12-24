@@ -46,9 +46,9 @@ def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
 def test_ip_reference_selection_and_normal_grid(tmp_path):
     import json
     from dataclasses import replace
-    from corr_joint_ip import commissioning_ip_settings
+    from commissioning_settings import commissioning_ip_settings
     from corr_chromatic_optics import ChromaticOpticsSettings
-    from ip_references import (ip_directory, load_ip_references, load_chromatic_optics_references,
+    from ip_references import (IPReference, ip_directory, load_ip_references, load_chromatic_optics_references,
                                chromatic_optics_directory, save_chromatic_optics_references)
     from ip_response_cache import fingerprint, save
     from reference_optics import lattice_digest
@@ -68,9 +68,9 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     with pytest.raises(FileNotFoundError, match='100c'):
         load_ip_references(tmp_path, ip)
 
-    clean = SimpleNamespace(reference_dir=tmp_path, off_momentum=dict.fromkeys(ip.momentum_offsets))
+    twiss = SimpleNamespace(name=np.array(['ipa', 'ipd', 'ipg', 'ipj', 'bpm']), delta=[.0017])
+    clean = IPReference(twiss, tmp_path, dict.fromkeys(ip.momentum_offsets))
     _, inputs = chromatic_optics_directory(tmp_path, normal, ip)
-    clean.kw = dict(delta0=.0017)
     spec = dict(inputs, knobs=['k'], delta0=.0017)
     save_chromatic_optics_references(clean, spec, settings=normal, ip_settings=ip)
     matrix = np.array([[1.], [2.]])

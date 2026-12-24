@@ -6,6 +6,8 @@ import numpy as np
 import xtrack as xt
 
 from orbit_cleanup import OrbitState
+from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer
+from commissioning_radiation import ip_twiss
 
 
 @dataclass(frozen=True)
@@ -225,3 +227,106 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         return bool(np.all(np.isfinite(readings))
             and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= cleanup.settings.max_bpm_rms)
             and np.max(np.abs(readings)) <= cleanup.settings.max_bpm_abs)
+
+
+@dataclass(frozen=True)
+class IPFeedbackSettings(FeedbackSettings):
+    """Defaults for the waist and all nominal response probes."""
+
+    max_tune_steps: int = 5
+    tune_tolerance: float = 2e-9
+    max_orbit_steps: int = 10
+    orbit_floor_m: float = 2e-11
+    orbit_reduction: float = 1e-3
+    orbit_rcond: float = 1e-8
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not isinstance(self.max_orbit_steps, int) or self.max_orbit_steps < 1 or self.tune_tolerance is None:
+            raise ValueError('IP feedback requires an orbit solve and a tune tolerance')
+        if not (0 <= self.orbit_floor_m < np.inf and 0 <= self.orbit_reduction <= 1
+                and 0 <= self.orbit_rcond < 1):
+            raise ValueError('Invalid IP feedback settings')
+
+
+CHROMATIC_FEEDBACK = IPFeedbackSettings(tune_tolerance=1e-6, orbit_tolerance_m=1e-9)
+
+
+class IPOrbitTuneFeedback(OrbitTuneFeedback):
+    """Restore the incoming lattice-frame orbit and tunes using the nominal responses."""
+
+    def __init__(self, line, reference, baseline, responses, *, settings=IPFeedbackSettings()):
+        from corr_tune import build_tune_corr_optimizer
+        super().__init__(settings)
+        self.line, self.reference, self.base = line, reference, baseline
+        self.orbit_measurement = OrbitMeasurement(self.line, apply_alignment=False)
+        entrance = self.orbit_measurement.from_twiss(baseline, ideal=True)
+        self.orbit_optimizers = {}
+        self.indices = {}
+        for plane in 'xy':
+            response = responses['orbit_' + plane]
+            layout = response['layout']
+            opt = build_orbit_corr_optimizer(
+                self.line, baseline, plane=plane, measurement=self.orbit_measurement,
+                orbit=entrance, target_orbit=entrance, response=response,
+                bpm_weight=layout['target_weights'][0], kick_weight=layout['knob_weights'][0])
+            opt.rcond = settings.orbit_rcond
+            self.orbit_optimizers[plane] = opt
+            self.indices[plane] = baseline.rows.indices[opt.monitor_names]
+        self.tune_optimizer = build_tune_corr_optimizer(
+            self.line, baseline, response=responses['tunes'], tunes_only=True)
+        self.tune_knobs = [v.name for v in self.tune_optimizer.vary]
+        self.names = [k for opt in self.orbit_optimizers.values() for k in opt.knob_names] + self.tune_knobs
+        self.original = np.array(self.line.get(self.names), float)
+
+    def initial_reading(self, co_guess):
+        # clean_orbit starts with an orbit-only Twiss at the current trims.
+        return None
+
+    def clean_orbit(self, measured):
+        report = self.orbit()
+        return ip_twiss(self.line, self.reference), report
+
+    def tune_error(self, tw):
+        return np.array([tw.qx - self.base.qx, tw.qy - self.base.qy])
+
+    def correct_tunes(self, tw):
+        measured = self.tune_optimizer.measurement.from_twiss(tw, ideal=True)
+        values = np.asarray(self.line.get(self.tune_knobs))
+        dk = self.tune_optimizer.correction_direction(measured, knob_values=values)
+        self.line.set(self.tune_knobs, values + dk)
+        # A strict pass starts with a fresh orbit-only solve instead.
+        return (ip_twiss(self.line, self.reference) if self.settings.joint else None), None
+
+    def reset(self):
+        self.line.set(self.names, self.original)
+
+    def errors(self, tw):
+        return {p: float(np.sqrt(np.mean((tw[p][idx] - self.base[p][idx])**2)))
+                for p, idx in self.indices.items()}
+
+    def orbit(self):
+        # Restore the existing BPM orbit, not a new zero-orbit target. BPM
+        # offsets cancel. Use the saved nominal response/SVD and actual 5D CO.
+        kw = dict(self.reference.twiss_kwargs, only_orbit=True)
+        kw.pop('coupling_edw_teng')
+        tw = self.line.twiss(**kw)
+        first = self.errors(tw)
+        threshold = {p: max(self.settings.orbit_floor_m, first[p] * self.settings.orbit_reduction)
+                     for p in first}
+        errors = first
+        iteration = 0
+        while True:
+            if not np.isfinite(list(errors.values())).all():
+                raise ValueError('Nonfinite orbit residual')
+            if iteration == self.settings.max_orbit_steps or all(errors[p] <= threshold[p] for p in errors):
+                break
+            iteration += 1
+            measured = self.orbit_measurement.from_twiss(tw, ideal=True)
+            for opt in self.orbit_optimizers.values():
+                values = np.asarray(self.line.get(opt.knob_names))
+                dk = opt.correction_direction(measured, knob_values=values)
+                self.line.set(opt.knob_names, values + dk)
+            tw = self.line.twiss(co_guess=tw.particle_on_co, **kw)
+            errors = self.errors(tw)
+        return dict(iterations=iteration, before=first, after=errors, threshold=threshold)

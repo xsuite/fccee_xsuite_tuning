@@ -3,7 +3,8 @@
 import numpy as np
 
 from correction import Correction
-from measurement import MultiMomentumAcquisition
+from constraints import response_targets
+from measurement import Measurement, MultiMomentumAcquisition
 
 
 def check_inner_feedback(iterations):
@@ -139,11 +140,10 @@ class MultiMomentumCorrection(IPCorrectionBase):
             measured.metrics = self._compute_metrics(measured)
         return measured.metrics
 
-    def off(self, sync, line=None, offsets=None):
+    def off(self, sync, *, offsets=None):
         offsets = self.settings.momentum_offsets if offsets is None else offsets
-        line = self.line if line is None else line
-        kw = self.model.kw
-        return {d: line.twiss(method='5d', delta0=kw['delta0'] + d,
+        kw = self.reference.twiss_kwargs
+        return {d: self.line.twiss(method='5d', delta0=kw['delta0'] + d,
                     co_guess=sync.particle_on_co, radiation_method=kw['radiation_method'],
                     chrom=False, coupling_edw_teng=True, steps_R_matrix=kw['steps_R_matrix'])
                 for d in offsets}
@@ -167,3 +167,105 @@ class MultiMomentumCorrection(IPCorrectionBase):
         self.last_off = {d: state.twiss for d, state in measured.acquisition.items() if d != 0.}
         self.last_vector = measured.vector
         self.last_feedback = measured.feedback
+
+
+class MultiMomentumMeasurement(Measurement):
+    """Declare each physical reading once for probes, objectives and constraints."""
+
+    def __init__(self, evaluation, optics, entrance):
+        super().__init__(evaluation.line, reference=evaluation.reference.twiss)
+        self.evaluation, self.optics, self.entrance = evaluation, optics, entrance
+        self.groups = {}
+
+    def rows(self, name, read=None, *, scale=None):
+        """Register a vector of readings or reuse the targets for an existing vector."""
+        if name in self.groups:
+            rows, _, defined_scale = self.groups[name]
+            if scale is not None and scale != defined_scale:
+                raise ValueError(f'Conflicting scales for {name}')
+            return rows
+        if read is None:
+            raise KeyError(f'Undefined chromatic reading {name}')
+        scale = 1. if scale is None else scale
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError(f'Invalid scale for {name}')
+        values = np.atleast_1d(read(self.entrance))
+        rows = [self.target(name, value=v, weight=1./scale, tag=f'{name}@{i}')
+                for i, v in enumerate(values)]
+        self.groups[name] = rows, read, scale
+        return rows
+
+    def targets(self, name, read, *, scale, value=None):
+        """Target the incoming reading unless an explicit value is supplied."""
+        rows = self.rows(name, read, scale=scale)
+        if value is not None:
+            for row, goal in zip(rows, np.broadcast_to(value, len(rows)), strict=True):
+                row.value = goal
+        return rows
+
+    def declare_fit(self, vary):
+        """Keep response rows in declaration order within each momentum group."""
+        ev = self.evaluation
+        self.vary, self.objectives, self.readings = vary, [], []
+        self.readers, self.layout = [], []
+        limits, scales = [], []
+        for targets, constraints in self.declarations():
+            self.objectives.extend(targets)
+            limits.extend(constraints)
+            for name in dict.fromkeys(t.tar for t in response_targets(targets, constraints)):
+                rows, read, scale = self.groups[name]
+                self.readings.extend(rows)
+                self.readers.append(read)
+                scales.extend([scale] * len(rows))
+                self.layout.append(dict(name=name, length=len(rows), scale=float(scale)))
+        if not self.objectives or not vary:
+            raise ValueError('Chromatic correction needs objectives and varying knobs')
+        self.scales = np.asarray(scales, float)
+        ev.target = np.array([t.value for t in self.readings]) / self.scales
+        for i, row in enumerate(self.readings):
+            row.tar = ('value', i)
+        self.bind_limits(limits)
+
+    def from_acquisition(self, acquisition):
+        tables = self.optics.from_acquisition(acquisition)
+        values = np.concatenate([np.atleast_1d(read(tables)) for read in self.readers])
+        return ChromaticOpticsReading(tables, acquisition, values/self.scales, self.scales)
+
+    def run(self, allow_failure=False):
+        return self.evaluation.measure(ideal=self._probe_kwargs is not None)
+
+    def coupling_targets(self, delta, ip_scale, bpm_scale, value=None):
+        ref = self.evaluation.reference
+        prefix = f'off_{delta:+.4f}_' if delta else ''
+        for key in ('f1001', 'f1010'):
+            for part in ('real', 'imag'):
+                for at, indices, scale in [('ip', ref.ip_indices, ip_scale), ('bpm', ref.bpm_indices, bpm_scale)]:
+                    def read(t, key=key, part=part, indices=indices):
+                        return getattr(t[delta][key], part)[indices]
+                    yield from self.targets(f'{prefix}{at}_{key}_{part}', read, value=value, scale=scale)
+
+    def on_momentum_targets(self, *, match_ip):
+        """Preserve the incoming optics or match the IP waist and coupling to design."""
+        ref = self.evaluation.reference
+        ip, bpm, norm = ref.ip_indices, ref.bpm_indices, ref.bpm_norm
+        target = self.targets
+        zero = 0. if match_ip else None
+        return [
+            *target('tunes', lambda t: [t[0.].qx, t[0.].qy], scale=1e-4),
+            *target('bpm_x', lambda t: t[0.].x[bpm], scale=2e-6*norm),
+            *target('bpm_y', lambda t: t[0.].y[bpm], scale=2e-6*norm),
+            *target('bpm_log_betx', lambda t: np.log(t[0.].betx[bpm]), scale=.01*norm),
+            *target('bpm_log_bety', lambda t: np.log(t[0.].bety[bpm]), scale=.01*norm),
+            *target('bpm_mux', lambda t: t[0.].mux[bpm], scale=1e-3*norm),
+            *target('bpm_muy', lambda t: t[0.].muy[bpm], scale=1e-3*norm),
+            *target('ip_alfx', lambda t: t[0.].alfx[ip], value=zero, scale=.01),
+            *target('ip_alfy', lambda t: t[0.].alfy[ip], value=zero, scale=.01),
+            *target('ip_log_betx', lambda t: np.log(t[0.].betx[ip]), scale=.005,
+                    value=np.log(ref.twiss.betx[ip]) if match_ip else None),
+            *target('ip_log_bety', lambda t: np.log(t[0.].bety[ip]), scale=.005,
+                    value=np.log(ref.twiss.bety[ip]) if match_ip else None),
+            *self.coupling_targets(0., 3e-4, 2e-3*norm, value=zero),
+            *target('ip_dy', lambda t: t[0.].dy[ip], value=zero, scale=1e-6),
+            *target('ip_dpy', lambda t: t[0.].dpy[ip], value=zero, scale=1e-4),
+            *target('bpm_dy', lambda t: t[0.].dy[bpm], scale=1e-4*norm),
+        ]

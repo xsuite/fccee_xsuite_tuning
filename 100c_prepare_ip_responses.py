@@ -6,9 +6,8 @@ preparation implicitly. No response probes on an error seed are needed.
 from pathlib import Path
 import logging
 from time import perf_counter
-from corr_ip import prepare_ip_responses
-from corr_joint_ip import commissioning_ip_settings
-from ip_references import save_ip_references
+from commissioning_settings import commissioning_ip_settings
+from ip_references import prepare_ip_responses, save_ip_references
 
 REFERENCE_DIR = Path(__file__).resolve().parent/'experiments/minimal_reference'
 SETTINGS = commissioning_ip_settings()

@@ -8,7 +8,9 @@ import sys
 import time
 import numpy as np
 import xtrack as xt
-from corr_ip import IPFeedbackSettings, IPSettings, Model, IPOrbitTuneFeedback, orbit_response_data
+from orbit_tune_feedback import IPFeedbackSettings
+from commissioning_settings import IPSettings
+from ip_references import IPReference, nominal_feedback
 from radiation_tools import save_json
 from commissioning_radiation import reference_twiss
 
@@ -20,13 +22,12 @@ def worker(directory,index,count):
     spec=json.loads((directory/'spec.json').read_text())
     line=xt.load(directory/'nominal.json.gz',with_progress=False);line.build_tracker()
     line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False;line.configure_radiation(model='mean')
-    kw=job['twiss_kwargs'];reference=Path(job['reference_dir'])
-    # Off-momentum probes need the actual closed-orbit particle as a starting guess.
-    model=Model(line,reference_twiss(line),kw,reference)
+    reference = IPReference(reference_twiss(line), Path(job['reference_dir']))
+    # Keep the parent's exact local momentum after serializing the line.
+    reference.twiss_kwargs = job['twiss_kwargs']
     job['ip_settings']['waist_feedback'] = IPFeedbackSettings(**job['ip_settings']['waist_feedback'])
-    feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference))
-    evaluation=ChromaticOpticsCorrection(model,model,feedback,
-        ChromaticOpticsSettings(**job['settings']),IPSettings(**job['ip_settings']),spec)
+    evaluation = ChromaticOpticsCorrection(line, reference, nominal_feedback(line, reference),
+        ChromaticOpticsSettings(**job['settings']), IPSettings(**job['ip_settings']), spec, nominal=True)
     values=np.array(line.get(evaluation.knobs),float);columns=[];indices=[]
     for j in range(index,len(values),count):
         columns.append(probe_chromatic_optics_column(evaluation, values, j))
@@ -43,8 +44,8 @@ def measure_parallel(evaluation,directory,settings,ip_settings,report):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         evaluation.line.to_json(directory/'nominal.json.gz')
         save_json(directory/'spec.json',evaluation.spec)
-        save_json(directory/'job.json',dict(reference_dir=str(evaluation.model.reference_dir.resolve()),
-            twiss_kwargs=evaluation.model.kw,settings=asdict(settings),ip_settings=asdict(ip_settings)))
+        save_json(directory/'job.json',dict(reference_dir=str(evaluation.reference.reference_dir.resolve()),
+            twiss_kwargs=evaluation.reference.twiss_kwargs,settings=asdict(settings),ip_settings=asdict(ip_settings)))
         count=min(settings.response_workers,len(evaluation.knobs))
         children=[]
         try:

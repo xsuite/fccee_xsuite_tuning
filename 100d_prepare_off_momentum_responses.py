@@ -6,7 +6,7 @@ No error seeds or beam-beam lenses are used to build these matrices.
 from pathlib import Path
 import logging
 from time import perf_counter
-from corr_joint_ip import commissioning_ip_settings
+from commissioning_settings import commissioning_ip_settings
 from corr_chromatic_optics import ChromaticOpticsSettings, prepare_chromatic_optics_responses
 from ip_references import save_chromatic_optics_references
 
