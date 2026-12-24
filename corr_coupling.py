@@ -198,7 +198,7 @@ class CouplingCorrection(CorrectionWithOrbit):
             coupling_rms=metrics['coupling_rms'].tolist(),
             qx=float(measured.qx), qy=float(measured.qy), objective=self.coupling_optimizer.objective(measured))
 
-    def _validate(self, measured):
-        super()._validate(measured)
+    def _validate(self, measured, metrics):
+        super()._validate(measured, metrics)
         if not np.all(np.isfinite([measured.qx, measured.qy, measured.c_minus])):
             raise ValueError('Non-finite tunes or coupling')

@@ -93,21 +93,37 @@ def trajectory_response(reference, monitors, correctors, plane, *, turns=None):
 
 
 def normal_quadrupole_response(
-    line, reference, quadrupoles, beta_at, alpha_at, dispersion_at, *, phase_at=()
+    line, reference, quadrupoles, beta_at=(), alpha_at=(), dispersion_at=(), *,
+    phase_at=(), targets=None
 ):
     """Return beta/alpha/phase-advance/Dx/tune derivatives and knob scales.
 
     Columns are distributed dk1 [m^-2], one per named thick quadrupole.
-    Rows: betx, bety, alfx, alfy, dmux, dmuy, Dx, Qx, Qy, without weights.
+    With targets, select unweighted derivatives by Target.tar in fit order.
+    Otherwise return betx, bety, alfx, alfy, dmux, dmuy, Dx, Qx, Qy.
     phase_at lists BPMs in ring order; each phase row starts at that BPM and
     ends at the next, including the last-to-first pair. Phases are in turns.
     Uses the four-point Gauss integration of the original FCC tuning example.
     """
+    if targets is not None:
+        locations = {}
+        for target in targets:
+            if target.optimize_log:
+                raise ValueError(f'Analytical quadrupole response requires a linear target: {target.tar}')
+            if isinstance(target.tar, tuple):
+                key, at = target.tar
+                locations.setdefault(key, []).append(at)
+        beta_at = list(dict.fromkeys(locations.get('betx', []) + locations.get('bety', [])))
+        alpha_at = list(dict.fromkeys(locations.get('alfx', []) + locations.get('alfy', [])))
+        dispersion_at = list(dict.fromkeys(locations.get('dx', [])))
+        # A selected phase row always ends at the next BPM in the measurement.
+        if 'dmux' not in locations and 'dmuy' not in locations:
+            phase_at = ()
     quad_indices = reference.rows.indices[quadrupoles]
     lengths = np.array([line[name].length for name in quadrupoles])
-    obs_indices = reference.rows.indices[beta_at]
-    alpha_indices = reference.rows.indices[alpha_at]
-    dispersion_indices = reference.rows.indices[dispersion_at]
+    obs_indices = reference.rows.indices[list(beta_at)]
+    alpha_indices = reference.rows.indices[list(alpha_at)]
+    dispersion_indices = reference.rows.indices[list(dispersion_at)]
     phase_indices = reference.rows.indices[list(phase_at)]
 
     def quad_samples(tw, plane):
@@ -179,7 +195,7 @@ def normal_quadrupole_response(
                 )
             blocks.append(response)
             tune_rows.append(sign * np.sum(beta * weights, axis=1) / (4 * np.pi))
-        return np.vstack(blocks + tune_rows)
+        return blocks, tune_rows
 
     def alpha_response(tw):
         """Derivatives of alpha_x and alpha_y versus each dk1."""
@@ -199,12 +215,12 @@ def normal_quadrupole_response(
                     / (2 * np.sin(2 * np.pi * tw['q' + plane]))
                 )
             rows.append(response)
-        return np.vstack(rows)
+        return rows
 
     def phase_response(tw):
         """Integrate the thin-lens phase-advance derivative through each quad."""
         if not len(phase_indices):
-            return np.empty((0, len(quadrupoles)))
+            return [np.empty((0, len(quadrupoles))) for _ in 'xy']
         start_s = tw.s[phase_indices]
         end_s = np.roll(start_s, -1).copy()
         end_s[-1] += tw.line_length
@@ -225,7 +241,7 @@ def normal_quadrupole_response(
                 response += sign * beta[None, :, j] * weights[None, :, j] / (4 * np.pi) * (
                     between + (np.roll(sine, -1, axis=0) - sine) / (2 * np.sin(2 * np.pi * tune)))
             rows.append(response)
-        return np.vstack(rows)
+        return rows
 
     def horizontal_dispersion_response(tw):
         """Integrate -Gx(s, source)*Dx(source) through each normal quadrupole.
@@ -246,10 +262,26 @@ def normal_quadrupole_response(
             response -= green * dx[None, :, j] * weights[None, :, j]
         return response
 
-    beta_tune = beta_tune_response(reference)
+    beta, tunes = beta_tune_response(reference)
+    alpha = alpha_response(reference)
+    phase = phase_response(reference)
     dx = horizontal_dispersion_response(reference)
-    matrix = np.vstack([beta_tune[:-2], alpha_response(reference),
-                        phase_response(reference), dx, beta_tune[-2:]])
+    if targets is None:
+        matrix = np.vstack([*beta, *alpha, *phase, dx, *tunes])
+    else:
+        rows = dict(qx=tunes[0], qy=tunes[1])
+        for key, names, block in [
+            ('betx', beta_at, beta[0]), ('bety', beta_at, beta[1]),
+            ('alfx', alpha_at, alpha[0]), ('alfy', alpha_at, alpha[1]),
+            ('dmux', phase_at, phase[0]), ('dmuy', phase_at, phase[1]),
+            ('dx', dispersion_at, dx),
+        ]:
+            for name, row in zip(names, block, strict=True):
+                rows[key, name] = row
+        try:
+            matrix = np.vstack([rows[t.tar] for t in targets])
+        except KeyError as exc:
+            raise ValueError(f'No analytical quadrupole response for {exc}') from exc
     bx, _, weights, _ = quad_samples(reference, 'x')
     by, _, _, _ = quad_samples(reference, 'y')
     scales = 1 / np.maximum(np.sum(bx * weights, axis=1), np.sum(by * weights, axis=1))

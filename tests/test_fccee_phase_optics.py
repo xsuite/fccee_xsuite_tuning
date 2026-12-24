@@ -22,11 +22,11 @@ def phase_problem(optics_problem):
     return module, line, reference, measurement, settings
 
 
-def build(problem):
+def build(problem, response=None):
     module, line, reference, measurement, settings = problem
     return module.build_phase_optics_corr_optimizer(
         line, reference, measurement=measurement,
-        interaction_points=['qf0', 'bendd7'], settings=settings)
+        interaction_points=['qf0', 'bendd7'], settings=settings, response=response)
 
 
 def test_phase_noise_is_per_pair_and_snapshot(phase_problem, monkeypatch):
@@ -97,6 +97,80 @@ def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypa
         np.testing.assert_allclose(matrix[:, column], numerical, rtol=3e-3, atol=1e-7)
 
 
+def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_path):
+    from response_cache import CachedResponses, save_optimizer_responses
+    module, _, reference, measurement, settings = phase_problem
+    full = build(phase_problem)
+    make_targets = module.build_phase_optics_targets
+    make_vary = module.build_phase_optics_vary
+    # Leave out both neighbors of the closing phase pair. Its end BPM must
+    # still be qf0. Select magnets independently of the installed knob order.
+    rows = [13, 3, 8, 5]
+    columns = [7, 2, 0]
+    def targets(*args):
+        all_targets = make_targets(*args)
+        all_targets[3].tag = 'closing pair'
+        return [all_targets[i] for i in rows]
+
+    def varies(line):
+        all_varies = make_vary(line)
+        return [all_varies[i] for i in columns]
+
+    monkeypatch.setattr(module, 'build_phase_optics_targets', targets)
+    monkeypatch.setattr(module, 'build_phase_optics_vary', varies)
+    opt = build(phase_problem)
+    expected = full.response.matrix[np.ix_(rows, columns)]
+    np.testing.assert_array_equal(opt.response.matrix, expected)
+    save_optimizer_responses(tmp_path, {'optics': opt})
+    cached = CachedResponses(tmp_path)['optics']
+    opt = build(phase_problem, response=cached)
+    measured = measurement.from_twiss(reference, ideal=True)
+    measured['qy'] += 1e-5
+    measured.dmux[-1] += 3e-4
+    measured.dx[0] -= 2e-4
+    measured.dmuy[1] += 4e-4
+    measured.uncertainty.update(dmux=1e-4, dmuy=2e-4, dx=1e-5, qy=1e-6)
+    weights = np.array([t.weight for t in opt.targets])
+    errors = np.array([1e-5, 3e-4, -2e-4, 4e-4])
+    sigma = np.array([1e-6, 1e-4, 1e-5, 2e-4])
+    metrics = opt.compute_metrics(measured)
+    assert metrics['objective'] == pytest.approx(np.sum((weights*errors)**2))
+    variance = np.sum(weights**4 * (4*sigma**2 * (errors**2 - sigma**2) + 2*sigma**4))
+    assert metrics['objective_variance'] == pytest.approx(variance)
+    step = np.linalg.lstsq(weights[:, None]*expected, -weights*errors, rcond=settings.rcond)[0]
+    np.testing.assert_allclose(opt.correction_direction(measured), step, atol=1e-12)
+    # Adding a single target changes the response, while preserving existing rows.
+    rows.insert(1, 10)
+    expanded = build(phase_problem)
+    np.testing.assert_array_equal(expanded.response.matrix, full.response.matrix[np.ix_(rows, columns)])
+    with pytest.raises(ValueError, match='Response shape'):
+        build(phase_problem, response=cached)
+    assert not np.allclose(expanded.correction_direction(measured), step)
+
+
+def test_repeated_phase_target_shares_one_noise_draw(phase_problem, monkeypatch):
+    module, _, reference, measurement, _ = phase_problem
+    make_targets = module.build_phase_optics_targets
+    def targets(*args):
+        first = make_targets(*args)[0]
+        second = first.copy()
+        second.tag = 'same reading'
+        return [first, second]
+    monkeypatch.setattr(module, 'build_phase_optics_targets', targets)
+    opt = build(phase_problem)
+    measured = measurement.from_twiss(reference, ideal=True)
+    measured.uncertainty['dmux'] = 1e-4
+    measured.dmux[0] += 2e-4
+    both = opt.compute_metrics(measured)
+    opt.targets[0].active = False
+    one = opt.compute_metrics(measured)
+    assert both['objective'] == pytest.approx(2 * one['objective'])
+    assert both['objective_variance'] == pytest.approx(4 * one['objective_variance'])
+    measured.dx[1] = 1.
+    assert opt.compute_metrics(measured)['objective'] == one['objective']
+    assert not opt.goal(measured)  # The physical Dx limit still applies.
+
+
 def test_phase_objective_weights_variance_and_goal(phase_problem):
     _, _, reference, measurement, settings = phase_problem
     optimizer = build(phase_problem)
@@ -111,7 +185,7 @@ def test_phase_objective_weights_variance_and_goal(phase_problem):
     measured.dmuy[:] -= 1e-4
     measured.dx[:] += 2e-4
     measured['qx'] += 2e-6
-    measured['noise_std'] = 1e-4
+    measured.uncertainty.update(dmux=1e-4, dmuy=1e-4)
     phase_error = np.array([np.full(4, 2e-4), np.full(4, -1e-4)])
     expected = np.sum((a*phase_error/1e-4)**2)/4 + (3*2e-4/1e-3)**2 + (2e-6/1e-5)**2
     metrics = optimizer.compute_metrics(measured)
@@ -120,7 +194,7 @@ def test_phase_objective_weights_variance_and_goal(phase_problem):
     variance = (4e-8 * max(np.dot(omega**4, phase_error.ravel()**2-1e-8), 0.)
                 + 2e-16*np.sum(omega**4))
     assert metrics['objective_variance'] == pytest.approx(variance)
-    measured['noise_std'] = 0.
+    measured.uncertainty.update(dmux=0., dmuy=0.)
     assert optimizer.compute_metrics(measured)['objective_variance'] == 0.
     assert optimizer.goal(measured)
     measured.dmux[0] += 2*settings.phase_max_tol

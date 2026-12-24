@@ -838,11 +838,11 @@ analytical derivative. Stopping goals, safety limits and diagnostics remain
 explicit decisions. A term that preserves the incoming optics, for example,
 can contribute to the fit without becoming a stopping condition.
 
-The [IP waist](corr_waist.py), [tune](corr_tune.py) and
-[chromaticity](corr_chromaticity.py) fits follow this rule. Some analytical
-responses, including phase optics, still define rows separately. When updating
-a module, test that adding a target in one place changes both the regenerated
-response and the step computed from a saved measurement.
+The [IP waist](corr_waist.py), [tune](corr_tune.py), [chromaticity](corr_chromaticity.py)
+and [phase optics](corr_optics.py) fits follow this rule. The coupling response
+still defines rows separately. When updating a module, test that adding a
+target in one place changes both the regenerated response and the step
+computed from a saved measurement.
 
 ## Shared observable measurements
 
@@ -921,8 +921,8 @@ Correction stages take `.correct(measured=..., ...)`, and use those readings
 for directions, acceptance and goals. Rejected trials restore the accepted
 readings without rewinding noise. `from_twiss(reference, ideal=True)` bypasses
 both perturbation hooks for clean targets. Each reading carries an
-`uncertainty` mapping of standard deviations, separate from correction weights;
-the existing optics acceptance still uses its phase-only variance model.
+`uncertainty` mapping of standard deviations, separate from correction weights.
+Phase optics uses this mapping when deciding whether to accept a trial.
 
 ## Phase-optics measurement and response
 
@@ -994,11 +994,14 @@ the direction, metrics and stopping checks. `run(co_guess=...)` acquires a new
 periodic Twiss with `chrom=False` and a snapshot. Evaluations never redraw noise;
 rollback must retain the baseline snapshot and leave the RNG stream advancing.
 
-`build_phase_optics_corr_optimizer` in `corr_optics.py` takes the prepared
-measurement, explicit interaction-point names and script-defined settings.
-It uses the installed individual normal-quadrupole trims. Its analytical
-response integrates phase, dispersion and tune derivatives through thick
-quadrupoles; model preparation does not track, probe knobs or draw noise.
+Edit `build_phase_optics_targets` and `build_phase_optics_vary` in
+[`corr_optics.py`](corr_optics.py) to change the fit. Run `100b` after a layout
+change. The default definitions keep the existing caches compatible.
+The analytical response integrates derivatives through each thick quadrupole
+without tracking, knob probes or noise draws. It selects rows by `target.tar`
+and maps `vary.name` to the corresponding magnet. For example, a `dmux` target
+at a BPM always means the advance to the next BPM in the measurement, even
+when that next BPM has no target. The last pair closes across the ring origin.
 
 The objective uses phase residuals scaled by `1e-4` turns, dispersion residuals
 weighted by `3e3` per metre, and tune residuals scaled by `1e-5`. Phase and
@@ -1011,9 +1014,13 @@ alpha or dedicated IP targets in this optimizer.
 without changing the machine, using the cached SVD with cutoff `1e-5`.
 `OpticsCorrection._direction` scales the entire vector to keep every increment
 within `0.5 m^-2` before trying gains.
-`compute_metrics` returns phase RMS/max, dispersion RMS, tune errors, the
-objective and its estimated variance from the snapshot's phase noise and actual
-weights. At zero configured noise that variance is zero. Combined acceptance
+`compute_metrics` sums the squares of `optimizer.weighted_residual(measured)`.
+It uses each active target's weight and the standard deviation in
+`measured.uncertainty` to estimate the objective variance. Two targets using
+the same reading share one noise draw. With the current settings only phase
+advances contribute noise. The physical diagnostics and stopping tests still
+cover every measured pair, horizontal dispersion and both tunes.
+Combined acceptance
 requires objective improvement greater than three times the square root of
 the summed baseline/trial variances, after orbit cleanup and any inner tune
 adjustment. The goal requires phase RMS below `3e-4` turns, phase

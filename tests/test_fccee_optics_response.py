@@ -2,6 +2,7 @@
 from pathlib import Path
 import importlib
 
+import numpy as np
 import pytest
 import xtrack as xt
 
@@ -98,3 +99,18 @@ def optics_problem(monkeypatch, temp_context_default_func):
     reference = line.twiss4d()
 
     return module, line, reference
+
+
+def test_named_quadrupole_derivatives_match_existing_blocks(optics_problem):
+    module, line, reference = optics_problem
+    magnets = ['qf0', 'qd2']
+    matrix, scales = module.normal_quadrupole_response(
+        line, reference, magnets, ['qf1'], ['qd4'], ['qf3'])
+    targets = [xt.Target('qy'), xt.Target('alfx', at='qd4'),
+               xt.Target('dx', at='qf3'), xt.Target('bety', at='qf1')]
+    selected, selected_scales = module.normal_quadrupole_response(
+        line, reference, magnets, targets=targets)
+    np.testing.assert_array_equal(selected, matrix[[6, 2, 4, 1]])
+    np.testing.assert_array_equal(selected_scales, scales)
+    with pytest.raises(ValueError, match='No analytical quadrupole response'):
+        module.normal_quadrupole_response(line, reference, magnets, targets=[xt.Target('qs')])

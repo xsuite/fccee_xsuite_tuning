@@ -70,8 +70,14 @@ def problem(monkeypatch, temp_context_default_func):
     return p
 
 
-def test_margin_uses_final_state_and_rejection_restores_all_groups(problem):
+def test_margin_uses_final_state_and_rejection_restores_all_groups(problem, monkeypatch):
     p = problem
+    readings = []
+    metrics = p.optics.compute_metrics
+    def record(measured):
+        readings.append(measured)
+        return metrics(measured)
+    monkeypatch.setattr(p.optics, 'compute_metrics', record)
     result = p.run()
     first, second = result.report['trials']
     assert not first['accepted'] and second['accepted']
@@ -81,6 +87,8 @@ def test_margin_uses_final_state_and_rejection_restores_all_groups(problem):
     assert p.orbit_calls[2].tx == 0. and p.orbit_calls[2].kick == pytest.approx(.11)
     assert len(p.direction_inputs) == 1 and p.direction_inputs[0].draw == 1
     assert result.measurement.draw == p.draws == 5  # No baseline remeasurement or RNG rewind.
+    assert len(readings) == 4  # Input, cleaned baseline, two trials.
+    assert readings[-1] is result.measurement
     assert result.report['status'] == 'converged'
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [0., .1], atol=1e-15)
     assert p.correction.last_trial is second
