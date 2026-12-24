@@ -1,13 +1,13 @@
 """Clearance solves, input validation and preservation of the selected launch."""
+import json
 from types import SimpleNamespace
 import numpy as np
 import pytest
 import transmission as module
 
 
-@pytest.mark.parametrize('scheme',['off_momentum','hybrid','betatron'])
 @pytest.mark.parametrize('dispersion',[-1.4,1.4])
-def test_schemes_keep_full_beam_clearance(monkeypatch,tmp_path,scheme,dispersion):
+def test_hybrid_keeps_full_beam_clearance(monkeypatch,tmp_path,dispersion):
     class Table(SimpleNamespace):
         def __getitem__(self,key):return getattr(self,key)
     def twiss(delta=0.):
@@ -20,25 +20,27 @@ def test_schemes_keep_full_beam_clearance(monkeypatch,tmp_path,scheme,dispersion
     monkeypatch.setattr(module,'prepare_radiating_line',lambda *a,**k:(line,sync))
     launch=np.diag([.00036,1e-6,1e-6,1e-6,.00243,.00038])
     monkeypatch.setattr(module,'gaussian_launch_map',lambda *a:launch.copy())
-    settings=module.TransmissionSettings(machine=tmp_path/'a',nominal_reference=tmp_path/'b',output_dir=tmp_path/'out',scheme=scheme)
+    settings=module.TransmissionSettings(machine=tmp_path/'a',nominal_reference=tmp_path/'b',output_dir=tmp_path/'out')
     result=module.solve_launch(settings)
     expected=4*np.hypot(.001,dispersion*settings.strong['sigma_delta'])+2.5*.00036+.0028
     assert result['separation_m']==pytest.approx(expected)
     assert result['energy_orbit_m']+result['betatron_displacement_m']==pytest.approx(expected,abs=1e-10)
     assert result['orbit']['delta']-.0001==pytest.approx(result['energy_offset'])
     assert result['synchronous_orbit']['zeta']==.0002
-    if scheme=='off_momentum':assert result['betatron_sigmas']==0
-    elif scheme=='hybrid':assert result['betatron_sigmas']==3
-    else:assert result['energy_offset']==0
+    assert result['scheme'] == 'hybrid'
+    assert result['betatron_sigmas'] == 3
+    assert result['energy_offset'] * dispersion > 0
 
 
-def test_invalid_and_no_bb_configurations(tmp_path):
+def test_invalid_population_and_profile_window(tmp_path):
     path=tmp_path/'machine.json';path.write_text('{}')
     settings=module.TransmissionSettings(machine=path,nominal_reference=path,output_dir=tmp_path/'output')
     settings.validate()
-    settings.beam_beam=False
-    with pytest.raises(ValueError,match='requires'):settings.validate()
-    settings.beamstrahlung='off';settings.validate()
+    population = settings.strong['population']
+    settings.strong['population'] = 0
+    with pytest.raises(ValueError,match='requires'):
+        settings.validate()
+    settings.strong['population'] = population
     settings.turns=100;settings.final_profile_turns=500
     with pytest.raises(ValueError,match='window'):settings.validate()
 
@@ -51,23 +53,23 @@ def test_refuses_to_overwrite_output(tmp_path):
     assert (output/'result').read_text()=='keep'
 
 
-def test_resume_accepts_json_roundtrip_but_rejects_changed_clearance(tmp_path, monkeypatch):
-    import hashlib
-    import json
-    import sys
-    from types import SimpleNamespace
-    path=tmp_path/'machine.json';path.write_text('{}')
-    output=tmp_path/'output';output.mkdir()
-    settings=module.TransmissionSettings(machine=path,nominal_reference=path,output_dir=output)
-    digest=hashlib.sha256(path.read_bytes()).hexdigest()
-    (output/'configuration.json').write_text(json.dumps(dict(
-        settings=module.serializable(settings),
-        input_sha256=dict(machine=digest,nominal_reference=digest))))
-    (output/'launch_geometry.json').write_text(json.dumps(dict(energy_offset=-.003,betatron_sigmas=3.)))
-    monkeypatch.setitem(sys.modules,'transmission_tracking',SimpleNamespace(track=lambda args:args))
-    settings.resume=True;settings.turns=9000
-    resumed=module.run_transmission(settings)
-    assert resumed.turns==9000 and resumed.resume
-    settings.clearance=(5.,2.5,.0028)
-    with pytest.raises(ValueError,match='Cannot change launch/physics'):
-        module.run_transmission(settings)
+def test_fresh_hybrid_run_passes_saved_launch_to_tracking(tmp_path, monkeypatch):
+    import transmission_tracking
+
+    path = tmp_path/'machine.json'
+    path.write_text('{}')
+    settings = module.TransmissionSettings(machine=path, nominal_reference=path, output_dir=tmp_path/'run')
+    geometry = dict(scheme='hybrid', betatron_sigmas=3., energy_offset=-.003)
+    monkeypatch.setattr(module, 'solve_launch', lambda settings: geometry)
+    monkeypatch.setattr(module, 'sketch_launch', lambda geometry, output: None)
+
+    def track(config, launch):
+        assert config is settings
+        assert launch == geometry == json.loads((config.output_dir/'launch_geometry.json').read_text())
+        saved = json.loads((config.output_dir/'configuration.json').read_text())
+        assert saved['settings']['clearance'] == list(config.clearance)
+        assert saved['input_sha256']['machine'] == saved['input_sha256']['nominal_reference']
+        return 'tracked'
+
+    monkeypatch.setattr(transmission_tracking, 'track', track)
+    assert module.run_transmission(settings) == 'tracked'

@@ -119,7 +119,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         assert source.read_bytes() == b'global'
         assert settings == commissioning_ip_settings()
         assert joint_fit == commissioning_joint_fit(make_commissioning_settings())
-        assert joint_fit.joint_repair and joint_fit.feedback.joint
+        assert joint_fit.feedback.joint
         out.mkdir()
         target = out/'corrected_machine.json.gz'
         target.write_bytes(b'skew')
@@ -162,7 +162,6 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         assert not (tmp_path/'experiments/commissioning_132504/final_machine.json.gz').exists()
         return
     ns = runpy.run_path(str(script))
-    assert ns['RUN_CHROMATIC_OPTICS']
     final = ns['OUTPUT_DIR']/'final_machine.json.gz'
     if case=='skew_failed':
         assert calls==['ip'] and not final.exists()
@@ -218,10 +217,10 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     monkeypatch.setattr(normal,'ChromaticOpticsEvaluation',lambda *a,**kw:ev)
     monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
     monkeypatch.setattr(normal, 'build_chromatic_optics_optimizer', lambda *a, **kw: object())
-    def optimize(*args, optimizer):
+    def optimize(correction, report):
         if case=='exception':raise RuntimeError('unstable')
         return dict(initial_objective=1.,objective=.5,accepted_steps=int(case!='no_step'),
-                    stop_reason='test',u=np.ones(1),values=np.zeros(1))
+                    stop_reason='test',values=np.zeros(1))
     monkeypatch.setattr(normal,'fit_chromatic_optics',optimize)
     validations=iter([case=='invalid_input',case=='grid'])
     monkeypatch.setattr(normal,'validation',lambda ev:{'+0.0090':dict(error='mode') if next(validations) else dict(qx=170.13)})
@@ -253,8 +252,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ((-.003, .003), 'matching momentum offsets'),
 ])
 def test_incompatible_joint_settings_fail_before_global_work(tmp_path, offsets, reason):
-    config = runner.CommissioningRunConfig(123, tmp_path, tmp_path/'out',
-                                            run_chromatic_optics=True)
+    config = runner.CommissioningRunConfig(123, tmp_path, tmp_path/'out')
     ip = replace(commissioning_ip_settings(), momentum_offsets=offsets)
     with pytest.raises(ValueError, match=reason):
         runner.run_commissioning(config, ip_settings=ip)
@@ -288,7 +286,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         assert settings == ip.waist_feedback
     monkeypatch.setattr(corr_ip, 'IPOrbitTuneFeedback', feedback)
     monkeypatch.setattr(corr_ip, 'fit_waist',lambda *a,**kw:dict(
-        u=np.zeros(1),target_met=False,metrics=metrics,stop_reason='stalled'))
+        target_met=False,metrics=metrics,stop_reason='stalled'))
     def skew(source, output, *args):
         assert source.read_bytes()==b'waist'
         assert args[-3] == fit
@@ -299,7 +297,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
             reloaded_orbit_rms_m={'x':0.,'y':0.},reloaded_tune_errors=[0.,0.],
             accepted_steps=1,acceptance_failures=[],target_met=True)
     monkeypatch.setattr(corr_joint_ip, 'run_chromatic_dy_and_coupling',skew)
-    candidate, report = corr_ip.run_ip_correction(tmp_path/'global',tmp_path/'out',tmp_path,
+    candidate, report = corr_ip.IPCorrection().run(tmp_path/'global',tmp_path/'out',tmp_path,
                                                    **(dict(settings=ip, joint_fit=fit) if supply_fit else {}))
     assert [row['stage'] for row in report['history']] == ['waist', 'chromatic_dy_and_coupling']
     assert candidate.read_bytes()==b'skew'
@@ -364,10 +362,9 @@ def test_refit_cannot_move_the_original_waist_reference():
 
 def test_polishing_miss_requires_valid_nominal_optics():
     report=dict(status='polishing_incomplete',nominal_reached=True,polishing=dict(status='stalled'))
-    assert workflow.global_ready(report,True)
-    assert not workflow.global_ready(report,False)
-    assert not workflow.global_ready(dict(report,nominal_reached=False),True)
-    assert not workflow.global_ready(dict(report,polishing=dict(status='failed')),True)
+    assert workflow.global_ready(report)
+    assert not workflow.global_ready(dict(report,nominal_reached=False))
+    assert not workflow.global_ready(dict(report,polishing=dict(status='failed')))
 
 
 def test_failure_removes_stale_final_and_keeps_checkpoint(tmp_path):
@@ -460,35 +457,29 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
 
 
 @pytest.mark.parametrize('incoming_beta', [.003, .00574, 1.2])
-@pytest.mark.parametrize('commissioning', [False, True])
-def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta, commissioning):
+def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingCorrection,
         ChromaticDyAndCouplingMeasurement, ChromaticDyAndCouplingSettings,
         build_chromatic_dy_and_coupling_constraints)
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.settings = skew_preservation_settings(commissioning_ip_settings(),
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
-    ev.model = SimpleNamespace(ii=np.array([0]), ref=dict(betx=np.array([.4]), bety=np.array([.0008])))
+    ev.model = SimpleNamespace(line=None, ii=np.array([0]), ref=dict(betx=np.array([.4]), bety=np.array([.0008])))
     ev.base_off = {}
     keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
             'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
-    if commissioning:
-        ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
-        ev.fit_rows = slice(None)
-        ev.baseline = None
-        ev.model.norm = 1.
-        keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
+    ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
+    ev.baseline = SimpleNamespace(qx=170.13, qy=138.2)
+    ev.model.norm = 1.
+    keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
     ev.slices = {key:(slice(i,i+1), .005) for i,key in enumerate(keys)}
     ev.target = np.zeros(len(keys))
     ev.target[2:4] = np.log([.4, .0008]) / .005
     with np.errstate(all='raise'):
-        if commissioning:
-            measurement = ChromaticDyAndCouplingMeasurement(ev)
-            measurement.readings = [measurement.rows(key)[0] for key in keys]
-            measurement.bind_limits(build_chromatic_dy_and_coupling_constraints(measurement))
-            groups = {g['name']:g for g in ev.constraints}
-        else:
-            groups = {g['name']:g for g in ev.make_constraints()}
+        measurement = ChromaticDyAndCouplingMeasurement(ev, optics=None)
+        measurement.readings = [measurement.rows(key)[0] for key in keys]
+        measurement.bind_limits(build_chromatic_dy_and_coupling_constraints(measurement))
+        groups = {g['name']:g for g in ev.constraints}
     for name in ('ip_alfx', 'ip_alfy'):
         assert groups[name]['radius'] * .005 == pytest.approx(.039)
     for name in ('ip_log_betx', 'ip_log_bety'):

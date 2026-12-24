@@ -72,12 +72,8 @@ def test_shared_rows_activation_and_physical_status():
         opt.targets['right'].weight = weight
         step = opt.compute_constrained_lstsq_step(action_results=data)
         np.testing.assert_allclose(step, [.5, .5], atol=1e-6)
-    now = opt.constraint_status(action_results=data)
-    predicted = opt.constraint_status(action_results=data, knob_changes=step)
-    assert now['value', 'dx'] == 0.
-    assert predicted['value', 'dx'] == pytest.approx(.5)
-    assert predicted['value', 'rdt'] == pytest.approx(np.sqrt(.5))
-    assert predicted.met.all()
+    prediction = opt.response.matrix @ step
+    assert np.linalg.norm(prediction[1:]) == pytest.approx(np.sqrt(.5))
     assert opt.get_knob_values() == {'a': 1., 'b': -2.}
 
     opt.constraints['dx'].active = False
@@ -130,7 +126,6 @@ def test_infeasible_and_missing_measurements():
     opt, data = make_optimizer()
     opt.set_response(np.zeros((3, 2)))
     next(iter(data.values()))['phase'] = 2.
-    assert not opt.constraint_status(action_results=data)['met', 'phase']
     _, info = opt.compute_constrained_lstsq_step(action_results=data, return_info=True)
     assert not info['success']
     with pytest.raises(RuntimeError, match='Constrained least squares failed'):
@@ -162,9 +157,8 @@ def test_callable_uses_declared_unweighted_observables_and_physical_steps():
     step, info = opt.compute_constrained_lstsq_step(action_results=[reading], return_info=True)
     np.testing.assert_allclose(step, [.5, 0.], atol=1e-7)
     assert info['active_constraints'] == ['mixed']
-    assert opt.constraint_status(action_results=[reading]).value[0] == 1.
-    status = opt.constraint_status(action_results=[reading], knob_changes=step)
-    assert status.met[0] and status.value[0] == pytest.approx(3.75)
+    predicted = np.array([0., 1., -2.]) + (opt.response.matrix @ step)[[1, 0, 2]]
+    assert opt.constraints['mixed'].evaluate(predicted) == pytest.approx(3.75)
     opt.constraints['mixed'].active = False
     assert opt.compute_constrained_lstsq_step(action_results=[reading]) == pytest.approx([4., 0.])
     assert opt.get_knob_values() == {'a': 2., 'b': 3.}

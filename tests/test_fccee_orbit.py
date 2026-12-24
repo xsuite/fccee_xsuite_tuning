@@ -2,7 +2,6 @@
 from copy import copy
 import importlib
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest

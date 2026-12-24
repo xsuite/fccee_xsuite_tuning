@@ -334,10 +334,3 @@ def skew_quadrupole_derivatives(reference, optics, observations):
         * optics['dx'][None, :]
     )
     return derivatives
-
-
-def skew_quadrupole_response(line, reference, groups, observations):
-    """Standalone matrix in Re/Im f1001, Re/Im f1010, Dy block order and knob scales."""
-    optics = skew_quadrupole_optics(line, reference, groups)
-    derivatives = skew_quadrupole_derivatives(reference, optics, observations)
-    return np.vstack(list(derivatives.values())), optics['scale']

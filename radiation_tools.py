@@ -1,5 +1,4 @@
 """Shared radiation preparation and Gaussian launch maps; no workflow side effects."""
-from pathlib import Path
 import json
 import numpy as np
 import xtrack as xt
@@ -10,10 +9,8 @@ STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9, dzeta=1e-7, ddelta=1
 MAX_CONTINUATION_STEP = 5e-4
 MIN_CONTINUATION_STEP = 1e-6
 
-def notify_progress(message, **values):
-    pass
 
-def injection_optics(line, synchronous_twiss, offset, *, label='Machine'):
+def injection_optics(line, synchronous_twiss, offset):
     """Continue the radiating orbit to the requested momentum without retuning RF.
 
     5D optics closes x, px, y, py and delta, allowing zeta to slip per turn.
@@ -41,23 +38,23 @@ def injection_optics(line, synchronous_twiss, offset, *, label='Machine'):
             continue
         tw, current = candidate, trial
         reached.append(current)
-        notify_progress(f'{label} injection optics: delta={current:+.6f}',
-                        injection_delta=current)
         print(f'Injection optics: delta={current:+.6f}, '
               f'Qx={tw.qx:.6f}, Qy={tw.qy:.6f}', flush=True)
         step = min(MAX_CONTINUATION_STEP, 2 * step, abs(target - current))
     return tw, np.asarray(reached)
 
-def prepare_radiating_line(path, label="Machine", *, start="septum.p"):
+
+def prepare_radiating_line(path, *, start="septum.p"):
     """Prepare a private reload, accepting a saved Line or the nominal Environment."""
-    notify_progress(f'Loading {label} lattice')
     loaded = xt.load(path, with_progress=False)
     line = loaded if isinstance(loaded, xt.Line) else loaded.z_p
-    return line, enable_radiation(line, label, start=start)
+    configure_radiating_line(line, start=start)
+    tw = line.twiss(method='6d', radiation_method='full', chrom=False, steps_R_matrix=STEPS_R_MATRIX)
+    return line, tw
 
 
-def configure_radiating_line(line, *, start, progress):
-    """Keep the commissioning taper on reload. Only untapered legacy inputs need compensation."""
+def configure_radiating_line(line, *, start):
+    """Preserve the fixed taper on corrected machines and compensate the clean reference."""
     line.twiss_default.clear()
     line.cycle(name_first_element=start, inplace=True)
     if line.tracker is None:
@@ -69,23 +66,16 @@ def configure_radiating_line(line, *, start, progress):
     line.configure_radiation(model=None)
     orbit = line.twiss4d(chrom=False)
     line.configure_radiation(model='mean')
-    progress('Compensating energy loss and tapering')
     line.compensate_radiation_energy_loss(co_guess=orbit.particle_on_co)
 
-
-def enable_radiation(line, label="Machine", *, start="septum.p"):
-    """Compute independent synchronous optics for tracking or validation."""
-    configure_radiating_line(line, start=start, progress=lambda msg: notify_progress(f'{label}: {msg}'))
-    notify_progress(f'{label}: computing synchronous radiation optics')
-    tw = line.twiss(method='6d', radiation_method='full', chrom=False,
-                    steps_R_matrix=STEPS_R_MATRIX)
-    return tw
 
 def snapshot(particles):
     """Keep all coordinates and losses in launch order despite reordering."""
     order = np.argsort(np.asarray(particles.particle_id))
     return {key: np.asarray(getattr(particles, key))[order].copy()
             for key in (*COORDINATES, 'particle_id', 'state', 'at_turn', 'at_element')}
+
+
 def report_json(value):
     """Preserve diagnostic structure while making nonfinite failures writable."""
     if isinstance(value,dict):return {k:report_json(v) for k,v in value.items()}

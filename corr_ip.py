@@ -23,7 +23,7 @@ from optics_scan import OpticsScan
 import ip_response_cache as ip_response
 from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
 from ip_correction_steps import fit_waist, trim_report
-from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_targets_met
+from corr_waist import build_waist_corr_optimizer, waist_targets_met
 from correction_quality import require_finite, target_issues, warning_issues
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
@@ -41,16 +41,13 @@ class IPFeedbackSettings(FeedbackSettings):
     orbit_floor_m: float = 2e-11
     orbit_reduction: float = 1e-3
     orbit_rcond: float = 1e-8
-    orbit_regularization_weight: float = 0.
-    tune_gain: float = 1.
 
     def __post_init__(self):
         super().__post_init__()
         if not isinstance(self.max_orbit_steps, int) or self.max_orbit_steps < 1 or self.tune_tolerance is None:
             raise ValueError('IP feedback requires an orbit solve and a tune tolerance')
         if not (0 <= self.orbit_floor_m < np.inf and 0 <= self.orbit_reduction <= 1
-                and 0 <= self.orbit_rcond < 1 and 0 <= self.orbit_regularization_weight < np.inf
-                and 0 < self.tune_gain < np.inf):
+                and 0 <= self.orbit_rcond < 1):
             raise ValueError('Invalid IP feedback settings')
 
 
@@ -61,9 +58,6 @@ CHROMATIC_FEEDBACK = IPFeedbackSettings(tune_tolerance=1e-6, orbit_tolerance_m=1
 class IPSettings:
     start: str = 'inj_kick1.1.p'
     max_iterations: int = 12
-    check_directions: int = 0  # Optional diagnostic; routine correction makes no probes.
-    allow_measured_fallback: bool = False
-    response_tolerance: float = .2
     minimum_relative_improvement: float = 1e-4
     # Live feedback only. Nominal calibration uses the fixed IPFeedbackSettings defaults.
     waist_feedback: IPFeedbackSettings = IPFeedbackSettings()
@@ -145,42 +139,19 @@ class Model:
                     ('global_cminus', np.array([tw.c_minus_re_0, tw.c_minus_im_0]), 3e-4)])
         return out
 
-    def vector(self, tw):
-        return np.concatenate([np.asarray(values)/scale for _,values,scale in self.blocks(tw)])
-
-    def target(self, initial):
-        nominal = {name: values for name,values,_ in self.blocks(self.ref)}
-        result = []
-        for name, values, scale in self.blocks(initial):
-            # Preserve globally corrected orbit/optics, restore nominal IP beta;
-            # use zero IP waist/dispersion/coupling and zero global complex RDTs.
-            if name.startswith('ip_log_'):
-                values = nominal[name]
-            elif name.startswith('ip_') or 'f1001' in name or 'f1010' in name or name == 'global_cminus':
-                values = np.zeros_like(values)
-            result.extend(values/scale)
-        return np.asarray(result)
-
-    def definitions(self, stage):
-        meta = self.line.metadata['correction_knobs']
-        pairs = [(k,g[0]) for k,g in zip(meta['coupling']['knobs'], meta['coupling']['magnet_groups'])
-                 if g[0].startswith(('sdy','sdm','sfm','sfx','scrab'))]
-        scales = [1e-3/np.sqrt(self.ref['betx',n]*self.ref['bety',n]) for k,n in pairs]
+    def chromatic_response_metadata(self):
         reference = json.loads((self.reference_dir / 'reference.json').read_text())
-        definitions = dict(version=2, inner_feedback='restore baseline BPM orbit and tunes', stage=stage, reference_sha256=reference['reference_sha256'],
+        return dict(version=3, inner_feedback='restore baseline BPM orbit and tunes',
+            stage='chromatic_dy_and_coupling', reference_sha256=reference['reference_sha256'],
             implementation_sha256=ip_response.fingerprint([inspect.getsource(item) for item in
-                (Model, *FEEDBACK_SOURCES, Evaluation, nominal_model, ip_response.measure,
+                (Model, *FEEDBACK_SOURCES, nominal_model, ip_response.measure,
                  IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback)]),
             xtrack_version=xt.__version__, radiation='mean', method='5d',
             radiation_method=self.kw['radiation_method'], delta0=self.kw['delta0'],
             taper=self.line.metadata['commissioning']['fixed_taper_sha256'],
-            delta='nominal local momentum',
             reference_tunes=[float(self.ref.qx), float(self.ref.qy), float(self.ref.qs)],
-            knobs=[k for k,n in pairs], magnets=[n for k,n in pairs], scales=list(map(float,scales)),
             ips=IPS, bpm_names=[self.names[i] for i in self.obs], steps_R_matrix=self.kw['steps_R_matrix'],
-            blocks=[dict(name=name, length=len(values), scale=float(scale)) for name,values,scale in self.blocks(self.ref)],
-            finite_difference_step=.25, ridge=.03)
-        return definitions
+            ridge=.03)
 
     def metrics(self, tw):
         return dict(qx=float(tw.qx), qy=float(tw.qy), qs=float(tw.qs), c_minus=float(tw.c_minus),
@@ -232,7 +203,7 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
         measured = self.tune_optimizer.measurement.from_twiss(tw, ideal=True)
         values = np.asarray(self.line.get(self.tune_knobs))
         dk = self.tune_optimizer.correction_direction(measured, knob_values=values)
-        self.line.set(self.tune_knobs, values + self.settings.tune_gain * dk)
+        self.line.set(self.tune_knobs, values + dk)
         # A strict pass starts with a fresh orbit-only solve instead.
         return (self.model.twiss() if self.settings.joint else None), None
 
@@ -263,8 +234,7 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
             measured = self.orbit_measurement.from_twiss(tw, ideal=True)
             for opt in self.orbit_optimizers.values():
                 values = np.asarray(self.line.get(opt.knob_names))
-                dk = opt.correction_direction(measured, knob_values=values,
-                    knob_regularization_weight=self.settings.orbit_regularization_weight)
+                dk = opt.correction_direction(measured, knob_values=values)
                 self.line.set(opt.knob_names, values + dk)
             tw = self.line.twiss(co_guess=tw.particle_on_co, **kw)
             errors = self.errors(tw)
@@ -274,11 +244,7 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
 def orbit_response_data(reference_dir):
     """Bind both inner corrections to the nominal beta-star cache from 100b."""
     cache = CachedResponses(Path(reference_dir) / GLOBAL_RESPONSES / 'optics_000')
-    data = {key: cache[key] for key in ('orbit_x', 'orbit_y', 'tunes')}
-    if cache.metadata['tunes'].get('separate_fit_matrix'):
-        # An extended global fit has a different SVD. Use its physical two-family block.
-        data['tunes'] = np.load(cache.directory / 'tunes_matrix.npy')
-    return data
+    return {key: cache[key] for key in ('orbit_x', 'orbit_y', 'tunes')}
 
 
 # These declarations also affect every nominal IP response probe.
@@ -299,26 +265,6 @@ def nominal_model(reference_dir, settings):
     tw = reference_twiss(line)
     kw = dict(correction_kwargs(tw.delta[0]), chrom=False)
     return Model(line,tw,kw,reference_dir)
-
-
-class Evaluation:
-    """Each trial starts from identical inner-corrector values and restores orbit/tunes."""
-    def __init__(self, model, stage, feedback):
-        self.model, self.stage, self.feedback = model, stage, feedback
-        self.spec = model.definitions(stage)
-        self.knobs = self.spec['knobs']
-        self.last_twiss = None
-        self.last_feedback = None
-
-    def set(self, values):
-        self.feedback.reset()
-        self.model.line.set(self.knobs,values)
-
-    def evaluate(self):
-        tw, iterations = self.feedback.correct()
-        self.last_feedback = check_inner_feedback(iterations)
-        self.last_twiss = tw
-        return self.model.vector(tw)
 
 
 def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, progress_callback=None):
@@ -379,13 +325,6 @@ def record_joint_quality(progress, settings, joint_fit):
     progress['warnings'] = waist['warnings'] + skew['warnings']
 
 
-def run_ip_correction(input_file, output_dir, reference_dir, *, settings=None, progress_callback=None,
-                      joint_fit=None, prepared=None):
-    """Standalone file-based entry point for an existing global checkpoint."""
-    return IPCorrection().run(input_file, output_dir, reference_dir, settings=settings,
-        progress_callback=progress_callback, joint_fit=joint_fit, prepared=prepared)
-
-
 class IPCorrection:
     """Run the radiating IP stages on a single line and retain their evaluations."""
 
@@ -402,8 +341,7 @@ class IPCorrection:
         require_finite(waist['metrics'], 'waist')
         if 'objective' in waist:
             require_finite(waist['objective'], 'waist objective')
-        event(stage, 'correcting', 'Fitting chromatic Dy and coupling', response_source=row['response_source'],
-              response_check=dict(skipped=True, reason='Nominal BPM RDT response'))
+        event(stage, 'correcting', 'Fitting chromatic Dy and coupling', response_source=row['response_source'])
 
         def record_iteration(item):
             item = report_json(item)
@@ -535,41 +473,17 @@ class IPCorrection:
             raise ValueError('Actual waist probe settings differ from the cache')
         evaluation = self.waist_correction = optimizer.correction
         evaluation.spec = spec
-        knobs,scales = spec['knobs'],np.asarray(spec['scales'])
+        knobs = spec['knobs']
         values = np.array(line.get(knobs),float)
-        check = dict(skipped=True, reason='Cached-only mode: no directional probes', passed=None)
-        if settings.check_directions:
-            # Compare both directions in the same units used by the fit.
-            def evaluate():
-                return optimizer.weighted_residual(evaluation.measure(ideal=True))
-            check = ip_response.check(optimizer.response.svd.matrix, evaluation.set, evaluate,
-                values, scales, directions=settings.check_directions, tolerance=settings.response_tolerance)
-        row = dict(stage=stage,nominal_response_check=check,response_source='nominal cache',iterations=[])
+        row = dict(stage=stage, response_source='nominal cache', iterations=[])
         progress['history'].append(row)
-        event(stage,'correcting','IP response check complete',response_check=check,response_source=row['response_source'])
-        measured = False
-        def fallback(current,reason):
-            if not settings.allow_measured_fallback:
-                raise RuntimeError('Seed-specific response measurement is disabled')
-            row['fallback_reason'] = reason
-            row['response_source'] = 'measured on seed'
-            save_json(output/'progress.json',progress)
-            event(stage,'calibrating',reason,completed=0,total=len(knobs),
-                  response_source=row['response_source'])
-            matrix = measure_waist_response(optimizer)
-            metadata=dict(spec,provenance=dict(reason=reason,values=current.tolist(),
-                input_sha256=hashlib.sha256(self.input_file.read_bytes()).hexdigest()))
-            return ip_response.save(output/f'{stage}_measured_response.npz',metadata,matrix)
-        if check.get('passed') is False and settings.allow_measured_fallback:
-            response=fallback(values,'Nominal directional check failed');measured=True
-            optimizer.set_response(response['matrix'])
+        event(stage, 'correcting', 'Fitting IP waist', response_source=row['response_source'])
+
         def report_iteration(item):
             row['iterations'].append(item)
             save_json(output/'progress.json',progress)
             event(stage,'correcting','IP correction trial evaluated',response_source=row['response_source'],**item)
-        outcome = fit_waist(evaluation, values, scales, settings=settings,
-                            measured=measured, fallback=fallback, report=report_iteration)
-        outcome.pop('u')
+        outcome = fit_waist(evaluation, values, settings=settings, report=report_iteration)
         row.update(outcome)
         row['elapsed_s'] = time.perf_counter()-stage_started
         line.to_json(output/f'after_{stage}.json.gz')

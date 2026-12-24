@@ -1,9 +1,7 @@
 """Launch geometry and configuration for independent transmission experiments."""
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 import hashlib
-import json
 
 import numpy as np
 from scipy.optimize import brentq
@@ -17,13 +15,10 @@ class TransmissionSettings:
     machine: Path
     nominal_reference: Path
     output_dir: Path
-    scheme: str = 'hybrid'  # off_momentum, betatron, hybrid
     start: str = 'septum.p'
     monitor_ip: str = 'ipa'
     hybrid_betatron_sigmas: float = 3.
     clearance: tuple = (4., 2.5, .0028)  # circulating sigmas, injected sigmas, metres
-    injected_dispersion: str = 'zero'  # zero or matched to the off-energy ring
-    momentum_sign: int | None = None  # None selects the sign giving positive x separation.
     maximum_momentum_offset: float = .02
     num_particles: int = 50
     turns: int = 6000
@@ -32,11 +27,6 @@ class TransmissionSettings:
     final_profile_turns: int = 500
     threads: int = 4
     aperture_radius: float = .025
-    beam_beam: bool = True
-    beamstrahlung: str = 'quantum'
-    errors: bool = True
-    resume: bool = False
-    validate_checkpoint_resume: bool = True
     label: str = 'Corrected lattice'
     bunch: dict = field(default_factory=lambda: dict(gemitt_x=.12e-9, gemitt_y=10e-12,
         sigma_delta=.00038, sigma_zeta=.00243, bunch_seed=1131977, radiation_seed=1141977))
@@ -46,12 +36,6 @@ class TransmissionSettings:
         population_scale=.5))
 
     def validate(self):
-        if self.scheme not in ('off_momentum','hybrid','betatron'):
-            raise ValueError('SCHEME must be off_momentum, hybrid or betatron')
-        if self.injected_dispersion not in ('zero','matched'):
-            raise ValueError('INJECTED_DISPERSION must be zero or matched')
-        if self.momentum_sign not in (None,-1,1):
-            raise ValueError('MOMENTUM_SIGN must be None, -1 or +1')
         if self.monitor_ip not in ('ipa','ipd','ipg','ipj'):
             raise ValueError('Select one of the four physical IP markers')
         if self.turns <= 0 or self.block_turns <= 0 or self.turns % self.block_turns:
@@ -67,9 +51,7 @@ class TransmissionSettings:
             raise ValueError('Clearance, aperture and maximum offset must be finite and positive')
         if not np.isfinite(self.hybrid_betatron_sigmas) or self.hybrid_betatron_sigmas<0:
             raise ValueError('Hybrid betatron amplitude must be finite and nonnegative')
-        if self.beamstrahlung not in ('off','quantum'):
-            raise ValueError('BEAMSTRAHLUNG must be off or quantum')
-        if self.beamstrahlung=='quantum' and (not self.beam_beam or self.strong['population']<=0):
+        if self.strong['population'] <= 0:
             raise ValueError('Quantum beamstrahlung requires a nonzero beam-beam population')
         for name in ['population','gemitt_x','gemitt_y','sigma_delta','sigma_zeta']:
             value=self.strong[name]
@@ -85,10 +67,9 @@ class TransmissionSettings:
 
 def serializable(settings):
     data=asdict(settings)
-    for k in ['machine','nominal_reference','output_dir']:data[k]=str(Path(data[k]).resolve())
-    # Match the representation read back from configuration.json on resume
-    # (in particular, clearance tuples become JSON arrays).
-    return json.loads(json.dumps(data))
+    for key in ('machine', 'nominal_reference', 'output_dir'):
+        data[key] = str(Path(data[key]).resolve())
+    return data
 
 
 def solve_launch(settings):
@@ -96,13 +77,16 @@ def solve_launch(settings):
     line,sync=prepare_radiating_line(settings.machine,start=settings.start)
     kw=dict(method='6d',radiation_method='full',radiation_analysis=True,chrom=False,steps_R_matrix=STEPS_R_MATRIX)
     sync=line.twiss(co_guess=sync.particle_on_co,**kw)
-    nominal,nt=prepare_radiating_line(settings.nominal_reference,'Clean launch reference',start=settings.start)
+    nominal,nt=prepare_radiating_line(settings.nominal_reference,start=settings.start)
     nt=nominal.twiss(co_guess=nt.particle_on_co,**kw)
     sigma_beta=float(np.sqrt(nt.betx[0]*nt.eq_gemitt_x))
     stored=float(np.hypot(np.sqrt(sync.betx[0]*sync.eq_gemitt_x),sync.dx[0]*settings.strong['sigma_delta']))
     base_map=gaussian_launch_map(nominal,nt,settings.bunch)
+    launch=replace_horizontal_dispersion(base_map,np.zeros(2),settings.bunch['sigma_delta'])
+    injected=float(np.linalg.norm(launch[0]))
     ns,ni,gap=settings.clearance
-    amplitude=0. if settings.scheme=='off_momentum' else settings.hybrid_betatron_sigmas*sigma_beta
+    separation=ns*stored+ni*injected+gap
+    amplitude=settings.hybrid_betatron_sigmas*sigma_beta
     cache={0.:sync}
     trials=[]
 
@@ -110,44 +94,30 @@ def solve_launch(settings):
         if offset not in cache:
             nearest=min(cache,key=lambda x:abs(x-offset))
             cache[offset]=line.twiss(method='5d',delta0=float(sync.delta[0])+offset,
-                co_guess=cache[nearest].particle_on_co,only_orbit=(settings.injected_dispersion=='zero'),
+                co_guess=cache[nearest].particle_on_co,only_orbit=True,
                 radiation_method='full',chrom=False,steps_R_matrix=STEPS_R_MATRIX)
         off=cache[offset]
-        if settings.injected_dispersion=='zero':
-            dispersion=np.zeros(2)
-        elif settings.bunch['sigma_delta']:
-            dispersion=gaussian_launch_map(line,off,settings.bunch)[:2,5]/settings.bunch['sigma_delta']
-        else:
-            dispersion=np.array([off.dx[0],off.dpx[0]])
-        launch=replace_horizontal_dispersion(base_map,dispersion,settings.bunch['sigma_delta'])
-        injected=float(np.linalg.norm(launch[0]))
-        separation=ns*stored+ni*injected+gap
         error=float(off.x[0]-sync.x[0])+amplitude-separation
         trials.append(dict(offset=offset,residual_m=error))
         print(f'Launch solve: delta={100*offset:+.6f}%, residual={1e3*error:+.6f} mm',flush=True)
-        return error,separation,injected,off
+        return error
 
-    if settings.scheme=='betatron':
-        offset=0.
-        _,separation,injected,off=evaluate(offset)
-        amplitude=separation
+    if evaluate(0.)>0:
+        raise ValueError('Hybrid betatron amplitude already exceeds the required separation')
+    sign=1 if sync.dx[0]>0 else -1
+    previous=0.
+    for magnitude in np.arange(.0005,settings.maximum_momentum_offset+.00025,.0005):
+        edge=float(sign*magnitude)
+        if evaluate(edge)>=0:break
+        previous=edge
     else:
-        start_error,*_=evaluate(0.)
-        if start_error>0:
-            raise ValueError('Hybrid betatron amplitude already exceeds the required separation')
-        sign=settings.momentum_sign or (1 if sync.dx[0]>0 else -1)
-        previous=0.
-        for magnitude in np.arange(.0005,settings.maximum_momentum_offset+.00025,.0005):
-            edge=float(sign*magnitude)
-            if evaluate(edge)[0]>=0:break
-            previous=edge
-        else:
-            raise ValueError('No clearance solution within MAXIMUM_MOMENTUM_OFFSET at this element')
-        offset=float(brentq(lambda d:evaluate(d)[0],*sorted([previous,edge]),xtol=1e-11))
-        error,separation,injected,off=evaluate(offset)
-        if abs(error)>1e-8:raise RuntimeError('Launch clearance solve failed')
+        raise ValueError('No clearance solution within MAXIMUM_MOMENTUM_OFFSET at this element')
+    offset=float(brentq(evaluate,*sorted([previous,edge]),xtol=1e-11))
+    error=evaluate(offset)
+    off=cache[offset]
+    if abs(error)>1e-8:raise RuntimeError('Launch clearance solve failed')
     orbit={k:float(off[k][0]) for k in COORDINATES}
-    return dict(scheme=settings.scheme,energy_offset=offset,betatron_sigmas=float(amplitude/sigma_beta),
+    return dict(scheme="hybrid",energy_offset=offset,betatron_sigmas=float(amplitude/sigma_beta),
         stored_sigma_x_m=stored,injected_sigma_x_m=injected,sigma_beta_m=sigma_beta,
         separation_m=separation,energy_orbit_m=float(off.x[0]-sync.x[0]),betatron_displacement_m=amplitude,
         gap_m=gap,clearance=list(settings.clearance),start=settings.start,orbit=orbit,
@@ -187,26 +157,12 @@ def run_transmission(settings):
     configuration=serializable(settings)
     fingerprints={name:hashlib.sha256(Path(getattr(settings,name)).read_bytes()).hexdigest()
                   for name in ['machine','nominal_reference']}
-    if settings.resume:
-        previous=json.loads((output/'configuration.json').read_text())
-        # Only extend time / change rendering cadence; preserve physics and RNG.
-        ignored={'turns','resume','plot_every','validate_checkpoint_resume'}
-        if {k:v for k,v in previous['settings'].items() if k not in ignored} != {k:v for k,v in configuration.items() if k not in ignored}:
-            raise ValueError('Cannot change launch/physics settings when resuming')
-        if previous['input_sha256']!=fingerprints:raise ValueError('Input lattice changed since checkpoint')
-        geometry=json.loads((output/'launch_geometry.json').read_text())
-    else:
-        if output.exists():raise FileExistsError(f'Choose a new OUTPUT_DIR: {output}')
-        output.mkdir(parents=True)
-        save_json(output/'configuration.json',dict(settings=configuration,input_sha256=fingerprints))
-        geometry=solve_launch(settings)
-        save_json(output/'launch_geometry.json',geometry)
-        sketch_launch(geometry,output)
-    args=SimpleNamespace(**asdict(settings),clearance_envelopes=settings.clearance,
-        energy_offset=geometry['energy_offset'],betatron_sigmas=geometry['betatron_sigmas'],offenergy_orbit_guess=None)
-    for k in ['machine','nominal_reference','output_dir']:setattr(args,k,Path(getattr(args,k)))
-    if settings.scheme=='off_momentum' and settings.injected_dispersion=='zero':
-        args.offenergy_orbit_guess=output/'offenergy_orbit.json'
-        save_json(args.offenergy_orbit_guess,geometry['orbit'])
+    if output.exists():
+        raise FileExistsError(f'Choose a new OUTPUT_DIR: {output}')
+    output.mkdir(parents=True)
+    save_json(output/'configuration.json',dict(settings=configuration,input_sha256=fingerprints))
+    geometry=solve_launch(settings)
+    save_json(output/'launch_geometry.json',geometry)
+    sketch_launch(geometry,output)
     from transmission_tracking import track
-    return track(args)
+    return track(settings, geometry)

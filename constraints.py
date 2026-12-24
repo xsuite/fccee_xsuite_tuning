@@ -120,17 +120,6 @@ class Constraint:
                 radius *= np.sqrt(len(self.targets))
             yield dict(indices=self.indices, center=self.center, radius=radius)
 
-    def status(self, values):
-        """Yield the observable statistic and its upper limit."""
-        if self.kind == 'callable':
-            yield self.evaluate(values[self.indices]), self.limit
-            return
-        for group in self.groups():
-            distance = np.linalg.norm(values[group['indices']] - group['center'])
-            radius = group['radius']
-            factor = np.sqrt(len(self.targets)) if self.kind == 'rms' else 1.
-            yield distance/factor, radius/factor
-
 
 class CallablePrediction:
     """One nonlinear constraint at a fixed measurement and scaled response."""
@@ -175,26 +164,20 @@ class Constraints(tuple):
         return super().__getitem__(key)
 
 
-def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=20., *,
-                     fit=None, extra_constraints=(), start=None, bounds=None, row_weights=None,
-                     nonlinear=None):
-    """Solve for a scaled increment using only a linear prediction.
-
-    Matrix and residual carry the objective weights. The constraint centers,
-    radii and current vector share unweighted units. Legacy normalized inputs
-    have unit row weights. SLSQP never evaluates the machine.
-    """
+def constrained_step(matrix, residual, total, vector, groups, *, ridge, fit, bounds,
+                     row_weights, nonlinear):
+    """Minimize the weighted linear prediction with physical constraint limits."""
     objective_matrix = matrix if fit is None else matrix[fit]
     objective_residual = residual if fit is None else residual[fit]
     hessian = objective_matrix.T @ objective_matrix + ridge**2 * np.eye(matrix.shape[1])
     gradient = objective_matrix.T @ objective_residual + ridge**2 * total
     scale = max(1., float(np.linalg.norm(gradient)))
-    constraints = list(extra_constraints)
+    constraints = []
     for group in groups:
         indices, radius = group['indices'], group['radius']
         if not np.isfinite(radius) or radius <= 0:
             raise ValueError('Constraint radii must be finite and positive')
-        divisor = radius if row_weights is None else radius * row_weights[indices, None]
+        divisor = radius * row_weights[indices, None]
         a = matrix[indices] / divisor
         b = (vector[indices] - group['center']) / radius
         q, c, b2 = a.T @ a, a.T @ b, float(b @ b)
@@ -203,13 +186,9 @@ def constrained_step(matrix, residual, total, vector, groups, ridge=.03, bound=2
             fun=lambda x, q=q, c=c, b2=b2: 1 - b2 - 2*c@x - x@q@x,
             jac=lambda x, q=q, c=c: -2*(q@x + c)))
 
-    if bounds is None:
-        bounds = [(-bound, bound)] * matrix.shape[1]
-    if start is None:
-        start = np.zeros(matrix.shape[1])
+    start = np.zeros(matrix.shape[1])
     # Start with the quadratic constraints. A warm start for one violated
     # bound can move another outside its limit, so check every inactive bound.
-    nonlinear = nonlinear or {}
     active = {}
     iterations = 0
     while True:

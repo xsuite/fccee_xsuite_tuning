@@ -11,11 +11,10 @@ import numpy as np
 import xtrack as xt
 
 import ip_response_cache as cache
-from corr_ip import (IPS, IP_STAGES, FEEDBACK_SOURCES, Evaluation, IPOrbitTuneFeedback, Model,
+from corr_ip import (IPS, IP_STAGES, FEEDBACK_SOURCES, IPOrbitTuneFeedback, Model,
                      nominal_model, orbit_response_data)
 from corr_waist import prepare_waist_matrix
 from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
-from ip_joint_correction import JointEvaluation
 from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
 from radiation_tools import STEPS_R_MATRIX, save_json
 from reference_optics import lattice_digest, load_twiss, save_twiss
@@ -52,8 +51,8 @@ def waist_implementation():
 
 def ip_directory(directory, settings):
     inputs = reference_inputs(directory, settings)
-    sources = (Model, *FEEDBACK_SOURCES, Evaluation, nominal_model, cache.measure,
-               JointEvaluation, MultiMomentumCorrection,
+    sources = (Model, *FEEDBACK_SOURCES, nominal_model, cache.measure,
+               ChromaticDyAndCouplingCorrection, MultiMomentumCorrection,
                nominal_chromatic_evaluation, measure_chromatic_columns, _chromatic_columns)
     inputs.update(ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
                   waist=waist_implementation(),
@@ -163,7 +162,7 @@ def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, all
                         raise ValueError('Chromatic Dy and coupling worker definitions differ')
                     matrix[:, jobs[job]::count] = data
                     progress(data.shape[1])
-        response = cache.save(path, ev.spec, matrix, n_objectives=ev.n_objectives)
+        response = cache.save(path, ev.spec, matrix)
         save_json(path.with_suffix('.json'), ev.spec)
     event(stage, 'cached', 'Loaded nominal IP response', response_source='nominal cache')
     # Reference files also need the full nominal Twiss, including s and delta.
@@ -183,9 +182,7 @@ def save_ip_references(clean, responses, definitions, *, settings):
     # The waist response was saved by prepare_waist_response.
     stage = 'chromatic_dy_and_coupling'
     spec = definitions[stage]
-    np.savez_compressed(directory/f'{stage}.npz', metadata=json.dumps(spec),
-                        fingerprint=cache.fingerprint(spec),
-                        **{k: responses[stage][k] for k in ('matrix', 'U', 's', 'Vh')})
+    cache.save(directory/f'{stage}.npz', spec, responses[stage]['matrix'])
     save_json(directory/'references.json', dict(inputs=inputs, kw=clean.kw, definitions=definitions))
 
 

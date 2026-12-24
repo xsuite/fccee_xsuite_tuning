@@ -72,9 +72,10 @@ def test_bpm_alignment_uses_line_metadata_after_reload(recipe, tmp_path):
     env.to_json(tmp_path / 'environment.json')
     loaded = xt.load(tmp_path / 'environment.json').ring
     assert 'tuning_errors' not in loaded.env.metadata
-    assert recipe.get_bpm_alignment(loaded) == {'bpm_q': {'shift_x': 1e-5}}
+    variable = loaded.metadata['tuning_errors']['bpm_alignment_variables']['bpm_q']['shift_x']
+    assert loaded[variable] == 1e-5
     loaded['bpm_dx'] = 2e-5
-    assert recipe.get_bpm_alignment(loaded) == {'bpm_q': {'shift_x': 2e-5}}
+    assert loaded[variable] == 2e-5
 
 
 @pytest.mark.parametrize('suffix', ['.p', '.e'])

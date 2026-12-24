@@ -1,24 +1,24 @@
 """Chromatic Dy and coupling correction starting at the IP waist checkpoint.
 
-100c and 101 use the same target, vary and constraint declarations. The
-standalone studies can also use the original array fit with direct C- rows.
+100c and 101 share one set of target, vary and constraint declarations.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+import hashlib
+import inspect
 from time import perf_counter
 
 import numpy as np
 import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
-from constraints import Constraint, constrained_step, response_targets
-from ip_acquisition import (ChromaticOpticsReading, IPCorrectionBase, MultiMomentumCorrection,
+from constraints import Constraint, response_targets
+from ip_acquisition import (ChromaticOpticsReading, MultiMomentumCorrection,
                             check_inner_feedback)
 from measurement import Measurement, MultiMomentumAcquisition
 from correction_optimizer import CorrectionOptimizer
-from corr_ip import CHROMATIC_FEEDBACK, Evaluation, IPFeedbackSettings, IPS
-from ip_joint_correction import JointEvaluation
-from ip_response_cache import fingerprint, solve
-from joint_ip_cminus import BPMCoupling, phase_target_constraints
+from corr_ip import CHROMATIC_FEEDBACK, IPFeedbackSettings, IPS
+from ip_response_cache import fingerprint
+from joint_ip_cminus import BPMCoupling
 
 
 @dataclass(frozen=True)
@@ -28,44 +28,28 @@ class ChromaticDyAndCouplingSettings:
     step_limit: float = 20.
     # Leave room for model errors at the active IP skew constraints.
     skew_margin: float = .15
-    off_coupling_margin: float = 0.
-    # None retains the two cached global C- rows as the proposal constraint.
-    bpm_coupling_margin: float | None = None
-    bpm_coupling_off_momentum: bool = False
     # (absolute momentum offset, BPM RMS |f1001| limit, BPM RMS |f1010| limit)
-    bpm_rdt_limits: tuple = ()
-    # None disables the nonlinear prediction. Zero enforces the exact limit.
-    phase_margin: float | None = None
+    bpm_rdt_limits: tuple = ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))
+    phase_margin: float = .03
     minimum_relative_improvement: float = .001
     dy_limit_m: float = .003
     feedback: IPFeedbackSettings = CHROMATIC_FEEDBACK
-    joint_repair: bool = False
     # Recovery only, after both standard endpoint searches fail.
     bpm_repair_fractions: tuple = ()
 
     def __post_init__(self):
-        if self.bpm_repair_fractions and (not self.bpm_rdt_limits or
-                not all(0 < f <= 1 for f in self.bpm_repair_fractions)):
-            raise ValueError('BPM repair requires fixed RDT limits and fractions in (0, 1]')
-        if self.phase_margin is not None:
-            if not 0 <= self.phase_margin < 1 or not self.bpm_rdt_limits:
-                raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
-        if self.bpm_rdt_limits:
-            offsets = set()
-            if self.bpm_coupling_margin is not None or self.off_coupling_margin:
-                raise ValueError('Fixed RDT limits exclude C- prediction margins')
-            for d, a, b in self.bpm_rdt_limits:
-                if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
-                    raise ValueError('Invalid BPM RDT limits')
-                offsets.add(d)
-        if self.bpm_coupling_off_momentum and (self.bpm_coupling_margin is None
-                                              or self.off_coupling_margin):
-            raise ValueError('Set only bpm_coupling_margin for distributed off-momentum coupling')
+        if not all(0 < f <= 1 for f in self.bpm_repair_fractions):
+            raise ValueError('BPM repair requires fractions in (0, 1]')
+        if not self.bpm_rdt_limits or not 0 <= self.phase_margin < 1:
+            raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
+        offsets = set()
+        for d, a, b in self.bpm_rdt_limits:
+            if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
+                raise ValueError('Invalid BPM RDT limits')
+            offsets.add(d)
         if (self.max_iterations < 1 or not self.gains
                 or not all(0 < g <= 1 for g in self.gains)
                 or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
-                or not 0 <= self.off_coupling_margin < 1
-                or (self.bpm_coupling_margin is not None and not 0 <= self.bpm_coupling_margin < 1)
                 or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
             raise ValueError('Invalid joint fit settings')
 
@@ -165,13 +149,12 @@ def build_chromatic_dy_and_coupling_constraints(measurement):
             # RMS of a complex RDT divides by the number of BPMs.
             limits.append(Constraint.norm(pair, limit=limit*ev.model.norm, tag=name))
             components.extend(pair)
-        if fit.phase_margin is not None:
-            limit = settings.c_minus_tolerance
-            if d:
-                limit = max(limit, settings.off_coupling_growth * tw.c_minus)
-            phase = BPMCoupling(tw)
-            limits.append(Constraint.from_callable(components, function=phase,
-                gradient=phase.gradient, upper=limit*(1-fit.phase_margin), tag=f'{d:+.4f}'))
+        limit = settings.c_minus_tolerance
+        if d:
+            limit = max(limit, settings.off_coupling_growth * tw.c_minus)
+        phase = BPMCoupling(tw)
+        limits.append(Constraint.from_callable(components, function=phase,
+            gradient=phase.gradient, upper=limit*(1-fit.phase_margin), tag=f'{d:+.4f}'))
     return limits
 
 
@@ -187,51 +170,38 @@ def _distance(vector, group):
     return np.linalg.norm(values - group.get('center', 0.))
 
 
-class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation):
+class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
     """Use identical cached rows for the first IP fit and later refinement."""
-
-    fit = None
 
     @property
     def default_gains(self):
         return self.fit.gains
 
-    def make_constraints(self):
-        if self.fit is not None and self.fit.bpm_rdt_limits:
-            # Commissioning constraints are declared together with the targets.
-            return []
-        tolerance = self.settings.waist_beta_relative_tolerance
-        if tolerance < 1:
-            return super().make_constraints()
-        # An inherited error of 100% or more has no positive lower bound.
-        # Build the other constraints without taking log(1 - tolerance).
-        settings = self.settings
-        try:
-            self.settings = replace(settings, waist_beta_relative_tolerance=.005)
-            groups = super().make_constraints()
-        finally:
-            self.settings = settings
-        for group in groups:
-            if group['name'] in ('ip_log_betx', 'ip_log_bety'):
-                _, scale = self.slices[group['name']]
-                lower = np.log(np.finfo(float).tiny) / scale
-                upper = self.target[group['indices'][0]] + np.log1p(tolerance) / scale
-                group.update(center=np.array([(upper + lower) / 2]), radius=(upper - lower) / 2)
-        return groups
-
     def __init__(self, model, feedback, settings, clean_off, fit):
         self.fit = fit
         self.line = model.line
         self.nominal = clean_off is None
-        super().__init__(model, feedback, settings)
+        self.model, self.feedback = model, feedback
+        self.spec = model.chromatic_response_metadata()
+        self.settings = settings
+        self.baseline = feedback.base
+        self.base_off = self.off(self.baseline)
+        # Normalization is a fixed reference emittance, independent of BB.
+        self.y_scale = .5*np.sqrt(model.ref.bety[model.ii]*settings.vertical_reference_emittance)
+        self.py_scale = .5*np.sqrt(settings.vertical_reference_emittance/model.ref.bety[model.ii])
+        layout = self.blocks(self.baseline, self.base_off)
+        self.spec.update(delta='local synchronous momentum plus fixed offsets',
+            offsets=list(settings.momentum_offsets),
+            vertical_reference_emittance=settings.vertical_reference_emittance,
+            joint_implementation_sha256=hashlib.sha256(inspect.getsource(type(self)).encode()).hexdigest(),
+            blocks=[dict(name=n, length=len(v), scale=float(s)) for n,v,s in layout])
+        self.slices = {}
+        start = 0
+        for name, values, scale in layout:
+            self.slices[name] = (slice(start, start+len(values)), scale)
+            start += len(values)
         self.clean_off = self.base_off if self.nominal else clean_off
-        self.fit_rows = slice(None)
-        if fit.bpm_rdt_limits:
-            self._prepare_measurement()
-        else:
-            self._direct_cminus_fit()
-            self.last_twiss, self.last_off = self.baseline, self.base_off
-            self.last_vector = self.fit_vector(self.layout)
+        self._prepare_measurement()
         obs = model.obs
         # The nominal skew derivative of beta is nearly zero. Check actual
         # beta error against the reference at every trial instead of limiting
@@ -243,8 +213,32 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
                 self.beta_limits[d, key] = (rms(tw[key][obs] / clean - 1.)
                                             + settings.off_beta_rms_tolerance)
 
-    def off_twiss(self, sync):
-        return self.off(sync)
+    def blocks(self, sync, off):
+        model = self.model
+        blocks = model.blocks(sync)
+        # Complex components, rather than a derivative of |C-| at zero.
+        for d, tw in off.items():
+            prefix = f'off_{d:+.4f}'
+            blocks.extend([(prefix+'_dy', tw.dy[model.obs], .003*model.norm),
+                (prefix+'_ip_y', tw.y[model.ii]-sync.y[model.ii], self.y_scale),
+                (prefix+'_ip_py', tw.py[model.ii]-sync.py[model.ii], self.py_scale)])
+            # Per-IP angular/position scales differ. Expand into scalar blocks
+            # so the cache layout records the exact weights.
+            for key in ('ip_y', 'ip_py'):
+                index = next(i for i,b in enumerate(blocks) if b[0] == prefix+'_'+key)
+                name, values, scales = blocks.pop(index)
+                scales = np.broadcast_to(scales, values.shape)
+                blocks[index:index] = [(f'{name}_{ip}', np.array([v]), float(s))
+                                      for ip,v,s in zip(IPS,values,scales)]
+            for key in ('f1001','f1010'):
+                for part in ('real','imag'):
+                    values = getattr(tw[key], part)
+                    blocks.extend([(prefix+f'_ip_{key}_{part}', values[model.ii], .003),
+                                   (prefix+f'_bpm_{key}_{part}', values[model.obs], .003*model.norm)])
+            blocks.append((prefix+'_cminus', np.array([tw.c_minus_re_0,tw.c_minus_im_0]), .001))
+            for key in ('betx','bety'):
+                blocks.append((prefix+'_log_'+key, np.log(tw[key][model.obs]), .01*model.norm))
+        return blocks
 
     def acquire(self, *, ideal=False):
         acquisition = super().acquire(ideal=ideal or self.nominal)
@@ -269,37 +263,15 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
             reference = MultiMomentumAcquisition({0.: model.ref, **self.clean_off}, ideal=True)
             clean = optics.from_acquisition(reference)
             self.clean_off = {d: clean[d] for d in self.base_off}
-        self.measurement.declare_fit(vary=vary)
+        self.measurement.declare_fit(vary)
         self.retain_entrance(initial)
 
     def readback(self, model):
         """Read the serialized candidate with no feedback or simulated errors."""
         self.model, self.line = model, model.line
         sync = model.twiss()
-        if hasattr(self, 'measurement'):
-            self.retain(self.measurement.from_acquisition(self.scan(sync, ideal=True)))
-        else:
-            self.last_twiss, self.last_off = sync, self.off(sync)
-            self.last_vector = self.fit_vector(self.blocks(sync, self.last_off))
+        self.retain(self.measurement.from_acquisition(self.scan(sync, ideal=True)))
         self.validate()
-
-    def _direct_cminus_fit(self):
-        """Standalone studies with the original global C- response rows."""
-        for d, tw in self.clean_off.items():
-            for key in ('betx', 'bety'):
-                sl, scale = self.slices[f'off_{d:+.4f}_log_{key}']
-                self.target[sl] = np.log(tw[key][self.model.obs]) / scale
-        self.constraints = [g for g in self.constraints if not (
-            g['name'].startswith('off_') and '_log_bet' in g['name'])]
-        sl, scale = self.slices['bpm_dy']
-        self.constraints.append(dict(name='bpm_dy', indices=np.arange(sl.start, sl.stop),
-            center=np.zeros(len(self.model.obs)), radius=self.fit.dy_limit_m * self.model.norm / scale))
-
-    def fit_vector(self, blocks):
-        if hasattr(self, 'measurement'):
-            values = np.concatenate([v for _, v, _ in blocks])
-            return values[self.fit_rows] / self.measurement.scales
-        return np.concatenate([v / scale for _, v, scale in blocks])[self.fit_rows]
 
     def violations(self, vector=None):
         if vector is None:
@@ -311,7 +283,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
         return _physical_direction(self, self.response, measured, self.entrance,
                                    self.constraints, return_info=return_info)
 
-    def repair_proposal(self, response, vector, total, failure, *, measured=None):
+    def repair_proposal(self, response, vector, total, failure, *, measured):
         """Retry with intermediate BPM RDT radii only for the endpoint prediction."""
         opt = self.optimizer
         for fraction in self.fit.bpm_repair_fractions:
@@ -342,29 +314,13 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
         return None, failure
 
     def evaluate(self):
-        """Normalized array interface for response workers and standalone studies."""
-        if hasattr(self, 'measurement'):
-            self.retain(self.measure(ideal=self.nominal))
-            return self.measured.vector
-        if not self.feedback.settings.joint:
-            Evaluation.evaluate(self)
-            self.last_off = self.off_twiss(self.last_twiss)
-            self.last_vector = self.fit_vector(self.blocks(self.last_twiss, self.last_off))
-            return self.last_vector
-        # The joint feedback enforces both limits on the same Twiss. The
-        # original Evaluation enforces the tighter response-generation limit.
-        tw, rows = self.feedback.correct()
-        self.last_twiss = tw
-        self.last_feedback = dict(rows[-1], tune_iterations=len(rows) - 1)
-        self.last_off = self.off_twiss(tw)
-        self.last_vector = self.fit_vector(self.blocks(tw, self.last_off))
-        return self.last_vector
+        """Measure one nominal response probe in normalized units."""
+        self.retain(self.measure(ideal=self.nominal))
+        return self.measured.vector
 
     def metrics(self, measured=None):
         if measured is None:
-            measured = getattr(self, 'measured', None)
-        if measured is None:
-            measured = {0.: self.last_twiss, **self.last_off}
+            measured = self.measured
         sync = measured[0.]
         bpm, ip = self.model.obs, self.model.ii
         result = self.model.metrics(sync)
@@ -381,17 +337,14 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
                 qx=float(tw.qx), qy=float(tw.qy),
                 beta_change_rms={k: rms(tw[k][bpm]/base[k][bpm]-1) for k in ('betx', 'bety')},
                 beta_error_rms={k: rms(tw[k][bpm]/ref[k][bpm]-1) for k in ('betx', 'bety')})
-        if self.fit.bpm_rdt_limits:
-            for d, tw in measured.items():
-                row = result['off_momentum'][f'{d:+.4f}'] if d else result
-                row['bpm_rdt_rms'] = {k: rms(abs(tw[k][bpm])) for k in ('f1001', 'f1010')}
+        for d, tw in measured.items():
+            row = result['off_momentum'][f'{d:+.4f}'] if d else result
+            row['bpm_rdt_rms'] = {k: rms(abs(tw[k][bpm])) for k in ('f1001', 'f1010')}
         return result
 
     def trial_failures(self, measured):
         """With BPM RDT limits, defer the independent C- check until the fit ends."""
-        if self.fit.bpm_rdt_limits:
-            return self.acceptance(measured, verify_c_minus=False)
-        return self.acceptance(measured)
+        return self.acceptance(measured, verify_c_minus=False)
 
     def is_accepted(self, candidate, measured, *, current_cost=None, current_failures=None,
                     return_info=False):
@@ -405,25 +358,23 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
         failures = self.trial_failures(candidate)
         violation = np.linalg.norm(self.violations(candidate.vector))
         previous = np.linalg.norm(self.violations(measured.vector)) if current_failures else 0.
-        accepted = improves(current_failures, failures, previous, violation, current_cost, cost,
-                            joint_repair=self.fit.joint_repair)
+        accepted = improves(current_failures, failures, previous, violation, current_cost, cost)
         if return_info:
             return bool(accepted), dict(objective=cost, failures=failures, violation=violation)
         return bool(accepted)
 
     def acceptance(self, measured=None, *, verify_c_minus=True):
         if measured is None:
-            measured = getattr(self, 'measured', None)
-        metrics = self.metrics() if measured is None else self.metrics(measured)
+            measured = self.measured
+        metrics = self.metrics(measured)
         failures = self.settings.acceptance_failures(metrics)
         if not verify_c_minus:
             failures = [error for error in failures if not error.startswith('c_minus=')]
-        if self.fit.bpm_rdt_limits:
-            vector = self.last_vector if measured is None else measured.vector
-            for group in self.constraints:
-                if group['name'].endswith(('bpm_f1001', 'bpm_f1010')):
-                    if _distance(vector, group) > group['radius'] * (1 + 1e-7):
-                        failures.append('BPM RDT=' + group['name'])
+        vector = measured.vector
+        for group in self.constraints:
+            if group['name'].endswith(('bpm_f1001', 'bpm_f1010')):
+                if _distance(vector, group) > group['radius'] * (1 + 1e-7):
+                    failures.append('BPM RDT=' + group['name'])
         if not metrics['dy_rms_m'] <= self.fit.dy_limit_m:
             failures.append('On-momentum BPM Dy')
         for d, base in self.base_off.items():
@@ -438,9 +389,9 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
 
     def validate(self, measured=None):
         if measured is None:
-            measured = getattr(self, 'measured', None)
-        vector = self.last_vector if measured is None else measured.vector
-        off = self.last_off if measured is None else measured
+            measured = self.measured
+        vector = measured.vector
+        off = measured
         if not np.isfinite(vector).all():
             raise ValueError('Nonfinite optics or coupling')
         # Discontinuous mode assignment has produced implausible tunes on
@@ -451,52 +402,9 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
                 raise ValueError(f'Inconsistent off-momentum modes at {d:+.4f}')
 
 
-def proposal_constraints(ev, vector):
-    """Estimate C- from the distributed coupling response for one step.
-
-    The phase of the cached complex C- is local, while its magnitude is a
-    ring average. Use both complex BPM RDTs and calibrate their combined
-    norm to the current C- at each accepted iterate. This is a prediction
-    only. Keep the true C- constraint for feasibility and acceptance.
-    """
-    margin = ev.fit.bpm_coupling_margin
-    if margin is None:
-        return ev.constraints
-    groups = list(ev.constraints)
-
-    def replace_bound(prefix, name, c_minus, limit):
-        blocks = []
-        for rdt in ('f1001', 'f1010'):
-            for part in ('real', 'imag'):
-                sl, _ = ev.slices[f'{prefix}bpm_{rdt}_{part}']
-                blocks.append(np.arange(sl.start, sl.stop))
-        indices = np.concatenate(blocks)
-        # The four BPM blocks at this momentum share a scale that cancels.
-        norm = np.linalg.norm(vector[indices])
-        if c_minus <= 1e-12 or norm <= 1e-12:
-            return
-        radius = norm * ((1 - margin) * limit / c_minus)
-        groups[:] = [g for g in groups if g['name'] != name]
-        groups.append(dict(name=prefix + 'bpm_coupling', indices=indices,
-                           c_minus_per_norm=c_minus / norm, center=np.zeros(len(indices)),
-                           radius=radius))
-
-    replace_bound('', 'global_cminus', ev.last_twiss.c_minus, ev.settings.c_minus_tolerance)
-    if ev.fit.bpm_coupling_off_momentum:
-        for d, base in ev.base_off.items():
-            prefix = f'off_{d:+.4f}_'
-            # Recalibrate the prediction at the latest accepted step, but
-            # keep the physical limit anchored to the original waist.
-            limit = max(ev.settings.c_minus_tolerance, ev.settings.off_coupling_growth * base.c_minus)
-            replace_bound(prefix, prefix + 'cminus', ev.last_off[d].c_minus, limit)
-    return groups
-
-
 def _prediction_margin(name, fit):
-    if name in ('ip_dy', 'f1001', 'f1010', 'global_cminus'):
+    if name in ('ip_dy', 'f1001', 'f1010'):
         return fit.skew_margin
-    if name.startswith('off_') and name.endswith('_cminus'):
-        return fit.off_coupling_margin
     return 0.
 
 
@@ -508,8 +416,8 @@ def _guarded_groups(groups, fit):
 class ChromaticDyAndCouplingMeasurement(Measurement):
     """Convert the selected chromatic response rows back to observable units."""
 
-    def __init__(self, ev, *, optics=None):
-        super().__init__(getattr(ev.model, 'line', None), reference=getattr(ev.model, 'ref', None))
+    def __init__(self, ev, *, optics):
+        super().__init__(ev.model.line, reference=ev.model.ref)
         self.optics = optics
         self.evaluation = ev
         self.blocks = {}
@@ -518,14 +426,15 @@ class ChromaticDyAndCouplingMeasurement(Measurement):
             count = rows.stop - rows.start
             scales.extend([scale] * count)
             tags.extend(f'{name}@{i}' for i in range(count))
-        self.scales = np.asarray(scales, float)[ev.fit_rows]
-        self.tags = np.asarray(tags)[ev.fit_rows]
+        self.scales = np.asarray(scales, float)
+        self.tags = np.asarray(tags)
 
     def from_acquisition(self, acquisition):
         ev = self.evaluation
         tables = self.optics.from_acquisition(acquisition)
         off = {d: tables[d] for d in ev.base_off}
-        vector = ev.fit_vector(ev.blocks(tables[0.], off))
+        values = np.concatenate([v for _, v, _ in ev.blocks(tables[0.], off)])
+        vector = values[ev.fit_rows] / self.scales
         measured = ChromaticOpticsReading(tables, acquisition, vector, self.scales)
         rows = acquisition.iterations
         measured.feedback = rows[-1] if rows else None
@@ -553,13 +462,12 @@ class ChromaticDyAndCouplingMeasurement(Measurement):
             self.scales[row.tar] = scale
         return rows
 
-    def declare_fit(self, *, vary=None):
+    def declare_fit(self, vary):
         """Project the shared Twiss blocks into the exact optimizer row order."""
         ev = self.evaluation
         self.objectives = build_chromatic_dy_and_coupling_targets(self)
         limits = build_chromatic_dy_and_coupling_constraints(self)
-        self.vary = (build_chromatic_dy_and_coupling_vary(ev.model.line, ev.model.ref)
-                     if vary is None else vary)
+        self.vary = vary
         if not self.objectives or not self.vary:
             raise ValueError('Chromatic Dy and coupling needs objectives and varying knobs')
         self.readings = response_targets(self.objectives, limits)
@@ -567,7 +475,7 @@ class ChromaticDyAndCouplingMeasurement(Measurement):
         self.scales = self.scales[ev.fit_rows]
         self.tags = self.tags[ev.fit_rows]
         for index, target in enumerate(self.readings):
-            target.tar = ('value', index) if self.optics is not None else index
+            target.tar = ('value', index)
         ev.target = np.array([t.value for t in self.readings]) / self.scales
         ev.n_objectives = len(self.objectives)
         ev.knobs = [v.name for v in self.vary]
@@ -619,32 +527,13 @@ class ChromaticDyAndCouplingMeasurement(Measurement):
                       objectives=len(self.objectives), steps=steps)
         spec = dict(raw, knobs=ev.knobs, scales=scales, projection_sha256=fingerprint(layout),
                     n_objectives=len(self.objectives), probe_steps=steps)
-        spec.pop('finite_difference_step', None)
-        if 'magnets' in raw:
-            coupling = ev.model.line.metadata['correction_knobs']['coupling']
-            magnets = dict(zip(coupling['knobs'], coupling['magnet_groups'], strict=True))
-            spec['magnets'] = [magnets[k][0] if k in magnets else None for k in ev.knobs]
+        coupling = ev.model.line.metadata['correction_knobs']['coupling']
+        magnets = dict(zip(coupling['knobs'], coupling['magnet_groups'], strict=True))
+        spec['magnets'] = [magnets[k][0] if k in magnets else None for k in ev.knobs]
         return spec
 
     def run(self, allow_failure=False):
-        if self.optics is None:
-            return self.evaluation.evaluate() * self.scales
         return self.evaluation.measure(ideal=self.evaluation.nominal or self._probe_kwargs is not None)
-
-
-def _array_measurement(ev):
-    """Adapter for standalone array fits without commissioning declarations."""
-    measurement = ChromaticDyAndCouplingMeasurement(ev)
-    measurement.readings = measurement.objectives = [
-        measurement.target(i, value=value*scale, weight=1./scale, tag=str(tag))
-        for i, (value, scale, tag) in enumerate(
-            zip(ev.target, measurement.scales, measurement.tags, strict=True))]
-    measurement.vary = [xt.Vary(k, weight=s, step=.25*s)
-                        for k, s in zip(ev.knobs, ev.spec['scales'], strict=True)]
-    measurement.constraints = [measurement.prediction_constraint(g) for g in ev.constraints]
-    if ev.fit.phase_margin is not None:
-        measurement.constraints.extend(phase_target_constraints(ev, measurement.readings))
-    return measurement
 
 
 def compute_metrics(optimizer, measured):
@@ -658,22 +547,14 @@ def goal(optimizer, measured):
 
 def build_chromatic_dy_and_coupling_optimizer(ev, response):
     """Bind the fixed skew response once, at the incoming waist machine."""
-    measurement = getattr(ev, 'measurement', None) or _array_measurement(ev)
+    measurement = ev.measurement
     scales = measurement.scales
-    if measurement.optics is None:
-        # Historical array fits do not carry the underlying optics tables.
-        initial = ev.last_vector * scales
-        metrics_fn = lambda opt, data: ev.metrics()
-        goal_fn = lambda opt, data: not ev.acceptance()
-    else:
-        initial = ev.measured
-        metrics_fn, goal_fn = compute_metrics, goal
     opt = CorrectionOptimizer(
         line=ev.model.line, reference_twiss=ev.last_twiss, settings=ev.fit,
         name='Chromatic Dy and coupling', vary=measurement.vary,
         targets=measurement.objectives, constraints=measurement.constraints,
-        action_results={measurement: initial},
-        compute_metrics=metrics_fn, goal=goal_fn)
+        action_results={measurement: ev.measured},
+        compute_metrics=compute_metrics, goal=goal)
     opt.measurement = measurement
     opt.correction = ev
     ev.optimizer, ev.response = opt, response
@@ -683,13 +564,12 @@ def build_chromatic_dy_and_coupling_optimizer(ev, response):
     return opt
 
 
-def propose(response, vector, target, total, groups, fit, *, phase=None, optimizer=None, measured=None):
+def propose(response, vector, target, total, groups, fit, *, optimizer, measured):
     """Solve for the endpoint, scaling long repairs to a bounded step."""
     guarded = _guarded_groups(groups, fit)
 
     def solve_at(bound):
-        return _solve_endpoint(response, vector, target, total, guarded, phase, bound,
-                               optimizer=optimizer, measured=measured)
+        return _solve_endpoint(response, vector, target, total, guarded, bound, optimizer, measured)
 
     step, info = solve_at(fit.step_limit)
     if step is not None:
@@ -709,32 +589,22 @@ def propose(response, vector, target, total, groups, fit, *, phase=None, optimiz
     return fraction * endpoint, retry
 
 
-def _solve_endpoint(response, vector, target, total, guarded, phase, bound, *,
-                    optimizer=None, measured=None):
-    """Solve at one search bound. A rejected phase fit never falls back to ridge."""
-    n = optimizer.n_objectives if optimizer is not None else len(target)
+def _solve_endpoint(response, vector, target, total, guarded, bound, optimizer, measured):
+    """Solve at one bound, checking feasibility before accepting a warning."""
+    n = optimizer.n_objectives
     residual = vector[:n] - target[:n]
-    ridge = IPCorrectionBase.knob_regularization_weight
-    if optimizer is None:
-        # Standalone array API and the experimental recalibrated BPM norm.
-        step, info = constrained_step(response['matrix'], residual, total, vector,
-                                      guarded, bound=bound, nonlinear=phase, ridge=ridge)
-    else:
-        ridge = getattr(optimizer.correction, 'knob_regularization_weight', ridge)
-        measurement = optimizer.measurement
-        dk, info = optimizer.compute_constrained_lstsq_step(
-            action_results={measurement: measured if measured is not None else vector * measurement.scales},
-            knob_values=measured.acquisition.knob_values if measured is not None else None,
-            knob_regularization_weight=ridge,
-            knob_regularization_target=optimizer.response.reference_knobs,
-            max_scaled_step=bound, return_info=True)
-        step = dk / np.array([v.weight for v in optimizer.vary])
-    with_phase = 'active_constraints' in info
-    if with_phase:
-        info['active_offsets'] = info.pop('active_constraints')
-        if info.get('rejected'):
-            info['rejected'] = 'Nonlinear C- constraints'
-            return None, info
+    ridge = optimizer.correction.knob_regularization_weight
+    dk, info = optimizer.compute_constrained_lstsq_step(
+        action_results={optimizer.measurement: measured},
+        knob_values=measured.acquisition.knob_values,
+        knob_regularization_weight=ridge,
+        knob_regularization_target=optimizer.response.reference_knobs,
+        max_scaled_step=bound, return_info=True)
+    step = dk / np.array([v.weight for v in optimizer.vary])
+    info['active_offsets'] = info.pop('active_constraints')
+    if info.get('rejected'):
+        info['rejected'] = 'Nonlinear C- constraints'
+        return None, info
     if not info['success']:
         # SLSQP sometimes stops on a boundary with a line-search warning.
         # Retain a verified feasible descent direction as a trial only.
@@ -746,19 +616,12 @@ def _solve_endpoint(response, vector, target, total, guarded, phase, bound, *,
         if feasible and change < 0:
             info['fallback'] = 'feasible descent'
             return step, info
-        if with_phase:
-            info['rejected'] = 'No feasible descent step'
-            return None, info
-        # The initial machine may be too far from the feasible set for
-        # a single bounded step. Keep all momentum rows in the repair.
-        step = solve(dict(response, matrix=response['matrix'][:n]), residual, total, ridge=ridge)
-        step *= min(1., bound / max(1e-20, max(abs(step))))
-        info['fallback'] = 'cached ridge'
+        info['rejected'] = 'No feasible descent step'
+        return None, info
     return step, info
 
 
-def improves(old_failures, failures, old_violation, violation, cost, trial_cost,
-             *, joint_repair=False):
+def improves(old_failures, failures, old_violation, violation, cost, trial_cost):
     """Never leave feasibility. Until then require progress in physical limits."""
     if not np.isfinite(trial_cost):
         return False
@@ -771,7 +634,7 @@ def improves(old_failures, failures, old_violation, violation, cost, trial_cost,
     # problem. A provisional trial may redistribute their violations. Orbit,
     # waist and off-momentum guards stay active. Final limits never change.
     allowed = names(old_failures)
-    if joint_repair and old_failures:
+    if old_failures:
         allowed.update(('c_minus', 'BPM RDT', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
     return (bool(old_failures) and names(failures) <= allowed
             and violation < .999 * old_violation and trial_cost < cost)
@@ -783,14 +646,12 @@ def _physical_direction(ev, response, measured, entrance, groups, *, return_info
     total = (measured.acquisition.knob_values - entrance.acquisition.knob_values) / scales
     # Freeze the accepted tune splits through both searches and all gain trials.
     opt = ev.optimizer
-    if opt is not None and ev.fit.phase_margin is not None:
-        for d, tw in measured.items():
-            opt.constraints[f'{d:+.4f}'].function.update_tunes(tw)
-    snapshot = measured if opt is not None and opt.measurement.optics is not None else None
+    for d, tw in measured.items():
+        opt.constraints[f'{d:+.4f}'].function.update_tunes(tw)
     step, info = propose(response, measured.vector, ev.target, total, groups, ev.fit,
-                         optimizer=opt, measured=snapshot)
+                         optimizer=opt, measured=measured)
     if step is None and ev.fit.bpm_repair_fractions:
-        step, info = ev.repair_proposal(response, measured.vector, total, info, measured=snapshot)
+        step, info = ev.repair_proposal(response, measured.vector, total, info, measured=measured)
     if step is None and not return_info:
         raise RuntimeError('No feasible chromatic Dy and coupling proposal')
     dk = None if step is None else step * scales
@@ -798,123 +659,45 @@ def _physical_direction(ev, response, measured, entrance, groups, *, return_info
 
 
 def _model_objective(ev, vector, total):
-    """Score normalized cache rows for predictions and standalone fits without an optimizer."""
-    n = getattr(ev, 'n_objectives', len(ev.target))
+    """Score normalized cache rows for predicted trials."""
+    n = ev.n_objectives
     residual = vector[:n] - ev.target[:n]
-    ridge = getattr(ev, 'knob_regularization_weight', IPCorrectionBase.knob_regularization_weight)
+    ridge = ev.knob_regularization_weight
     return float(residual @ residual + ridge**2 * (total @ total))
 
 
-class _ArrayTrials(MultiMomentumCorrection):
-    """Keep standalone direct C- experiments on the same trial and rollback loop."""
-
-    default_gains = ChromaticDyAndCouplingCorrection.default_gains
-    is_accepted = ChromaticDyAndCouplingCorrection.is_accepted
-    trial_failures = ChromaticDyAndCouplingCorrection.trial_failures
-
-    def __init__(self, ev, response):
-        self.ev = ev
-        self.fit = ev.fit
-        self.violations = ev.violations
-        self.response = response
-        self.line, self.knobs, self.feedback = ev.model.line, ev.knobs, ev.feedback
-        self.entrance = self.measured = self.capture()
-
-    def set(self, values):
-        self.ev.set(values)
-
-    def correction_direction(self, measured, *, return_info=False):
-        # Keep the recalibrated BPM bound for the predictions in this gain scan.
-        self.constraints = proposal_constraints(self.ev, measured.vector)
-        return _physical_direction(self.ev, self.response, measured, self.entrance,
-                                   self.constraints, return_info=return_info)
-
-    def objective(self, measured):
-        initial = self.entrance.acquisition.knob_values
-        knobs = measured.acquisition.knob_values
-        if self.ev.optimizer is None:
-            total = (knobs - initial) / self.ev.spec['scales']
-            return _model_objective(self.ev, measured.vector, total)
-        return self.ev.optimizer.objective(measured.value, knob_values=knobs,
-            knob_regularization_weight=self.knob_regularization_weight,
-            knob_regularization_target=initial)
-
-    def capture(self):
-        ev = self.ev
-        acquisition = self.scan(ev.last_twiss, off=ev.last_off)
-        tables = {d: state.twiss for d, state in acquisition.items()}
-        scales = ev.optimizer.measurement.scales if ev.optimizer is not None else 1.
-        measured = ChromaticOpticsReading(tables, acquisition, ev.last_vector, scales)
-        measured.feedback = ev.last_feedback
-        return measured
-
-    def measure(self):
-        self.ev.evaluate()
-        return self.capture()
-
-    def retain(self, measured):
-        ev = self.ev
-        ev.last_twiss = measured[0.]
-        ev.last_off = {d: tw for d, tw in measured.items() if d}
-        ev.last_vector, ev.last_feedback = measured.vector, measured.feedback
-        self.measured = measured
-
-    def validate(self, measured):
-        self.ev.validate()
-
-    def metrics(self, measured):
-        return self.ev.metrics()
-
-    def acceptance(self, measured, **options):
-        return self.ev.acceptance(**options)
-
-
-def fit_chromatic_dy_and_coupling(ev, response, report):
+def fit_chromatic_dy_and_coupling(correction, response, report):
     """Fit a private model. Always restore the last accepted knobs and feedback."""
-    fit = ev.fit
-    scales = np.asarray(ev.spec['scales'])
+    fit = correction.fit
+    scales = np.asarray(correction.spec['scales'])
     matrix = response['matrix']
-    if matrix.shape != (len(ev.target), len(ev.knobs)):
+    if matrix.shape != (len(correction.target), len(correction.knobs)):
         raise ValueError('Incompatible joint response shape')
 
     started = perf_counter()
-    # The optional recalibrated BPM norm changes its row selection at each
-    # iteration. The commissioning path has a fixed set of observable rows.
-    optimizer = (build_chromatic_dy_and_coupling_optimizer(ev, response)
-                 if fit.bpm_coupling_margin is None else None)
-    ev.optimizer = optimizer
-    correction = ev if hasattr(ev, 'measured') else _ArrayTrials(ev, response)
+    optimizer = build_chromatic_dy_and_coupling_optimizer(correction, response)
 
     measured = correction.measured
     base = correction.entrance.acquisition.knob_values
     correction.validate(measured)
     cost = initial = correction.objective(measured)
     failures = correction.trial_failures(measured)
-    phase = ({c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
-             if optimizer is not None else {})
+    phase = {c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
 
     def prepare_scan(dk):
         vector = correction.measured.vector
         prediction = matrix @ (dk / scales)
-        bpm_group = next((g for g in correction.constraints if g['name'] == 'bpm_coupling'), None)
 
         def add_diagnostics(row, trial, candidate):
             predicted = vector + row['gain'] * prediction
-            row['predicted'] = _model_objective(ev, predicted, (trial - base) / scales)
-            if phase:
-                values = predicted * optimizer.measurement.scales
-                row['predicted_c_minus'] = {
-                    k: c.evaluate(values[c.indices]) for k, c in phase.items()}
-            if bpm_group is not None:
-                row['predicted_c_minus_from_bpms'] = (bpm_group['c_minus_per_norm']
-                    * np.linalg.norm(predicted[bpm_group['indices']]))
+            row['predicted'] = _model_objective(correction, predicted, (trial - base) / scales)
+            values = predicted * optimizer.measurement.scales
+            row['predicted_c_minus'] = {
+                k: c.evaluate(values[c.indices]) for k, c in phase.items()}
             if candidate is None:
                 return
             row['feedback'] = candidate.feedback
-            if phase:
-                row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
-            if bpm_group is not None:
-                row['actual_c_minus'] = candidate[0.].c_minus
+            row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
 
         return dict(diagnostics=add_diagnostics, current_cost=cost, current_failures=failures)
 
@@ -937,10 +720,9 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
                               on_step=finish_step)
     measured = correction.measured
     # Verify the retained machine only after the last line search. A failed
-    # C- check is reported without influencing any step or the fallback.
-    verification = correction.acceptance(measured) if fit.bpm_rdt_limits else failures
-    total = (measured.acquisition.knob_values - base) / scales
+    # C- check is reported without influencing any step.
+    verification = correction.acceptance(measured)
     return dict(accepted_steps=correction.accepted_steps, stop_reason=stop, initial_objective=initial,
                 objective=cost, fit_failures=failures, verification_failures=verification,
-                failures=list(dict.fromkeys(failures + verification)), u=total,
+                failures=list(dict.fromkeys(failures + verification)),
                 metrics=correction.metrics(measured))

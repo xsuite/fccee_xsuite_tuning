@@ -31,7 +31,7 @@ def test_taper_transfers_by_name_and_survives_reload(tmp_path, monkeypatch):
     path = tmp_path/'global.json'
     other.to_json(path)
     restored = load_correction_line(path, tmp_path, start='rf')
-    configure_radiating_line(restored, start='q1', progress=pytest.fail)
+    configure_radiating_line(restored, start='q1')
     assert calls == [line]
     assert restored._radiation_model == 'mean'
     assert not restored.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK

@@ -454,8 +454,6 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         source = source.replace("HERE = Path(__file__).resolve().parent", f"HERE = Path({str(tmp_path)!r})")
         source = source.replace(next(row for row in source.splitlines() if row.startswith('INPUT = ')),
                                 f"INPUT = Path({str(input_file)!r})")
-        # This toy ring has no interaction regions. The joint handoff is tested in test_joint_101.
-        source = source.replace('RUN_IP_CORRECTION = True', 'RUN_IP_CORRECTION = False')
         source = source.replace('SECTION_LENGTH = 2000.', 'SECTION_LENGTH = 7.')
         source = source.replace('BOUNDARY_WINDOW = 2000.', 'BOUNDARY_WINDOW = 7.')
         script = tmp_path / name
@@ -492,6 +490,8 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         def load_references(self, *args):
             self.lattice_digest = 'test'
             self.references = {5.: line.twiss4d(chrom=False)}
+        monkeypatch.setattr(runner, 'load_ip_references', lambda *_: ('clean', {}, {}))
+        monkeypatch.setattr(runner, 'load_chromatic_optics_references', lambda *_: ())
         monkeypatch.setattr(runner, 'apply_fixed_taper', lambda line, *a: line.build_tracker())
         monkeypatch.setattr(OpticsResponseCache, 'load_references', load_references)
         class TestWorkflow(runner.CommissioningWorkflow):
@@ -508,6 +508,14 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
             def polish(self):
                 self.report['status'] = 'completed'
                 self.accepted_metrics = {}
+
+            # This toy ring has no interaction regions. test_joint_101 covers the IP stages.
+            def correct_ip(self):
+                pass
+
+            def correct_chromatic_optics(self):
+                pass
+
         monkeypatch.setattr(runner, 'CommissioningWorkflow', TestWorkflow)
         monkeypatch.setattr(runner, 'prepare_machine', lambda input_file, **kwargs: xt.load(input_file))
     first = execute(prepared)

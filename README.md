@@ -3,8 +3,9 @@
 Installation of misalignments and multipolar imperfection followed by correction
 for the FCC-ee lattice using Xsuite. The workflow starts from a clean lattice,
 installs reproducible errors and correction knobs, then corrects through a
-beta squeeze or an error-strength ramp. IP waist and joint dispersion/coupling correction follow the on-momentum global correction. A separate transmission
-script tracks a selected injection configuration with optional beam-beam and beamstrahlung.
+beta squeeze or an error-strength ramp. The squeeze continues through IP waist,
+chromatic Dy and coupling, and chromatic optics. A separate transmission
+script tracks hybrid injection with beam-beam and quantum beamstrahlung.
 
 The correction covers horizontal and vertical orbit, phase advances,
 dispersion, transverse coupling, tunes, and first-order chromaticity.
@@ -27,7 +28,7 @@ This branch also requires the Xdeps portable-response API and
 `knob_regularization_target`. Use the matching Xdeps checkout on
 `dev/knob-regularization-weight` (editable installation).
 Matplotlib is used for analysis plots, and IPython is useful for interactive
-work. `nafflib` is needed only for the optional amplitude-detuning diagnostic.
+work.
 Tests require `pytest` and `pytest-mock`.
 
 There is no package installation step for this repository. Run the commands
@@ -49,10 +50,8 @@ line = env.z_p
 ```
 
 The model uses beam-suffixed element and family names (for example `septum.p`
-and `kqf2.p`). The standalone `000_install_errors.py` utility loads this model
-and writes a machine with errors for inspection. Commissioning instead loads
-the matched nominal lattice from `large_beta_optics/optics/` directly in `101`
-or `101b`; neither needs the output of `000`.
+and `kqf2.p`). Both `101` and `101b` load the matched nominal lattice from
+`large_beta_optics/optics/` or its prepared reference and install errors in memory.
 The [large-beta optics workflow](large_beta_optics/README.md) uses the same
 local lattice inputs.
 Auxiliary `ssxt` sextupoles use the error recipe's existing “other arc element”
@@ -74,11 +73,11 @@ Input and output paths are resolved relative to the scripts.
 | --- | --- |
 | [`100a_prepare_reference.py`](100a_prepare_reference.py) | Set the desired bare tune in the reference machine and squeeze optics. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py) | Set the fixed taper and save clean 6D optics, global responses and SVDs across the squeeze. |
-| [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Save radiating 6D and 5D optics and the responses and SVDs for the waist and chromatic Dy and coupling fits. |
+| [`100c_prepare_ip_responses.py`](100c_prepare_ip_responses.py) | Save radiating 6D and 5D optics and the waist response with its SVD and the chromatic Dy and coupling response. |
 | [`100d_prepare_off_momentum_responses.py`](100d_prepare_off_momentum_responses.py) | Prepare the chromatic optics response once, with three workers. |
 | [`101_correct.py`](101_correct.py) | Global correction, IP waist, chromatic Dy and coupling correction and chromatic optics with reload validation. |
 | [`101b_correct_error_ramp.py`](101b_correct_error_ramp.py) | Install errors and knobs, ramp error/nonlinear strengths at nominal beta*, and polish. |
-| [`110_transmission.py`](110_transmission.py) | Track pure-energy, pure-betatron or hybrid injection with configurable optics, clearances and strong bunch. |
+| [`110_transmission.py`](110_transmission.py) | Track hybrid injection with configurable optics, clearances and strong bunch. |
 
 The old `001`--`004` scripts have been retired. `101b` supplies the error-ramp
 use case with the same observables and correction engine as `101`. `101` saves `experiments/commissioning_<seed>/final_machine.json.gz`;
@@ -346,16 +345,15 @@ in units of the knob weights. The trim JSON files record physical settings.
 
 `is_accepted()` returns a boolean and leaves both the retained reading and the line
 unchanged. Use `keep, info = correction.is_accepted(candidate, measured, return_info=True)`
-to inspect the candidate objective and checks. Waist requires a lower cost
-and honors an optional trial guard. Chromatic optics also requires every
+to inspect the candidate objective and checks. Waist requires a lower cost.
+Chromatic optics also requires every
 physical guard to pass. Chromatic Dy and coupling gives priority to recovering
 feasibility. With fixed BPM RDT bounds it checks the measured C− separately
 after the gain scan. An accepted step can still be short of the stage goal.
 
 The scan records failed measurements and tries the next gain. If all gains
 fail or the scan is interrupted, it restores the retained knobs and feedback
-trims. The stage loop decides whether to stop, recalibrate or try another
-iteration.
+trims. The stage loop decides whether to stop or try another iteration.
 
 The chromatic controllers extend the base with `MultiMomentumCorrection`.
 They apply feedback at the synchronous momentum and reuse its closed orbit
@@ -363,7 +361,7 @@ as the starting guess for each offset. `correction.last_off[.003]` gives the
 retained Twiss at +0.3% with the default momentum grid.
 
 The skew checkpoint is saved in `ip_correction/after_joint_skew.json.gz`.
-The optional chromatic optics fit writes its trial and validation report in
+The chromatic optics fit writes its trial and validation report in
 `normal_optics/`.
 
 The waist fit matches α and β at the four IPs while preserving the incoming
@@ -381,8 +379,9 @@ preparation. During correction, the target values can follow the incoming
 machine while the row order, weights, knob scales and probe steps stay fixed.
 The waist penalty is
 `0.03**2 * sum(((new_values - values) / scales)**2)`, where `values` holds
-the trims at the start of the waist stage. The chromatic Dy and coupling ridge fallback
-also penalizes total trim changes from its own starting point.
+the trims at the start of the waist stage. Both chromatic fits also penalize
+total trim changes from their own starting points. They solve the constrained
+problem with SLSQP, so their caches store the matrices without SVDs.
 
 To inspect a waist step, pause in [`fit_waist`](ip_correction_steps.py)
 before the call to `correction.correction_direction`. The following commands
@@ -397,9 +396,8 @@ optimizer.response.svd.s
 direction = correction.correction_direction(snapshot)
 ```
 
-`direction` is in physical k1 units. The trial loop divides by `scales`,
-limits the normalized step, and tests decreasing gains with orbit and tune
-feedback. After `%run`, inspect `waist_correction.optimizer` and
+`direction` is in physical k1 units. The controller limits the step using
+the Vary weights, then tests decreasing gains with orbit and tune feedback. After `%run`, inspect `waist_correction.optimizer` and
 `ip_report['history'][0]` for the waist response, metrics and trial history.
 
 `WaistCorrection` resets the inner correctors and runs orbit and tune feedback
@@ -449,10 +447,8 @@ objective, independent target report and subsequent normal quadrupole fit
 keep the original targets. The chromatic Dy and coupling history records both limits in
 `waist_preservation_limits`.
 
-Set `RUN_CHROMATIC_OPTICS = False` to skip chromatic optics, including during recovery.
-For the full `101` sequence, pass `run_chromatic_optics=True` to
-`CommissioningRunConfig`. The IP correction always fits the waist first and
-then corrects Dy and coupling simultaneously across the momentum grid.
+After the waist fit, the workflow corrects Dy and coupling simultaneously
+across the momentum grid before correcting chromatic optics.
 
 Chromatic optics uses 200 existing IR quadrupole trims and targets consecutive
 BPM phase advances (including the ring boundary), horizontal dispersion and
@@ -522,49 +518,7 @@ preservation checks retain their original limits. Polishing and other
 ungraded issues still raise warnings. The viewer shows all misses in the
 correction history and labels a usable run **Completed with warnings** only
 when the retained machine has a final warning.
-The campaign can track these machines using `final_machine.json.gz`.
-A standalone 101 run performs correction only by default. To track separately,
-use `110_transmission.py`.
-
-### Post-correction checks in 101
-
-After saving the retained machine, `101_correct.py` can run two checks on
-independent analysis lines and save them under `OUTPUT_DIR / 'checks'`.
-Set `RUN_CHECKS=True` to enable them; they are disabled by default. `check_settings = CheckSettings(...)`
-near the top controls the scan, particle count, turn counts and cooling target.
-The correction `report` and `line` retain their original meaning; `check_report`
-contains the separate check outcomes. Checks also run on a retained
-`partial_machine.json` when final polishing did not converge.
-
-- `momentum_scan/`: 31 points over −1.5% to +1.5%, with radiation and RF kicks
-  off. Saves Qx, Qy, C−, reached offsets and errors in NPZ/JSON and PNG/PDF plots.
-  Each branch follows its closed orbit independently; unresolved points remain
-  gaps, and an incomplete scan is explicitly reported.
-- `emittance_damping/`: 50 particles, 500 turns with quantum radiation, RF and
-  tapering. Horizontal/longitudinal emittances start at the radiation-Twiss
-  equilibrium values. A centered, covariance-matched Gaussian sample sets the
-  initial vertical covariance eigenemittance to 0.5 pm. The mean over the final
-  50 turns must be at least 15% smaller. Any particle loss invalidates this
-  check. Saves per-turn moments in HDF5/NPZ, final particles, result JSON and
-  PNG/PDF plots. This is a short cooling screen, not an equilibrium measurement.
-
-Injection transmission is configured and run separately with `110_transmission.py`.
-
-`checks/summary.json` records all outcomes, configuration and input hash.
-A failed check does not undo correction or prevent the other checks from
-running; interrupts are recorded and propagated. The default eight-thread
-tracking requires the conda clang (`export CC="$CONDA_PREFIX/bin/clang"`);
-`CheckSettings(tracking_threads=0)` selects serial tracking.
-
-The existing progress viewer shows a **Post-correction checks** panel with
-pending/running/final states, point/turn progress and live numerical curves.
-Tune plots subtract each plane's on-momentum integer part for readability;
-saved tunes retain their full values. The cooling card shows the final-window
-mean and shrinkage. Overall
-completion waits for these checks, and correction convergence remains visible
-separately from incomplete scans, failed computations or a cooling target not
-met. Restart `progress_viewer.py` and reload the browser after updating it.
-Existing feeds without check events continue to display normally.
+Run `110_transmission.py` separately with the exported `final_machine.json.gz`.
 
 ## High-beta commissioning
 
@@ -604,9 +558,8 @@ python -u 100d_prepare_off_momentum_responses.py
 python -u 101_correct.py
 ```
 
-`100a` sets the desired tune in the clean reference. If the global matrices
-are already compatible, set `REFERENCES_ONLY = True` in `100b` to add the
-6D tables using the saved taper without rebuilding the matrices. `100c` and `100d` reuse matching
+`100a` sets the desired tune in the clean reference. `100b` prepares the
+fixed taper, optics tables and global matrices. `100c` and `100d` reuse matching
 raw responses. Missing or incompatible prepared data stop `101`. An adaptive
 squeeze step outside the saved grid can still compute its own global model.
 
@@ -615,10 +568,8 @@ responses. The latter covers the synchronous momentum and offsets of ±0.3%
 and ±0.6% relative to the local synchronous momentum, including the radiation
 sawtooth. No correction stage uses beam–beam.
 
-With `check_directions=0` and `allow_measured_fallback=False`, the waist
-correction skips directional probes and seed-specific response calibration.
-An unsuccessful stage records the unmet targets. Optional diagnostics require an
-explicit settings change. Orbit and tune restoration use their cached global
+The waist fit uses the prepared response throughout. An unsuccessful stage
+records the unmet targets. Orbit and tune restoration use their cached global
 responses on every trial. Accepted trial optics are reused without a duplicate
 Twiss evaluation.
 
@@ -890,7 +841,6 @@ and every coupling trial.
 the machine errors and knobs. `CommissioningWorkflow.run` threads and closes
 the trajectory, corrects the initial orbit and optics, squeezes and polishes,
 then runs the configured radiating corrections and exports the retained machine.
-Optional post-checks run independently on the export.
 
 After `%run 101_correct.py`, `line` is `workflow.line` and `twiss` is
 `workflow.accepted_twiss`. Inspect `global_twiss` for the state before the IP fits.
@@ -981,7 +931,7 @@ The [IP waist](corr_waist.py), [tune](corr_tune.py), [chromaticity](corr_chromat
 In both chromatic fits, use `measurement.targets`
 for a weighted objective and `measurement.rows` for a constraint. They share
 the same readings by block name. Constraint-only rows follow the objectives
-in the optimizer and are excluded from the trial cost and any ridge fallback.
+in the optimizer and are excluded from the trial cost.
 Run `100c_prepare_ip_responses.py` after changing the chromatic Dy and coupling layout.
 
 When updating a module, test that adding a target in one
@@ -1220,10 +1170,9 @@ measurement errors. New tune responses use centered differences at ±1e-7 m⁻²
 with no SVD truncation. Existing forward-difference caches remain usable with
 the original layout. Run `100b` to use centered responses or after editing the fit.
 IP feedback requires the `qx` and `qy` rows and the installed tune families.
-The standard layout reuses the global tune SVD. If the global fit uses a
-different layout, the cache stores its full matrix in `tunes_fit_matrix.npy`.
-IP feedback uses the two physical rows from `tunes_matrix.npy` in installed
-family order and builds the small SVD once per feedback object.
+The standard layout reuses the global tune SVD. For an extended fit,
+IP feedback selects the two physical rows and installed family columns by
+name from the same cached matrix and builds its small SVD once.
 
 `TuneCorrection.scan(co_guess=..., tune_step=.05)` provides a startup
 rescue when full Twiss is unavailable. It tries all nine combinations
@@ -1237,8 +1186,8 @@ gate. If every point fails, it restores the original trims and returns
 also restores the input. The returned report records every trial and the selected
 index. `TuneCorrection.find_stable_twiss(co_guess=..., tune_step=.05)` first
 tries the current machine and calls this scan only after a full-Twiss failure.
-`CommissioningWorkflow` uses that entry point during fresh startup. Resume and
-later beta destinations do not invoke the tune scan.
+`CommissioningWorkflow` uses that entry point at startup. Later beta
+destinations skip the tune scan.
 
 In the earlier rescue experiment for seed 12346, every point at spacing 0.01
 failed full Twiss. Spacing 0.05
@@ -1499,7 +1448,7 @@ with `name`, `bx`, `by` columns, scalar correction-trim readbacks and a
 closed-orbit particle as metadata. BPM
 offsets and rolls are applied inside the simulated readout, without noise.
 `from_twiss(tw)` converts an existing current-machine Twiss table without
-tracking; the legacy workflow uses this path.
+tracking. IP feedback uses this path to read the incoming orbit.
 
 ```python
 measurement = corr_orbit.OrbitMeasurement(line)
@@ -1615,19 +1564,16 @@ python -u 110_transmission.py
 
 There is no argument parser. `MACHINE` selects the corrected result;
 `NOMINAL_REFERENCE` selects the clean launch reference. Choose an existing
-`INJECTION_ELEMENT` and one of three schemes:
-
-- `off_momentum`: zero betatron amplitude; solve the energy offset for clearance.
-- `betatron`: zero energy offset; solve the betatron displacement for clearance.
-- `hybrid`: fix `HYBRID_BETATRON_SIGMAS` and solve the remaining energy offset.
+`INJECTION_ELEMENT` and set `HYBRID_BETATRON_SIGMAS`. The hybrid launch
+fixes the betatron displacement and solves for the remaining energy offset.
 
 The clearance is the sum of the selected circulating and injected full RMS
 beam envelopes plus `SEPTUM_GAP_M`. Circulating size includes the prescribed
 total SR+BS momentum spread. Energy offsets are relative to the local synchronous
 momentum, including the radiation sawtooth. The launch retains the synchronous
-zeta and independent injected longitudinal spreads. `INJECTED_DISPERSION` selects
-zero transfer-line D/D′ or matching to the off-energy ring. Changing the injection
-element uses its existing optics; it does not rematch the ring.
+zeta and independent injected longitudinal spreads. The injected bunch has
+zero horizontal dispersion and dispersion slope. The solver selects the
+momentum sign from the local dispersion at the chosen injection element.
 
 Defaults are 50 particles, 6000 turns, a 500-turn final-profile window, hybrid
 3-sigma injection at `septum.p`, and 4 circulating sigmas + 2.5 injected sigmas
@@ -1637,7 +1583,7 @@ reproducible and centered, without Gaussian truncation. A 25 mm circular apertur
 is installed at the selected start; septum interception is not simulated.
 
 Beam-beam lenses at all four IPs are centered on the tracked machine's synchronous
-orbit. Quantum beamstrahlung is enabled by default. The explicit strong-bunch
+orbit. Tracking includes quantum beamstrahlung. The explicit strong-bunch
 constants describe the retained 50%-intensity comparison: population 1.069006e11,
 total RMS momentum spread 0.1173%, RMS length 7.584 mm. These longitudinal values
 are prescribed interpolations, not a self-consistent equilibrium solution of the
@@ -1646,13 +1592,9 @@ present ring/RF. Changing population does not automatically rescale other inputs
 Use a new `OUTPUT_DIR` for each configuration. The script saves the launch sketch,
 configuration and input hashes, periodic particle/checkpoint data, live IP
 survival/centroid/size plots, and final transverse profiles. IP transverse plots
-use nominal betatron sigma units. `RESUME=True` with a larger `NUM_TURNS` continues
-from a compatible checkpoint; launch and physics settings must stay unchanged.
+use nominal betatron sigma units. Each run starts from a fresh launch.
 `TRACKING_THREADS` must be positive; use 1 for one tracking thread. OpenMP tracking
 requires an OpenMP-capable compiler, e.g. `export CC="$CONDA_PREFIX/bin/clang"`.
-
-The obsolete analysis/injection entry scripts have been replaced by this
-transmission workflow and the optional post-correction diagnostics above.
 
 ## Code and documentation
 

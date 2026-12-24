@@ -287,14 +287,3 @@ def install_errors(line, seed=12345):
             'No radiation/tapering, correction, or measurement noise applied.',
         ])
     return line.metadata['tuning_errors']
-
-
-def get_bpm_alignment(line):
-    """Evaluate current knobs for correct_trajectory(monitor_alignment=...).
-
-    Re-evaluate this mapping (and recreate the correction object) after changing
-    alignment knobs. Marker transforms do not model a BPM readout offset.
-    """
-    return {name: {attr: float(line[vname]) for attr, vname in variables.items()}
-            for name, variables in line.metadata['tuning_errors'][
-                'bpm_alignment_variables'].items()}

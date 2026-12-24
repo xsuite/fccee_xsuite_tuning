@@ -21,7 +21,6 @@ from corr_ip import plan_ip_correction
 from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit
 from corr_chromatic_optics import ChromaticOpticsSettings, plan_chromatic_optics
 from ip_references import load_ip_references, load_chromatic_optics_references
-from post_correction_checks import CheckSettings, plan_checks, run_checks
 
 
 logger = logging.getLogger(__name__)
@@ -35,9 +34,6 @@ class CommissioningRunConfig:
     input_file: Path | None = None
     optics_dir: Path | None = None
     response_dir: Path | None = None
-    run_ip_correction: bool = True
-    run_checks: bool = False
-    run_chromatic_optics: bool = False
     section_length: float = 2000.
     bpm_tol: float = 50e-6
     threading_max_iterations: int = 5
@@ -48,29 +44,24 @@ class CommissioningRunConfig:
     boundary_rcond: float = 1e-10
 
 
-def run_commissioning(config, *, settings=None, ip_settings=None, check_settings=None,
+def run_commissioning(config, *, settings=None, ip_settings=None,
                       chromatic_optics_settings=None):
     """Run the same correction as 101, exposing retained intermediate objects."""
-    if config.run_chromatic_optics and not config.run_ip_correction:
-        raise ValueError('Chromatic optics requires IP correction')
     settings = settings or make_commissioning_settings()
     ip_settings = ip_settings or commissioning_ip_settings()
-    joint_fit = commissioning_joint_fit(settings) if config.run_ip_correction else None
-    check_settings = check_settings or CheckSettings()
+    joint_fit = commissioning_joint_fit(settings)
     chromatic_optics_settings = chromatic_optics_settings or ChromaticOpticsSettings()
-    if config.run_ip_correction:
-        offsets = ip_settings.momentum_offsets
-        bounds = {d for d, _, _ in joint_fit.bpm_rdt_limits}
-        if not offsets or any(abs(d) not in bounds or d == 0 for d in offsets):
-            raise ValueError('Joint IP requires nonzero offsets covered by the BPM RDT limits')
-        if config.run_chromatic_optics and tuple(offsets) != tuple(chromatic_optics_settings.momentum_offsets):
-            raise ValueError('Joint IP and chromatic optics must use matching momentum offsets')
+    offsets = ip_settings.momentum_offsets
+    bounds = {d for d, _, _ in joint_fit.bpm_rdt_limits}
+    if not offsets or any(abs(d) not in bounds or d == 0 for d in offsets):
+        raise ValueError('Joint IP requires nonzero offsets covered by the BPM RDT limits')
+    if tuple(offsets) != tuple(chromatic_optics_settings.momentum_offsets):
+        raise ValueError('Joint IP and chromatic optics must use matching momentum offsets')
     REFERENCE_DIR = Path(config.reference_dir)
     INPUT = Path(config.input_file) if config.input_file is not None else REFERENCE_DIR / 'optics/fccee_z_lcc_nominal.json'
     OPTICS_DIR = Path(config.optics_dir) if config.optics_dir is not None else REFERENCE_DIR / 'optics'
     RESPONSE_DIR = Path(config.response_dir) if config.response_dir is not None else REFERENCE_DIR / GLOBAL_RESPONSES
     SEED, START, OUTPUT_DIR = config.seed, config.start, Path(config.output_dir)
-    RUN_IP_CORRECTION, RUN_CHECKS = config.run_ip_correction, config.run_checks
 
     # Keep independent measurement streams across threading and all optics points.
     measurement_rngs = SimpleNamespace(
@@ -80,37 +71,30 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
 
     # Publish progress for the local viewer, without retaining extra machine snapshots.
     print(f'Output folder (paste into the viewer):\n{OUTPUT_DIR.resolve()}\n', flush=True)
-    progress_log = start_progress_log(OUTPUT_DIR / 'progress.jsonl',
+    start_progress_log(OUTPUT_DIR / 'progress.jsonl',
         workflow='squeeze', settings=settings, input_file=INPUT)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     # A previous invocation must never confer tracking eligibility on this run.
     (OUTPUT_DIR/'final_machine.json.gz').unlink(missing_ok=True)
     save_json(OUTPUT_DIR/'correction_quality.json', dict(status='running', tracking_ready=False))
     started = perf_counter()
-    ip_prepared = chromatic_optics_prepared = None
     try:
-        if RUN_IP_CORRECTION:
-            ip_grid = REFERENCE_DIR / GLOBAL_RESPONSES
-            if (RESPONSE_DIR.resolve() != ip_grid.resolve()
-                    and lattice_digest(RESPONSE_DIR/'taper.json') != lattice_digest(ip_grid/'taper.json')):
-                raise ValueError('Global and IP references need the same fixed taper')
-            plan_ip_correction()
-            ip_prepared = load_ip_references(REFERENCE_DIR, ip_settings)
-        if config.run_chromatic_optics:
-            plan_chromatic_optics()
-            # Fail early on missing/incompatible caches, before the global correction.
-            try:
-                chromatic_optics_prepared = load_chromatic_optics_references(
-                    REFERENCE_DIR, chromatic_optics_settings, ip_settings, ip_prepared[0])
-            except Exception as error:
-                logger.exception('Chromatic optics preparation check failed',extra={
-                    'event':'chromatic_optics_finished','progress':dict(status='failed',
-                        message='Required chromatic optics preparation is unavailable',error=repr(error))})
-                raise
-        if RUN_CHECKS:
-            check_settings.validate()
-            plan_checks()
-
+        ip_grid = REFERENCE_DIR / GLOBAL_RESPONSES
+        if (RESPONSE_DIR.resolve() != ip_grid.resolve()
+                and lattice_digest(RESPONSE_DIR/'taper.json') != lattice_digest(ip_grid/'taper.json')):
+            raise ValueError('Global and IP references need the same fixed taper')
+        plan_ip_correction()
+        ip_prepared = load_ip_references(REFERENCE_DIR, ip_settings)
+        plan_chromatic_optics()
+        # Fail early on missing/incompatible caches, before the global correction.
+        try:
+            chromatic_optics_prepared = load_chromatic_optics_references(
+                REFERENCE_DIR, chromatic_optics_settings, ip_settings, ip_prepared[0])
+        except Exception as error:
+            logger.exception('Chromatic optics preparation check failed',extra={
+                'event':'chromatic_optics_finished','progress':dict(status='failed',
+                    message='Required chromatic optics preparation is unavailable',error=repr(error))})
+            raise
         optics_scan = OpticsScan(OPTICS_DIR)
         response_cache = OpticsResponseCache(RESPONSE_DIR)
         response_cache.load_references(INPUT, START, optics_scan, settings)
@@ -136,12 +120,6 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
         raise
 
     logger.info('101 total: %.1f s', perf_counter()-started)
-    # Analyze independent reloads; retain correction status even if a check fails.
-    if RUN_CHECKS and quality['tracking_ready']:
-        check_report = run_checks(output, OUTPUT_DIR / 'checks', settings=check_settings,
-                                  correction_status=report['status'], seed=SEED)
-        logger.info('101 including checks: %.1f s', perf_counter()-started)
-
     return SimpleNamespace(line=workflow.line, twiss=result.twiss, report=report, workflow=workflow,
         global_twiss=workflow.global_twiss, waist_correction=workflow.waist_correction,
         chromatic_dy_and_coupling_correction=workflow.chromatic_dy_and_coupling_correction,
@@ -150,8 +128,7 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
         optics_scan=optics_scan, response_cache=response_cache,
         reference_twiss=workflow.reference_twiss, threading_result=workflow.threading_result,
         closure_result=workflow.closure_result, measurement_rngs=measurement_rngs,
-        quality=quality, ip_report=ip_report, chromatic_optics_report=chromatic_optics_report,
-        check_report=locals().get('check_report'))
+        quality=quality, ip_report=ip_report, chromatic_optics_report=chromatic_optics_report)
 
 
 def publish_failure(directory, error):

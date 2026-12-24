@@ -5,7 +5,7 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
-from beam_measurements import PhaseOpticsMeasurement
+from beam_measurements import PhaseOpticsMeasurement as PhaseOpticsMeasurement
 from response_builders import normal_quadrupole_response
 
 

@@ -59,6 +59,18 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=Non
     if response is None:
         with measurement.ideal_probes(**twiss_kwargs):
             response = optimizer.build_response()
+    elif tunes_only and isinstance(response, dict):
+        # Reuse the cached SVD for the usual layout. For an extended fit,
+        # select the physical tune rows and installed families by name.
+        layout = response['layout']
+        rows, columns = layout['rows'], layout['columns']
+        tunes = [target.tag for target in targets]
+        if rows != tunes or columns != list(tune_knobs):
+            if (any(rows.count(key) != 1 for key in tunes)
+                    or any(columns.count(key) != 1 for key in tune_knobs)):
+                raise ValueError('IP feedback requires qx, qy and each installed tune family exactly once')
+            response = response['matrix'][np.ix_([rows.index(key) for key in tunes],
+                                                 [columns.index(key) for key in tune_knobs])]
     optimizer.set_response(response)
     optimizer.tune_tol = settings.tune_tol
 
@@ -103,12 +115,6 @@ def goal(optimizer, tw):
 def print_metrics(optimizer, tw, *, log=print):
     m = optimizer.compute_metrics(tw)
     log('Tunes:', m['tunes'], 'error', m['tune_error'])
-
-
-def build_tune_response(tw, *, line, tune_knobs, **twiss_kwargs):
-    """Return the physical matrix for callers that only need the tune response."""
-    optimizer = build_tune_corr_optimizer(line, tw, tune_knobs=tune_knobs, **twiss_kwargs)
-    return optimizer.response.matrix
 
 
 class TuneCorrection(CorrectionWithOrbit):

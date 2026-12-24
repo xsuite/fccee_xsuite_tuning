@@ -83,7 +83,7 @@ def test_coupling_installer_rejects_existing_knobs(coupling_problem, tmp_path, r
 @pytest.fixture
 def coupling_response_problem(coupling_problem, monkeypatch):
     import xdeps as xd
-    from response_builders import skew_quadrupole_response
+    from response_builders import skew_quadrupole_optics, skew_quadrupole_derivatives
 
     install, line = coupling_problem
     module = importlib.import_module('corr_coupling')
@@ -103,8 +103,11 @@ def coupling_response_problem(coupling_problem, monkeypatch):
 
     reference = optics()
     groups = line.metadata['correction_knobs']['coupling']['magnet_groups']
-    # Standalone responses group by quantity, with BPMs deliberately in reverse ring order.
-    matrix, scales = skew_quadrupole_response(line, reference, groups, ['sd', 'sf.0'])
+    # Deliberately take BPM derivatives in reverse ring order.
+    magnets = skew_quadrupole_optics(line, reference, groups)
+    derivatives = skew_quadrupole_derivatives(reference, magnets, ['sd', 'sf.0'])
+    matrix = np.vstack(list(derivatives.values()))
+    scales = magnets['scale']
     np.testing.assert_allclose(scales, [.5, 2.])
 
     def evaluate(co_guess=None, **kwargs):

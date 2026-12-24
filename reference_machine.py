@@ -54,7 +54,7 @@ def prepare_reference(source_dir, output_dir, *, qx_over_qs=2.2):
             raise RuntimeError('Reference source changed; choose a new cache directory')
         print('Completed reference already exists', OUT, flush=True)
         return
-    line, original = prepare_radiating_line(source, 'minimal clean reference', start='septum.p')
+    line, original = prepare_radiating_line(source, start='septum.p')
     kw = dict(method='6d', radiation_method='full', chrom=False,
               steps_R_matrix=STEPS_R_MATRIX)
     evaluate = lambda: line.twiss(**kw)
@@ -97,7 +97,7 @@ def prepare_reference(source_dir, output_dir, *, qx_over_qs=2.2):
     write(OPTICS / 'scan_summary.json', summary)
     bare.set(json.loads((OPTICS / 'optics_000.json').read_text()))
     env.to_json(OPTICS / 'fccee_z_lcc_nominal.json')
-    check, measured = prepare_radiating_line(OPTICS / 'fccee_z_lcc_nominal.json', 'reload reference validation')
+    check, measured = prepare_radiating_line(OPTICS / 'fccee_z_lcc_nominal.json')
     error = float(measured.qx - int(original.qx) - qx_over_qs * abs(measured.qs))
     if abs(error) > 2e-6 or abs(measured.qy - qy) > 2e-6:
         raise RuntimeError(f'Reloaded reference tune mismatch: {error}')

@@ -20,17 +20,14 @@ class FeedbackSettings:
     max_tune_steps: int = 1
     tune_tolerance: float | None = None
     orbit_tolerance_m: float | None = None
-    retry_above: float | None = None
 
     def __post_init__(self):
         if not isinstance(self.max_tune_steps, int) or self.max_tune_steps < 1:
             raise ValueError('Expected at least one feedback pass')
-        for value in (self.tune_tolerance, self.orbit_tolerance_m, self.retry_above):
+        for value in (self.tune_tolerance, self.orbit_tolerance_m):
             if value is not None and not (0 < value < np.inf):
                 raise ValueError('Expected a positive finite feedback tolerance')
-        if self.joint and self.retry_above is not None:
-            raise ValueError('Joint feedback cannot retry a failed tune check')
-        if (self.joint or self.retry_above is not None) and self.tune_tolerance is None:
+        if self.joint and self.tune_tolerance is None:
             raise ValueError('A feedback check requires a tune tolerance')
 
     @property
@@ -53,10 +50,6 @@ class OrbitTuneFeedback:
     def correct(self, *, co_guess=None):
         self.history = []
         measured = self._run(self.initial_reading(co_guess))
-        retry = self.settings.retry_above
-        if retry is not None and max(map(abs, self.history[-1]['tune_error'])) > retry:
-            # Continue once from the current trims, without resetting the machine.
-            measured = self._run(measured)
         return measured, self.history
 
     def _run(self, measured):

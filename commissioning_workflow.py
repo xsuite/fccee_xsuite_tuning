@@ -101,10 +101,9 @@ class CommissioningWorkflow:
         self.global_metrics = self.accepted_metrics
         if self.config is not None:
             self._timed(self.save_global_checkpoint)
-            if self.ready and self.config.run_ip_correction:
+            if self.ready:
                 self._timed(self.correct_ip)
-            if self.config.run_chromatic_optics:
-                self._timed(self.correct_chromatic_optics)
+            self._timed(self.correct_chromatic_optics)
             if self.ready and self.ip_report:
                 warnings = warning_issues(final_issues(self.ip_report, self.chromatic_optics_report))
                 if needs_coupling_recovery(warnings):
@@ -325,7 +324,7 @@ class CommissioningWorkflow:
             values = self.global_metrics.get(key)
             if values is not None:
                 require_finite(values, f'global.{key}')
-        self.ready = global_ready(self.report, self.config.run_ip_correction)
+        self.ready = global_ready(self.report)
         name = 'global_machine.json.gz' if self.ready else 'partial_machine.json.gz'
         self.output = Path(self.config.output_dir) / name
         self.line.to_json(self.output)
@@ -354,7 +353,7 @@ class CommissioningWorkflow:
             self.accepted_twiss = self.global_twiss
 
     def correct_chromatic_optics(self):
-        """Keep the accepted IP machine unless the optional candidate passes revalidation."""
+        """Keep the accepted IP machine unless the candidate passes revalidation."""
         if not self.ready:
             logger.info('Chromatic optics skipped: earlier correction incomplete', extra={
                 'event': 'chromatic_optics_finished', 'progress': dict(
@@ -406,8 +405,7 @@ class CommissioningWorkflow:
             skew = trial.ip_report['history'][-1]
             if any(i.get('observable') in ('orbit_rms_m', 'tune_error') for i in skew.get('issues', [])):
                 raise ValueError('Recovery refit failed orbit or tune validation after reload')
-            if self.config.run_chromatic_optics:
-                trial.correct_chromatic_optics()
+            trial.correct_chromatic_optics()
             recovery.after = warning_issues(final_issues(trial.ip_report, trial.chromatic_optics_report))
             recovery.accepted = recovery_improves(warnings, recovery.after)
         except Exception as error:
@@ -433,11 +431,11 @@ class CommissioningWorkflow:
             final.unlink(missing_ok=True)
 
 
-def global_ready(report, run_ip_correction):
+def global_ready(report):
     if report.get('polishing', {}).get('status') in ('failed', 'not_ready'):
         return False
     if report['status'] == 'completed':
         return report.get('nominal_reached', True)
-    return (run_ip_correction and report['status'] == 'polishing_incomplete'
+    return (report['status'] == 'polishing_incomplete'
             and report.get('nominal_reached', False)
             and report['polishing']['status'] in ('iteration_limit', 'stalled'))

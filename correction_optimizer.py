@@ -3,10 +3,9 @@
 from functools import partial, wraps
 
 import numpy as np
-from xdeps import Table
 from xtrack.match import OptimizeLine
 
-from constraints import (CallablePrediction, Constraints, FEASIBILITY_TOL,
+from constraints import (CallablePrediction, Constraints,
                          constrained_step, response_targets, target_list)
 
 
@@ -146,36 +145,6 @@ class CorrectionOptimizer(OptimizeLine):
         residual = self.weighted_residual(measured, knob_values=knobs)
         cost = float(residual @ residual + knob_regularization_weight**2 * (offset @ offset))
         return (cost, residual) if return_residual else cost
-
-    def constraint_status(self, *, action_results, knob_changes=None):
-        """Show constraint values and limits in unweighted observable units.
-
-        Bounds report the distance to the midpoint and the half-width.
-        Predictions use SLSQP's feasibility tolerance. Actual readings use the
-        exact limits.
-        """
-        values, _ = self._read_snapshot(action_results)
-        if knob_changes is not None:
-            if self.response is None:
-                raise ValueError('Prediction requires a fixed response')
-            values = values + self.response.matrix @ knob_changes
-        tol = 0. if knob_changes is None else FEASIBILITY_TOL
-        data = dict(name=[], kind=[], active=[], value=[], limit=[], met=[])
-        for i, constraint in enumerate(self.constraints):
-            for j, (value, limit) in enumerate(constraint.status(values)):
-                name = constraint.tag or str(i)
-                if constraint.kind == 'bounds' and len(constraint.targets) > 1:
-                    name += f'[{j}]'
-                data['name'].append(name)
-                data['kind'].append(constraint.kind)
-                data['active'].append(constraint.active)
-                data['value'].append(value)
-                data['limit'].append(limit)
-                if constraint.kind == 'callable':
-                    data['met'].append(value <= limit + tol * constraint.normalization)
-                else:
-                    data['met'].append(value <= limit * np.sqrt(1. + tol))
-        return Table({key: np.asarray(column) for key, column in data.items()})
 
     def compute_constrained_lstsq_step(self, *, action_results,
             knob_regularization_weight=0., knob_regularization_target=None,

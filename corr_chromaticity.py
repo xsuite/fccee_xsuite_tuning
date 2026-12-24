@@ -80,15 +80,6 @@ def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
     return knobs
 
 
-def build_chromaticity_response(line, reference, *, knobs, step, **twiss_kwargs):
-    """Return the physical matrix for callers that only need the family response."""
-    settings = copy(DEFAULT_CHROMATICITY_CORR_SETTINGS)
-    settings.response_step = step
-    optimizer = build_chromaticity_corr_optimizer(
-        line, reference, knobs=knobs, settings=settings, **twiss_kwargs)
-    return optimizer.response.matrix
-
-
 def compute_metrics(optimizer, tw):
     if 'dqx' not in tw or 'dqy' not in tw:
         return dict(chromaticities=None, chromaticity_error=None, objective=None)

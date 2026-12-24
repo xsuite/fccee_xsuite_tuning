@@ -6,7 +6,7 @@ import re
 import numpy as np
 import xtrack as xt
 
-from beam_measurements import IPOpticsMeasurement, phase_advances
+from beam_measurements import IPOpticsMeasurement
 from correction_optimizer import CorrectionOptimizer
 from ip_acquisition import IPCorrectionBase, check_inner_feedback
 from measurement import Acquisition, Measurement
@@ -130,19 +130,9 @@ class WaistMeasurement(Measurement):
         return dict(name=self.reference.name, value=np.concatenate(parts),
                     uncertainty=dict(value=np.concatenate(errors))), ['name', 'value']
 
-    def read(self, tw):
-        return self.from_twiss(tw, ideal=True).value
-
     def run(self, allow_failure=False):
         """Xdeps action entry point, including ideal finite-difference probes."""
         return self.optimizer.correction.measure(ideal=self._probe_kwargs is not None)
-
-    def set(self, values):
-        self.optimizer.correction.set(values)
-
-    def evaluate(self):
-        """Return physical readings for optional directional checks."""
-        return self.run().value
 
 
 class WaistCorrection(IPCorrectionBase):
@@ -181,15 +171,14 @@ class WaistCorrection(IPCorrectionBase):
             dk = dk * (20. / peak)
         return (dk, None) if return_info else dk
 
-    def is_accepted(self, candidate, measured, *, current_cost=None, trial_guard=None, return_info=False):
-        """Keep a lower-cost waist trial if its optional physical guard passes."""
+    def is_accepted(self, candidate, measured, *, current_cost=None, return_info=False):
+        """Keep a waist trial when it lowers the objective."""
         if current_cost is None:
             current_cost = self.objective(measured)
         cost, residual = self.objective(candidate, return_residual=True)
-        failures = trial_guard(candidate.twiss) if trial_guard else []
-        accepted = not failures and cost < current_cost
+        accepted = cost < current_cost
         if return_info:
-            return accepted, dict(objective=cost, guard_failures=failures, residual=residual)
+            return accepted, dict(objective=cost, residual=residual)
         return accepted
 
     def retain(self, measured):

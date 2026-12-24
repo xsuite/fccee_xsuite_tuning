@@ -46,9 +46,6 @@ class RunFeed:
         self.logs = deque(maxlen=300)
         self.correction_status = None
         self.quality = None
-        self.checks_status = None
-        self.checks_output = None
-        self.checks = {}
         self.ip_status = None
         self.ip_stages = {}
         self.ip_result = None
@@ -121,9 +118,8 @@ class RunFeed:
         elif event == 'run_finished':
             self.correction_status = data['status']
             pending_ip = self.ip_status == 'planned' and data['status'] == 'completed'
-            self.status = 'in_progress' if pending_ip or self.checks_status == 'planned' else data['status']
-            self.phase, self.stage = ('Preparing IP correction' if pending_ip else 'Preparing post-correction checks' if self.checks_status == 'planned'
-                                      else 'Finished'), None
+            self.status = 'in_progress' if pending_ip else data['status']
+            self.phase, self.stage = ('Preparing IP correction' if pending_ip else 'Finished'), None
             self.metrics = data['metrics']
             if 'orbit' in self.metrics:
                 self.orbit_history.append(dict(time=timestamp, metrics=self.metrics))
@@ -134,19 +130,10 @@ class RunFeed:
             if status == 'completed' and data.get('final_warnings', data.get('warnings', not data['targets_met'])):
                 status = 'completed_with_warnings'
             self.correction_status = status
-            checking = data['tracking_ready'] and self.checks_status == 'planned'
-            self.status = 'in_progress' if checking else status
-            self.phase = 'Preparing post-correction checks' if checking else 'Finished'
+            self.status, self.phase = status, 'Finished'
             self.stage = None
         elif event == 'run_failed':
             self.status, self.stage = 'failed', None
-            for check in self.checks.values():
-                if check['status'] == 'pending':
-                    check['status'] = 'not_run'
-        elif event == 'run_resumed':
-            self.quality = None
-            self.metadata['pid'] = data['pid']
-            self.status, self.phase, self.stage = 'in_progress', 'Resuming correction', None
         elif event == 'recovery_started':
             self.before_recovery = (self.ip_status, self.ip_stages, self.ip_result, self.chromatic_optics)
             self.use_recovery = True
@@ -181,8 +168,8 @@ class RunFeed:
             self.ip_status = data['status']
             self.ip_result = data
             pending_normal = self.chromatic_optics and self.chromatic_optics.get('status') in ('planned','cached')
-            self.status = ('in_progress' if self.checks_status == 'planned' or pending_normal else 'completed') if data['status'] == 'completed' else data['status'] if data['status'] == 'incomplete' else 'failed'
-            self.phase = 'Preparing chromatic optics' if pending_normal and self.status == 'in_progress' else 'Preparing post-correction checks' if self.status == 'in_progress' else 'Finished'
+            self.status = 'in_progress' if pending_normal and data['status'] == 'completed' else data['status']
+            self.phase = 'Preparing chromatic optics' if self.status == 'in_progress' else 'Finished'
             self.stage = None
         elif event == 'chromatic_optics_planned':
             self.chromatic_optics = dict(status='planned',history=[])
@@ -199,49 +186,9 @@ class RunFeed:
                 self.stage=None
                 accepted=data.get('status') in ('completed','retained')
                 if accepted:
-                    self.status='in_progress' if self.checks_status=='planned' else 'completed'
+                    self.status='completed'
                 elif data.get('status')!='not_run':self.status='failed'
-                self.phase='Preparing post-correction checks' if accepted and self.checks_status=='planned' else 'Finished'
-        elif event == 'checks_planned':
-            self.checks_status = 'planned'
-            self.checks = {item['check']: dict(item, status='pending', completed=0,
-                points=[], samples=[]) for item in data['checks']}
-        elif event == 'checks_started':
-            self.checks_status = 'in_progress'
-            self.checks_output = data.get('output_dir')
-            if self.quality is None:
-                self.correction_status = data.get('correction_status', self.correction_status)
-            self.status, self.phase, self.stage = 'in_progress', 'Post-correction checks', 'Preparing analysis'
-        elif event == 'check_started':
-            key = data['check']
-            self.checks[key] = dict(data, status='in_progress', completed=0,
-                                    started=timestamp, points=[], samples=[])
-            self.stage = data['title']
-        elif event == 'check_progress':
-            check = self.checks[data['check']]
-            check.update({key: value for key, value in data.items() if key not in ('point', 'sample')})
-            check['updated'] = timestamp
-            for field, collection in [('point', 'points'), ('sample', 'samples')]:
-                if field in data:
-                    check[collection].append(data[field])
-                    check[collection] = check[collection][-2000:]
-            self.stage = check.get('title', data['check']) + ': ' + data.get('message', '')
-        elif event == 'check_finished':
-            check = self.checks[data['check']]
-            check.update(status=data['result']['status'], result=data['result'], finished=timestamp)
-            check['message'] = data['result'].get('message', '')
-        elif event == 'checks_finished':
-            self.checks_status = data['status']
-            self.phase, self.stage = 'Finished', None
-            if data['status'] == 'interrupted':
-                self.status = 'interrupted'
-                for check in self.checks.values():
-                    if check['status'] == 'pending':
-                        check['status'] = 'not_run'
-            elif data['status'] != 'completed':
-                self.status = 'checks_need_attention'
-            else:
-                self.status = self.correction_status or 'completed'
+                self.phase='Finished'
         elif event == 'log':
             message = record.get('message', '')
             if message.startswith('Preparing machine with error seed'):
@@ -358,8 +305,7 @@ class RunFeed:
                 iteration_count=self.iteration_count, invalid_lines=self.invalid_lines,
                 attempts=list(self.attempts), iterations=list(self.iterations),
                 orbit_history=list(self.orbit_history), logs=list(self.logs),
-                correction_status=self.correction_status, quality=self.quality, checks_status=self.checks_status,
-                checks_output=self.checks_output, checks=self.checks,
+                correction_status=self.correction_status, quality=self.quality,
                 ip_status=self.ip_status, ip_stages=self.ip_stages, ip_result=self.ip_result,
                 ip_context=self.ip_context(),chromatic_optics=self.chromatic_optics)
 

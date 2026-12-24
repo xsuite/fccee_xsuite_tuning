@@ -215,8 +215,8 @@ def test_chromaticity_probes_restore_on_failure(chromaticity_module, monkeypatch
         raise ValueError('Failed chromatic Twiss')
     monkeypatch.setattr(line, 'twiss', fail)
     with pytest.raises(ValueError, match='Failed chromatic Twiss'):
-        chromaticity_module.build_chromaticity_response(
-            line, SimpleNamespace(particle_on_co=object()), knobs=knobs, step=1e-4)
+        chromaticity_module.build_chromaticity_corr_optimizer(
+            line, SimpleNamespace(particle_on_co=object()), knobs=knobs)
     assert line.get(knobs) == before
 
 

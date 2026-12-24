@@ -18,15 +18,11 @@ from radiation_tools import save_json
 
 
 def commissioning_ip_settings():
-    return IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
-                      allow_measured_fallback=False)
+    return IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4)
 
 
 def commissioning_joint_fit(settings):
-    return ChromaticDyAndCouplingSettings(
-        joint_repair=True, phase_margin=.03,
-        dy_limit_m=settings.coupling.dispersion_rms_tol,
-        bpm_rdt_limits=((0., .003, .003), (.003, .004, .004), (.006, .008, .008)))
+    return ChromaticDyAndCouplingSettings(dy_limit_m=settings.coupling.dispersion_rms_tol)
 
 
 def skew_preservation_settings(settings, incoming):
@@ -62,7 +58,6 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
     before = ev.metrics()
     values = np.array(model.line.get(ev.knobs), float)
     result = fit_chromatic_dy_and_coupling(ev, response, report)
-    result.pop('u')
     candidate = Path(output) / 'after_joint_skew.json.gz'
     model.line.to_json(candidate)
     save_json(output/'joint_skew_trims.json', trim_report(model.line, ev.knobs, values))

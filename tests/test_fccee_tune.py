@@ -147,9 +147,10 @@ def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkey
     matrix = np.array([[2., 0.], [2., 1.], [0., 1.]])
     np.testing.assert_allclose(opt.response.matrix, matrix, atol=1e-9)
     save_optimizer_responses(tmp_path, {'tunes': opt})
-    np.testing.assert_allclose(np.load(tmp_path/'tunes_matrix.npy'), np.diag([1., 2.]))
+    np.testing.assert_allclose(np.load(tmp_path/'tunes_matrix.npy'), matrix, atol=1e-9)
     preserved = tune_module.build_tune_corr_optimizer(
-        line, reference, response=np.load(tmp_path/'tunes_matrix.npy'), tunes_only=True)
+        line, reference, response=CachedResponses(tmp_path)['tunes'], tunes_only=True)
+    np.testing.assert_allclose(preserved.response.matrix, np.diag([1., 2.]))
     assert [t.tag for t in preserved.targets] == ['qx', 'qy']
     np.testing.assert_allclose(preserved.correction_direction(
         preserved.measurement.from_twiss(reference)), 0.)
