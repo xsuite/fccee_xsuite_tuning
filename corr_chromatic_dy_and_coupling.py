@@ -361,13 +361,8 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
 
     def correction_direction(self, measured, *, return_info=False):
         """Physical skew increments, including any configured BPM repair attempt."""
-        scales = np.asarray(self.spec['scales'])
-        total = (measured.acquisition.knob_values - self.entrance.acquisition.knob_values) / scales
-        step, info = _scaled_direction(self, self.response, measured, total, self.constraints)
-        if step is None and not return_info:
-            raise RuntimeError('No feasible chromatic Dy and coupling proposal')
-        dk = None if step is None else step * scales
-        return (dk, info) if return_info else dk
+        return _physical_direction(self, self.response, measured, self.entrance,
+                                   self.constraints, return_info=return_info)
 
     def repair_proposal(self, response, vector, total, failure, *, measured=None):
         """Retry with intermediate BPM RDT radii only for the endpoint prediction."""
@@ -809,8 +804,11 @@ def improves(old_failures, failures, old_violation, violation, cost, trial_cost,
             and violation < .999 * old_violation and trial_cost < cost)
 
 
-def _scaled_direction(ev, response, measured, total, groups):
-    """Freeze the tune splits of the accepted reading through both searches and all trials."""
+def _physical_direction(ev, response, measured, entrance, groups, *, return_info):
+    """Solve in normalized coordinates and return physical skew increments."""
+    scales = np.asarray(ev.spec['scales'])
+    total = (measured.acquisition.knob_values - entrance.acquisition.knob_values) / scales
+    # Freeze the accepted tune splits through both searches and all gain trials.
     opt = ev.optimizer
     if opt is not None and ev.fit.phase_margin is not None:
         for d, tw in measured.items():
@@ -820,16 +818,26 @@ def _scaled_direction(ev, response, measured, total, groups):
                          optimizer=opt, measured=snapshot)
     if step is None and ev.fit.bpm_repair_fractions:
         step, info = ev.repair_proposal(response, measured.vector, total, info, measured=snapshot)
-    return step, info
+    if step is None and not return_info:
+        raise RuntimeError('No feasible chromatic Dy and coupling proposal')
+    dk = None if step is None else step * scales
+    return (dk, info) if return_info else dk
 
 
 class _ArrayTrials(MultiMomentumCorrection):
     """Keep standalone direct C- experiments on the same trial and rollback loop."""
 
-    def __init__(self, ev):
+    def __init__(self, ev, response):
         self.ev = ev
+        self.response = response
         self.line, self.knobs, self.feedback = ev.model.line, ev.knobs, ev.feedback
-        self.measured = self.capture()
+        self.entrance = self.measured = self.capture()
+
+    def correction_direction(self, measured, *, return_info=False):
+        # Keep the recalibrated BPM bound for the predictions in this gain scan.
+        self.constraints = proposal_constraints(self.ev, measured.vector)
+        return _physical_direction(self.ev, self.response, measured, self.entrance,
+                                   self.constraints, return_info=return_info)
 
     def capture(self):
         ev = self.ev
@@ -885,7 +893,7 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     optimizer = (build_chromatic_dy_and_coupling_optimizer(ev, response)
                  if fit.bpm_coupling_margin is None else None)
     ev.optimizer = optimizer
-    correction = ev if hasattr(ev, 'measured') else _ArrayTrials(ev)
+    correction = ev if hasattr(ev, 'measured') else _ArrayTrials(ev, response)
 
     def trial_failures(reading):
         if fit.bpm_rdt_limits:
@@ -902,16 +910,16 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     try:
         for i in range(fit.max_iterations):
             vector = measured.vector
-            groups = proposal_constraints(ev, vector)
-            step, info = _scaled_direction(ev, response, measured, total, groups)
-            if step is None:
+            dk, info = correction.correction_direction(measured, return_info=True)
+            if dk is None:
                 stop = 'no_feasible_proposal'
                 report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted,
                             objective=cost, failures=failures, metrics=correction.metrics(measured),
                             elapsed_s=perf_counter() - started))
                 break
+            step = dk / scales
             prediction = matrix @ step
-            bpm_group = next((g for g in groups if g['name'] == 'bpm_coupling'), None)
+            bpm_group = next((g for g in correction.constraints if g['name'] == 'bpm_coupling'), None)
             trials = []
             old_cost = cost
             was_feasible = not failures

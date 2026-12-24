@@ -11,12 +11,10 @@ from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings, propo
 LIMITS = ((0., .004, .004), (.003, .005, .005))
 
 
-def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
+@pytest.fixture
+def skew_machine(tmp_path, monkeypatch):
     import xtrack as xt
     from corr_ip import Model, IPSettings
-    from corr_chromatic_dy_and_coupling import (
-        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_optimizer)
-    from ip_references import measure_chromatic_columns
 
     line = xt.Line()
     line.set(['skew', 'feedback'], [0., 0.])
@@ -25,7 +23,6 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
         knobs=['skew'], magnet_groups=[['sdy.l']]))
     (tmp_path/'reference.json').write_text('{"reference_sha256": "ref"}')
     settings = IPSettings(momentum_offsets=(.003,))
-    fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
     machine = SimpleNamespace(qy=3.1, c_minus=.0001)
 
     def twiss(*, delta0=0., **kwargs):
@@ -46,6 +43,17 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
     history = [dict(orbit=dict(after=dict(x=0., y=0.)), tune_error=[0., 0.])]
     feedback = SimpleNamespace(names=['feedback'], base=twiss(), reset=lambda: None,
                                both=lambda: (twiss(), history))
+    return model, feedback, settings, machine, history
+
+
+def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
+    from corr_chromatic_dy_and_coupling import (
+        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_optimizer)
+    from ip_references import measure_chromatic_columns
+
+    model, feedback, settings, machine, history = skew_machine
+    line = model.line
+    fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
     nominal = ChromaticDyAndCouplingCorrection(model, feedback, settings, None, fit)
     calls = []
 
@@ -58,7 +66,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
     matrix = measure_chromatic_columns(nominal, slice(None), lambda msg: None)
     assert not calls
     correction = ChromaticDyAndCouplingCorrection(
-        model, feedback, settings, {.003: twiss(delta0=.003)}, fit)
+        model, feedback, settings, {.003: line.twiss(delta0=.003)}, fit)
     assert correction.spec == nominal.spec
     opt = build_chromatic_dy_and_coupling_optimizer(correction, dict(matrix=matrix))
     # The phase constraints use the BPM real and imaginary parts. C- itself
@@ -113,6 +121,63 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
     assert correction.last_vector is measured.vector
     assert len(calls) == 4
     np.testing.assert_array_equal(line.get(['skew', 'feedback']), [.0001, .02])
+
+
+def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, monkeypatch):
+    from corr_chromatic_dy_and_coupling import (
+        ChromaticDyAndCouplingCorrection, fit_chromatic_dy_and_coupling)
+    from ip_references import measure_chromatic_columns
+
+    model, feedback, settings, _, _ = skew_machine
+    line = model.line
+    fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03,
+                                         gains=(.5,), max_iterations=2)
+    nominal = ChromaticDyAndCouplingCorrection(model, feedback, settings, None, fit)
+    matrix = measure_chromatic_columns(nominal, slice(None), lambda msg: None)
+    clean_off = {.003: line.twiss(delta0=.003)}
+    line.set('skew', 1e-4)
+    feedback.base = line.twiss()
+    correction = ChromaticDyAndCouplingCorrection(model, feedback, settings, clean_off, fit)
+    direction = correction.correction_direction
+    proposals = []
+
+    def record(measured, *, return_info):
+        assert return_info and measured is correction.measured
+        dk, info = direction(measured, return_info=True)
+        proposals.append((measured.acquisition.knob_values[0], dk[0]))
+        return dk, info
+
+    monkeypatch.setattr(correction, 'correction_direction', record)
+    rows = []
+    result = fit_chromatic_dy_and_coupling(correction, dict(matrix=matrix), rows.append)
+    assert result['accepted_steps'] == len(proposals) == 2
+    assert proposals[0] == pytest.approx((1e-4, -1e-4), abs=1e-9)
+    assert proposals[1][0] == pytest.approx(proposals[0][0] + .5 * proposals[0][1])
+    assert line['skew'] == pytest.approx(proposals[1][0] + .5 * proposals[1][1])
+    assert result['u'][0] == pytest.approx((line['skew'] - 1e-4) / correction.spec['scales'][0])
+    for row in rows:
+        assert row['trials'][0]['predicted'] == pytest.approx(row['objective'])
+
+
+def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypatch):
+    import corr_chromatic_dy_and_coupling as skew
+
+    model, feedback, settings, _, _ = skew_machine
+    fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
+    correction = skew.ChromaticDyAndCouplingCorrection(
+        model, feedback, settings, {.003: model.line.twiss(delta0=.003)}, fit)
+    response = dict(matrix=np.zeros((len(correction.target), 1)))
+    failure = dict(success=False, rejected='Nonlinear C- constraints')
+    monkeypatch.setattr(skew, 'propose', lambda *args, **kwargs: (None, failure))
+    monkeypatch.setattr(correction, 'measure', lambda: pytest.fail('Unexpected trial'))
+    rows = []
+    result = skew.fit_chromatic_dy_and_coupling(correction, response, rows.append)
+    assert result['stop_reason'] == 'no_feasible_proposal'
+    assert result['accepted_steps'] == 0
+    assert rows[0]['trials'] == [] and rows[0]['solver'] == failure
+    assert correction.measured is correction.entrance
+    with pytest.raises(RuntimeError, match='No feasible'):
+        correction.correction_direction(correction.measured)
 
 
 def test_complex_prediction_and_knob_derivative():
