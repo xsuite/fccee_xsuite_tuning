@@ -117,7 +117,6 @@ def build_chromatic_optics_constraints(measurement, delta):
         for key in ('betx', 'bety'):
             name = prefix+'log_'+key
             error = np.log(tw[key][bpm] / ref[key][bpm])
-            # Keep the original norm calculation before conversion to an RMS limit.
             radius = max(cfg.off_beta_error_floor * ev.reference.bpm_norm,
                          cfg.off_beta_error_growth * np.linalg.norm(error))
             beta = rows(name, lambda t, k=key: np.log(t[delta][k][bpm]), scale=.01*ev.reference.bpm_norm)
@@ -442,38 +441,6 @@ class ChromaticOpticsMeasurement(MultiMomentumMeasurement):
         for delta in (0., *self.evaluation.base_off):
             yield build_chromatic_optics_targets(self, delta), build_chromatic_optics_constraints(self, delta)
 
-    def bind_limits(self, limits):
-        """Preserve the normalization used in the cached fit, including roundoff."""
-        rows = self.readings
-        for i, row in enumerate(rows):
-            row.value = self.evaluation.target[i] * self.scales[i]
-        positions = {t: i for i, t in enumerate(rows)}
-        self.constraints = []
-        for limit in limits:
-            for group in limit.bind(positions, rows).groups():
-                indices = group['indices']
-                scale = self.scales[indices[0]]
-                normalized = dict(name=limit.tag, indices=indices, center=group['center']/scale,
-                                  radius=group['radius']/scale)
-                self.constraints.append(self.constraint(normalized, rows))
-
-    def constraint(self, group, targets):
-        """Convert one cached-layout group, retaining its original physical limit."""
-        indices = group['indices']
-        rows = [targets[i] for i in indices]
-        scale = self.scales[indices[0]]
-        if not np.all(self.scales[indices] == scale):
-            raise ValueError('Chromatic optics constraint mixes different observable scales')
-        center = group['center'] * scale
-        radius = group['radius'] * scale
-        name = group['name']
-        if len(rows) == 1:
-            return Constraint.bounds(rows, lower=center-radius, upper=center+radius,
-                                     tag=rows[0].tag)
-        if name.endswith('cminus') or name in ('f1001', 'f1010'):
-            return Constraint.norm(rows, center=center, limit=radius, tag=rows[0].tag)
-        return Constraint.rms(rows, center=center, limit=radius/np.sqrt(len(rows)), tag=name)
-
 
 def compute_metrics(optimizer, measured):
     return optimizer.correction.metrics(measured)
@@ -495,23 +462,16 @@ def build_chromatic_optics_correction(line, reference, feedback, settings, ip_se
 
 def build_chromatic_optics_optimizer(correction, response):
     """Bind the nominal cache without reevaluating the machine or changing its layout."""
-    measurement, vary = correction.measurement, correction.vary
-    scales = measurement.scales
+    measurement = correction.measurement
     optimizer = CorrectionOptimizer(
         line=correction.line, reference_twiss=correction.base, settings=correction.settings,
-        name='Chromatic optics', vary=vary, targets=measurement.objectives,
+        name='Chromatic optics', vary=measurement.vary, targets=measurement.objectives,
         constraints=measurement.constraints, action_results={measurement: correction.measured},
         compute_metrics=compute_metrics, goal=goal)
     optimizer.measurement = measurement
     optimizer.correction = correction
     correction.optimizer = optimizer
-    # Each target's key is its original cache row. Restore physical derivatives
-    # in optimizer order before Xdeps applies Target and Vary weights.
-    order = [target.tar[1] for target in optimizer.targets]
-    matrix = response['matrix'][order]
-    matrix *= scales[order, None]
-    matrix /= correction.scales
-    optimizer.set_response(matrix)
+    measurement.bind_response(optimizer, response)
     return optimizer
 
 

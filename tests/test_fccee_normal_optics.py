@@ -122,6 +122,14 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert len(resets) == 3
     assert not calls
     opt = normal.build_chromatic_optics_optimizer(correction, dict(matrix=column[:, None]))
+    # Binding keeps each physical limit intact, including vector bounds and norms.
+    for declared, bound in zip(measurement.constraints, opt.constraints, strict=True):
+        assert (bound.tag, bound.kind) == (declared.tag, declared.kind)
+        np.testing.assert_array_equal(bound.center, declared.center)
+        np.testing.assert_array_equal(bound.limit, declared.limit)
+        assert [t.tar for t in bound.targets] == [t.tar for t in declared.targets]
+    order = [t.tar[1] for t in opt.targets]
+    np.testing.assert_array_equal(opt.response.matrix[:, 0], column[order] * measurement.scales[order])
     line.set(['trim', 'feedback'], [.25, .02])
     acquisition = correction.acquire()
     measured = measurement.from_acquisition(acquisition)

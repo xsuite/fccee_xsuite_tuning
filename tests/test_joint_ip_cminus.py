@@ -76,8 +76,8 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
             name = prefix + 'bpm_' + rdt
             group = next(g for g in correction.constraints if g['name'] == name)
             assert len(group['indices']) == 4
-            scales = correction.measurement.scales[group['indices']]
-            np.testing.assert_allclose(group['radius'] * scales, limit * np.sqrt(2))
+            assert group['radius'] == pytest.approx(limit * np.sqrt(2))
+            assert opt.constraints[name].limit == group['radius']
     instrument = correction.measurement.optics.coupling_measurement
     monkeypatch.setattr(instrument, '_apply_noise', perturb)
     line.set(['skew', 'feedback'], [.0001, .02])
@@ -252,6 +252,35 @@ def skew_problem(machine, *, initial, **options):
     return correction
 
 
+def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):
+    correction = skew_problem(skew_machine, initial=.00027, skew_margin=.2)
+    opt = correction.optimizer
+    for declared, bound in zip(correction.measurement.constraints, opt.constraints, strict=True):
+        factor = .8 if declared.tag in ('ip_dy', 'f1001', 'f1010') else 1.
+        np.testing.assert_array_equal(bound.limit, declared.limit * factor)
+    # The incoming f1001 is within the measured limit but outside the prediction margin.
+    assert .8 * correction.settings.ip_rdt_tolerance < .00027 < correction.settings.ip_rdt_tolerance
+    assert not correction.violations(correction.measured).any()
+    assert not correction.trial_failures(correction.measured)
+
+
+def test_skew_warning_requires_feasible_descent(skew_machine, monkeypatch):
+    correction = skew_problem(skew_machine, initial=.00029, skew_margin=.2)
+    opt = correction.optimizer
+
+    def warning(**kwargs):
+        return np.array([step]), dict(success=False, active_constraints=[])
+
+    monkeypatch.setattr(opt, 'compute_constrained_lstsq_step', warning)
+    # Both steps reduce f1001. Only the larger one satisfies the guarded limit.
+    step = -.00001
+    dk, info = correction.correction_direction(correction.measured, return_info=True)
+    assert dk is None and info['rejected'] == 'No feasible descent step'
+    step = -.0002
+    dk, info = correction.correction_direction(correction.measured, return_info=True)
+    assert dk[0] == step and info['fallback'] == 'feasible descent'
+
+
 def test_wider_endpoint_is_scaled_and_next_proposal_remeasures(skew_machine):
     correction = skew_problem(skew_machine, initial=.003, step_limit=2.)
     dk, info = correction.correction_direction(correction.measured, return_info=True)
@@ -287,11 +316,11 @@ def test_repair_restores_bpm_limits_even_after_failed_solve(skew_machine, monkey
     correction = skew_problem(skew_machine, initial=.009, bpm_repair_fractions=(.75,))
     optimizer = correction.optimizer
     measured = correction.measured
-    limits = {c.tag: c.limit for c in optimizer.constraints}
+    limits = {c: np.copy(c.limit) for c in optimizer.constraints}
 
-    def check(*args, **kwargs):
-        assert kwargs['measured'] is measured
-        changed = [c.tag.split('@')[0] for c in optimizer.constraints if c.limit != limits[c.tag]]
+    def check(ev, reading):
+        assert ev is correction and reading is measured
+        changed = [c.tag for c in optimizer.constraints if not np.array_equal(c.limit, limits[c])]
         assert changed == ['bpm_f1001', 'off_+0.0030_bpm_f1001']
         if interrupted:
             raise RuntimeError('solver failed')
@@ -299,15 +328,15 @@ def test_repair_restores_bpm_limits_even_after_failed_solve(skew_machine, monkey
 
     monkeypatch.setattr(skew, 'propose', check)
     def retry():
-        return correction.repair_proposal(correction.response, measured.vector, np.zeros(1),
-                                          {}, measured=measured)
+        return correction.repair_proposal(measured, {})
     if interrupted:
         with pytest.raises(RuntimeError, match='solver failed'):
             retry()
     else:
         _, info = retry()
         assert info['bpm_repair_fraction'] == .75
-    assert {c.tag: c.limit for c in optimizer.constraints} == limits
+    for constraint, initial in limits.items():
+        np.testing.assert_array_equal(constraint.limit, initial)
 
 
 def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch):

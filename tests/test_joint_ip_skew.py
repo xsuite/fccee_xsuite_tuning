@@ -48,12 +48,12 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
 
 def test_nonfinite_and_misassigned_modes_are_rejected():
     class Reading(dict):
-        vector = np.array([1.])
+        value = np.array([1.])
     ev = SimpleNamespace(clean_off={-.006: dict(qx=170.1, qy=138.2)},
                          measured=Reading({-.006: dict(qx=-44., qy=-.88)}))
     with pytest.raises(ValueError, match='modes'):
         ChromaticDyAndCouplingCorrection.validate(ev)
-    ev.measured.vector[:] = np.nan
+    ev.measured.value[:] = np.nan
     with pytest.raises(ValueError, match='Nonfinite'):
         ChromaticDyAndCouplingCorrection.validate(ev)
 
@@ -69,7 +69,7 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
                    max_ip_f1010=.0001, max_ip_dy_m=.5e-6, max_ip_alpha=.003,
                    max_ip_beta_relative_error=.002, off_momentum={'-0.0060': row})
     ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(), settings=ip, metrics=lambda _: metrics,
-                         constraints=[], measured=SimpleNamespace(vector=np.zeros(1)),
+                         constraints=[], measured=SimpleNamespace(value=np.zeros(1)),
                          base_off={-.006: SimpleNamespace(c_minus=.001)},
                          beta_limits={(-.006, k): .11 for k in ('betx', 'bety')})
     assert ChromaticDyAndCouplingCorrection.acceptance(ev) == []
@@ -191,8 +191,8 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.settings = IPSettings(c_minus_tolerance=5e-4)
     ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
-    ev.constraints = [dict(name='bpm_f1001', indices=np.array([0, 1]), radius=1.)]
-    ev.measured = SimpleNamespace(vector=np.array([.6, .8]))
+    ev.constraints = [dict(name='bpm_f1001', indices=np.array([0, 1]), center=np.zeros(2), radius=1.)]
+    ev.measured = SimpleNamespace(value=np.array([.6, .8]))
     ev.base_off = {.003: SimpleNamespace(c_minus=.0006)}
     ev.beta_limits = {(.003, 'betx'): .01}
     row = dict(c_minus=.0009, beta_error_rms={'betx': 0.})
@@ -202,7 +202,7 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
     assert ev.acceptance(verify_c_minus=False) == []
     assert len(ev.acceptance()) == 2
     assert 'Off-momentum C- +0.0030' in ev.acceptance()
-    ev.measured.vector[0] = .7
+    ev.measured.value[0] = .7
     assert ev.acceptance(verify_c_minus=False) == ['BPM RDT=bpm_f1001']
     assert 'BPM RDT=bpm_f1001' in ev.acceptance()
     row['beta_error_rms']['betx'] = .011

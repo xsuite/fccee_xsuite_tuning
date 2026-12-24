@@ -114,13 +114,13 @@ class IPCorrectionBase(Correction):
 class ChromaticOpticsReading(dict):
     """Tables by momentum, with the same data in the nominal response row order."""
 
-    def __init__(self, tables, acquisition, vector, scales):
+    def __init__(self, tables, acquisition, values, scales):
         super().__init__(tables)
         self.acquisition = acquisition
         self.twiss = acquisition[0.].twiss
         self.feedback = acquisition.iterations
-        self.vector = vector
-        self.value = vector * scales
+        self.value = values
+        self.vector = values / scales  # Normalized rows for the response cache.
         self.metrics = None
 
     def __getitem__(self, key):
@@ -208,10 +208,10 @@ class MultiMomentumMeasurement(Measurement):
         ev = self.evaluation
         self.vary, self.objectives, self.readings = vary, [], []
         self.readers, self.layout = [], []
-        limits, scales = [], []
+        self.constraints, scales = [], []
         for targets, constraints in self.declarations():
             self.objectives.extend(targets)
-            limits.extend(constraints)
+            self.constraints.extend(constraints)
             for name in dict.fromkeys(t.tar for t in response_targets(targets, constraints)):
                 rows, read, scale = self.groups[name]
                 self.readings.extend(rows)
@@ -224,12 +224,19 @@ class MultiMomentumMeasurement(Measurement):
         ev.target = np.array([t.value for t in self.readings]) / self.scales
         for i, row in enumerate(self.readings):
             row.tar = ('value', i)
-        self.bind_limits(limits)
+
+    def bind_response(self, optimizer, response):
+        """Restore physical derivatives in optimizer order before Xdeps applies weights."""
+        order = [target.tar[1] for target in optimizer.targets]
+        matrix = response['matrix'][order]
+        matrix *= self.scales[order, None]
+        matrix /= [v.weight for v in self.vary]
+        optimizer.set_response(matrix)
 
     def from_acquisition(self, acquisition):
         tables = self.optics.from_acquisition(acquisition)
         values = np.concatenate([np.atleast_1d(read(tables)) for read in self.readers])
-        return ChromaticOpticsReading(tables, acquisition, values/self.scales, self.scales)
+        return ChromaticOpticsReading(tables, acquisition, values, self.scales)
 
     def run(self, allow_failure=False):
         return self.evaluation.measure(ideal=self._probe_kwargs is not None)

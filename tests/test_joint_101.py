@@ -604,19 +604,16 @@ def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     ev.baseline = SimpleNamespace(qx=170.13, qy=138.2)
     ev.reference.bpm_norm = 1.
     keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
-    ev.target = np.zeros(len(keys))
-    ev.target[2:4] = np.log([.4, .0008]) / .005
     with np.errstate(all='raise'):
         measurement = ChromaticDyAndCouplingMeasurement(ev, optics=None, entrance=None)
-        measurement.readings = [measurement.rows(key, lambda t: 0., scale=.005)[0] for key in keys]
-        measurement.scales = np.full(len(keys), .005)
-        measurement.bind_limits(build_chromatic_dy_and_coupling_constraints(measurement))
-        groups = {g['name']:g for g in ev.constraints}
+        for key in keys:
+            measurement.rows(key, lambda t: 0., scale=.005)
+        limits = {c.tag: c for c in build_chromatic_dy_and_coupling_constraints(measurement)}
     for name in ('ip_alfx', 'ip_alfy'):
-        assert groups[name]['radius'] * .005 == pytest.approx(.039)
-    for name in ('ip_log_betx', 'ip_log_bety'):
-        g = groups[name]
-        delta = (g['center'][0] - ev.target[g['indices'][0]]) * .005
+        assert limits[name].limit[0] == pytest.approx(.039)
+    for key in ('betx', 'bety'):
+        bound = limits['ip_log_'+key]
+        delta = bound.center[0] - np.log(ev.reference.twiss[key][0])
         tol = max(.005, incoming_beta) + .0001
-        assert np.expm1(delta + g['radius'] * .005) == pytest.approx(tol)
-        assert np.expm1(delta - g['radius'] * .005) == pytest.approx(-min(tol, 1.))
+        assert np.expm1(delta + bound.limit[0]) == pytest.approx(tol)
+        assert np.expm1(delta - bound.limit[0]) == pytest.approx(-min(tol, 1.))
