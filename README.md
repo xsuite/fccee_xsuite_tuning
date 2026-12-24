@@ -287,14 +287,29 @@ Run `100b`, `100c` and `100d` once per compatible reference. The default
 `101` loads the reference tables and checks the IP and chromatic optics responses
 before installing the machine errors and correction knobs.
 
-| Stage | Method | Object after `%run 101_correct.py` |
+| Stage | Workflow method | Object after `%run 101_correct.py` |
 | --- | --- | --- |
 | [IP waist](corr_waist.py) | `IPCorrection.correct_ip_waist` | `waist_correction` |
 | [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) | `IPCorrection.correct_chromatic_dy_and_coupling` | `chromatic_dy_and_coupling_correction` |
 | [Chromatic optics](corr_chromatic_optics.py) | `CommissioningWorkflow.correct_chromatic_optics` | `chromatic_optics_correction` |
 | [Conditional recovery](commissioning_workflow.py) | `CommissioningWorkflow.recover_coupling` | `workflow.recovery` |
 
-All three controllers share [`IPCorrectionBase`](ip_acquisition.py).
+Each IP stage has the same entry point. For example, the waist stage runs as follows.
+
+```python
+correction = build_waist_correction(
+    model, feedback, initial, settings=settings, response=response, spec=spec)
+result = correction.correct(report=report_iteration)  # report is optional
+```
+
+The builders bind the nominal response and the targets for the incoming machine.
+All three controllers use [`IPCorrectionBase`](ip_acquisition.py) to keep the
+objective and counters for [`Correction.correct`](correction.py). Waist and
+chromatic optics run feedback before the first proposal. Chromatic Dy and
+coupling starts from its retained entrance scan. The workflow writes checkpoints,
+checks the reloaded candidates and selects the final machine. A successful
+step in the fit can still be rejected during these checks.
+
 `correction.measure()` runs feedback and reads a candidate. The accepted
 reading stays in `correction.measured` until `correction.retain(candidate)`
 selects a new one. After a rejected trial, `correction.restore(measured.acquisition)`
@@ -305,6 +320,8 @@ After `%run`, inspect the same quantities on any of the three controllers.
 
 ```python
 correction = chromatic_dy_and_coupling_correction
+correction.result                     # last fit, before independent reload checks
+correction.history                    # one row per attempt, including rejections
 measured = correction.measured
 measured.acquisition.knob_values      # order follows correction.knobs
 measured.acquisition.feedback_values  # order follows correction.feedback.names
@@ -383,11 +400,14 @@ the trims at the start of the waist stage. Both chromatic fits also penalize
 total trim changes from their own starting points. They solve the constrained
 problem with SLSQP, so their caches store the matrices without SVDs.
 
-To inspect a waist step, pause in [`fit_waist`](ip_correction_steps.py)
-before the call to `correction.correction_direction`. The following commands
-reuse the retained measurement and leave the machine unchanged.
+To inspect a waist step, pause in [`Correction.correct`](correction.py)
+before the call to `self.correction_direction`. The following commands reuse
+the retained measurement and leave the machine unchanged.
 
 ```python
+correction = self
+optimizer = correction.optimizer
+snapshot = correction.measured
 snapshot.show()  # physical values and normalized residuals
 optimizer.reference_measurement.show()
 optimizer.compute_metrics(snapshot)
@@ -1610,7 +1630,7 @@ requires an OpenMP-capable compiler, e.g. `export CC="$CONDA_PREFIX/bin/clang"`.
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
-| [`corr_waist.py`](corr_waist.py), [`corr_ip.py`](corr_ip.py), [`ip_correction_steps.py`](ip_correction_steps.py), [`ip_response_cache.py`](ip_response_cache.py) | IP waist, chromatic Dy and coupling coordination, and reusable responses. |
+| [`corr_waist.py`](corr_waist.py), [`corr_ip.py`](corr_ip.py), [`ip_acquisition.py`](ip_acquisition.py), [`ip_response_cache.py`](ip_response_cache.py) | IP waist, chromatic Dy and coupling coordination, and reusable responses. |
 | [`corr_joint_ip.py`](corr_joint_ip.py), [`corr_chromatic_dy_and_coupling.py`](corr_chromatic_dy_and_coupling.py), [`joint_ip_cminus.py`](joint_ip_cminus.py) | Chromatic Dy and coupling fit, orbit and tune feedback, and phase-sensitive C− prediction. |
 | [`corr_chromatic_optics.py`](corr_chromatic_optics.py) | Chromatic optics fit with normal quadrupoles and independent validation. |
 | [`transmission.py`](transmission.py), [`transmission_tracking.py`](transmission_tracking.py), [`transmission_plots.py`](transmission_plots.py) | Injection geometry, tracking, checkpoints and plots. |

@@ -221,7 +221,11 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     def correct(spec, response):
         ev = normal.ChromaticOpticsCorrection(model, model, feedback, settings, ip, spec)
         normal.build_chromatic_optics_optimizer(ev, response)
-        result = normal.fit_chromatic_optics(ev, lambda row: None)
+        result = ev.correct()
+        assert result is ev.result
+        assert result['attempts'] == ev.iterations_attempted == len(ev.history)
+        assert result['accepted_steps'] == sum(row['accepted'] for row in ev.history)
+        assert result['objective'] == ev.objective(ev.measured)
         line.set(['left', 'right'], [0., 0.])
         return ev, result
 

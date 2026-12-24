@@ -22,6 +22,45 @@ class IPCorrectionBase(Correction):
     knob_regularization_weight = .03
     default_gains = (1., .5, .25, .125, .0625)
 
+    def _run_iterations(self, initial_objective, report):
+        """Track the retained objective and report one row per attempted direction."""
+        self.history = []
+        self.result = None
+        cost = initial_objective
+
+        def prepare_scan(dk):
+            return dict(current_cost=cost, **self._scan_options(dk))
+
+        def finish_step(index, accepted, trials, solver):
+            nonlocal cost
+            previous = cost
+            if accepted:
+                cost = trials[-1]['objective']
+            row = dict(iteration=index, accepted=accepted, accepted_steps=self.accepted_steps,
+                       objective=cost, metrics=self.optimizer.compute_metrics(self.measured))
+            reason = self._finish_step(row, trials, solver, previous)
+            self.history.append(row)
+            if report is not None:
+                report(row)
+            return reason
+
+        stop = super().correct(max_iterations=self.optimizer.settings.max_iterations,
+                               prepare_scan=prepare_scan, on_step=finish_step)
+        self.result = dict(initial_objective=initial_objective, objective=cost,
+                           attempts=self.iterations_attempted, accepted_steps=self.accepted_steps,
+                           stop_reason=stop)
+        return self.result
+
+    def _scan_options(self, dk):
+        return {}
+
+    def trim_report(self):
+        """Record the physical settings at stage entry and on the line being saved."""
+        before = self.entrance.acquisition.knob_values
+        after = self.line.get(self.knobs)
+        return {name: dict(before=float(start), after=float(end))
+                for name, start, end in zip(self.knobs, before, after, strict=True)}
+
     def objective(self, measured, *, return_residual=False):
         """Score the saved settings relative to the entrance of this stage."""
         return self.optimizer.objective(measured,

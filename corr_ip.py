@@ -22,8 +22,7 @@ from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correc
 from optics_scan import OpticsScan
 import ip_response_cache as ip_response
 from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
-from ip_correction_steps import fit_waist, trim_report
-from corr_waist import build_waist_corr_optimizer, waist_targets_met
+from corr_waist import build_waist_corr_optimizer, build_waist_correction, waist_targets_met
 from correction_quality import require_finite, target_issues, warning_issues
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
@@ -345,7 +344,6 @@ class IPCorrection:
 
         def record_iteration(item):
             item = report_json(item)
-            item['accepted'] = item['accepted_steps'] > row.get('accepted_steps', 0)
             row['accepted_steps'] = item['accepted_steps']
             row['iterations'].append(item)
             save_json(output/'progress.json', progress)
@@ -460,21 +458,10 @@ class IPCorrection:
         line = model.line
         progress, event, output = self.progress, self.event, self.output
         stage_started = time.perf_counter()
-        spec = self.definitions[stage]
-        stage_baseline = model.twiss()
-        feedback = IPOrbitTuneFeedback(model, stage_baseline, self.orbit_data, settings=settings.waist_feedback)
-        response = self.responses[stage]
-        optimizer = build_waist_corr_optimizer(model, feedback, self.initial, settings=settings)
-        optimizer.set_response(response)
-        if ([v.step for v in optimizer.vary] != spec['steps']
-                or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
-                or model.kw['delta0'] != spec['delta0']
-                or model.kw['radiation_method'] != spec['radiation_method']):
-            raise ValueError('Actual waist probe settings differ from the cache')
-        evaluation = self.waist_correction = optimizer.correction
-        evaluation.spec = spec
-        knobs = spec['knobs']
-        values = np.array(line.get(knobs),float)
+        feedback = IPOrbitTuneFeedback(model, model.twiss(), self.orbit_data, settings=settings.waist_feedback)
+        self.waist_correction = build_waist_correction(
+            model, feedback, self.initial, settings=settings,
+            response=self.responses[stage], spec=self.definitions[stage])
         row = dict(stage=stage, response_source='nominal cache', iterations=[])
         progress['history'].append(row)
         event(stage, 'correcting', 'Fitting IP waist', response_source=row['response_source'])
@@ -483,11 +470,11 @@ class IPCorrection:
             row['iterations'].append(item)
             save_json(output/'progress.json',progress)
             event(stage,'correcting','IP correction trial evaluated',response_source=row['response_source'],**item)
-        outcome = fit_waist(evaluation, values, settings=settings, report=report_iteration)
+        outcome = self.waist_correction.correct(report=report_iteration)
         row.update(outcome)
         row['elapsed_s'] = time.perf_counter()-stage_started
         line.to_json(output/f'after_{stage}.json.gz')
-        save_json(output/f'{stage}_trims.json', trim_report(line, knobs, values))
+        save_json(output/f'{stage}_trims.json', self.waist_correction.trim_report())
         save_json(output/'progress.json',progress)
         event(stage,'completed' if outcome['target_met'] else 'incomplete',f"IP stage finished: {outcome['stop_reason']}",
               response_source=row['response_source'],**outcome)

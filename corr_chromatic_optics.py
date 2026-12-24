@@ -24,7 +24,6 @@ from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
 from ip_acquisition import ChromaticOpticsReading, IPCorrectionBase, MultiMomentumCorrection
-from ip_correction_steps import trim_report
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import target_issues, regressions, require_finite, warning_issues
@@ -280,6 +279,18 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         """Return physical quadrupole increments for the supplied reading."""
         return _propose(self.optimizer, measured, measured.acquisition.knob_values,
                         self.entrance.acquisition.knob_values, return_info=return_info)
+
+    def correct(self, *, report=None):
+        """Refresh the optics with feedback before proposing quadrupole changes."""
+        self.retain(self.measure())
+        return self._run_iterations(self.objective(self.measured), report)
+
+    def _finish_step(self, row, trials, solver, previous):
+        if not row['accepted'] and not solver['success']:
+            self.restore()
+        row.update(solver=solver, trials=trials, acceptance_failures=self.failures(self.measured))
+        if not row['accepted']:
+            return 'no_improving_trial' if solver['success'] else 'solver_failed'
 
     def is_accepted(self, candidate, measured, *, current_cost=None, return_info=False):
         """Require a finite improvement and all guards on the actual optics."""
@@ -586,6 +597,15 @@ def goal(optimizer, measured):
     return not optimizer.correction.failures(measured)
 
 
+def build_chromatic_optics_correction(model, clean, feedback, settings, ip_settings, *,
+                                     response, spec, waist, joint_fit):
+    """Bind the nominal response and the guards from the preceding IP stages."""
+    correction = ChromaticOpticsEvaluation(model, clean, feedback, settings, ip_settings,
+                                           spec, waist=waist, joint_fit=joint_fit)
+    build_chromatic_optics_optimizer(correction, response)
+    return correction
+
+
 def build_chromatic_optics_optimizer(correction, response):
     """Bind the nominal cache without reevaluating the machine or changing its layout."""
     measurement, vary = correction.measurement, correction.vary
@@ -620,33 +640,6 @@ def _propose(optimizer, measured, knobs, initial, *, return_info):
     return result
 
 
-def fit_chromatic_optics(correction, report):
-    """Use the bound optimizer for proposals and measured optics for acceptance."""
-    optimizer = correction.optimizer
-    values = np.array(correction.line.get(correction.knobs), float)
-    measured = correction.measure()
-    correction.retain(measured)
-    current = initial = correction.objective(measured)
-
-    def finish_step(index, accepted, trials, solver):
-        nonlocal current
-        if accepted:
-            current = trials[-1]['objective']
-        elif not solver['success']:
-            correction.restore()
-        measured = correction.measured
-        report(dict(iteration=index, accepted=accepted, accepted_steps=correction.accepted_steps,
-            objective=current, solver=solver, trials=trials, metrics=optimizer.compute_metrics(measured),
-            acceptance_failures=correction.failures(measured)))
-        if not accepted:
-            return 'no_improving_trial' if solver['success'] else 'solver_failed'
-
-    stop = correction.correct(max_iterations=correction.settings.max_iterations, on_step=finish_step,
-                              prepare_scan=lambda dk: dict(current_cost=current))
-    return dict(initial_objective=initial, objective=current, accepted_steps=correction.accepted_steps,
-                stop_reason=stop, values=values)
-
-
 def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, waist_metrics,
                          settings=None, ip_settings=None, prepared=None, correction=None):
     """Keep the incoming taper and check the waist-relative limits throughout."""
@@ -673,8 +666,9 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
         line = model.line
         feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir),
                                        settings=joint_fit.feedback)
-        evaluation = ChromaticOpticsEvaluation(model, clean, feedback, settings, ip_settings, spec,
-                                           waist=waist_metrics, joint_fit=joint_fit)
+        evaluation = build_chromatic_optics_correction(
+            model, clean, feedback, settings, ip_settings, response=response, spec=spec,
+            waist=waist_metrics, joint_fit=joint_fit)
         report.update(joint_fit=asdict(joint_fit), taper_preserved=True)
         if correction is not None:
             correction.chromatic_optics_correction = evaluation
@@ -691,7 +685,6 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
         failures = evaluation.failures()
         if failures:
             raise ValueError(f'Invalid joint input: {failures}')
-        build_chromatic_optics_optimizer(evaluation, response)
         report['initial_objective'] = evaluation.objective(evaluation.entrance)
         if not np.isfinite(report['initial_objective']):
             raise ValueError('Nonfinite input objective')
@@ -699,8 +692,7 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
         def iteration(row):
             report['iterations'].append(row)
             publish('correcting','Chromatic optics trial evaluated',**row)
-        fit = fit_chromatic_optics(evaluation, iteration)
-        values = fit.pop('values')
+        fit = evaluation.correct(report=iteration)
         report.update(fit)
         require_finite(fit['objective'], 'chromatic optics objective')
         if not fit['accepted_steps']:
@@ -708,7 +700,7 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
             return source,report
         candidate = output/'normal_candidate.json.gz'
         line.to_json(candidate)
-        save_json(output/'normal_trims.json', trim_report(line, evaluation.knobs, values))
+        save_json(output/'normal_trims.json', evaluation.trim_report())
         publish('validating','Reloading the chromatic optics candidate with its saved taper')
         check=xt.load(candidate,with_progress=False);check.build_tracker()
         check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False;check.configure_radiation(model='mean')

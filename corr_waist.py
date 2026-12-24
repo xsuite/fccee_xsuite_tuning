@@ -156,6 +156,31 @@ class WaistCorrection(IPCorrectionBase):
 
     error_format = staticmethod(str)
 
+    def correct(self, *, report=None):
+        """Fit the waist until the physical tolerances are met or improvement stalls."""
+        if self.optimizer.settings.max_iterations < 1:
+            raise ValueError('IP max_iterations must be positive')
+        self.set(self.retained_knobs)
+        snapshot = self.measure()
+        cost, snapshot['residual'] = self.objective(snapshot, return_residual=True)
+        self.retain(snapshot)
+        result = self._run_iterations(cost, report)
+        result.update(metrics=self.optimizer.compute_metrics(self.measured),
+                      target_met=result['stop_reason'] == 'targets_met')
+        return result
+
+    def _finish_step(self, row, trials, solver, previous):
+        if row['accepted']:
+            self.measured['residual'] = trials[-1]['residual']
+        reached = self.optimizer.goal(self.measured, metrics=row['metrics'])
+        row.update(target_met=bool(reached), inner_feedback=self.last_feedback,
+                   trial_errors=[trial for trial in trials if 'error' in trial])
+        if reached:
+            return 'targets_met'
+        threshold = self.optimizer.settings.minimum_relative_improvement * max(previous, 1.)
+        if row['accepted'] and previous - row['objective'] < threshold:
+            return 'small_improvement'
+
     def _goal(self, measured):
         return self.optimizer.goal(measured)
 
@@ -211,6 +236,19 @@ def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=sl
     correction.optimizer = optimizer
     correction.retain_entrance(entrance)
     return optimizer
+
+
+def build_waist_correction(model, feedback, initial, *, settings, response, spec):
+    """Bind the nominal response to the incoming waist and check the probe settings."""
+    optimizer = build_waist_corr_optimizer(model, feedback, initial, settings=settings)
+    optimizer.set_response(response)
+    if ([v.step for v in optimizer.vary] != spec['steps']
+            or model.line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
+            or model.kw['delta0'] != spec['delta0']
+            or model.kw['radiation_method'] != spec['radiation_method']):
+        raise ValueError('Actual waist probe settings differ from the cache')
+    optimizer.correction.spec = spec
+    return optimizer.correction
 
 
 def measure_waist_response(optimizer):

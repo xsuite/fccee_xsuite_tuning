@@ -138,7 +138,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
 
 def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, monkeypatch):
     from corr_chromatic_dy_and_coupling import (
-        ChromaticDyAndCouplingCorrection, fit_chromatic_dy_and_coupling)
+        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_correction)
     from ip_references import measure_chromatic_columns
 
     model, feedback, settings, _, _ = skew_machine
@@ -150,7 +150,8 @@ def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, m
     clean_off = {.003: line.twiss(delta0=.003)}
     line.set('skew', 1e-4)
     feedback.base = line.twiss()
-    correction = ChromaticDyAndCouplingCorrection(model, feedback, settings, clean_off, fit)
+    correction = build_chromatic_dy_and_coupling_correction(
+        model, feedback, settings, fit, response=dict(matrix=matrix, clean_off=clean_off), spec=nominal.spec)
     direction = correction.correction_direction
     proposals = []
 
@@ -162,7 +163,11 @@ def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, m
 
     monkeypatch.setattr(correction, 'correction_direction', record)
     rows = []
-    result = fit_chromatic_dy_and_coupling(correction, dict(matrix=matrix), rows.append)
+    result = correction.correct(report=rows.append)
+    assert result is correction.result
+    assert correction.history == rows
+    assert result['attempts'] == len(rows) == 2
+    assert all(row['accepted'] for row in rows)
     assert result['accepted_steps'] == len(proposals) == 2
     assert result['objective'] == correction.objective(correction.measured)
     assert proposals[0] == pytest.approx((1e-4, -1e-4), abs=1e-9)
@@ -185,7 +190,13 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
     monkeypatch.setattr(skew, 'propose', lambda *args, **kwargs: (None, failure))
     monkeypatch.setattr(correction, 'measure', lambda: pytest.fail('Unexpected trial'))
     rows = []
-    result = skew.fit_chromatic_dy_and_coupling(correction, response, rows.append)
+    with pytest.raises(ValueError, match='response shape'):
+        skew.build_chromatic_dy_and_coupling_optimizer(correction, dict(matrix=response['matrix'][:-1]))
+    skew.build_chromatic_dy_and_coupling_optimizer(correction, response)
+    result = correction.correct(report=rows.append)
+    assert result['attempts'] == len(correction.history) == 1
+    assert not rows[0]['accepted']
+    assert result['initial_objective'] == result['objective']
     assert result['stop_reason'] == 'no_feasible_proposal'
     assert result['accepted_steps'] == 0
     assert rows[0]['trials'] == [] and rows[0]['solver'] == failure

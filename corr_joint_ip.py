@@ -9,11 +9,9 @@ import numpy as np
 from corr_ip import IPOrbitTuneFeedback, IPSettings, Model
 from commissioning_radiation import load_correction_line
 from correction_quality import require_finite
-from ip_correction_steps import trim_report
 from ip_response_cache import fingerprint
 from corr_chromatic_dy_and_coupling import (
-    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection,
-    fit_chromatic_dy_and_coupling)
+    ChromaticDyAndCouplingSettings, build_chromatic_dy_and_coupling_correction)
 from radiation_tools import save_json
 
 
@@ -49,18 +47,15 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
     baseline = model.twiss()
     feedback = IPOrbitTuneFeedback(model, baseline, orbit, settings=fit.feedback)
     guard = skew_preservation_settings(settings, model.metrics(baseline))
-    ev = ChromaticDyAndCouplingCorrection(model, feedback, guard, response['clean_off'], fit)
+    ev = build_chromatic_dy_and_coupling_correction(
+        model, feedback, guard, fit, response=response, spec=spec)
     if correction is not None:
         correction.chromatic_dy_and_coupling_correction = ev
-    if ev.spec != spec:
-        keys = sorted(k for k in set(spec) | set(ev.spec) if ev.spec.get(k) != spec.get(k))
-        raise ValueError(f'Chromatic Dy and coupling response metadata mismatch: {keys}')
     before = ev.metrics()
-    values = np.array(model.line.get(ev.knobs), float)
-    result = fit_chromatic_dy_and_coupling(ev, response, report)
+    result = ev.correct(report=report).copy()
     candidate = Path(output) / 'after_joint_skew.json.gz'
     model.line.to_json(candidate)
-    save_json(output/'joint_skew_trims.json', trim_report(model.line, ev.knobs, values))
+    save_json(output/'joint_skew_trims.json', ev.trim_report())
     # The live evaluation and its optimizer stay bound to the commissioning line.
     ev = copy(ev)
     ev.readback(load_radiating_checkpoint(candidate, clean))

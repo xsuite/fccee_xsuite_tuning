@@ -217,11 +217,12 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     monkeypatch.setattr(normal,'ChromaticOpticsEvaluation',lambda *a,**kw:ev)
     monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
     monkeypatch.setattr(normal, 'build_chromatic_optics_optimizer', lambda *a, **kw: object())
-    def optimize(correction, report):
+    def optimize(*, report):
         if case=='exception':raise RuntimeError('unstable')
         return dict(initial_objective=1.,objective=.5,accepted_steps=int(case!='no_step'),
-                    stop_reason='test',values=np.zeros(1))
-    monkeypatch.setattr(normal,'fit_chromatic_optics',optimize)
+                    stop_reason='test')
+    ev.correct = optimize
+    ev.trim_report = lambda: dict(q=dict(before=0., after=.125))
     validations=iter([case=='invalid_input',case=='grid'])
     monkeypatch.setattr(normal,'validation',lambda ev:{'+0.0090':dict(error='mode') if next(validations) else dict(qx=170.13)})
     if case in ('exception','invalid_input'):
@@ -268,25 +269,21 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         ip = replace(ip, waist_feedback=replace(ip.waist_feedback, max_tune_steps=3))
     fit = commissioning_joint_fit(make_commissioning_settings())
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
-    line = SimpleNamespace(get=lambda names: [0.], to_json=lambda p: p.write_bytes(b'waist'))
-    model = SimpleNamespace(line=line, twiss=lambda:None, metrics=lambda tw:metrics, target=lambda *a:np.zeros(1))
-    model.kw = dict(delta0=0., radiation_method='kick_as_co')
-    line.metadata = dict(commissioning=dict(fixed_taper_sha256='fixed'))
-    spec = dict(knobs=['q'], scales=[.1], steps=[.025], taper='fixed', **model.kw)
-    monkeypatch.setattr(corr_ip, 'build_waist_corr_optimizer', lambda *a, **kw:
-        SimpleNamespace(correction=SimpleNamespace(), vary=[SimpleNamespace(step=.025)],
-                        set_response=lambda response: None))
+    line = SimpleNamespace(to_json=lambda p: p.write_bytes(b'waist'))
+    model = SimpleNamespace(line=line, twiss=lambda: None, metrics=lambda tw: metrics)
+    waist = SimpleNamespace(
+        correct=lambda *, report: dict(target_met=False, metrics=metrics, stop_reason='stalled'),
+        trim_report=lambda: dict(q=dict(before=0., after=0.)))
+    monkeypatch.setattr(corr_ip, 'build_waist_correction', lambda *a, **kw: waist)
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
     monkeypatch.setattr(ip_references, 'load_ip_references',lambda *a,**kw:
-                        (nominal,{'waist':{},'chromatic_dy_and_coupling':{}},{'waist':spec,'chromatic_dy_and_coupling':{}}))
+                        (nominal,{'waist':{},'chromatic_dy_and_coupling':{}},{'waist':{},'chromatic_dy_and_coupling':{}}))
     monkeypatch.setattr(corr_ip, 'load_correction_line',lambda *a,**kw:line)
     monkeypatch.setattr(corr_ip, 'Model',lambda *a:model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data',lambda *a:{})
     def feedback(*args, settings):
         assert settings == ip.waist_feedback
     monkeypatch.setattr(corr_ip, 'IPOrbitTuneFeedback', feedback)
-    monkeypatch.setattr(corr_ip, 'fit_waist',lambda *a,**kw:dict(
-        target_met=False,metrics=metrics,stop_reason='stalled'))
     def skew(source, output, *args):
         assert source.read_bytes()==b'waist'
         assert args[-3] == fit

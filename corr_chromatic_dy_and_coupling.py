@@ -283,6 +283,51 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         return _physical_direction(self, self.response, measured, self.entrance,
                                    self.constraints, return_info=return_info)
 
+    def correct(self, *, report=None):
+        """Start from the retained scan and verify measured C- only after the fit."""
+        self._started = perf_counter()
+        self.validate(self.measured)
+        cost = self.objective(self.measured)
+        self.fit_failures = self.trial_failures(self.measured)
+        result = self._run_iterations(cost, report)
+        verification = self.acceptance(self.measured)
+        result.update(fit_failures=self.fit_failures, verification_failures=verification,
+                      failures=list(dict.fromkeys(self.fit_failures + verification)),
+                      metrics=self.metrics(self.measured))
+        return result
+
+    def _scan_options(self, dk):
+        """Compare the frozen model and measured coupling at each gain."""
+        scales = np.asarray(self.spec['scales'])
+        base = self.entrance.acquisition.knob_values
+        vector = self.measured.vector
+        prediction = self.response['matrix'] @ (dk / scales)
+        phase = {c.tag: c for c in self.optimizer.constraints if c.kind == 'callable'}
+
+        def add_diagnostics(row, trial, candidate):
+            predicted = vector + row['gain'] * prediction
+            row['predicted'] = _model_objective(self, predicted, (trial - base) / scales)
+            values = predicted * self.optimizer.measurement.scales
+            row['predicted_c_minus'] = {
+                k: c.evaluate(values[c.indices]) for k, c in phase.items()}
+            if candidate is not None:
+                row['feedback'] = candidate.feedback
+                row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
+
+        return dict(diagnostics=add_diagnostics, current_failures=self.fit_failures)
+
+    def _finish_step(self, row, trials, solver, previous):
+        was_feasible = not self.fit_failures
+        if row['accepted']:
+            self.fit_failures = trials[-1]['failures']
+        row.update(solver=solver, trials=trials, failures=self.fit_failures,
+                   elapsed_s=perf_counter() - self._started)
+        if self.direction is None:
+            return 'no_feasible_proposal'
+        threshold = self.fit.minimum_relative_improvement * max(1., previous)
+        if row['accepted'] and was_feasible and previous - row['objective'] < threshold:
+            return 'small_improvement'
+
     def repair_proposal(self, response, vector, total, failure, *, measured):
         """Retry with intermediate BPM RDT radii only for the endpoint prediction."""
         opt = self.optimizer
@@ -545,8 +590,20 @@ def goal(optimizer, measured):
     return not optimizer.correction.acceptance(measured)
 
 
+def build_chromatic_dy_and_coupling_correction(model, feedback, settings, fit, *, response, spec):
+    """Check the actual skew layout before binding the nominal response."""
+    correction = ChromaticDyAndCouplingCorrection(model, feedback, settings, response['clean_off'], fit)
+    if correction.spec != spec:
+        keys = sorted(k for k in set(spec) | set(correction.spec) if correction.spec.get(k) != spec.get(k))
+        raise ValueError(f'Chromatic Dy and coupling response metadata mismatch: {keys}')
+    build_chromatic_dy_and_coupling_optimizer(correction, response)
+    return correction
+
+
 def build_chromatic_dy_and_coupling_optimizer(ev, response):
     """Bind the fixed skew response once, at the incoming waist machine."""
+    if response['matrix'].shape != (len(ev.target), len(ev.knobs)):
+        raise ValueError('Incompatible joint response shape')
     measurement = ev.measurement
     scales = measurement.scales
     opt = CorrectionOptimizer(
@@ -664,65 +721,3 @@ def _model_objective(ev, vector, total):
     residual = vector[:n] - ev.target[:n]
     ridge = ev.knob_regularization_weight
     return float(residual @ residual + ridge**2 * (total @ total))
-
-
-def fit_chromatic_dy_and_coupling(correction, response, report):
-    """Fit a private model. Always restore the last accepted knobs and feedback."""
-    fit = correction.fit
-    scales = np.asarray(correction.spec['scales'])
-    matrix = response['matrix']
-    if matrix.shape != (len(correction.target), len(correction.knobs)):
-        raise ValueError('Incompatible joint response shape')
-
-    started = perf_counter()
-    optimizer = build_chromatic_dy_and_coupling_optimizer(correction, response)
-
-    measured = correction.measured
-    base = correction.entrance.acquisition.knob_values
-    correction.validate(measured)
-    cost = initial = correction.objective(measured)
-    failures = correction.trial_failures(measured)
-    phase = {c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
-
-    def prepare_scan(dk):
-        vector = correction.measured.vector
-        prediction = matrix @ (dk / scales)
-
-        def add_diagnostics(row, trial, candidate):
-            predicted = vector + row['gain'] * prediction
-            row['predicted'] = _model_objective(correction, predicted, (trial - base) / scales)
-            values = predicted * optimizer.measurement.scales
-            row['predicted_c_minus'] = {
-                k: c.evaluate(values[c.indices]) for k, c in phase.items()}
-            if candidate is None:
-                return
-            row['feedback'] = candidate.feedback
-            row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
-
-        return dict(diagnostics=add_diagnostics, current_cost=cost, current_failures=failures)
-
-    def finish_step(index, accepted, trials, solver):
-        nonlocal cost, failures
-        old_cost = cost
-        was_feasible = not failures
-        if accepted:
-            cost = trials[-1]['objective']
-            failures = trials[-1]['failures']
-        report(dict(iteration=index, solver=solver, trials=trials, accepted_steps=correction.accepted_steps,
-                    objective=cost, failures=failures, metrics=correction.metrics(correction.measured),
-                    elapsed_s=perf_counter() - started))
-        if correction.direction is None:
-            return 'no_feasible_proposal'
-        if accepted and was_feasible and old_cost - cost < fit.minimum_relative_improvement * max(1., old_cost):
-            return 'small_improvement'
-
-    stop = correction.correct(max_iterations=fit.max_iterations, prepare_scan=prepare_scan,
-                              on_step=finish_step)
-    measured = correction.measured
-    # Verify the retained machine only after the last line search. A failed
-    # C- check is reported without influencing any step.
-    verification = correction.acceptance(measured)
-    return dict(accepted_steps=correction.accepted_steps, stop_reason=stop, initial_objective=initial,
-                objective=cost, fit_failures=failures, verification_failures=verification,
-                failures=list(dict.fromkeys(failures + verification)),
-                metrics=correction.metrics(measured))
