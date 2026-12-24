@@ -226,17 +226,17 @@ def load_ip_references(reference_dir, settings, *, joint):
     return clean, responses, definitions
 
 
-def chromatic_optics_directory(directory, settings, ip_settings):
-    from corr_chromatic_optics import NormalEvaluation, phase
+def chromatic_optics_directory(directory, settings, ip_settings, *, implementation=None):
+    from corr_chromatic_optics import chromatic_optics_implementation
     inputs = reference_inputs(directory, ip_settings)
     inputs['offsets'] = list(settings.momentum_offsets)
-    inputs['implementation_sha256'] = hashlib.sha256(''.join(
-        inspect.getsource(f) for f in (NormalEvaluation, phase, Feedback, Model)).encode()).hexdigest()
+    inputs['implementation_sha256'] = implementation or chromatic_optics_implementation()
     return directory/'normal_off_momentum_responses'/cache.fingerprint(inputs), inputs
 
 
 def save_chromatic_optics_references(clean, spec, *, settings, ip_settings):
-    directory, inputs = chromatic_optics_directory(clean.reference_dir, settings, ip_settings)
+    directory, inputs = chromatic_optics_directory(clean.reference_dir, settings, ip_settings,
+                                                  implementation=spec['implementation_sha256'])
     directory.mkdir(parents=True, exist_ok=True)
     save_json(directory/'references.json', dict(inputs=inputs, spec=spec))
 
@@ -245,9 +245,14 @@ def load_chromatic_optics_references(reference_dir, settings, ip_settings, clean
     """Share the synchronous and 5D tables used for IP correction."""
     settings.validate()
     root = Path(reference_dir)
-    directory, inputs = chromatic_optics_directory(root, settings, ip_settings)
-    index = directory/'references.json'
-    if not index.is_file():
+    from corr_chromatic_optics import compatible_implementations
+    for implementation in compatible_implementations():
+        directory, inputs = chromatic_optics_directory(root, settings, ip_settings,
+                                                      implementation=implementation)
+        index = directory/'references.json'
+        if index.is_file():
+            break
+    else:
         raise FileNotFoundError(f'Missing {index}. Run 100d_prepare_off_momentum_responses.py first.')
     saved = json.loads(index.read_text())
     spec = saved['spec']

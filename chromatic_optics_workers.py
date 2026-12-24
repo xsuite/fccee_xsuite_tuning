@@ -14,7 +14,8 @@ from commissioning_radiation import reference_twiss
 
 
 def worker(directory,index,count):
-    from corr_chromatic_optics import NormalEvaluation,ChromaticOpticsSettings
+    from corr_chromatic_optics import (NormalEvaluation, ChromaticOpticsSettings,
+                                       probe_chromatic_optics_column)
     directory=Path(directory);job=json.loads((directory/'job.json').read_text())
     spec=json.loads((directory/'spec.json').read_text())
     line=xt.load(directory/'nominal.json.gz',with_progress=False);line.build_tracker()
@@ -26,10 +27,8 @@ def worker(directory,index,count):
         ChromaticOpticsSettings(**job['settings']),IPSettings(**job['ip_settings']),spec)
     values=np.array(line.get(evaluation.knobs),float);columns=[];indices=[]
     for j in range(index,len(values),count):
-        dv=np.zeros(len(values));dv[j]=.25*evaluation.scales[j]
-        evaluation.set(values+dv);plus=evaluation.evaluate()
-        evaluation.set(values-dv);minus=evaluation.evaluate()
-        columns.append((plus-minus)/.5);indices.append(j)
+        columns.append(probe_chromatic_optics_column(evaluation, values, j))
+        indices.append(j)
         np.savez_compressed(directory/f'worker_{index}.npz',indices=indices,matrix=np.array(columns).T)
         save_json(directory/f'worker_{index}.json',dict(completed=len(indices),last_column=j))
         print(f'Column {j+1}/{len(values)}',flush=True)

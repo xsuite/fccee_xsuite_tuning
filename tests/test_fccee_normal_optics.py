@@ -196,3 +196,113 @@ def test_normal_optimizer_matches_cached_problem_after_partial_step():
     assert info['success'] and old_info['success']
     np.testing.assert_allclose(dk/scales, expected, atol=1e-9)
     assert opt.get_knob_values() == before
+
+
+def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, monkeypatch):
+    import chromatic_optics_workers
+    from constraints import Constraint
+
+    line = xt.Line()
+    line.set(['left', 'right'], [0., 0.])
+    line.metadata['commissioning'] = dict(fixed_taper_sha256='taper')
+    line.metadata['correction_knobs'] = dict(optics=dict(
+        knobs=['left', 'right'], quadrupoles=['q1', 'q2']))
+    (tmp_path/'reference.json').write_text('{"reference_sha256": "ref"}')
+    probes = []
+
+    def twiss():
+        left, right = line.get(['left', 'right'])
+        probes.append((left, right))
+        return dict(error=left-2., guard=10.+2*left, extra=left+1.+right)
+
+    model = SimpleNamespace(line=line, ref=None, names=['bpm'], obs=[0], twiss=twiss,
+        reference_dir=tmp_path, kw=dict(radiation_method='kick_as_co', delta0=0.))
+    settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,), max_iterations=1)
+    ip = IPSettings()
+    feedback = SimpleNamespace(base=twiss(), reset=lambda: None, both=lambda: (twiss(), []))
+    monkeypatch.setattr(normal, 'nominal_model', lambda *args: model)
+    monkeypatch.setattr(normal, 'Feedback', lambda *args: feedback)
+    monkeypatch.setattr(normal, 'orbit_response_data', lambda *args: {})
+    monkeypatch.setattr(normal.NormalEvaluation, 'off', lambda *a, **kw: {.003: None})
+    monkeypatch.setattr(normal.NormalEvaluation, 'blocks', lambda ev, tw, off: [
+        (key, np.array([tw[key]]), 1.) for key in ('guard', 'extra', 'error')])
+    monkeypatch.setattr(normal.NormalEvaluation, 'metrics', lambda ev: {})
+    monkeypatch.setattr(normal.NormalEvaluation, 'failures', lambda ev: [])
+
+    def measure(ev, *args, **kwargs):
+        start = np.array(line.get(ev.knobs))
+        return np.column_stack([normal.probe_chromatic_optics_column(ev, start, i)
+                                for i in range(len(ev.vary))])
+
+    monkeypatch.setattr(chromatic_optics_workers, 'measure_parallel', measure)
+    monkeypatch.setattr(normal, 'build_chromatic_optics_vary',
+                        lambda *_: [xt.Vary('left', step=.125, weight=1.)])
+    monkeypatch.setattr(normal, 'build_chromatic_optics_targets',
+                        lambda m, d: m.targets('error', value=0.) if d else [])
+    monkeypatch.setattr(normal, 'build_chromatic_optics_constraints', lambda m, d: [])
+
+    def prepare(build=True):
+        return normal.prepare_chromatic_optics_responses(
+            tmp_path, settings=settings, ip_settings=ip, allow_build=build)[1:3]
+
+    def correct(spec, response):
+        ev = normal.NormalEvaluation(model, model, feedback, settings, ip, spec)
+        result = normal.fit_chromatic_optics(ev, response, settings, lambda row: None)
+        line.set(['left', 'right'], [0., 0.])
+        return ev, result
+
+    original, response = prepare()
+    assert probes[-2:] == [(.125, 0.), (-.125, 0.)]
+    np.testing.assert_array_equal(response['matrix'], [[1.]])
+    ev, first = correct(original, response)
+    assert first['u'][0] == pytest.approx(2./1.0009)
+
+    # Only the constraint declaration changes. Its row precedes the
+    # objective in the cache and follows it in the optimizer.
+    monkeypatch.setattr(normal, 'build_chromatic_optics_constraints', lambda m, d: [] if d else [
+        Constraint.norm(m.rows('guard'), center=10., limit=2., tag='guard')])
+    with pytest.raises(FileNotFoundError, match='100d'):
+        prepare(False)
+    with pytest.raises(ValueError, match='blocks'):
+        correct(original, response)
+    guarded, response = prepare()
+    np.testing.assert_array_equal(response['matrix'], [[2.], [1.]])
+    ev, result = correct(guarded, response)
+    assert list(ev.optimizer.response.rows) == ['error@0', 'guard@0']
+    assert ev.optimizer.n_objectives == 1
+    assert result['initial_objective'] == first['initial_objective'] == 4.
+    assert result['u'][0] == pytest.approx(1.)
+    assert result['objective'] == pytest.approx(1.0009)
+
+    monkeypatch.setattr(normal, 'build_chromatic_optics_targets', lambda m, d: [] if not d else [
+        *m.targets('extra', value=0., scale=.5), *m.targets('error', value=0.)])
+    expanded, response = prepare()
+    np.testing.assert_array_equal(response['matrix'], [[2.], [2.], [1.]])
+    ev, result = correct(expanded, response)
+    assert result['initial_objective'] == 8.
+    assert result['u'][0] == pytest.approx(-2./5.0009)
+
+    # Share an objective with its constraint and insert a second physical knob.
+    monkeypatch.setattr(normal, 'build_chromatic_optics_targets', lambda m, d:
+        m.targets('extra', value=0., scale=.5) if d else m.targets('guard', value=10.))
+    monkeypatch.setattr(normal, 'build_chromatic_optics_vary', lambda *_: [
+        xt.Vary('right', step=.25, weight=2.), xt.Vary('left', step=.125, weight=1.)])
+    spec, response = prepare()
+    assert spec['knobs'] == ['right', 'left']
+    assert spec['probe_steps'] == [.25, .125]
+    np.testing.assert_array_equal(response['matrix'], [[0., 2.], [4., 2.]])
+    ev, _ = correct(spec, response)
+    assert ev.optimizer.n_objectives == len(ev.optimizer.targets) == 2
+    monkeypatch.setattr(chromatic_optics_workers, 'measure_parallel',
+                        lambda *a, **kw: pytest.fail('Unexpected response probes'))
+    loaded, cached = prepare(False)
+    assert loaded == spec
+    np.testing.assert_array_equal(cached['matrix'], response['matrix'])
+
+    def fail():
+        raise RuntimeError('probe failed')
+
+    ev.evaluate = fail
+    with pytest.raises(RuntimeError, match='probe failed'):
+        normal.probe_chromatic_optics_column(ev, np.zeros(2), 0)
+    np.testing.assert_array_equal(line.get(ev.knobs), np.zeros(2))

@@ -320,6 +320,14 @@ on-momentum IP limits are independently checked before accepting a trial.
 `ChromaticOpticsSettings` exposes the preservation limits. The default validation
 also checks stable optics out to ±0.9%.
 
+`100d` and `101` use the same [chromatic optics declarations](corr_chromatic_optics.py).
+`build_chromatic_optics_targets` and `build_chromatic_optics_constraints` run once
+per momentum, starting with the synchronous machine. A target without an
+explicit value preserves its reading at entry to the stage. The cache stores
+each momentum's objectives followed by readings needed only for constraints.
+`build_chromatic_optics_vary` selects the quadrupoles, weights and probe steps.
+Run `100d_prepare_off_momentum_responses.py` after editing these declarations.
+
 Both chromatic fits use smooth quadratic norm bounds
 and up to 1000 **matrix-only optimizer iterations**. These iterations do not
 call Twiss. Actual lattice evaluations occur only for proposed steps and their
@@ -845,13 +853,14 @@ explicit decisions. A term that preserves the incoming optics, for example,
 can contribute to the fit without becoming a stopping condition.
 
 The [IP waist](corr_waist.py), [tune](corr_tune.py), [chromaticity](corr_chromaticity.py),
-[phase optics](corr_optics.py), [global coupling](corr_coupling.py) and
-[chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) fits follow
-this rule. In the chromatic Dy and coupling fit, use `measurement.targets`
+[phase optics](corr_optics.py), [global coupling](corr_coupling.py),
+[chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) and
+[chromatic optics](corr_chromatic_optics.py) fits follow this rule.
+In both chromatic fits, use `measurement.targets`
 for a weighted objective and `measurement.rows` for a constraint. They share
 the same readings by block name. Constraint-only rows follow the objectives
-in the response and are excluded from the trial cost and ridge fallback.
-Run `100c_prepare_ip_responses.py` after changing the layout.
+in the optimizer and are excluded from the trial cost and any ridge fallback.
+Run `100c_prepare_ip_responses.py` after changing the chromatic Dy and coupling layout.
 
 When updating a module, test that adding a target in one
 place changes both the regenerated response and the step computed from a
