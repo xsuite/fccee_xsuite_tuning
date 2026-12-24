@@ -7,7 +7,6 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
-from orbit_tune_feedback import FeedbackSettings
 from beam_measurements import CouplingMeasurement
 from machine_layout import sextupole_groups
 from response_builders import skew_quadrupole_derivatives, skew_quadrupole_optics
@@ -180,24 +179,18 @@ def rescale_coupling_measurement(measured, reference):
 class CouplingCorrection(CorrectionWithOrbit):
     """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, coupling_optimizer, orbit_correction=None, tune_correction=None):
-        super().__init__(line, optimizer=coupling_optimizer, orbit_correction=orbit_correction,
-                         tune_correction=tune_correction)
+    def __init__(self, line, *, coupling_optimizer):
+        super().__init__(line, optimizer=coupling_optimizer)
         self.coupling_optimizer = coupling_optimizer
         self.rescale_tunes = False
 
     def correct(self, *, measured, max_iterations, gains, rescale_tunes,
-                alternate_orbit=False, orbit_corrector_strength_weight=None,
-                orbit_only_if_needed=False,
-                alternate_tunes=False, tune_gains=None, min_iterations=1,
-                max_orbit_failures=None, max_consecutive_orbit_failures=None,
-                feedback_settings=FeedbackSettings()):
+                orbit_tune_feedback=None, min_iterations=1,
+                max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Use the optimizer's goal; startup requires one attempt by default."""
         self.rescale_tunes = rescale_tunes
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-            orbit_only_if_needed=orbit_only_if_needed,
-            alternate_tunes=alternate_tunes, tune_gains=tune_gains, feedback_settings=feedback_settings,
+            orbit_tune_feedback=orbit_tune_feedback,
             min_iterations=min_iterations, max_orbit_failures=max_orbit_failures,
             max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         result.initial_twiss = result.initial_measurement.twiss

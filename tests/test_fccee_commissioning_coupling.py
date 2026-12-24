@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from measurement_helpers import SyntheticMeasurement
+from orbit_tune_feedback import GlobalOrbitTuneFeedback
 import xtrack as xt
 
 
@@ -54,17 +55,18 @@ def problem(monkeypatch, temp_context_default_func):
     cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    kwargs = dict(line=line, coupling=coupling, orbit_cleanup=cleanup, twiss=measure(),
-        orbit_corrector_strength_weight=100., max_iterations=10,
+    feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=cleanup,
+                                       orbit_corrector_strength_weight=100.)
+    kwargs = dict(twiss=measure(), max_iterations=10,
         gains=tuple(2.**-i for i in range(1, 10)), rescale_tunes=True)
     namespace = {}
     def execute():
         correction = importlib.import_module('corr_coupling').CouplingCorrection(
-            line=line, coupling_optimizer=coupling, orbit_correction=cleanup)
+            line=line, coupling_optimizer=coupling)
         options = {key: kwargs[key] for key in ('max_iterations', 'gains',
-            'rescale_tunes', 'orbit_corrector_strength_weight')}
+            'rescale_tunes')}
         result = correction.correct(measured=coupling.measurement.from_twiss(kwargs['twiss']),
-                                    alternate_orbit=True, **options)
+                                    orbit_tune_feedback=feedback, **options)
         namespace['correction'] = correction
         assert correction.twiss is result.twiss and correction.report is result.report
         np.testing.assert_array_equal(correction.accepted_knob_values, line.get(correction.knob_names))
@@ -72,7 +74,7 @@ def problem(monkeypatch, temp_context_default_func):
 
     return SimpleNamespace(execute=execute, line=line, coupling=coupling, cleanup=cleanup,
                            calls=calls, directions=directions, kwargs=kwargs, measure=measure,
-                           namespace=namespace)
+                           namespace=namespace, feedback=feedback)
 
 
 def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem, monkeypatch):
@@ -200,7 +202,7 @@ def test_repeated_call_resets_stage_state_and_uses_supplied_machine(problem, mon
     monkeypatch.setattr(p.cleanup, 'correct_orbit_at_fixed_weight', fail)
     second = correction.correct(
         measured=p.coupling.measurement.from_twiss(current), max_iterations=2, gains=(.5, .25),
-        rescale_tunes=True, alternate_orbit=True, orbit_corrector_strength_weight=100.)
+        rescale_tunes=True, orbit_tune_feedback=p.feedback)
     assert first.report['status'] == 'converged'
     assert second.report['status'] == 'not_ready' and second.report is correction.report
     assert correction.direction is None and correction.last_trial is None
@@ -210,12 +212,10 @@ def test_repeated_call_resets_stage_state_and_uses_supplied_machine(problem, mon
     np.testing.assert_array_equal(p.line.get(correction.knob_names), [.8, .2])
 
 
-@pytest.mark.parametrize('supply_orbit', [False, True])
-def test_orbit_alternation_is_optional_and_off_by_default(problem, supply_orbit):
+def test_orbit_alternation_is_optional_and_off_by_default(problem):
     p = problem
     module = importlib.import_module('corr_coupling')
-    correction = module.CouplingCorrection(line=p.line, coupling_optimizer=p.coupling,
-        orbit_correction=p.cleanup if supply_orbit else None)
+    correction = module.CouplingCorrection(line=p.line, coupling_optimizer=p.coupling)
     result = correction.correct(measured=p.coupling.measurement.from_twiss(p.measure()), max_iterations=3, gains=(.5, .25),
         rescale_tunes=True)
     assert result.report['status'] == 'converged'
@@ -230,14 +230,10 @@ def test_orbit_alternation_is_optional_and_off_by_default(problem, supply_orbit)
 
 def test_alternation_requires_orbit_correction_and_weight(problem):
     p = problem
-    module = importlib.import_module('corr_coupling')
     for orbit, weight in [(None, 100.), (p.cleanup, None)]:
-        correction = module.CouplingCorrection(line=p.line, coupling_optimizer=p.coupling,
-                                               orbit_correction=orbit)
         with pytest.raises(ValueError, match='requires an orbit correction and a fixed weight'):
-            correction.correct(measured=p.coupling.measurement.from_twiss(p.measure()), max_iterations=1, gains=(.5,),
-                rescale_tunes=True, alternate_orbit=True,
-                orbit_corrector_strength_weight=weight)
+            GlobalOrbitTuneFeedback(p.coupling.measurement, orbit_correction=orbit,
+                                    orbit_corrector_strength_weight=weight)
     np.testing.assert_array_equal(p.line.get(['skew', 'orbit']), [1., 0.])
 
 
@@ -263,12 +259,11 @@ def test_orbit_is_cleaned_even_when_coupling_goal_already_passes(problem):
     initial_twiss = p.measure()
     initial_twiss.bx[:] = .003
     correction = importlib.import_module('corr_coupling').CouplingCorrection(
-        line=p.line, coupling_optimizer=p.coupling, orbit_correction=p.cleanup)
+        line=p.line, coupling_optimizer=p.coupling)
     measured = p.coupling.measurement.from_twiss(initial_twiss)
     assert p.coupling.goal(measured)
     result = correction.correct(measured=measured, max_iterations=1, gains=(.5,),
-        rescale_tunes=True, min_iterations=0, alternate_orbit=True,
-        orbit_corrector_strength_weight=100.)
+        rescale_tunes=True, min_iterations=0, orbit_tune_feedback=p.feedback)
     assert result.report['status'] == 'converged'
     assert result.report['orbit_ready']
     assert len(p.calls) == 1 and not p.directions

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from measurement_helpers import SyntheticMeasurement
+from orbit_tune_feedback import GlobalOrbitTuneFeedback
 import xtrack as xt
 
 
@@ -57,16 +58,16 @@ def problem(monkeypatch, temp_context_default_func):
     p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.OpticsCorrection(line, optics_optimizer=p.optics,
-        orbit_correction=p.cleanup)
+    p.correction = module.OpticsCorrection(line, optics_optimizer=p.optics)
+    p.feedback = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
+                                         orbit_corrector_strength_weight=100.)
     p.snapshot = snapshot
-    p.run = lambda **kwargs: p.correction.correct(measured=snapshot(),
-        max_iterations=kwargs.get('max_iterations', 3), gains=kwargs.get('gains', (1., .5)),
-        noise_margin_sigma=3.,
-        alternate_tunes=kwargs.get('alternate_tunes', False), tune_gains=(1., .5, .25),
-        alternate_orbit=kwargs.get('alternate_orbit', True), orbit_corrector_strength_weight=100.,
-        max_orbit_failures=kwargs.get('max_orbit_failures'),
-        max_consecutive_orbit_failures=kwargs.get('max_consecutive_orbit_failures'))
+
+    def run(*, max_iterations=3, gains=(1., .5), orbit_tune_feedback=p.feedback, **kwargs):
+        return p.correction.correct(measured=snapshot(), max_iterations=max_iterations,
+            gains=gains, noise_margin_sigma=3., orbit_tune_feedback=orbit_tune_feedback, **kwargs)
+
+    p.run = run
     return p
 
 
@@ -206,14 +207,10 @@ def test_failed_baseline_cleanup_restores_input(problem):
     np.testing.assert_array_equal(p.line.get(p.correction.knob_names), [1., 0.])
 
 
-@pytest.mark.parametrize('supply_orbit', [False, True])
-def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem, supply_orbit):
+def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem):
     p = problem
-    module = importlib.import_module('corr_optics')
-    p.correction = module.OpticsCorrection(line=p.line, optics_optimizer=p.optics,
-        orbit_correction=p.cleanup if supply_orbit else None)
     p.variance = 0.
-    result = p.run(max_iterations=1, gains=(.25,), alternate_orbit=False)
+    result = p.run(max_iterations=1, gains=(.25,), orbit_tune_feedback=None)
     trial, = result.report['trials']
     assert trial['accepted'] and 'tunes' not in trial
     assert 'orbit' not in trial and result.report['orbit_ready'] is None
@@ -242,7 +239,7 @@ def test_orbit_alternation_can_be_switched_between_calls(problem):
     p.run(max_iterations=1, gains=(.25,))
     orbit_calls = len(p.orbit_calls)
     orbit_value = p.line['orbit']
-    result = p.run(max_iterations=1, gains=(.25,), alternate_orbit=False)
+    result = p.run(max_iterations=1, gains=(.25,), orbit_tune_feedback=None)
     assert len(p.orbit_calls) == orbit_calls and p.line['orbit'] == orbit_value
     assert result.report['alternate_orbit'] is False
     assert result.report['trials'][0]['accepted']

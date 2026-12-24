@@ -238,9 +238,10 @@ steps. Both use the same orbit and tune optimizer builders.
 
 The stopping rule follows the tolerances in `FeedbackSettings`.
 
-* Global coupling and optics use one pass by default. The workflow passes
-  `settings.feedback` from [commissioning_settings.py](commissioning_settings.py)
-  as `feedback_settings` to each stage's `correct()` method.
+* Global coupling and optics use one pass by default. The workflow builds
+  a `GlobalOrbitTuneFeedback` for each stage using `settings.feedback` from
+  [commissioning_settings.py](commissioning_settings.py). Both objects share
+  the correctors and use their own stage's measurement.
 * Waist and nominal probes aim for tune errors below 2e-9. They rerun orbit
   correction after each tune change, including the fifth and last allowed
   change. `IPSettings.waist_feedback` controls the live waist fit. Nominal
@@ -261,10 +262,10 @@ from dataclasses import replace
 joint_fit = replace(joint_fit, feedback=replace(joint_fit.feedback, max_tune_steps=6))
 ```
 
-In IPython, inspect `correction.feedback.settings` and
-`correction.feedback.history` for the most recent trial. A rejected trial
-can leave the live line at different trims from this history. For the retained
-IP point use `correction.measured.acquisition.iterations`.
+In IPython, inspect `correction.orbit_tune_feedback` for a global stage
+or `correction.feedback` for an IP stage. The object's `settings` and
+`history` describe the most recent trial, which may have been rejected.
+For the retained IP point use `correction.measured.acquisition.iterations`.
 
 IP feedback binds the global responses at nominal beta star. Only the target
 values change at stage entry, so both planes reuse their prepared SVDs.
@@ -1102,35 +1103,43 @@ correction under `initial.correction` and destination corrections under
 `attempts[i].correction`.
 
 ```python
+from orbit_tune_feedback import GlobalOrbitTuneFeedback
+
 tune_correction = corr_tune.TuneCorrection(line=line, tune_optimizer=tunes)
-optics_correction = corr_optics.OpticsCorrection(
-    line=line, optics_optimizer=optics, orbit_correction=orbit_cleanup,
-    tune_correction=tune_correction)
+optics_correction = corr_optics.OpticsCorrection(line=line, optics_optimizer=optics)
+orbit_tune_feedback = GlobalOrbitTuneFeedback(
+    measurement=optics_correction.measurement,
+    orbit_correction=orbit_cleanup,
+    orbit_corrector_strength_weight=weight,
+    tune_correction=tune_correction,
+    tune_gains=settings.tunes.gains,
+    settings=settings.feedback,
+)
 result = optics_correction.correct(
-    measured=measured_optics, max_iterations=1,
-    gains=settings.optics.gains, noise_margin_sigma=settings.optics.noise_margin_sigma,
-    alternate_orbit=True, orbit_corrector_strength_weight=weight,
-    alternate_tunes=True, tune_gains=settings.tunes.gains)
+    measured=measured_optics,
+    max_iterations=1,
+    gains=settings.optics.gains,
+    noise_margin_sigma=settings.optics.noise_margin_sigma,
+    orbit_tune_feedback=orbit_tune_feedback,
+)
 ```
 
-All three correction classes accept `orbit_correction=None` and default to
-`alternate_orbit=False` on `.correct()`. With alternation disabled, trials are
-measured and evaluated without orbit cleanup or BPM-bound gates. A supplied
-orbit object remains unused; the flag can change between calls. Enabling it
-requires that object and an explicit `orbit_corrector_strength_weight`. `101` enables
-orbit alternation for coupling and optics. Reports record the flag; `orbit_ready` and the
-orbit weight are `None` when alternation is disabled.
+Omitting `orbit_tune_feedback` runs the stage on its own. To enable only
+orbit cleanup, supply the orbit corrector and its fixed weight. To enable
+only tune correction, supply the tune corrector. If `tune_gains` is omitted,
+the inner tune correction uses the current call's main gains. Each call
+resets the feedback history and failure counters. The stage includes the
+active feedback knobs in its rollback snapshot.
 
-Coupling and optics also accept an optional `tune_correction` and expose
-`alternate_tunes=False` on `.correct()`. Enabling it requires a prepared
-`TuneCorrection` object. `tune_gains` defaults to the main trial gains; `101`
-supplies 1 through 1/256 explicitly. `settings.alternate_tunes = True` enables it in the
-combined loop, including its first coupling iteration.
+In `101`, coupling and optics use orbit cleanup. The workflow sets
+`orbit_only_if_needed=True` during polishing. `settings.alternate_tunes`
+controls inner tune correction for both stages. Reports retain
+`alternate_orbit` and `alternate_tunes` so each run records what was enabled.
 
 [`CorrectionWithOrbit`](correction_with_orbit.py) prepares the baseline,
 runs the shared correction loop and records the trial history.
 After a main correction and orbit cleanup, `GlobalOrbitTuneFeedback` calls
-`TuneCorrection.correct(max_iterations=1, alternate_orbit=False)`. This reuses
+`TuneCorrection.correct(max_iterations=1, ...)` without nested feedback. This reuses
 the existing tune response, SVD and backtracking implementation. The parent
 checks its own objective and final BPM bounds only after that adjustment.
 A tune stall retains the post-orbit state for the combined acceptance test.

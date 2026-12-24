@@ -12,6 +12,7 @@ import corr_optics
 import corr_tune
 import orbit_cleanup as orbit_module
 from corr_orbit import OrbitMeasurement
+from orbit_tune_feedback import GlobalOrbitTuneFeedback
 from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
 from commissioning_radiation import reference_twiss
 
@@ -77,18 +78,13 @@ class CommissioningCorrection:
                 line.set(trims, saved)
                 line.set(switches)
 
-        # Connect coupling and optics stages to their inner orbit/tune correction.
-        self.tune_correction = corr_tune.TuneCorrection(line,
-            tune_optimizer=self.tune_optimizer, orbit_correction=self.orbit_cleanup)
-        self.coupling_correction = corr_coupling.CouplingCorrection(line,
-            coupling_optimizer=self.coupling_optimizer, orbit_correction=self.orbit_cleanup,
-            tune_correction=self.tune_correction)
-        self.optics_correction = corr_optics.OpticsCorrection(line,
-            optics_optimizer=self.optics_optimizer, orbit_correction=self.orbit_cleanup,
-            tune_correction=self.tune_correction)
+        self.tune_correction = corr_tune.TuneCorrection(line, tune_optimizer=self.tune_optimizer)
+        self.coupling_correction = corr_coupling.CouplingCorrection(line, coupling_optimizer=self.coupling_optimizer)
+        self.optics_correction = corr_optics.OpticsCorrection(line, optics_optimizer=self.optics_optimizer)
         self.chromaticity_correction = corr_chromaticity.ChromaticityCorrection(line,
             chromaticity_optimizer=self.chromaticity_optimizer)
         self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
+            + self.orbit_cleanup.knob_names + self.tune_correction.knob_names
             + self.optics_correction.knob_names + self.chromaticity_correction.knob_names))
         logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
@@ -239,11 +235,18 @@ class CommissioningCorrection:
         phase_measurement = self.optics_optimizer.measurement
         measured_optics = phase_measurement.from_twiss(twiss)
         initial_measurement = measured_optics
-        orbit_options = dict(max_iterations=1, alternate_orbit=True,
-            feedback_settings=settings.feedback,
-            orbit_only_if_needed=orbit_only_if_needed,
-            orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
+        # Share the correctors, but read each stage's own observables after a change.
+        def make_feedback(measurement):
+            return GlobalOrbitTuneFeedback(measurement, settings=settings.feedback,
+                orbit_correction=self.orbit_cleanup,
+                orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+                orbit_only_if_needed=orbit_only_if_needed,
+                tune_correction=self.tune_correction if settings.alternate_tunes else None,
+                tune_gains=settings.tunes.gains if settings.alternate_tunes else None)
+
+        coupling_feedback = make_feedback(self.coupling_optimizer.measurement)
+        optics_feedback = make_feedback(phase_measurement)
+        limits = dict(max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         orbit_failures = 0
         all_knobs = self.knob_names
         history = []
@@ -264,20 +267,19 @@ class CommissioningCorrection:
                 logger.info('Correction stage: %s (iteration %d).', stage, iteration,
                             extra={'event': 'stage_started', 'progress': {'stage': stage, 'iteration': iteration}})
                 stage_started = perf_counter()
-                orbit_options['max_orbit_failures'] = (
+                limits['max_orbit_failures'] = (
                     None if max_orbit_failures is None else max_orbit_failures - orbit_failures)
                 if stage == 'coupling':
                     coupling_result = coupling_correction.correct(
                         measured=measured_optics.acquisition.get(self.coupling_optimizer.measurement),
                         gains=settings.coupling.gains, rescale_tunes=settings.coupling.rescale_tunes,
-                        alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
-                        min_iterations=0, **orbit_options)
+                        orbit_tune_feedback=coupling_feedback, max_iterations=1, min_iterations=0, **limits)
                     self.coupling_result = stage_result = coupling_result
                 elif stage == 'optics':
                     optics_result = optics_correction.correct(
                         measured=measured_optics, gains=settings.optics.gains,
-                        alternate_tunes=settings.alternate_tunes, tune_gains=settings.tunes.gains,
-                        noise_margin_sigma=settings.optics.noise_margin_sigma, **orbit_options)
+                        orbit_tune_feedback=optics_feedback, max_iterations=1,
+                        noise_margin_sigma=settings.optics.noise_margin_sigma, **limits)
                     self.optics_result = stage_result = optics_result
                 elif stage == 'chromaticity':
                     # Adjust Q' only after on-momentum correction; recheck all goals afterwards.

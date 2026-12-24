@@ -5,7 +5,6 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
-from orbit_tune_feedback import FeedbackSettings
 from beam_measurements import PhaseOpticsMeasurement
 from response_builders import normal_quadrupole_response
 
@@ -164,9 +163,8 @@ def install_optics_knobs(line):
 class OpticsCorrection(CorrectionWithOrbit):
     """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, optics_optimizer, orbit_correction=None, tune_correction=None):
-        super().__init__(line, optimizer=optics_optimizer, orbit_correction=orbit_correction,
-                         tune_correction=tune_correction)
+    def __init__(self, line, *, optics_optimizer):
+        super().__init__(line, optimizer=optics_optimizer)
         self.optics_optimizer = optics_optimizer
 
     def _direction(self, measured):
@@ -179,17 +177,12 @@ class OpticsCorrection(CorrectionWithOrbit):
         return direction
 
     def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,
-                alternate_orbit=False, orbit_corrector_strength_weight=None,
-                orbit_only_if_needed=False,
-                alternate_tunes=False, tune_gains=None,
-                max_orbit_failures=None, max_consecutive_orbit_failures=None,
-                feedback_settings=FeedbackSettings()):
+                orbit_tune_feedback=None,
+                max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Accept noise-significant improvements after optional orbit cleanup."""
         self.noise_margin_sigma = noise_margin_sigma
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-            orbit_only_if_needed=orbit_only_if_needed,
-            alternate_tunes=alternate_tunes, tune_gains=tune_gains, feedback_settings=feedback_settings,
+            orbit_tune_feedback=orbit_tune_feedback,
             max_orbit_failures=max_orbit_failures,
             max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         result.report['optics_target_met'] = result.report['target_met']

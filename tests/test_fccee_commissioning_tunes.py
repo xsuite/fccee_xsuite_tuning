@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from measurement_helpers import SyntheticMeasurement
+from orbit_tune_feedback import GlobalOrbitTuneFeedback
 import xtrack as xt
 
 
@@ -45,12 +46,12 @@ def problem(monkeypatch, temp_context_default_func):
     p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.TuneCorrection(line, tune_optimizer=p.optimizer,
-                                         orbit_correction=p.cleanup)
+    p.correction = module.TuneCorrection(line, tune_optimizer=p.optimizer)
+    p.feedback = GlobalOrbitTuneFeedback(p.optimizer.measurement, orbit_correction=p.cleanup,
+                                         orbit_corrector_strength_weight=100.)
     p.measure = measure
-    p.run = lambda **kw: p.correction.correct(measured=p.optimizer.measurement.from_twiss(measure()), max_iterations=1,
-        gains=(1., .5, .25), alternate_orbit=kw.get('alternate_orbit', True),
-        orbit_corrector_strength_weight=100.)
+    p.run = lambda: p.correction.correct(measured=p.optimizer.measurement.from_twiss(measure()),
+        max_iterations=1, gains=(1., .5, .25), orbit_tune_feedback=p.feedback)
     return p
 
 

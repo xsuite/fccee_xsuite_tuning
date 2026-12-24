@@ -326,7 +326,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.coupling_optimizer.dy_rms_tol == .003
         assert not hasattr(correction, 'c_minus_tol')
         assert correction.optics_correction.optimizer is correction.optics_optimizer
-        assert correction.coupling_correction.orbit_correction is correction.orbit_cleanup
+        assert correction.coupling_correction.orbit_tune_feedback is None
         assert correction.phase_measurement.tune_measurement is correction.tune_measurement
         assert correction.coupling_measurement.tune_measurement is correction.tune_measurement
         assert correction.phase_measurement.rng is problem.rng.phase
@@ -341,8 +341,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.optics_correction.optimizer is correction.optics_optimizer
         assert correction.tune_correction.optimizer is correction.tune_optimizer
         for stage in (correction.coupling_correction, correction.optics_correction):
-            assert stage.orbit_correction is correction.orbit_cleanup
-            assert stage.tune_correction is correction.tune_correction
+            assert stage.orbit_tune_feedback is None
+        assert set(correction.orbit_cleanup.knob_names + correction.tune_correction.knob_names) <= set(correction.knob_names)
         assert correction.phase_measurement.rng is problem.rng.phase
         assert correction.coupling_measurement.rng is problem.rng.coupling
     builds = 1 if fail_svd else 2

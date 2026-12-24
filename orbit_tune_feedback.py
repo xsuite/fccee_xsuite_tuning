@@ -122,6 +122,12 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
                  orbit_corrector_strength_weight=None, orbit_only_if_needed=False,
                  tune_gains=None, settings=FeedbackSettings()):
         super().__init__(settings)
+        if (orbit_correction is None) != (orbit_corrector_strength_weight is None):
+            raise ValueError('Orbit feedback requires an orbit correction and a fixed weight')
+        if orbit_only_if_needed and orbit_correction is None:
+            raise ValueError('Conditional cleanup requires an orbit correction')
+        if tune_gains is not None and tune_correction is None:
+            raise ValueError('Tune gains require a tune correction')
         if settings.tune_tolerance is not None and tune_correction is None:
             raise ValueError('Tune checks require a tune correction')
         if settings.joint and orbit_correction is None:
@@ -132,7 +138,32 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         self.orbit_corrector_strength_weight = orbit_corrector_strength_weight
         self.orbit_only_if_needed = orbit_only_if_needed
         self.tune_gains = tune_gains
+        self._tune_gains = tune_gains
         self.orbit_failures = self.consecutive_orbit_failures = 0
+
+    def begin_correction(self, correction, *, default_gains):
+        """Check the wiring before touching the machine and start a fresh budget."""
+        if self.measurement is not correction.measurement:
+            raise ValueError('Feedback must use the correction measurement')
+        if self.tune_correction is correction:
+            raise ValueError('A tune correction cannot provide its own feedback')
+        if self.tune_correction is not None and self.tune_correction.line is not correction.line:
+            raise ValueError('Tune feedback belongs to a different line')
+        if self.orbit_correction is not None and self.orbit_correction.measurement.line is not correction.line:
+            raise ValueError('Orbit feedback belongs to a different line')
+        self.history = []
+        self.orbit_failures = self.consecutive_orbit_failures = 0
+        self._tune_gains = default_gains if self.tune_gains is None else self.tune_gains
+
+    @property
+    def knob_names(self):
+        """Return the trims the outer correction must retain and restore."""
+        knobs = []
+        if self.orbit_correction is not None:
+            knobs.extend(self.orbit_correction.knob_names)
+        if self.tune_correction is not None:
+            knobs.extend(self.tune_correction.correction_knobs)
+        return knobs
 
     def initial_reading(self, co_guess):
         return self.measurement.run(co_guess=co_guess)
@@ -185,7 +216,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         # tune goal. The loop has already decided a step is needed in that case.
         result = self.tune_correction.correct(measured=tune_readings, max_iterations=1,
             min_iterations=1 if self.settings.tune_tolerance is not None else 0,
-            gains=self.tune_gains, alternate_orbit=False)
+            gains=self._tune_gains)
         if result.report['status'] == 'interrupted':
             raise KeyboardInterrupt
         if result.report['status'] == 'failed':

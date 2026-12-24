@@ -42,11 +42,15 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
 
         def correct(self, **kwargs):
             calls.append(self.name)
-            assert kwargs['max_iterations'] == 1 and kwargs['alternate_orbit']
-            assert kwargs['alternate_tunes'] and kwargs['tune_gains'] == (1.,)
-            assert kwargs['feedback_settings'] is settings.feedback
-            assert kwargs['orbit_corrector_strength_weight'] == 100.
-            assert kwargs['orbit_only_if_needed'] == (mode == 'polish')
+            assert kwargs['max_iterations'] == 1
+            feedback = kwargs['orbit_tune_feedback']
+            assert feedback.measurement is (optics if self.name == 'optics' else coupling).measurement
+            assert feedback.orbit_correction is orbit_cleanup
+            assert feedback.tune_correction is correction.tune_correction
+            assert feedback.tune_gains == (1.,)
+            assert feedback.settings is settings.feedback
+            assert feedback.orbit_corrector_strength_weight == 100.
+            assert feedback.orbit_only_if_needed == (mode == 'polish')
             if self.name == 'coupling':
                 assert kwargs['min_iterations'] == 0 and coupling.dy_rms_tol == .003
                 assert 'c_minus_tol' not in kwargs and 'dispersion_rms_tol' not in kwargs
@@ -167,7 +171,7 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
     coupling_settings = SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003,
                                          gains=(.5,), rescale_tunes=True)
     def prepare(self, **kwargs):
-        self.orbit_cleanup = None
+        self.orbit_cleanup = SimpleNamespace(measurement=measurement)
         self.coupling_optimizer = SimpleNamespace(measurement=measurement, settings=coupling_settings, c_minus_tol=.003)
         self.optics_optimizer = SimpleNamespace(measurement=measurement)
         self.tune_optimizer = None
@@ -225,6 +229,7 @@ def test_disabled_stage_goal_does_not_block_enabled_goals(monkeypatch, disabled_
         self.orbit_cleanup = SimpleNamespace(measurement=phase,
             optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
             settings=SimpleNamespace(max_bpm_rms=1e-4, max_bpm_abs=.002))
+        self.tune_correction = Stage('tunes')
         self.coupling_correction, self.optics_correction = Stage('coupling'), Stage('optics')
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
@@ -270,7 +275,7 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
                 state['c_minus'] = .005 if calls.count('coupling') == 1 else .001
             elif self.name == 'chromaticity':
                 assert state['c_minus'] < .003
-                assert 'alternate_orbit' not in kwargs and 'alternate_tunes' not in kwargs
+                assert 'orbit_tune_feedback' not in kwargs
                 assert kwargs['max_iterations'] == 1
                 if abs(state['dqx']) > .1:
                     state.update(dqx=0., c_minus=.01)  # Q' improves but disturbs coupling.
@@ -284,6 +289,7 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
         self.orbit_cleanup = SimpleNamespace(measurement=phase,
             optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
             settings=SimpleNamespace(max_bpm_rms=1e-4, max_bpm_abs=.002))
+        self.tune_correction = Stage('tunes')
         self.coupling_correction, self.optics_correction = Stage('coupling'), Stage('optics')
         self.chromaticity_optimizer, self.chromaticity_correction = chromaticity, Stage('chromaticity')
         self.knob_names = ['revision']

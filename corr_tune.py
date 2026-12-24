@@ -114,17 +114,16 @@ def build_tune_response(tw, *, line, tune_knobs, **twiss_kwargs):
 class TuneCorrection(CorrectionWithOrbit):
     """Correct the two tune families, optionally alternating with orbit cleanup."""
 
-    def __init__(self, line, *, tune_optimizer, orbit_correction=None):
-        super().__init__(line, optimizer=tune_optimizer, orbit_correction=orbit_correction)
+    def __init__(self, line, *, tune_optimizer):
+        super().__init__(line, optimizer=tune_optimizer)
         self.tune_optimizer = tune_optimizer
 
-    def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
-                orbit_corrector_strength_weight=None, max_orbit_failures=None,
-                max_consecutive_orbit_failures=None, min_iterations=0):
+    def correct(self, *, measured, max_iterations, gains, orbit_tune_feedback=None,
+                max_orbit_failures=None, max_consecutive_orbit_failures=None, min_iterations=0):
         """Accept a smaller weighted objective after optional orbit cleanup."""
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
             min_iterations=min_iterations,
-            alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            orbit_tune_feedback=orbit_tune_feedback,
             max_orbit_failures=max_orbit_failures,
             max_consecutive_orbit_failures=max_consecutive_orbit_failures)
         result.report['tune_target_met'] = result.report['target_met']
