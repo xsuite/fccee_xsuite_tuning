@@ -19,7 +19,7 @@ import pytest
 ])
 def test_conditional_cleanup(only_if_needed, case, skip, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('correction_with_orbit')
+    module = importlib.import_module('orbit_tune_feedback')
     orbit = dict(bx=np.zeros(10000), by=np.zeros(10000), kx=1e-6, ky=2e-6)
     if case == 'at_target':
         orbit['bx'][:] = 50e-6
@@ -48,12 +48,10 @@ def test_conditional_cleanup(only_if_needed, case, skip, monkeypatch):
         acquisitions.append(co_guess)
         return corrected_measurement
 
-    correction = object.__new__(module.CorrectionWithOrbit)
-    correction.orbit_correction = cleanup
-    correction.orbit_only_if_needed = only_if_needed
-    correction.orbit_corrector_strength_weight = 100.
-    correction._measure = measure
-    result, report = correction._clean_orbit(measured)
+    feedback = module.GlobalOrbitTuneFeedback(
+        SimpleNamespace(run=measure), orbit_correction=cleanup,
+        orbit_only_if_needed=only_if_needed, orbit_corrector_strength_weight=100.)
+    result, report = feedback.clean_orbit(measured)
     if skip:
         assert result is measured  # No new noise draw or change of accepted readings.
         assert calls == acquisitions == []

@@ -11,7 +11,8 @@ import numpy as np
 import xtrack as xt
 
 import ip_response_cache as cache
-from corr_ip import IPS, IP_STAGES, Evaluation, Feedback, Model, nominal_model, orbit_response_data
+from corr_ip import (IPS, IP_STAGES, FEEDBACK_SOURCES, Evaluation, IPOrbitTuneFeedback, Model,
+                     nominal_model, orbit_response_data)
 from corr_waist import prepare_waist_matrix
 from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
 from ip_joint_correction import JointEvaluation
@@ -51,7 +52,8 @@ def waist_implementation():
 
 def ip_directory(directory, settings):
     inputs = reference_inputs(directory, settings)
-    sources = (Model, Feedback, Evaluation, nominal_model, cache.measure, JointEvaluation, MultiMomentumCorrection,
+    sources = (Model, *FEEDBACK_SOURCES, Evaluation, nominal_model, cache.measure,
+               JointEvaluation, MultiMomentumCorrection,
                nominal_chromatic_evaluation, measure_chromatic_columns, _chromatic_columns)
     inputs.update(ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
                   waist=waist_implementation(),
@@ -123,7 +125,7 @@ def measure_chromatic_columns(ev, columns, report):
 
 def _chromatic_columns(reference_dir, settings, columns):
     model = nominal_model(reference_dir, settings)
-    feedback = Feedback(model, model.twiss(), orbit_response_data(reference_dir))
+    feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir))
     ev = nominal_chromatic_evaluation(model, feedback, settings)
     return ev.spec, measure_chromatic_columns(ev, columns, lambda message: None)
 

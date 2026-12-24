@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from correction import Correction
 from measurement import MultiMomentumAcquisition
 
 
@@ -15,10 +16,11 @@ def check_inner_feedback(iterations):
     return final
 
 
-class IPCorrectionBase:
+class IPCorrectionBase(Correction):
     """Keep trial measurements separate from the retained state and the live line."""
 
     knob_regularization_weight = .03
+    default_gains = (1., .5, .25, .125, .0625)
 
     def objective(self, measured, *, return_residual=False):
         """Score the saved settings relative to the entrance of this stage."""
@@ -52,10 +54,16 @@ class IPCorrectionBase:
         self.measured = measured
         self.last_twiss = measured.twiss
 
-    def restore(self, acquisition):
+    def restore(self, acquisition=None):
         """Reinstall the exact trims without a feedback reset, solve or new reading."""
+        if acquisition is None:
+            acquisition = self.measured.acquisition
         self.line.set(self.knobs, acquisition.knob_values)
         self.line.set(self.feedback.names, acquisition.feedback_values)
+
+    @property
+    def retained_knobs(self):
+        return self.measured.acquisition.knob_values
 
 
 class ChromaticOpticsReading(dict):
@@ -95,7 +103,7 @@ class MultiMomentumCorrection(IPCorrectionBase):
         return self.capture_settings(acquisition, iterations=iterations)
 
     def acquire(self, *, ideal=False):
-        sync, iterations = self.feedback.both()
+        sync, iterations = self.feedback.correct()
         return self.scan(sync, iterations=iterations, ideal=ideal)
 
     def set(self, values):

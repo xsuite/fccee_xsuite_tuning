@@ -1,9 +1,11 @@
 """Fast tests of the experimental skew fit without a large lattice."""
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from corr_ip import CHROMATIC_FEEDBACK, IPFeedbackSettings, IPOrbitTuneFeedback
 from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection, fit_chromatic_dy_and_coupling,
                            improves, propose)
 
@@ -342,22 +344,19 @@ def test_joint_repair_only_trades_skew_violations_before_feasibility():
         assert not improves(old, [failure], 5., 2., 10., 7., joint_repair=True)
 
 
-@pytest.mark.parametrize('first_error, calls', [(1e-9, 1), (2e-7, 2)])
-def test_tune_retry_is_bounded_and_does_not_reset(monkeypatch, first_error, calls):
-    from corr_ip import Feedback
-    from corr_chromatic_dy_and_coupling import RetryTuneFeedback
-
-    ev = object.__new__(RetryTuneFeedback)
-    ev.count = 0
-
-    def both(self):
-        self.count += 1
-        return self.count, [dict(tune_error=[first_error, 0.])]
-
-    monkeypatch.setattr(Feedback, 'both', both)
-    tw, history = ev.both()
-    assert ev.count == tw == len(history) == calls
-    assert history[-1]['tune_error'][0] == first_error
+@pytest.mark.parametrize('initial_error, passes', [(2e-9, 1), (2e-7, 1), (4e-7, 2)])
+def test_tune_retry_is_bounded_and_does_not_reset(initial_error, passes):
+    fb = feedback_example(0.)
+    fb.base = SimpleNamespace(qx=0., qy=0.)
+    fb.settings = IPFeedbackSettings(max_tune_steps=1, tune_gain=.5, retry_above=1e-7)
+    fb.values[:] = [initial_error, 0.]
+    fb.orbit = lambda: dict(iterations=1)
+    tw, history = fb.correct()
+    # Strict mode includes a fresh readback even after the last allowed change.
+    assert len(history) == 2 * passes
+    assert tw.qx == history[-1]['tune_error'][0] == initial_error * .5**passes
+    if passes == 2:
+        assert history[1] == history[2]
 
 
 def test_predictive_margin_does_not_change_actual_off_momentum_guard():
@@ -371,11 +370,12 @@ def test_predictive_margin_does_not_change_actual_off_momentum_guard():
 
 
 def feedback_example(drift):
-    from corr_chromatic_dy_and_coupling import JointOrbitTuneFeedback
-
-    fb = object.__new__(JointOrbitTuneFeedback)
+    fb = object.__new__(IPOrbitTuneFeedback)
+    fb.settings = CHROMATIC_FEEDBACK
     fb.base = SimpleNamespace(qx=170., qy=138.)
-    fb.tune_jac = np.eye(2)
+    fb.tune_optimizer = SimpleNamespace(
+        measurement=SimpleNamespace(from_twiss=lambda tw, ideal: tw),
+        correction_direction=lambda tw, knob_values: -knob_values)
     fb.tune_knobs = ['x', 'y']
     fb.values = np.array([6e-6, 2e-5])
     fb.orbit_calls = 0
@@ -403,7 +403,7 @@ def feedback_example(drift):
 @pytest.mark.parametrize('drift', [5.8e-10, 1e-9])
 def test_skip_redundant_orbit_solve_after_tune_trim(drift):
     fb = feedback_example(drift)
-    tw, rows = fb.both()
+    tw, rows = fb.correct()
     assert fb.orbit_calls == 1
     assert len(rows) == 2
     assert rows[-1]['orbit']['skipped']
@@ -414,7 +414,7 @@ def test_skip_redundant_orbit_solve_after_tune_trim(drift):
 
 def test_recheck_tunes_if_orbit_drift_requires_correction():
     fb = feedback_example(1.1e-9)
-    tw, rows = fb.both()
+    tw, rows = fb.correct()
     assert fb.orbit_calls == 2
     # The second orbit correction shifted Qy, but both requirements now pass.
     assert len(rows) == 2
@@ -425,7 +425,7 @@ def test_recheck_tunes_if_orbit_drift_requires_correction():
 def test_nonfinite_feedback_fails_before_another_correction():
     fb = feedback_example(np.nan)
     with pytest.raises(ValueError, match='Nonfinite'):
-        fb.both()
+        fb.correct()
     assert fb.orbit_calls == 1
 
 
@@ -450,7 +450,7 @@ def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, 
 
 def test_joint_feedback_rejects_unconverged_tunes_after_five_adjustments():
     fb = feedback_example(0.)
-    fb.tune_jac *= 10.
+    fb.settings = replace(fb.settings, tune_gain=.1)
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.feedback = fb
     with pytest.raises(RuntimeError, match='Inner correction failed'):
@@ -462,12 +462,12 @@ def test_joint_feedback_rejects_persistent_orbit_error():
     fb = feedback_example(0.)
     fb.errors = lambda tw: dict(x=0., y=1.1e-9)
     with pytest.raises(RuntimeError, match='orbit RMS'):
-        fb.both()
+        fb.correct()
 
 
 def test_feedback_options_are_mutually_exclusive():
-    with pytest.raises(ValueError, match='only one'):
-        ChromaticDyAndCouplingSettings(retry_tunes=True, check_after_tune=True)
+    with pytest.raises(ValueError, match='cannot retry'):
+        replace(CHROMATIC_FEEDBACK, retry_above=1e-7)
 
 
 def test_bpm_coupling_prediction_reanchors_without_changing_physical_limits():

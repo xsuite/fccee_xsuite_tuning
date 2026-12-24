@@ -103,6 +103,29 @@ def test_zero_noise_accepts_any_strict_improvement(problem):
     assert trial['gain'] == 1.
 
 
+def test_gain_scan_retries_from_retained_trims_after_failed_set(problem, monkeypatch):
+    p = problem
+    install = p.correction.set
+    attempts = []
+
+    def set_trial(values):
+        attempts.append(values.copy())
+        if len(attempts) == 1:
+            p.line.set(['quad', 'orbit'], [8., 9.])
+            raise ValueError('Failed to install trial')
+        install(values)
+        assert p.line['orbit'] == pytest.approx(.11)
+
+    monkeypatch.setattr(p.correction, 'set', set_trial)
+    result = p.run()
+    first, second = result.report['trials']
+    assert first['error'] == 'Failed to install trial'
+    assert 'orbit' not in first and not first['accepted']
+    assert second['accepted'] and result.report['orbit_failures'] == 0
+    np.testing.assert_allclose(attempts, [[-1.], [0.]])
+    np.testing.assert_allclose(p.line.get(['quad', 'orbit']), [0., .1])
+
+
 def test_final_bpm_check_rejects_an_optics_improvement(problem):
     p = problem
     original = p.measurement.run
@@ -115,6 +138,9 @@ def test_final_bpm_check_rejects_an_optics_improvement(problem):
     result = p.run(gains=(.25, .125))
     assert result.report['status'] == 'stalled'
     assert all(not t['accepted'] for t in result.report['trials'])
+    for trial in result.report['trials']:
+        assert 'outside the BPM bounds' in trial['error']
+        assert 'after' in trial and 'noise_margin' in trial
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11])
 
 

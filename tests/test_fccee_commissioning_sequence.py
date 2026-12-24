@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from measurement_helpers import SyntheticMeasurement
+from orbit_tune_feedback import FeedbackSettings
 
 
 @pytest.mark.parametrize('mode', ['converge', 'stall', 'interrupt', 'polish'])
@@ -43,6 +44,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             calls.append(self.name)
             assert kwargs['max_iterations'] == 1 and kwargs['alternate_orbit']
             assert kwargs['alternate_tunes'] and kwargs['tune_gains'] == (1.,)
+            assert kwargs['feedback_settings'] is settings.feedback
             assert kwargs['orbit_corrector_strength_weight'] == 100.
             assert kwargs['orbit_only_if_needed'] == (mode == 'polish')
             if self.name == 'coupling':
@@ -98,7 +100,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(.5,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
-        tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True)
+        tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True, feedback=FeedbackSettings())
     if mode == 'polish':
         measured = optics.measurement.from_twiss(current)
         assert correction.evaluate(measured)['coupling_target_met']
@@ -181,7 +183,7 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
         on_momentum_ready=False, all_targets_met=False, chromaticity=None))
     settings = SimpleNamespace(coupling=coupling_settings,
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
-        tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True)
+        tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True, feedback=FeedbackSettings())
 
     for destination in range(2):
         calls.clear()
@@ -230,7 +232,7 @@ def test_disabled_stage_goal_does_not_block_enabled_goals(monkeypatch, disabled_
     if disabled_stage is not None:
         setattr(correction.enabled, disabled_stage, False)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(1.,), rescale_tunes=True),
-        optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True,
+        optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True, feedback=FeedbackSettings(),
         tunes=SimpleNamespace(gains=(1.,)))
     result = correction.correct(twiss=twiss, settings=settings, max_iterations=3,
                                 orbit_corrector_strength_weight=100.)
@@ -289,7 +291,7 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
     correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
     correction.enabled.chromaticity = enabled
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(1.,), rescale_tunes=True),
-        optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True,
+        optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True, feedback=FeedbackSettings(),
         tunes=SimpleNamespace(gains=(1.,)), chromaticity=SimpleNamespace(gains=(1.,)))
     result = correction.correct(twiss=twiss(), settings=settings, max_iterations=4,
                                 orbit_corrector_strength_weight=100.)

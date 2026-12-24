@@ -9,7 +9,7 @@ import sys
 import time
 import numpy as np
 
-from corr_ip import (IPSettings, Model, Feedback, Evaluation, nominal_model,
+from corr_ip import (IPSettings, Model, IPOrbitTuneFeedback, Evaluation, nominal_model,
                      orbit_response_data)
 from corr_waist import build_waist_corr_optimizer
 from ip_correction_steps import fit_waist
@@ -31,7 +31,7 @@ def prepare(seed):
     line,_=prepare_radiating_line(path,start=IPSettings().start)
     model=Model(line,nominal.ref,nominal.kw,REFERENCE)
     initial=model.twiss()
-    feedback=Feedback(model,initial,orbit_response_data(REFERENCE))
+    feedback=IPOrbitTuneFeedback(model,initial,orbit_response_data(REFERENCE))
     return model,initial,feedback,path
 
 

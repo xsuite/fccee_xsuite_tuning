@@ -24,12 +24,17 @@ DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
 
 
 def build_tune_targets(measurement, reference, settings):
+    return build_tune_preservation_targets(measurement, reference, settings)
+
+
+def build_tune_preservation_targets(measurement, reference, settings):
+    """IP feedback restores just the two tunes even if the global fit adds rows."""
     return [measurement.target(key, value=reference[key], tol=settings.tune_tol, tag=key)
             for key in ('qx', 'qy')]
 
 
 def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None,
-                              response=None, tune_knobs=None, **twiss_kwargs):
+                              response=None, tune_knobs=None, tunes_only=False, **twiss_kwargs):
     """Build tune correction; response accepts a raw matrix or exported Xdeps data."""
     if settings is None:
         settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
@@ -38,7 +43,8 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=Non
     measurement = measurement or TuneMeasurement(line)
     measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
-    targets = build_tune_targets(measurement, target_values, settings)
+    builder = build_tune_preservation_targets if tunes_only else build_tune_targets
+    targets = builder(measurement, target_values, settings)
     vary = [xt.Vary(knob, step=1e-7) for knob in tune_knobs]
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
@@ -114,9 +120,10 @@ class TuneCorrection(CorrectionWithOrbit):
 
     def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
                 orbit_corrector_strength_weight=None, max_orbit_failures=None,
-                max_consecutive_orbit_failures=None):
+                max_consecutive_orbit_failures=None, min_iterations=0):
         """Accept a smaller weighted objective after optional orbit cleanup."""
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
+            min_iterations=min_iterations,
             alternate_orbit=alternate_orbit, orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             max_orbit_failures=max_orbit_failures,
             max_consecutive_orbit_failures=max_consecutive_orbit_failures)

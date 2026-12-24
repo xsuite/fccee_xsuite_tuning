@@ -17,15 +17,15 @@ import time
 
 import numpy as np
 import xtrack as xt
-from corr_ip import IPSettings, Model, Feedback, nominal_model, orbit_response_data
+from corr_ip import FEEDBACK_SOURCES, IPSettings, Model, IPOrbitTuneFeedback, nominal_model, orbit_response_data
 from radiation_tools import report_json, save_json
-from corr_chromatic_dy_and_coupling import JointOrbitTuneFeedback, rms
+from corr_chromatic_dy_and_coupling import rms
 from corr_joint_ip import load_radiating_checkpoint
 from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
 from ip_acquisition import ChromaticOpticsReading, IPCorrectionBase, MultiMomentumCorrection
-from ip_correction_steps import scan_gains, trim_report
+from ip_correction_steps import trim_report
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import joint_limits, target_issues, regressions, require_finite, warning_issues
@@ -391,9 +391,9 @@ class ChromaticOpticsEvaluation(ChromaticOpticsCorrection):
         errors = self.change_failures(metrics)
         for issue in regressions(self.incoming_issues, self.issues(metrics)):
             errors.append(f"{issue['observable']} {issue['delta']:+.4f}")
-        if metrics['tune_change'] > self.feedback.tune_tolerance:
+        if metrics['tune_change'] > self.feedback.settings.tune_tolerance:
             errors.append('Inner tune tolerance')
-        if max(self.feedback.errors(measured[0.]).values()) > self.feedback.orbit_tolerance_m:
+        if max(self.feedback.errors(measured[0.]).values()) > self.feedback.settings.orbit_tolerance_m:
             errors.append('Inner orbit tolerance')
         for d, ref in self.clean_off.items():
             if not all(abs(measured[d][k] - ref[k]) < .5 for k in ('qx', 'qy')):
@@ -450,7 +450,7 @@ def chromatic_optics_implementation():
                ChromaticOpticsCorrection, ChromaticOpticsReading, ChromaticOpticsMeasurement,
                probe_chromatic_optics_column,
                build_chromatic_optics_targets, build_chromatic_optics_vary,
-               build_chromatic_optics_constraints, phase, Feedback, Model)
+               build_chromatic_optics_constraints, phase, *FEEDBACK_SOURCES, Model)
     return hashlib.sha256(''.join(inspect.getsource(f) for f in sources).encode()).hexdigest()
 
 
@@ -460,7 +460,7 @@ def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_setti
     ip_settings=ip_settings or IPSettings(waist_alpha_tolerance=.03,c_minus_tolerance=5e-4)
     reference_dir=Path(reference_dir)
     clean=nominal_model(reference_dir,ip_settings)
-    evaluation=ChromaticOpticsCorrection(clean,clean,Feedback(clean,clean.twiss(),orbit_response_data(reference_dir)),settings,ip_settings)
+    evaluation=ChromaticOpticsCorrection(clean,clean,IPOrbitTuneFeedback(clean,clean.twiss(),orbit_response_data(reference_dir)),settings,ip_settings)
     spec=evaluation.spec
     root = reference_dir/'normal_off_momentum_responses'
     directory = root/cache.fingerprint(spec)
@@ -607,10 +607,9 @@ def _array_fit(ev):
     return measurement, vary
 
 
-class _ArrayCorrection:
+class _ArrayCorrection(IPCorrectionBase):
     """Adapt standalone array studies to the same retained-reading trial loop."""
 
-    knob_regularization_weight = IPCorrectionBase.knob_regularization_weight
     is_accepted = ChromaticOpticsCorrection.is_accepted
 
     def __init__(self, evaluation):
@@ -630,7 +629,9 @@ class _ArrayCorrection:
     def retain(self, measured):
         self.measured = measured
 
-    def restore(self, acquisition):
+    def restore(self, acquisition=None):
+        if acquisition is None:
+            acquisition = self.measured.acquisition
         self.evaluation.set(acquisition.knob_values)
         self.evaluation.evaluate()
 
@@ -697,11 +698,15 @@ def build_chromatic_optics_optimizer(evaluation, response, *, settings, measured
 
 
 def _propose(optimizer, measured, knobs, initial, *, return_info):
-    return optimizer.compute_constrained_lstsq_step(
+    result = optimizer.compute_constrained_lstsq_step(
         action_results={optimizer.measurement: measured}, knob_values=knobs,
         knob_regularization_weight=optimizer.correction.knob_regularization_weight,
         knob_regularization_target=initial,
         max_scaled_step=20., return_info=return_info)
+    if return_info:
+        dk, solver = result
+        return (dk if solver['success'] else None), solver
+    return result
 
 
 def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=None):
@@ -713,28 +718,25 @@ def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=No
     if optimizer is None:
         optimizer = build_chromatic_optics_optimizer(correction, response, settings=settings, measured=measured)
     current = initial = correction.objective(measured)
-    accepted_steps = 0
-    stop = 'iteration_limit'
-    for iteration in range(settings.max_iterations):
-        dk, solver = correction.correction_direction(measured, return_info=True)
-        if solver['success']:
-            accepted, trials = scan_gains(correction, dk, current_cost=current)
-        else:
-            accepted, trials = False, []
-            correction.restore(measured.acquisition)
+
+    def finish_step(index, accepted, trials, solver):
+        nonlocal current
         if accepted:
             current = trials[-1]['objective']
-            measured = correction.measured
-            accepted_steps += 1
-        report(dict(iteration=iteration, accepted=accepted, accepted_steps=accepted_steps,
+        elif not solver['success']:
+            correction.restore()
+        measured = correction.measured
+        report(dict(iteration=index, accepted=accepted, accepted_steps=correction.accepted_steps,
             objective=current, solver=solver, trials=trials, metrics=optimizer.compute_metrics(measured),
             acceptance_failures=correction.failures(measured)))
         if not accepted:
-            stop = 'no_improving_trial' if solver['success'] else 'solver_failed'
-            break
-    u = (measured.acquisition.knob_values - values) / evaluation.scales
-    return dict(initial_objective=initial, objective=current, accepted_steps=accepted_steps,
-        stop_reason=stop, u=u, values=values)
+            return 'no_improving_trial' if solver['success'] else 'solver_failed'
+
+    stop = correction.correct(max_iterations=settings.max_iterations, on_step=finish_step,
+                              prepare_scan=lambda dk: dict(current_cost=current))
+    u = (correction.retained_knobs - values) / evaluation.scales
+    return dict(initial_objective=initial, objective=current, accepted_steps=correction.accepted_steps,
+                stop_reason=stop, u=u, values=values)
 
 
 def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, waist_metrics,
@@ -761,7 +763,8 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
         report['cache']=str(path)
         model = correction.model if correction is not None else load_radiating_checkpoint(source, clean)
         line = model.line
-        feedback = JointOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir))
+        feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir),
+                                       settings=joint_fit.feedback)
         evaluation = ChromaticOpticsEvaluation(model, clean, feedback, settings, ip_settings, spec,
                                            waist=waist_metrics, joint_fit=joint_fit)
         report.update(joint_fit=asdict(joint_fit), taper_preserved=True)

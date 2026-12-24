@@ -6,14 +6,14 @@ from time import perf_counter
 
 import numpy as np
 
-from corr_ip import IPSettings, Model
+from corr_ip import IPOrbitTuneFeedback, IPSettings, Model
 from commissioning_radiation import load_correction_line
 from correction_quality import require_finite
 from ip_correction_steps import trim_report
 from ip_response_cache import fingerprint
 from corr_chromatic_dy_and_coupling import (
     ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection,
-    JointOrbitTuneFeedback, fit_chromatic_dy_and_coupling)
+    fit_chromatic_dy_and_coupling)
 from radiation_tools import save_json
 
 
@@ -24,7 +24,7 @@ def commissioning_ip_settings():
 
 def commissioning_joint_fit(settings):
     return ChromaticDyAndCouplingSettings(
-        check_after_tune=True, joint_repair=True, phase_margin=.03,
+        joint_repair=True, phase_margin=.03,
         dy_limit_m=settings.coupling.dispersion_rms_tol,
         bpm_rdt_limits=((0., .003, .003), (.003, .004, .004), (.006, .008, .008)))
 
@@ -51,7 +51,7 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
     started = perf_counter()
     model = correction.model if correction is not None else load_radiating_checkpoint(waist, clean)
     baseline = model.twiss()
-    feedback = JointOrbitTuneFeedback(model, baseline, orbit)
+    feedback = IPOrbitTuneFeedback(model, baseline, orbit, settings=fit.feedback)
     guard = skew_preservation_settings(settings, model.metrics(baseline))
     ev = ChromaticDyAndCouplingCorrection(model, feedback, guard, response['clean_off'], fit)
     if correction is not None:
@@ -76,16 +76,16 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
     tunes = [ev.last_twiss.qx - baseline.qx, ev.last_twiss.qy - baseline.qy]
     if not np.isfinite([*errors.values(), *tunes]).all():
         raise ValueError('Nonfinite orbit or tunes after reload')
-    if not all(x <= feedback.orbit_tolerance_m for x in errors.values()):
-        failures.append('Reloaded orbit RMS exceeds 1 nm')
-    if not all(abs(x) <= feedback.tune_tolerance for x in tunes):
-        failures.append(f'Reloaded tune error exceeds {feedback.tune_tolerance:g}')
+    if not all(x <= fit.feedback.orbit_tolerance_m for x in errors.values()):
+        failures.append(f'Reloaded orbit RMS exceeds {fit.feedback.orbit_tolerance_m * 1e9:g} nm')
+    if not all(abs(x) <= fit.feedback.tune_tolerance for x in tunes):
+        failures.append(f'Reloaded tune error exceeds {fit.feedback.tune_tolerance:g}')
     result.update(before=before, metrics=ev.metrics(), target_met=not failures,
                   waist_preservation_limits=dict(max_ip_alpha=guard.waist_alpha_tolerance,
                       max_ip_beta_relative_error=guard.waist_beta_relative_tolerance),
                   acceptance_failures=failures, reload_checked=True,
                   reloaded_orbit_rms_m=errors, reloaded_tune_errors=tunes,
-                  orbit_tolerance_m=feedback.orbit_tolerance_m, tune_tolerance=feedback.tune_tolerance,
+                  orbit_tolerance_m=fit.feedback.orbit_tolerance_m, tune_tolerance=fit.feedback.tune_tolerance,
                   response=fingerprint(spec),
                   elapsed_s=perf_counter()-started)
     return candidate, result

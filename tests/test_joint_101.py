@@ -1,4 +1,5 @@
 """Exercise the 101 handoff, response selection and rollback without a ring."""
+from dataclasses import replace
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_pa
     model = SimpleNamespace(ref=ref, twiss=lambda: ref, reference_dir=tmp_path)
     monkeypatch.setattr(corr_ip, 'nominal_model', lambda *args: model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data', lambda *args: {})
-    monkeypatch.setattr(corr_ip, 'Feedback', lambda *args: SimpleNamespace(base=ref))
+    monkeypatch.setattr(corr_ip, 'IPOrbitTuneFeedback', lambda *args: SimpleNamespace(base=ref))
     stages = []
     monkeypatch.setattr(corr_ip, 'build_waist_corr_optimizer', lambda *a, **kw: object())
     def cached_waist(optimizer, **kwargs):
@@ -118,7 +119,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         assert source.read_bytes() == b'global'
         assert settings == commissioning_ip_settings()
         assert joint_fit == commissioning_joint_fit(make_commissioning_settings())
-        assert joint_fit.joint_repair and joint_fit.check_after_tune
+        assert joint_fit.joint_repair and joint_fit.feedback.joint
         out.mkdir()
         target = out/'corrected_machine.json.gz'
         target.write_bytes(b'skew')
@@ -213,7 +214,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev.issues=lambda actual:[]
     monkeypatch.setattr(normal,'load_radiating_checkpoint',lambda *a:model)
     monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
-    monkeypatch.setattr(normal,'JointOrbitTuneFeedback',lambda *a:None)
+    monkeypatch.setattr(normal,'IPOrbitTuneFeedback',lambda *a,**kw:None)
     monkeypatch.setattr(normal,'ChromaticOpticsEvaluation',lambda *a,**kw:ev)
     monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
     monkeypatch.setattr(normal, 'build_chromatic_optics_optimizer', lambda *a, **kw: object())
@@ -252,7 +253,6 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ((-.003, .003), 'matching momentum offsets'),
 ])
 def test_incompatible_joint_settings_fail_before_global_work(tmp_path, offsets, reason):
-    from dataclasses import replace
     config = runner.CommissioningRunConfig(123, tmp_path, tmp_path/'out',
                                             run_chromatic_optics=True)
     ip = replace(commissioning_ip_settings(), momentum_offsets=offsets)
@@ -266,6 +266,8 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     import corr_joint_ip
     import ip_references
     ip = commissioning_ip_settings()
+    if supply_fit:
+        ip = replace(ip, waist_feedback=replace(ip.waist_feedback, max_tune_steps=3))
     fit = commissioning_joint_fit(make_commissioning_settings())
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
     line = SimpleNamespace(get=lambda names: [0.], to_json=lambda p: p.write_bytes(b'waist'))
@@ -282,7 +284,9 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     monkeypatch.setattr(corr_ip, 'load_correction_line',lambda *a,**kw:line)
     monkeypatch.setattr(corr_ip, 'Model',lambda *a:model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data',lambda *a:{})
-    monkeypatch.setattr(corr_ip, 'Feedback',lambda *a:None)
+    def feedback(*args, settings):
+        assert settings == ip.waist_feedback
+    monkeypatch.setattr(corr_ip, 'IPOrbitTuneFeedback', feedback)
     monkeypatch.setattr(corr_ip, 'fit_waist',lambda *a,**kw:dict(
         u=np.zeros(1),target_met=False,metrics=metrics,stop_reason='stalled'))
     def skew(source, output, *args):
@@ -386,7 +390,7 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
     ev.ip_settings,ev.joint_fit,ev.waist=ip,fit,joint_metrics(ip)
     ev.metrics=lambda measured:metrics
     ev.clean_off,ev.measured={},{0.:None}
-    ev.feedback=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9,
+    ev.feedback=SimpleNamespace(settings=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9),
                                 errors=lambda tw:dict(x=0.,y=0.))
     ev.incoming_issues=ev.issues(metrics)
     extra=[]

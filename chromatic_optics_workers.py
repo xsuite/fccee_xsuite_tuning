@@ -8,7 +8,7 @@ import sys
 import time
 import numpy as np
 import xtrack as xt
-from corr_ip import IPSettings, Model, Feedback, orbit_response_data
+from corr_ip import IPFeedbackSettings, IPSettings, Model, IPOrbitTuneFeedback, orbit_response_data
 from radiation_tools import save_json
 from commissioning_radiation import reference_twiss
 
@@ -23,7 +23,9 @@ def worker(directory,index,count):
     kw=job['twiss_kwargs'];reference=Path(job['reference_dir'])
     # Off-momentum probes need the actual closed-orbit particle as a starting guess.
     model=Model(line,reference_twiss(line),kw,reference)
-    evaluation=ChromaticOpticsCorrection(model,model,Feedback(model,model.twiss(),orbit_response_data(reference)),
+    job['ip_settings']['waist_feedback'] = IPFeedbackSettings(**job['ip_settings']['waist_feedback'])
+    feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference))
+    evaluation=ChromaticOpticsCorrection(model,model,feedback,
         ChromaticOpticsSettings(**job['settings']),IPSettings(**job['ip_settings']),spec)
     values=np.array(line.get(evaluation.knobs),float);columns=[];indices=[]
     for j in range(index,len(values),count):

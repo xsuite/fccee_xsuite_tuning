@@ -15,13 +15,13 @@ if __name__ == '__main__':
 import xtrack as xt
 
 from commissioning_settings import make_commissioning_settings
-from corr_ip import Feedback, IPSettings, Model, nominal_model, orbit_response_data
+from corr_ip import IPOrbitTuneFeedback, IPSettings, Model, nominal_model, orbit_response_data
 from corr_chromatic_optics import report_json
 from ip_references import nominal_chromatic_evaluation
 import ip_response_cache as cache
 from corr_chromatic_dy_and_coupling import (
-    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection, JointOrbitTuneFeedback,
-    RetryTuneFeedback, fit_chromatic_dy_and_coupling)
+    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection,
+    fit_chromatic_dy_and_coupling)
 from radiation_tools import save_json
 
 ROOT = Path(__file__).resolve().parent
@@ -32,7 +32,7 @@ IP = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
                 allow_measured_fallback=False)
 # Separate complex BPM RMS bounds at each |delta|, shared by all seeds.
 RDT_LIMITS = ((0., .0028, .0028), (.003, .0042, .0039), (.006, .0081, .0067))
-FIT = ChromaticDyAndCouplingSettings(check_after_tune=True, joint_repair=True, bpm_rdt_limits=RDT_LIMITS,
+FIT = ChromaticDyAndCouplingSettings(joint_repair=True, bpm_rdt_limits=RDT_LIMITS,
                        phase_margin=.03,
                        dy_limit_m=make_commissioning_settings().coupling.dispersion_rms_tol)
 
@@ -74,12 +74,10 @@ def run(seed, clean, orbit, ref, response, *, source=None, output=None):
         model = load_model(waist, clean)
         fit_start = perf_counter()
         baseline = model.twiss()
-        feedback = RetryTuneFeedback if FIT.retry_tunes else Feedback
-        if FIT.check_after_tune:
-            feedback = JointOrbitTuneFeedback
-        tune_limit = feedback.tune_tolerance if FIT.check_after_tune else 1e-7
+        feedback = IPOrbitTuneFeedback(model, baseline, orbit, settings=FIT.feedback)
+        tune_limit = FIT.feedback.tune_tolerance if FIT.feedback.joint else 1e-7
         record['tune_tolerance'] = tune_limit
-        ev = ChromaticDyAndCouplingCorrection(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
+        ev = ChromaticDyAndCouplingCorrection(model, feedback, IP, ref.base_off, FIT)
         if ev.spec != ref.spec:
             raise ValueError('Joint response metadata mismatch')
         record['before'] = ev.metrics()
@@ -94,8 +92,9 @@ def run(seed, clean, orbit, ref, response, *, source=None, output=None):
         reloaded_orbit = ev.feedback.errors(ev.last_twiss)
         reloaded_tunes = [ev.last_twiss.qx - baseline.qx, ev.last_twiss.qy - baseline.qy]
         record.update(reloaded_orbit_rms_m=reloaded_orbit, reloaded_tune_errors=reloaded_tunes)
-        if not all(x <= 1e-9 for x in reloaded_orbit.values()):
-            failures.append('Reloaded orbit RMS exceeds 1 nm')
+        orbit_limit = FIT.feedback.orbit_tolerance_m if FIT.feedback.joint else 1e-9
+        if not all(x <= orbit_limit for x in reloaded_orbit.values()):
+            failures.append(f'Reloaded orbit RMS exceeds {orbit_limit * 1e9:g} nm')
         if not all(abs(x) <= tune_limit for x in reloaded_tunes):
             failures.append(f'Reloaded tune error exceeds {tune_limit:g}')
         record.update(status='incomplete' if failures or outcome['failures'] else 'completed',
@@ -113,7 +112,7 @@ def main():
     OUTPUT.mkdir(parents=True, exist_ok=False)
     clean = nominal_model(REF, IP)
     orbit = orbit_response_data(REF)
-    ref = nominal_chromatic_evaluation(clean, Feedback(clean, clean.twiss(), orbit), IP)
+    ref = nominal_chromatic_evaluation(clean, IPOrbitTuneFeedback(clean, clean.twiss(), orbit), IP)
     path = REF / 'ip_responses' / cache.fingerprint(ref.spec) / f'{ref.stage}.npz'
     response = cache.load(path, ref.spec)
     save_json(OUTPUT/'setup.json', dict(seeds=SEEDS, cache=str(path), setup_s=perf_counter()-start))

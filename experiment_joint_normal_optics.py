@@ -20,7 +20,7 @@ import numpy as np
 import corr_chromatic_optics as normal
 import experiment_joint_ip_skew as skew
 from experiment_joint_ip_holdout import digest, read
-from corr_chromatic_dy_and_coupling import JointOrbitTuneFeedback
+from corr_ip import IPOrbitTuneFeedback
 from corr_chromatic_optics import ChromaticOpticsEvaluation, joint_failures, validation
 from ip_correction_steps import trim_report
 from radiation_tools import save_json
@@ -60,7 +60,7 @@ def run(seed, source, folder, prepared, orbit):
     save()
     try:
         model = skew.load_model(machine, clean)
-        feedback = JointOrbitTuneFeedback(model, model.twiss(), orbit)
+        feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit, settings=skew.FIT.feedback)
         ev = ChromaticOpticsEvaluation(model, clean, feedback, SETTINGS, skew.IP, spec,
                                    waist=previous['before'], joint_fit=skew.FIT)
         before = ev.metrics()

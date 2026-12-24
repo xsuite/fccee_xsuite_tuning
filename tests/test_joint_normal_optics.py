@@ -82,7 +82,7 @@ def test_reload_and_retention(tmp_path, monkeypatch, failure):
     ev.objective = lambda measured: float(measured @ measured)
     ev.failures = lambda: IP.acceptance_failures(ev.last)
     monkeypatch.setattr(experiment.skew, 'load_model', load)
-    monkeypatch.setattr(experiment, 'JointOrbitTuneFeedback', lambda *args: None)
+    monkeypatch.setattr(experiment, 'IPOrbitTuneFeedback', lambda *args, **kwargs: None)
     monkeypatch.setattr(experiment, 'ChromaticOpticsEvaluation', lambda *args, **kwargs: ev)
     monkeypatch.setattr(experiment.normal, 'fit_chromatic_optics', lambda *args: dict(
         initial_objective=1., objective=.5, accepted_steps=int(failure != 'no_step'),

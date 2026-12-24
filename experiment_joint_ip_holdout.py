@@ -70,7 +70,7 @@ def main():
     pilot.save_json(OUTPUT / 'manifest.json', spec)
     clean = pilot.nominal_model(pilot.REF, pilot.IP)
     orbit = pilot.orbit_response_data(pilot.REF)
-    ref = pilot.nominal_chromatic_evaluation(clean, pilot.Feedback(clean, clean.twiss(), orbit), pilot.IP)
+    ref = pilot.nominal_chromatic_evaluation(clean, pilot.IPOrbitTuneFeedback(clean, clean.twiss(), orbit), pilot.IP)
     if pilot.cache.fingerprint(ref.spec) != spec['response']:
         raise ValueError('Response metadata mismatch')
     response = pilot.cache.load(Path(spec['cache']), ref.spec)

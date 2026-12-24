@@ -41,8 +41,8 @@ def skew_machine(tmp_path, monkeypatch):
     kw = dict(radiation_method='kick_as_co', delta0=0., steps_R_matrix={})
     model = Model(line, twiss(), kw, tmp_path)
     history = [dict(orbit=dict(after=dict(x=0., y=0.)), tune_error=[0., 0.])]
-    feedback = SimpleNamespace(names=['feedback'], base=twiss(), reset=lambda: None,
-                               both=lambda: (twiss(), history))
+    feedback = SimpleNamespace(settings=SimpleNamespace(joint=False), names=['feedback'], base=twiss(), reset=lambda: None,
+                               correct=lambda: (twiss(), history))
     return model, feedback, settings, machine, history
 
 

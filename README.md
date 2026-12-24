@@ -206,6 +206,72 @@ output directory's previous feed, and the viewer detects the new run automatical
 Use separate `OUTPUT_DIR` values for concurrent runs. The progress file is a
 monitoring record, not a machine checkpoint or a reload mechanism.
 
+### Shared correction loop and feedback
+
+The global tune, coupling, optics and chromaticity controllers and the three
+IP controllers use [`Correction`](correction.py). Its `correct()` loop asks
+the stage for a physical direction from the retained reading, then calls
+`scan_gains()`. Each gain starts from the same accepted settings. The first
+accepted trial becomes the next starting point. A failed or interrupted
+scan restores the retained settings, including any inner corrections.
+
+The stage supplies the measurements, acceptance criteria and stopping rules.
+For example, waist stops at its physical targets and can restart with a
+measured response. Chromatic Dy and coupling can accept progress toward
+feasibility and checks C− after the fit. The global controllers keep their
+orbit failure budgets. Initial orbit cleanup and trajectory threading have
+their own search policies.
+
+[`OrbitTuneFeedback.correct()`](orbit_tune_feedback.py) runs the same
+orbit and tune loop for global and IP trials. It returns the final reading
+and one history row per pass. `GlobalOrbitTuneFeedback` and
+[`IPOrbitTuneFeedback`](corr_ip.py) supply the measurements and correction
+steps. Both use the same orbit and tune optimizer builders.
+
+| | Global coupling and optics | IP stages |
+|---|---|---|
+| Orbit target | Zero BPM readings | Orbit at entry to the stage |
+| Orbit readout | Aligned BPMs with configured noise | Lattice coordinates without noise |
+| Orbit solve | Fixed penalty on total corrector strengths | No penalty, relative SVD cutoff 1e-8 |
+| Tune target | Nominal tunes | Tunes at entry to the stage |
+| Sequence | Optional orbit cleanup followed by one optional tune direction | Iterate orbit and tunes at the synchronous momentum before reading the trial |
+
+The stopping rule follows the tolerances in `FeedbackSettings`.
+
+* Global coupling and optics use one pass by default. The workflow passes
+  `settings.feedback` from [commissioning_settings.py](commissioning_settings.py)
+  as `feedback_settings` to each stage's `correct()` method.
+* Waist and nominal probes aim for tune errors below 2e-9. They rerun orbit
+  correction after each tune change, including the fifth and last allowed
+  change. `IPSettings.waist_feedback` controls the live waist fit. Nominal
+  probes always use the defaults in `IPFeedbackSettings`. The waist and
+  nominal skew checks independently reject a final orbit RMS above 1 nm
+  or an absolute tune error above 1e-7 in either plane.
+* Both live chromatic stages use `joint_fit.feedback`. They require orbit
+  RMS at most 1 nm per plane and tune errors at most 1e-6 on the same Twiss.
+  After a tune change the loop reuses this reading if the orbit still passes.
+  If either limit fails after five tune changes, the trial fails.
+
+For example, this gives both chromatic stages one more tune step and
+leaves nominal response preparation unchanged.
+
+```python
+from dataclasses import replace
+
+joint_fit = replace(joint_fit, feedback=replace(joint_fit.feedback, max_tune_steps=6))
+```
+
+In IPython, inspect `correction.feedback.settings` and
+`correction.feedback.history` for the most recent trial. A rejected trial
+can leave the live line at different trims from this history. For the retained
+IP point use `correction.measured.acquisition.iterations`.
+
+IP feedback binds the global responses at nominal beta star. Only the target
+values change at stage entry, so both planes reuse their prepared SVDs.
+`build_orbit_corr_optimizer(..., target_orbit=entrance)` takes a BPM reading
+and matches the desired values by monitor name. Omitting the argument gives
+the usual zero target. The nominal IP probes also run feedback.
+
 ### Joint IP correction and chromatic optics in 101
 
 The default `101_correct.py` sequence is global correction → IP waist →
@@ -244,6 +310,8 @@ measured.acquisition.knob_values      # order follows correction.knobs
 measured.acquisition.feedback_values  # order follows correction.feedback.names
 measured.acquisition.iterations       # inner feedback history
 correction.last_twiss                 # retained synchronous Twiss
+correction.feedback.orbit_optimizers['x']
+correction.feedback.tune_optimizer
 correction.objective(measured)        # weighted fit including the knob penalty
 correction.correction_direction(measured)
 ```
@@ -256,7 +324,7 @@ change in active knobs, each divided by its `Vary.weight` and multiplied by
 The score uses the supplied reading without running feedback or drawing new
 noise. Each stage checks its physical limits and goal separately.
 
-All three stages use [`scan_gains`](ip_correction_steps.py) to try a proposed
+All three stages use [`correction.scan_gains(dk)`](correction.py) to try a proposed
 step. Waist and chromatic optics try gains of 1, 0.5, 0.25, 0.125 and 0.0625.
 Chromatic Dy and coupling uses `fit.gains` (1, 0.5 and 0.25 by default). Each trial starts
 from the same retained settings, so a failed step never accumulates into the
@@ -266,10 +334,8 @@ The scan takes a physical increment `dk` in `correction.knobs` order. At
 the current correction stage, a single half-gain trial can be run as follows.
 
 ```python
-from ip_correction_steps import scan_gains
-
 dk = correction.correction_direction(correction.measured)
-accepted, trials = scan_gains(correction, dk, gains=(0.5,))
+accepted, trials = correction.scan_gains(dk, gains=(0.5,))
 ```
 
 Each trial applies `measured.acquisition.knob_values + gain * dk` and runs
@@ -857,7 +923,7 @@ The code has three levels:
 
 | Module / class | Responsibility |
 | --- | --- |
-| `correction_with_orbit.py` and the `corr_*` classes | One correction stage: gain trials, inner orbit/tunes and joint trim rollback. |
+| `Correction` and the `corr_*` classes | Run one stage, including gain trials, inner feedback and joint rollback. |
 | `commissioning_correction.py`: `CommissioningCorrection` | Alternate stages at fixed nominal optics and check all goals on one retained state. Construction builds the responses and SVDs. |
 | `commissioning_workflow.py`: `CommissioningWorkflow` | Thread, close, correct, squeeze, polish, apply radiating corrections and retain the last accepted machine. |
 
@@ -1012,7 +1078,7 @@ direction = optimizer.correction_direction(measured_tunes)
 selections, and uses the cached SVD to return physical increments in vary order.
 This leaves the machine and the measurement unchanged.
 
-Correction stages take `.correct(measured=..., ...)`, and use those readings
+Global correction stages take `.correct(measured=..., ...)` and use those readings
 for directions, acceptance and goals. Rejected trials restore the accepted
 readings without rewinding noise. `from_twiss(reference, ideal=True)` bypasses
 both perturbation hooks for clean targets. Each reading carries an
@@ -1024,7 +1090,7 @@ Phase optics uses this mapping when deciding whether to accept a trial.
 `101` prepares `phase_measurement`, `optics`, `tunes` and their SVDs alongside
 the orbit and coupling models. It then repeats coupling and optics correction
 directly after orbit cleanup and the full-Twiss check. Both stages use optional inner orbit
-and tune correction, handled by `CorrectionWithOrbit`. There is no dedicated
+and tune correction through `GlobalOrbitTuneFeedback`. There is no dedicated
 tune step in the outer loop.
 Inspect `workflow.combined_correction.optics_correction` in IPython. Its
 `measured`, `twiss`, `direction` and `report` describe its last correction call.
@@ -1061,9 +1127,9 @@ Coupling and optics also accept an optional `tune_correction` and expose
 supplies 1 through 1/256 explicitly. `settings.alternate_tunes = True` enables it in the
 combined loop, including its first coupling iteration.
 
-`CorrectionWithOrbit` in `correction_with_orbit.py` owns the baseline, fixed
-directions, gain backtracking, optional orbit/tune adjustments, joint rollback
-and trial history. After a main correction and orbit cleanup, it calls
+[`CorrectionWithOrbit`](correction_with_orbit.py) prepares the baseline,
+runs the shared correction loop and records the trial history.
+After a main correction and orbit cleanup, `GlobalOrbitTuneFeedback` calls
 `TuneCorrection.correct(max_iterations=1, alternate_orbit=False)`. This reuses
 the existing tune response, SVD and backtracking implementation. The parent
 checks its own objective and final BPM bounds only after that adjustment.
@@ -1145,9 +1211,10 @@ measurement errors. New tune responses use centered differences at ±1e-7 m⁻²
 with no SVD truncation. Existing forward-difference caches remain usable with
 the original layout. Run `100b` to use centered responses or after editing the fit.
 IP feedback requires the `qx` and `qy` rows and the installed tune families.
-It reads those physical derivatives in installed family order from
-`tunes_matrix.npy`. If the fit uses a different layout, the cache stores its
-full matrix separately in `tunes_fit_matrix.npy`.
+The standard layout reuses the global tune SVD. If the global fit uses a
+different layout, the cache stores its full matrix in `tunes_fit_matrix.npy`.
+IP feedback uses the two physical rows from `tunes_matrix.npy` in installed
+family order and builds the small SVD once per feedback object.
 
 `TuneCorrection.scan(co_guess=..., tune_step=.05)` provides a startup
 rescue when full Twiss is unavailable. It tries all nine combinations
@@ -1584,7 +1651,10 @@ transmission workflow and the optional post-correction diagnostics above.
 | --- | --- |
 | [`error_recipe.py`](error_recipe.py) | Error specifications, sampling, installation, and BPM alignment. |
 | [`correction_knobs.py`](correction_knobs.py) | Family offsets that survive optics loading, and the nonlinear-strength switch. |
-| [`correction_with_orbit.py`](correction_with_orbit.py) | Shared correction loop, optional orbit alternation and combined trial rollback. |
+| [`correction.py`](correction.py) | Common iteration, gain selection and rollback for the global and IP controllers. |
+| [`orbit_tune_feedback.py`](orbit_tune_feedback.py) | Common orbit and tune loop, convergence settings and global correction steps. |
+| [`correction_with_orbit.py`](correction_with_orbit.py) | Global baseline, optional feedback, trial reporting and failure budgets. |
+| [`ip_acquisition.py`](ip_acquisition.py) | IP measurements, retained trims and off-momentum scans. |
 | [`commissioning_correction.py`](commissioning_correction.py) | Clean-model preparation and coupling/optics correction at one nominal optics setting. |
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |

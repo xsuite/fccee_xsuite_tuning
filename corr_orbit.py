@@ -90,7 +90,7 @@ class OrbitMeasurement(Measurement):
 
 
 def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
-                               measurement=None, orbit=None, response=None,
+                               measurement=None, orbit=None, target_orbit=None, response=None,
                                bpm_weight=None, kick_weight=1., **twiss_kwargs):
     """Build a fixed-response BPM correction with optional strength penalty.
 
@@ -116,6 +116,8 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
         Initial measurement result. If omitted, convert ``reference`` using
         current BPM alignment and trims for optimizer initialization only.
         Construction does not track or change the machine.
+    target_orbit : xtrack.Table, optional
+        Desired BPM readings (bx, by), matched by monitor name. Default is zero.
     **twiss_kwargs
         Passed to a newly created measurement. Supply measurement-specific
         options when creating a shared action instead.
@@ -130,7 +132,7 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
     Notes
     -----
     With default solve weights, the objective is
-    mean(b**2) + corrector_weight**2 * mean(theta**2),
+    mean((b - target)**2) + corrector_weight**2 * mean(theta**2),
     where theta denotes the total installed correction trims, including any
     threading corrections. Strength targets have an identity response block.
     All target weights are outside the raw response; its BPM block contains
@@ -158,9 +160,11 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
         raise ValueError('Orbit correction needs BPMs and correctors')
     if bpm_weight is None:
         bpm_weight = 1 / np.sqrt(len(monitors))
-    targets = [measurement.target('b' + plane, at=name, value=0.,
+    desired = (np.zeros(len(monitors)) if target_orbit is None else
+               target_orbit['b' + plane][target_orbit.rows.indices[monitors]])
+    targets = [measurement.target('b' + plane, at=name, value=value,
                tol=settings.orbit_tol, weight=bpm_weight,
-               tag=f'b{plane}@{name}') for name in monitors]
+               tag=f'b{plane}@{name}') for name, value in zip(monitors, desired, strict=True)]
     if settings.corrector_weight > 0:
         targets += [measurement.target(knob, value=0., tol=1e-15,
                     weight=settings.corrector_weight / np.sqrt(len(knobs)),
@@ -264,6 +268,7 @@ def compute_metrics(optimizer, orbit):
     """
     plane = optimizer.plane
     readings = orbit['b' + plane][optimizer.monitor_indices]
+    readings = readings - [t.value for t in optimizer.targets[:len(readings)]]
     strengths = np.array([orbit[name] for name in optimizer.knob_names])
     valid = np.all(np.isfinite(orbit.bx)) and np.all(np.isfinite(orbit.by))
     rms = float(np.sqrt(np.mean(readings**2))) if valid else np.inf

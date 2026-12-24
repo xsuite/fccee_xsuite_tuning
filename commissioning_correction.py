@@ -240,6 +240,7 @@ class CommissioningCorrection:
         measured_optics = phase_measurement.from_twiss(twiss)
         initial_measurement = measured_optics
         orbit_options = dict(max_iterations=1, alternate_orbit=True,
+            feedback_settings=settings.feedback,
             orbit_only_if_needed=orbit_only_if_needed,
             orbit_corrector_strength_weight=orbit_corrector_strength_weight,
             max_consecutive_orbit_failures=max_consecutive_orbit_failures)

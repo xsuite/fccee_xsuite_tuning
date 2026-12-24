@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from measurement_helpers import SyntheticMeasurement
+from orbit_tune_feedback import FeedbackSettings
 
 from test_fccee_commissioning_optics import problem
 
@@ -41,6 +42,27 @@ def test_combined_acceptance_rolls_back_optics_orbit_and_tunes(inner):
     assert len(p.direction_inputs) == 1 and p.direction_inputs[0].draw == 1
     assert p.draws == result.measurement.draw == 6
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [0., .1, 0., 0.], atol=1e-15)
+
+
+@pytest.mark.parametrize('orbit_limit, solves, draws', [(None, 3, 5), (1e-9, 2, 4)])
+def test_global_feedback_can_use_the_ip_stopping_rules(inner, orbit_limit, solves, draws):
+    p = inner
+    p.variance = 0.
+    # The standalone tune stage would already stop at this point.
+    p.tunes.goal = lambda tw: abs(tw.qx - .31) < .015
+    settings = FeedbackSettings(max_tune_steps=5, tune_tolerance=1e-6,
+                                orbit_tolerance_m=orbit_limit)
+    result = p.correction.correct(measured=p.snapshot(), max_iterations=1, gains=(.25,),
+        noise_margin_sigma=3., alternate_tunes=True, alternate_orbit=True,
+        orbit_corrector_strength_weight=100., feedback_settings=settings, tune_gains=(1.,))
+    trial, = result.report['trials']
+    assert trial['accepted']
+    first, final = trial['feedback']
+    assert first['tunes']['target_met']
+    assert final['orbit'].get('skipped', False) == settings.joint
+    np.testing.assert_allclose(final['tune_error'], [0., 0.], atol=1e-15)
+    assert len(p.orbit_calls) == solves
+    assert p.draws == result.measurement.draw == draws
 
 
 def test_inner_tune_backtracking_reuses_tune_correction(inner):

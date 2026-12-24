@@ -33,8 +33,8 @@ def save_optimizer_responses(directory, optimizers):
         data = optimizer.response.to_dict(include_svd=True)
         matrix = data.pop('matrix')
         if name == 'tunes':
-            # IP feedback reads tunes_matrix.npy directly in physical (Qx, Qy)
-            # and installed family order, independently of the global fit.
+            # Keep a two-tune block in installed family order for IP feedback
+            # if the global fit has extra targets or a different ordering.
             rows, columns = data['layout']['rows'], data['layout']['columns']
             families = list(optimizer.measurement.line.metadata['correction_knobs']['tunes']['knobs'])
             if rows != ['qx', 'qy'] or columns != families:

@@ -6,19 +6,24 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
-from orbit_cleanup import OrbitState
+from correction import Correction
+from orbit_tune_feedback import FeedbackSettings, GlobalOrbitTuneFeedback
 
 
 logger = logging.getLogger(__name__)
 
 
-class CorrectionWithOrbit:
+class CorrectionWithOrbit(Correction):
     """Share trial mechanics while subclasses supply measurements and physics rules.
 
     Construction reuses prepared optimizers without measuring or changing the
     machine. Each correct() call resets its history. Retained measurements are
     reused on rejection; measurement RNGs are never rewound.
     """
+
+    trial_errors = (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError)
+    retry_set_errors = True
+    error_format = staticmethod(str)
 
     def __init__(self, line, *, optimizer, orbit_correction=None, tune_correction=None):
         self.line = line
@@ -35,12 +40,12 @@ class CorrectionWithOrbit:
 
     @property
     def twiss(self):
-        return self._twiss(self.measured)
+        return self.measured.twiss
 
     def correct(self, *, measured, max_iterations, gains, alternate_orbit=False,
                 orbit_corrector_strength_weight=None, orbit_only_if_needed=False, alternate_tunes=False,
                 tune_gains=None, min_iterations=0, max_orbit_failures=None,
-                max_consecutive_orbit_failures=None):
+                max_consecutive_orbit_failures=None, feedback_settings=FeedbackSettings()):
         """Backtrack fixed directions, accepting all trial changes together.
 
         With orbit alternation, clean the baseline and every trial at the supplied
@@ -59,13 +64,20 @@ class CorrectionWithOrbit:
         if alternate_tunes and self.tune_correction is None:
             raise ValueError('Tune alternation requires a tune correction')
         self.alternate_orbit = alternate_orbit
-        self.orbit_only_if_needed = orbit_only_if_needed
-        self.orbit_corrector_strength_weight = orbit_corrector_strength_weight
-        self.tune_gains = gains if tune_gains is None else tune_gains
-        self.measured = initial_measurement = measured
-        self.accepted_knob_values = np.array(self.line.get(self.knob_names))
+        self.feedback = feedback = GlobalOrbitTuneFeedback(
+            self.measurement, settings=feedback_settings,
+            orbit_correction=self.orbit_correction if alternate_orbit else None,
+            tune_correction=self.tune_correction if alternate_tunes else None,
+            orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            orbit_only_if_needed=orbit_only_if_needed,
+            tune_gains=gains if tune_gains is None else tune_gains)
+        self.default_gains = gains
+        self.max_orbit_failures = max_orbit_failures
+        self.max_consecutive_orbit_failures = max_consecutive_orbit_failures
+        self.iterations_attempted = self.accepted_steps = 0
+        initial_measurement = measured
+        self.retain(measured)
         self.direction = self.last_trial = None
-        orbit_failures = 0
         self.report = report = dict(status='iteration_limit', stop_reason=None, ready=False, iterations_attempted=0,
             alternate_orbit=alternate_orbit,
             orbit_only_if_needed=orbit_only_if_needed,
@@ -74,94 +86,35 @@ class CorrectionWithOrbit:
             before=self._metrics(measured), trials=[])
         # Keep metrics with the retained reading. Validation and reporting use
         # the same objective as acceptance, even after a rejected trial.
-        retained_metrics = report['before']
+        self.retained_metrics = report['before']
         try:
-            self._validate_input(measured, retained_metrics)
-            if alternate_orbit and (min_iterations or not self._goal(measured) or not self._orbit_ready(measured)):
-                try:
-                    measured, orbit_report = self._clean_orbit(measured)
-                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
-                    orbit_failures += 1
-                    raise
+            self._validate_input(measured, self.retained_metrics)
+            if alternate_orbit and (min_iterations or not self._goal(measured)
+                                    or not feedback.orbit_ready(measured)):
+                measured, orbit_report = feedback.clean_orbit(measured)
                 baseline = self._metrics(measured)
                 self._validate(measured, baseline)
-                self.measured = measured
-                retained_metrics = baseline
-                self.accepted_knob_values = np.array(self.line.get(self.knob_names))
+                self.retain(measured)
+                self.retained_metrics = baseline
                 report.update(baseline=baseline, baseline_orbit=orbit_report)
             else:
-                self._validate(measured, retained_metrics)
+                self._validate(measured, self.retained_metrics)
             report['ready'] = True
 
-            for iteration in range(1, max_iterations + 1):
-                if iteration > min_iterations and self._goal(self.measured):
-                    break
-                report['iterations_attempted'] += 1
-                consecutive_orbit_failures = 0
-                self.direction = self._direction(self.measured)
-                if not np.all(np.isfinite(self.direction)):
-                    raise ValueError('Non-finite correction direction')
-                accepted = False
-                for gain in gains:
-                    self.last_trial = trial = dict(iteration=iteration, gain=float(gain),
-                        objective_before=retained_metrics['objective'], accepted=False)
-                    try:
-                        self.line.set(self.correction_knobs,
-                            self.accepted_knob_values[:len(self.correction_knobs)] + gain * self.direction)
-                        candidate_measurement = self._measure(co_guess=self.twiss.particle_on_co)
-                        if alternate_orbit:
-                            try:
-                                candidate_measurement, trial['orbit'] = self._clean_orbit(candidate_measurement)
-                            except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError):
-                                orbit_failures += 1
-                                consecutive_orbit_failures += 1
-                                raise
-                            consecutive_orbit_failures = 0
-                        if alternate_tunes:
-                            candidate_measurement, trial['tunes'] = self._correct_tunes(candidate_measurement)
-                        after = self._metrics(candidate_measurement)
-                        trial.update(after=after, **self._accept(retained_metrics, after))
-                        self._validate(candidate_measurement, after)
-                        accepted = trial['accepted']
-                        if accepted:
-                            self.accepted_knob_values = np.array(self.line.get(self.knob_names))
-                            self.measured = candidate_measurement
-                            retained_metrics = after
-                    except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-                        trial.update(accepted=False, error=str(error))
-                        accepted = False
-                    finally:
-                        self.line.set(self.knob_names, self.accepted_knob_values)
-                    report['trials'].append(trial)
-                    logger.debug('%s iteration %d, gain %g: %s; %s',
-                        type(self).__name__, iteration, gain, 'accepted' if accepted else 'rejected',
-                        trial.get('after', trial.get('error')))
-                    if accepted:
-                        break
-                    if max_orbit_failures is not None and orbit_failures >= max_orbit_failures:
-                        report.update(status='failed', stop_reason='orbit_failure_limit')
-                        break
-                    if (max_consecutive_orbit_failures is not None
-                            and consecutive_orbit_failures >= max_consecutive_orbit_failures):
-                        report['stop_reason'] = 'consecutive_orbit_failure_limit'
-                        break
-                if report['status'] == 'failed':
-                    break
-                if iteration >= min_iterations and self._goal(self.measured):
-                    break
-                if not accepted:
-                    report['status'] = 'stalled'
-                    break
-        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+            stop = super().correct(max_iterations=max_iterations, min_iterations=min_iterations)
+            if stop == 'stalled' and report['status'] != 'failed':
+                report['status'] = 'stalled'
+        except self.trial_errors as error:
             report.update(status='failed', error=str(error))
         except KeyboardInterrupt:
             report['status'] = 'interrupted'
         finally:
-            self.line.set(self.knob_names, self.accepted_knob_values)
+            self.restore()
 
-        report['orbit_failures'] = orbit_failures
-        report['after'] = retained_metrics
-        report['orbit_ready'] = self._orbit_ready(self.measured) if alternate_orbit else None
+        report['orbit_failures'] = feedback.orbit_failures
+        report['iterations_attempted'] = self.iterations_attempted
+        report['after'] = self.retained_metrics
+        report['orbit_ready'] = self.feedback.orbit_ready(self.measured) if alternate_orbit else None
         report['target_met'] = self._goal(self.measured)
         if (report['target_met'] and report['iterations_attempted'] >= min_iterations
                 and report['status'] not in ('failed', 'interrupted')):
@@ -170,11 +123,84 @@ class CorrectionWithOrbit:
         return SimpleNamespace(initial_measurement=initial_measurement,
             measurement=self.measured, twiss=self.twiss, report=report)
 
-    def _twiss(self, measured):
-        return measured.twiss
+    @property
+    def retained_knobs(self):
+        return self.accepted_knob_values[:len(self.correction_knobs)]
 
-    def _measure(self, *, co_guess):
-        return self.measurement.run(co_guess=co_guess)
+    def set(self, values):
+        # Each candidate starts from the accepted orbit and tune trims too.
+        knobs = self.accepted_knob_values.copy()
+        knobs[:len(self.correction_knobs)] = values
+        self.line.set(self.knob_names, knobs)
+
+    def measure(self):
+        measured, _ = self.feedback.correct(co_guess=self.twiss.particle_on_co)
+        return measured
+
+    def retain(self, measured):
+        self.accepted_knob_values = np.array(self.line.get(self.knob_names))
+        if measured is not self.measured:
+            self.retained_metrics = None
+        self.measured = measured
+
+    def restore(self):
+        self.line.set(self.knob_names, self.accepted_knob_values)
+
+    def correction_direction(self, measured, *, return_info=False):
+        dk = self._direction(measured)
+        if not np.all(np.isfinite(dk)):
+            raise ValueError('Non-finite correction direction')
+        return (dk, None) if return_info else dk
+
+    def is_accepted(self, candidate, measured, *, return_info=False):
+        before = (self.retained_metrics if measured is self.measured and self.retained_metrics is not None
+                  else self._metrics(measured))
+        after = self._metrics(candidate)
+        info = self._accept(before, after)
+        accepted = info.pop('accepted')
+        try:
+            self._validate(candidate, after)
+        except self.trial_errors as error:
+            # Keep the measured metrics and noise margin even when a guard fails.
+            accepted = False
+            info['error'] = str(error)
+        return (accepted, dict(after=after, **info)) if return_info else accepted
+
+    def _start_trial(self, gain):
+        self.feedback.history = []
+        self.last_trial = dict(iteration=self.iterations_attempted, gain=float(gain),
+                               objective_before=self.retained_metrics['objective'], accepted=False)
+        return self.last_trial
+
+    def _finish_trial(self, row, accepted):
+        history = self.feedback.history
+        if len(history) == 1:
+            row.update(history[0])
+        elif history:
+            row['feedback'] = history
+        row['accepted'] = accepted
+        self.report['trials'].append(row)
+        logger.debug('%s iteration %d, gain %g: %s, %s',
+            type(self).__name__, row['iteration'], row['gain'], 'accepted' if accepted else 'rejected',
+            row.get('after', row.get('error')))
+        if accepted:
+            self.retained_metrics = row['after']
+            return False
+        fb = self.feedback
+        if self.max_orbit_failures is not None and fb.orbit_failures >= self.max_orbit_failures:
+            self.report.update(status='failed', stop_reason='orbit_failure_limit')
+            return True
+        if (self.max_consecutive_orbit_failures is not None
+                and fb.consecutive_orbit_failures >= self.max_consecutive_orbit_failures):
+            self.report['stop_reason'] = 'consecutive_orbit_failure_limit'
+            return True
+        return False
+
+    def scan_gains(self, dk, **kwargs):
+        if self.retained_metrics is None:
+            self.retained_metrics = self._metrics(self.measured)
+        self.feedback.consecutive_orbit_failures = 0
+        return super().scan_gains(dk, **kwargs)
 
     def _metrics(self, measured):
         return {key: np.asarray(value).tolist()
@@ -195,43 +221,5 @@ class CorrectionWithOrbit:
     def _validate(self, measured, metrics):
         if not np.isfinite(metrics['objective']):
             raise ValueError('Non-finite correction objective')
-        if self.alternate_orbit and not self._orbit_ready(measured):
+        if self.alternate_orbit and not self.feedback.orbit_ready(measured):
             raise ValueError('Full-Twiss orbit is outside the BPM bounds')
-
-    def _clean_orbit(self, measured):
-        cleanup = self.orbit_correction
-        orbit = measured.acquisition.get(cleanup.measurement)
-        if self.orbit_only_if_needed:
-            state = OrbitState(orbit=orbit, optimizers=cleanup.optimizers,
-                               settings=cleanup.settings, source={})
-            if state.target_met:
-                return measured, dict(ready=True, endpoint_target_met=True,
-                    iterations_attempted=0, stop_reason='already_at_orbit_target',
-                    metrics=state.metrics, trials=[])
-        result = cleanup.correct_orbit_at_fixed_weight(
-            orbit=orbit,
-            corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
-        measured = self._measure(co_guess=result.orbit.particle_on_co)
-        return measured, result.report
-
-    def _correct_tunes(self, measured):
-        """One tune direction; the parent owns final acceptance and joint rollback."""
-        twiss = self._twiss(measured)
-        tune_readings = measured.acquisition.get(self.tune_correction.measurement)
-        result = self.tune_correction.correct(measured=tune_readings, max_iterations=1,
-            gains=self.tune_gains, alternate_orbit=False)
-        if result.report['status'] == 'interrupted':
-            raise KeyboardInterrupt
-        if result.report['status'] == 'failed':
-            raise ValueError(result.report['error'])
-        if result.twiss is not twiss:
-            measured = result.measurement.acquisition.get(self.measurement)
-        return measured, result.report
-
-    def _orbit_ready(self, measured):
-        cleanup = self.orbit_correction
-        orbit = measured.acquisition.get(cleanup.measurement)
-        readings = np.array([orbit.bx, orbit.by])
-        return bool(np.all(np.isfinite(readings))
-            and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= cleanup.settings.max_bpm_rms)
-            and np.max(np.abs(readings)) <= cleanup.settings.max_bpm_abs)

@@ -60,7 +60,7 @@ def test_missing_normal_cache_never_builds_on_seed(tmp_path,monkeypatch):
     model=SimpleNamespace(twiss=lambda:None)
     monkeypatch.setattr(normal,'nominal_model',lambda *a:model)
     monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
-    monkeypatch.setattr(normal,'Feedback',lambda *a:None)
+    monkeypatch.setattr(normal,'IPOrbitTuneFeedback',lambda *a:None)
     monkeypatch.setattr(normal,'ChromaticOpticsCorrection',lambda *a:SimpleNamespace(spec={'reference':'test'}))
     with pytest.raises(FileNotFoundError,match='100d_prepare_off_momentum_responses'):
         normal.prepare_chromatic_optics_responses(tmp_path,allow_build=False)
@@ -169,7 +169,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     model = normal.Model(line, twiss(), kw, tmp_path)
     clean = SimpleNamespace(ref=model.ref, off_momentum={.003: twiss(delta0=.003)})
     feedback = SimpleNamespace(names=['feedback'], base=twiss(), reset=lambda: None,
-                               both=lambda: (twiss(), []))
+                               correct=lambda: (twiss(), []))
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
     correction = normal.ChromaticOpticsCorrection(model, clean, feedback, settings, IPSettings())
     measurement = correction.measurement
@@ -262,11 +262,11 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     ip = IPSettings()
     line['feedback'] = 0.
     feedback = SimpleNamespace(base=twiss(), names=['feedback'], reset=lambda: None,
-                               both=lambda: (twiss(), []))
+                               correct=lambda: (twiss(), []))
     monkeypatch.setattr(normal, 'IPOpticsMeasurement', lambda *a, **kw: SimpleNamespace(
         reference_twiss=model.ref, from_acquisition=lambda acq: {d: s.twiss for d, s in acq.items()}))
     monkeypatch.setattr(normal, 'nominal_model', lambda *args: model)
-    monkeypatch.setattr(normal, 'Feedback', lambda *args: feedback)
+    monkeypatch.setattr(normal, 'IPOrbitTuneFeedback', lambda *args: feedback)
     monkeypatch.setattr(normal, 'orbit_response_data', lambda *args: {})
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'off', lambda *a, **kw: {.003: None})
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'blocks', lambda ev, tw, off: [
@@ -307,12 +307,12 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     with monkeypatch.context() as patch:
         acquisitions = []
 
-        def both():
+        def run_feedback():
             acquisitions.append(line['left'])
             line['feedback'] = len(acquisitions)
             return twiss(), [len(acquisitions)]
 
-        patch.setattr(feedback, 'both', both)
+        patch.setattr(feedback, 'correct', run_feedback)
         patch.setattr(normal.ChromaticOpticsCorrection, 'failures',
                       lambda ev, measured: ['guard'] if measured[0.]['error'] != -2. else [])
         ev, rejected = correct(original, response)

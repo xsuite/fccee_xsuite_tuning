@@ -160,16 +160,26 @@ class WaistCorrection(IPCorrectionBase):
     def acquire(self, *, ideal=False):
         # This reset must also happen for each of Xdeps' +/- response probes.
         self.feedback.reset()
-        tw, iterations = self.feedback.both()
+        tw, iterations = self.feedback.correct()
         check_inner_feedback(iterations)
         return self.capture_settings(Acquisition(tw, ideal=ideal), iterations=iterations)
 
-    def correction_direction(self, measured):
+    error_format = staticmethod(str)
+
+    def _goal(self, measured):
+        return self.optimizer.goal(measured)
+
+    def correction_direction(self, measured, *, return_info=False):
         """Propose physical increments with the penalty anchored at stage entry."""
-        return self.optimizer.correction_direction(measured,
+        dk = self.optimizer.correction_direction(measured,
             knob_values=measured.acquisition.knob_values,
             knob_regularization_weight=self.knob_regularization_weight,
             knob_regularization_target=self.entrance.acquisition.knob_values)
+        # Limit the largest change to 20 Vary weights without rotating the step.
+        peak = np.max(np.abs(dk / [v.weight for v in self.optimizer.vary]))
+        if peak > 20.:
+            dk = dk * (20. / peak)
+        return (dk, None) if return_info else dk
 
     def is_accepted(self, candidate, measured, *, current_cost=None, trial_guard=None, return_info=False):
         """Keep a lower-cost waist trial if its optional physical guard passes."""
@@ -224,10 +234,10 @@ def measure_waist_response(optimizer):
 
 
 def _nominal_columns(reference_dir, settings, columns):
-    from corr_ip import Feedback, nominal_model, orbit_response_data
+    from corr_ip import IPOrbitTuneFeedback, nominal_model, orbit_response_data
     model = nominal_model(reference_dir, settings)
     initial = model.twiss()
-    feedback = Feedback(model, initial, orbit_response_data(reference_dir))
+    feedback = IPOrbitTuneFeedback(model, initial, orbit_response_data(reference_dir))
     opt = build_waist_corr_optimizer(model, feedback, initial, settings=settings, columns=columns, ideal=True)
     matrix = measure_waist_response(opt)
     return tuple(t.tag for t in opt.targets), [(v.name, v.step) for v in opt.vary], matrix

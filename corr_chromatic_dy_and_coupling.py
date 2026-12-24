@@ -15,8 +15,7 @@ from ip_acquisition import (ChromaticOpticsReading, IPCorrectionBase, MultiMomen
                             check_inner_feedback)
 from measurement import Measurement, MultiMomentumAcquisition
 from correction_optimizer import CorrectionOptimizer
-from corr_ip import Evaluation, Feedback, IPS
-from ip_correction_steps import scan_gains
+from corr_ip import CHROMATIC_FEEDBACK, Evaluation, IPFeedbackSettings, IPS
 from ip_joint_correction import JointEvaluation
 from ip_response_cache import fingerprint, solve
 from joint_ip_cminus import BPMCoupling, phase_target_constraints
@@ -39,8 +38,7 @@ class ChromaticDyAndCouplingSettings:
     phase_margin: float | None = None
     minimum_relative_improvement: float = .001
     dy_limit_m: float = .003
-    retry_tunes: bool = False
-    check_after_tune: bool = False
+    feedback: IPFeedbackSettings = CHROMATIC_FEEDBACK
     joint_repair: bool = False
     # Recovery only, after both standard endpoint searches fail.
     bpm_repair_fractions: tuple = ()
@@ -60,8 +58,6 @@ class ChromaticDyAndCouplingSettings:
                 if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
                     raise ValueError('Invalid BPM RDT limits')
                 offsets.add(d)
-        if self.retry_tunes and self.check_after_tune:
-            raise ValueError('Select only one feedback experiment')
         if self.bpm_coupling_off_momentum and (self.bpm_coupling_margin is None
                                               or self.off_coupling_margin):
             raise ValueError('Set only bpm_coupling_margin for distributed off-momentum coupling')
@@ -179,61 +175,6 @@ def build_chromatic_dy_and_coupling_constraints(measurement):
     return limits
 
 
-class JointOrbitTuneFeedback(Feedback):
-    """Stop correcting orbit once the joint feedback requirements are met.
-
-    Re-anchoring the relative orbit threshold to a few picometres on each
-    tune iteration can undo the tune correction. Keep the first orbit solve
-    and check both quantities on one 6D Twiss after every tune change.
-    """
-
-    # Absolute tune drift per plane from the incoming radiating 6D Twiss.
-    tune_tolerance = 1e-6
-    orbit_tolerance_m = 1e-9
-
-    def both(self):
-        rows = []
-        orbit = self.orbit()
-        tw = self.model.twiss()
-        for iteration in range(6):
-            if iteration:
-                errors = self.errors(tw)
-                if not np.isfinite([*errors.values(), tw.qx, tw.qy]).all():
-                    raise ValueError('Nonfinite orbit or tune residual')
-                if max(errors.values()) > self.orbit_tolerance_m:
-                    orbit = self.orbit()
-                    tw = self.model.twiss()
-                else:
-                    orbit = dict(before=errors, iterations=0, skipped=True,
-                                 threshold={p: self.orbit_tolerance_m for p in errors})
-            orbit['after'] = self.errors(tw)
-            residual = np.array([tw.qx - self.base.qx, tw.qy - self.base.qy])
-            if not np.isfinite([*orbit['after'].values(), *residual]).all():
-                raise ValueError('Nonfinite orbit or tune residual')
-            rows.append(dict(orbit=orbit, tune_error=residual.tolist()))
-            tune_error = max(abs(residual))
-            orbit_error = max(orbit['after'].values())
-            if tune_error <= self.tune_tolerance and orbit_error <= self.orbit_tolerance_m:
-                return tw, rows
-            if iteration == 5:
-                raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, '
-                                   f'tune error={tune_error:g}')
-            values = np.asarray(self.line.get(self.tune_knobs))
-            self.line.set(self.tune_knobs, values - np.linalg.solve(self.tune_jac, residual))
-            tw = self.model.twiss()
-
-
-class RetryTuneFeedback(Feedback):
-    """One continuation from the last tune trims, with unchanged tolerances."""
-
-    def both(self):
-        tw, rows = super().both()
-        if max(abs(x) for x in rows[-1]['tune_error']) > 1e-7:
-            tw, extra = super().both()
-            rows.extend(extra)
-        return tw, rows
-
-
 def rms(values):
     return float(np.sqrt(np.mean(np.square(values))))
 
@@ -250,6 +191,10 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
     """Use identical cached rows for the first IP fit and later refinement."""
 
     fit = None
+
+    @property
+    def default_gains(self):
+        return self.fit.gains
 
     def make_constraints(self):
         if self.fit is not None and self.fit.bpm_rdt_limits:
@@ -303,8 +248,8 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
 
     def acquire(self, *, ideal=False):
         acquisition = super().acquire(ideal=ideal or self.nominal)
-        if not isinstance(self.feedback, JointOrbitTuneFeedback):
-            # JointOrbitTuneFeedback checks its own limits on the synchronous Twiss.
+        if not self.feedback.settings.joint:
+            # Joint feedback checks its own limits on the synchronous Twiss.
             check_inner_feedback(acquisition.iterations)
         return acquisition
 
@@ -401,14 +346,14 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
         if hasattr(self, 'measurement'):
             self.retain(self.measure(ideal=self.nominal))
             return self.measured.vector
-        if not isinstance(self.feedback, JointOrbitTuneFeedback):
+        if not self.feedback.settings.joint:
             Evaluation.evaluate(self)
             self.last_off = self.off_twiss(self.last_twiss)
             self.last_vector = self.fit_vector(self.blocks(self.last_twiss, self.last_off))
             return self.last_vector
         # The joint feedback enforces both limits on the same Twiss. The
         # original Evaluation enforces the tighter response-generation limit.
-        tw, rows = self.feedback.both()
+        tw, rows = self.feedback.correct()
         self.last_twiss = tw
         self.last_feedback = dict(rows[-1], tune_iterations=len(rows) - 1)
         self.last_off = self.off_twiss(tw)
@@ -584,7 +529,7 @@ class ChromaticDyAndCouplingMeasurement(Measurement):
         measured = ChromaticOpticsReading(tables, acquisition, vector, self.scales)
         rows = acquisition.iterations
         measured.feedback = rows[-1] if rows else None
-        if rows and isinstance(ev.feedback, JointOrbitTuneFeedback):
+        if rows and ev.feedback.settings.joint:
             measured.feedback = dict(rows[-1], tune_iterations=len(rows)-1)
         return measured
 
@@ -863,6 +808,7 @@ def _model_objective(ev, vector, total):
 class _ArrayTrials(MultiMomentumCorrection):
     """Keep standalone direct C- experiments on the same trial and rollback loop."""
 
+    default_gains = ChromaticDyAndCouplingCorrection.default_gains
     is_accepted = ChromaticDyAndCouplingCorrection.is_accepted
     trial_failures = ChromaticDyAndCouplingCorrection.trial_failures
 
@@ -931,8 +877,6 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     if matrix.shape != (len(ev.target), len(ev.knobs)):
         raise ValueError('Incompatible joint response shape')
 
-    stop = 'iteration_limit'
-    accepted_steps = 0
     started = perf_counter()
     # The optional recalibrated BPM norm changes its row selection at each
     # iteration. The commissioning path has a fixed set of observable rows.
@@ -948,15 +892,9 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     failures = correction.trial_failures(measured)
     phase = ({c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
              if optimizer is not None else {})
-    for i in range(fit.max_iterations):
-        vector = measured.vector
-        dk, info = correction.correction_direction(measured, return_info=True)
-        if dk is None:
-            stop = 'no_feasible_proposal'
-            report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted_steps,
-                        objective=cost, failures=failures, metrics=correction.metrics(measured),
-                        elapsed_s=perf_counter() - started))
-            break
+
+    def prepare_scan(dk):
+        vector = correction.measured.vector
         prediction = matrix @ (dk / scales)
         bpm_group = next((g for g in correction.constraints if g['name'] == 'bpm_coupling'), None)
 
@@ -978,31 +916,31 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
             if bpm_group is not None:
                 row['actual_c_minus'] = candidate[0.].c_minus
 
+        return dict(diagnostics=add_diagnostics, current_cost=cost, current_failures=failures)
+
+    def finish_step(index, accepted, trials, solver):
+        nonlocal cost, failures
         old_cost = cost
         was_feasible = not failures
-        accepted, trials = scan_gains(
-            correction, dk, gains=fit.gains, diagnostics=add_diagnostics,
-            current_cost=cost, current_failures=failures)
         if accepted:
-            measured = correction.measured
             cost = trials[-1]['objective']
             failures = trials[-1]['failures']
-            accepted_steps += 1
-        else:
-            stop = 'stalled'
-        report(dict(iteration=i, solver=info, trials=trials, accepted_steps=accepted_steps,
-                    objective=cost, failures=failures, metrics=correction.metrics(measured),
+        report(dict(iteration=index, solver=solver, trials=trials, accepted_steps=correction.accepted_steps,
+                    objective=cost, failures=failures, metrics=correction.metrics(correction.measured),
                     elapsed_s=perf_counter() - started))
-        if stop == 'stalled':
-            break
-        if was_feasible and old_cost - cost < fit.minimum_relative_improvement * max(1., old_cost):
-            stop = 'small_improvement'
-            break
+        if correction.direction is None:
+            return 'no_feasible_proposal'
+        if accepted and was_feasible and old_cost - cost < fit.minimum_relative_improvement * max(1., old_cost):
+            return 'small_improvement'
+
+    stop = correction.correct(max_iterations=fit.max_iterations, prepare_scan=prepare_scan,
+                              on_step=finish_step)
+    measured = correction.measured
     # Verify the retained machine only after the last line search. A failed
     # C- check is reported without influencing any step or the fallback.
     verification = correction.acceptance(measured) if fit.bpm_rdt_limits else failures
     total = (measured.acquisition.knob_values - base) / scales
-    return dict(accepted_steps=accepted_steps, stop_reason=stop, initial_objective=initial,
+    return dict(accepted_steps=correction.accepted_steps, stop_reason=stop, initial_objective=initial,
                 objective=cost, fit_failures=failures, verification_failures=verification,
                 failures=list(dict.fromkeys(failures + verification)), u=total,
                 metrics=correction.metrics(measured))

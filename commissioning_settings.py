@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import corr_coupling
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
+from orbit_tune_feedback import FeedbackSettings
 
 
 def make_commissioning_settings():
@@ -22,7 +23,8 @@ def make_commissioning_settings():
             gains=tuple(2.**-i for i in range(9)), noise_margin_sigma=3.),
         tunes=SimpleNamespace(tune_tol=1e-5, scan_step=.05,
             gains=tuple(2.**-i for i in range(9))),
-        alternate_tunes=True, initial_max_iterations=40, max_iterations=10,
+        alternate_tunes=True, feedback=FeedbackSettings(max_tune_steps=1),
+        initial_max_iterations=40, max_iterations=10,
         polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40),
         chromaticity=SimpleNamespace(chromaticity_tol=.1, response_step=1e-4,
             delta_chrom=2e-4, rcond=1e-8, gains=tuple(2.**-i for i in range(9))),

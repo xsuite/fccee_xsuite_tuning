@@ -78,6 +78,22 @@ def test_readout_is_shared_live_and_snapshot_based(orbit_problem, monkeypatch):
     np.testing.assert_array_equal(ideal.by, tw.y[idx])
 
 
+def test_orbit_target_uses_monitor_names_for_direction_and_goal(orbit_problem):
+    module, line, reference, measurement = orbit_problem
+    line['dx'] = 1e-4
+    entrance = measurement.from_twiss(reference)
+    line['dx'] = 0.
+    current = measurement.from_twiss(reference)
+    opt = module.build_orbit_corr_optimizer(line, reference, plane='x',
+        measurement=measurement, orbit=current, target_orbit=entrance.rows[::-1])
+    assert opt.goal(entrance)
+    assert not opt.goal(current)
+    assert opt.compute_metrics(current)['orbit_x_rms'] == pytest.approx(1e-4)
+    np.testing.assert_allclose(opt.correction_direction(entrance), 0., atol=1e-15)
+    np.testing.assert_allclose(opt.response.matrix @ opt.correction_direction(current),
+                               (entrance.bx - current.bx)[opt.monitor_indices], atol=1e-12)
+
+
 @pytest.mark.parametrize('weight', [0., 3.])
 def test_shared_solve_matches_augmented_lstsq_and_reuses_svd(orbit_problem, monkeypatch, weight):
     module, line, reference, measurement = orbit_problem

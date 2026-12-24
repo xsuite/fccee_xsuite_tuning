@@ -11,6 +11,10 @@ import time
 import numpy as np
 import xtrack as xt
 
+from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback
+from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer
+from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
+from response_cache import CachedResponses
 from machine_preparation import prepare_nominal_machine
 from radiation_tools import report_json, save_json
 from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correction_kwargs,
@@ -26,6 +30,33 @@ IPS = ['ipa', 'ipd', 'ipg', 'ipj']
 IP_STAGES = ['waist', 'chromatic_dy_and_coupling']
 logger = logging.getLogger(__name__)
 
+
+@dataclass(frozen=True)
+class IPFeedbackSettings(FeedbackSettings):
+    """Defaults for the waist and all nominal response probes."""
+
+    max_tune_steps: int = 5
+    tune_tolerance: float = 2e-9
+    max_orbit_steps: int = 10
+    orbit_floor_m: float = 2e-11
+    orbit_reduction: float = 1e-3
+    orbit_rcond: float = 1e-8
+    orbit_regularization_weight: float = 0.
+    tune_gain: float = 1.
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not isinstance(self.max_orbit_steps, int) or self.max_orbit_steps < 1 or self.tune_tolerance is None:
+            raise ValueError('IP feedback requires an orbit solve and a tune tolerance')
+        if not (0 <= self.orbit_floor_m < np.inf and 0 <= self.orbit_reduction <= 1
+                and 0 <= self.orbit_rcond < 1 and 0 <= self.orbit_regularization_weight < np.inf
+                and 0 < self.tune_gain < np.inf):
+            raise ValueError('Invalid IP feedback settings')
+
+
+CHROMATIC_FEEDBACK = IPFeedbackSettings(tune_tolerance=1e-6, orbit_tolerance_m=1e-9)
+
+
 @dataclass(frozen=True)
 class IPSettings:
     start: str = 'inj_kick1.1.p'
@@ -34,6 +65,8 @@ class IPSettings:
     allow_measured_fallback: bool = False
     response_tolerance: float = .2
     minimum_relative_improvement: float = 1e-4
+    # Live feedback only. Nominal calibration uses the fixed IPFeedbackSettings defaults.
+    waist_feedback: IPFeedbackSettings = IPFeedbackSettings()
     waist_alpha_tolerance: float = .01
     waist_beta_relative_tolerance: float = .005
 
@@ -136,7 +169,7 @@ class Model:
         reference = json.loads((self.reference_dir / 'reference.json').read_text())
         definitions = dict(version=2, inner_feedback='restore baseline BPM orbit and tunes', stage=stage, reference_sha256=reference['reference_sha256'],
             implementation_sha256=ip_response.fingerprint([inspect.getsource(item) for item in
-                (Model, Feedback, Evaluation, nominal_model, ip_response.measure,
+                (Model, *FEEDBACK_SOURCES, Evaluation, nominal_model, ip_response.measure,
                  IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback)]),
             xtrack_version=xt.__version__, radiation='mean', method='5d',
             radiation_method=self.kw['radiation_method'], delta0=self.kw['delta0'],
@@ -157,26 +190,58 @@ class Model:
                     max_ip_alpha=float(max(max(abs(tw.alfx[self.ii])),max(abs(tw.alfy[self.ii])))),
                     max_ip_beta_relative_error=float(max(max(abs(tw.betx[self.ii]/self.ref.betx[self.ii]-1)),max(abs(tw.bety[self.ii]/self.ref.bety[self.ii]-1)))))
 
-class Feedback:
-    def __init__(self, model, baseline, orbit_data):
+
+class IPOrbitTuneFeedback(OrbitTuneFeedback):
+    """Restore the incoming lattice-frame orbit and tunes using the nominal responses."""
+
+    def __init__(self, model, baseline, responses, *, settings=IPFeedbackSettings()):
+        super().__init__(settings)
         self.model, self.line, self.base = model, model.line, baseline
-        self.planes = {}
-        for plane, data in orbit_data.items():
-            self.planes[plane] = dict(data, indices=np.array([model.names.index(n) for n in data['names']]))
-        self.tune_knobs = list(self.line.metadata['correction_knobs']['tunes']['knobs'])
-        self.orbit_knobs = sum([p['knobs'] for p in self.planes.values()], [])
-        self.names = self.orbit_knobs+self.tune_knobs
-        self.original = np.array(self.line.get(self.names),float)
-        # Reuse the nominal two-family response. The inner iterations verify
-        # the actual 5D tune and orbit without seed-specific calibration.
-        self.tune_jac = np.load(model.reference_dir / GLOBAL_RESPONSES / 'optics_000/tunes_matrix.npy')
+        self.orbit_measurement = OrbitMeasurement(self.line, apply_alignment=False)
+        entrance = self.orbit_measurement.from_twiss(baseline, ideal=True)
+        self.orbit_optimizers = {}
+        self.indices = {}
+        for plane in 'xy':
+            response = responses['orbit_' + plane]
+            layout = response['layout']
+            opt = build_orbit_corr_optimizer(
+                self.line, baseline, plane=plane, measurement=self.orbit_measurement,
+                orbit=entrance, target_orbit=entrance, response=response,
+                bpm_weight=layout['target_weights'][0], kick_weight=layout['knob_weights'][0])
+            opt.rcond = settings.orbit_rcond
+            self.orbit_optimizers[plane] = opt
+            self.indices[plane] = baseline.rows.indices[opt.monitor_names]
+        self.tune_optimizer = build_tune_corr_optimizer(
+            self.line, baseline, response=responses['tunes'], tunes_only=True)
+        self.tune_knobs = [v.name for v in self.tune_optimizer.vary]
+        self.names = [k for opt in self.orbit_optimizers.values() for k in opt.knob_names] + self.tune_knobs
+        self.original = np.array(self.line.get(self.names), float)
+
+    def initial_reading(self, co_guess):
+        # clean_orbit starts with an orbit-only Twiss at the current trims.
+        return None
+
+    def clean_orbit(self, measured):
+        report = self.orbit()
+        return self.model.twiss(), report
+
+    def tune_error(self, tw):
+        return np.array([tw.qx - self.base.qx, tw.qy - self.base.qy])
+
+    def correct_tunes(self, tw):
+        measured = self.tune_optimizer.measurement.from_twiss(tw, ideal=True)
+        values = np.asarray(self.line.get(self.tune_knobs))
+        dk = self.tune_optimizer.correction_direction(measured, knob_values=values)
+        self.line.set(self.tune_knobs, values + self.settings.tune_gain * dk)
+        # A strict pass starts with a fresh orbit-only solve instead.
+        return (self.model.twiss() if self.settings.joint else None), None
 
     def reset(self):
-        self.line.set(self.names,self.original)
+        self.line.set(self.names, self.original)
 
     def errors(self, tw):
-        return {p:float(np.sqrt(np.mean((tw[p][d['indices']]-self.base[p][d['indices']])**2)))
-                for p,d in self.planes.items()}
+        return {p: float(np.sqrt(np.mean((tw[p][idx] - self.base[p][idx])**2)))
+                for p, idx in self.indices.items()}
 
     def orbit(self):
         # Restore the existing BPM orbit, not a new zero-orbit target. BPM
@@ -185,50 +250,41 @@ class Feedback:
         kw.pop('coupling_edw_teng')
         tw = self.line.twiss(**kw)
         first = self.errors(tw)
-        threshold = {p:max(2e-11, first[p]*1e-3) for p in first}
-        for iteration in range(10):
-            errors = self.errors(tw)
-            if all(errors[p] <= threshold[p] for p in errors):
+        threshold = {p: max(self.settings.orbit_floor_m, first[p] * self.settings.orbit_reduction)
+                     for p in first}
+        errors = first
+        iteration = 0
+        while True:
+            if not np.isfinite(list(errors.values())).all():
+                raise ValueError('Nonfinite orbit residual')
+            if iteration == self.settings.max_orbit_steps or all(errors[p] <= threshold[p] for p in errors):
                 break
-            for plane,data in self.planes.items():
-                residual = tw[plane][data['indices']]-self.base[plane][data['indices']]
-                weights = data['target_weights']
-                s = data['s']
-                inv = np.where(s>s[0]*1e-8, 1/s, 0.)
-                step = -data['knob_weights']*(data['Vh'].T @ (inv*(data['U'].T @ (weights*residual))))
-                values = np.array(self.line.get(data['knobs']),float)
-                self.line.set(data['knobs'],values+step)
+            iteration += 1
+            measured = self.orbit_measurement.from_twiss(tw, ideal=True)
+            for opt in self.orbit_optimizers.values():
+                values = np.asarray(self.line.get(opt.knob_names))
+                dk = opt.correction_direction(measured, knob_values=values,
+                    knob_regularization_weight=self.settings.orbit_regularization_weight)
+                self.line.set(opt.knob_names, values + dk)
             tw = self.line.twiss(co_guess=tw.particle_on_co, **kw)
-        return dict(iterations=iteration, before=first, after=self.errors(tw), threshold=threshold)
-
-    def both(self):
-        rows = []
-        for iteration in range(5):
-            orbit = self.orbit()
-            tw = self.model.twiss()
-            residual = np.array([tw.qx-self.base.qx, tw.qy-self.base.qy])
-            rows.append(dict(orbit=orbit, tune_error=residual.tolist()))
-            if max(abs(residual)) < 2e-9:
-                return tw, rows
-            self.line.set(self.tune_knobs,np.array(self.line.get(self.tune_knobs))-np.linalg.solve(self.tune_jac,residual))
-        # Measure after the final change, rather than reporting stale optics.
-        orbit = self.orbit()
-        tw = self.model.twiss()
-        rows.append(dict(orbit=orbit,tune_error=[float(tw.qx-self.base.qx),float(tw.qy-self.base.qy)]))
-        return tw, rows
+            errors = self.errors(tw)
+        return dict(iterations=iteration, before=first, after=errors, threshold=threshold)
 
 
 def orbit_response_data(reference_dir):
-    cache = Path(reference_dir)/GLOBAL_RESPONSES/'optics_000'
-    metadata = json.loads((cache/'responses.json').read_text())
-    result = {}
-    for plane in 'xy':
-        name = 'orbit_'+plane
-        layout = metadata[name]['layout']
-        result[plane] = dict(names=[s.split('@',1)[1] for s in layout['rows']], knobs=layout['columns'],
-            target_weights=np.asarray(layout['target_weights']), knob_weights=np.asarray(layout['knob_weights']),
-            **{key:np.load(cache/f'{name}_{key}.npy',mmap_mode='r') for key in ['U','s','Vh']})
-    return result
+    """Bind both inner corrections to the nominal beta-star cache from 100b."""
+    cache = CachedResponses(Path(reference_dir) / GLOBAL_RESPONSES / 'optics_000')
+    data = {key: cache[key] for key in ('orbit_x', 'orbit_y', 'tunes')}
+    if cache.metadata['tunes'].get('separate_fit_matrix'):
+        # An extended global fit has a different SVD. Use its physical two-family block.
+        data['tunes'] = np.load(cache.directory / 'tunes_matrix.npy')
+    return data
+
+
+# These declarations also affect every nominal IP response probe.
+FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback,
+                    orbit_response_data, build_orbit_corr_optimizer,
+                    build_tune_corr_optimizer, build_tune_preservation_targets)
 
 
 def nominal_model(reference_dir, settings):
@@ -259,7 +315,7 @@ class Evaluation:
         self.model.line.set(self.knobs,values)
 
     def evaluate(self):
-        tw, iterations = self.feedback.both()
+        tw, iterations = self.feedback.correct()
         self.last_feedback = check_inner_feedback(iterations)
         self.last_twiss = tw
         return self.model.vector(tw)
@@ -277,12 +333,12 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
     orbit_data = orbit_response_data(reference_dir)
     responses, definitions = {}, {}
 
-    feedback = Feedback(nominal, nominal.twiss(), orbit_data)
+    feedback = IPOrbitTuneFeedback(nominal, nominal.twiss(), orbit_data)
     optimizer = build_waist_corr_optimizer(nominal, feedback, feedback.base, settings=settings, ideal=True)
     responses['waist'], definitions['waist'] = prepare_waist_response(
         optimizer, settings=settings, allow_build=allow_build, event=event)
 
-    feedback = Feedback(nominal, nominal.twiss(), orbit_data)
+    feedback = IPOrbitTuneFeedback(nominal, nominal.twiss(), orbit_data)
     stage = 'chromatic_dy_and_coupling'
     responses[stage], definitions[stage] = prepare_chromatic_dy_and_coupling_response(
         nominal, feedback, settings, allow_build=allow_build, event=event)
@@ -403,7 +459,7 @@ class IPCorrection:
         from commissioning_settings import make_commissioning_settings
         if joint_fit is None:
             joint_fit = commissioning_joint_fit(make_commissioning_settings())
-        if not joint_fit.bpm_rdt_limits or not joint_fit.check_after_tune:
+        if not joint_fit.bpm_rdt_limits or not joint_fit.feedback.joint:
             raise ValueError('Joint commissioning requires BPM RDT limits and joint orbit/tune checks')
         self.chromatic_dy_and_coupling_correction = None
         self.chromatic_optics_correction = None
@@ -468,7 +524,7 @@ class IPCorrection:
         stage_started = time.perf_counter()
         spec = self.definitions[stage]
         stage_baseline = model.twiss()
-        feedback = Feedback(model,stage_baseline,self.orbit_data)
+        feedback = IPOrbitTuneFeedback(model, stage_baseline, self.orbit_data, settings=settings.waist_feedback)
         response = self.responses[stage]
         optimizer = build_waist_corr_optimizer(model, feedback, self.initial, settings=settings)
         optimizer.set_response(response)
