@@ -1,6 +1,5 @@
 """Common interface for the independently defined corrections."""
 
-from copy import copy
 from functools import partial, wraps
 
 import numpy as np
@@ -66,10 +65,11 @@ class CorrectionOptimizer(OptimizeLine):
 
     @_unconstrained
     def correction_direction(self, measured, *, knob_regularization_weight=0.,
-                             knob_regularization_target=None):
-        """Propose physical increments from a retained reading at the current knobs."""
+                             knob_regularization_target=None, knob_values=None):
+        """Propose physical increments at the supplied or current knob values."""
         return self.compute_lstsq_step(
             action_results={self.measurement: measured},
+            knob_values=knob_values,
             knob_regularization_weight=knob_regularization_weight,
             knob_regularization_target=knob_regularization_target)
 
@@ -95,25 +95,17 @@ class CorrectionOptimizer(OptimizeLine):
 
     def _read_snapshot(self, action_results, *, knob_values=None):
         if action_results is None:
-            raise ValueError('Supply action_results for the current knobs')
-        err = self._err
-        if knob_values is not None:
-            # Xdeps checks Vary limits even for supplied action results. Bind
-            # those checks to the captured values without touching the line.
-            err = copy(err)
-            err.vary = [copy(v) for v in self.vary]
-            for v, value in zip(err.vary, knob_values, strict=True):
-                v.container = {v.name: value}
-        residual = err(return_scalar=False, zero_if_met=False,
-                       action_results=action_results)
-        values = err.last_res_values
+            raise ValueError('Supply action_results for the measured point')
+        residual = self._err(return_scalar=False, zero_if_met=False,
+                             action_results=action_results, knob_values=knob_values)
+        values = self._err.last_res_values
         if not np.all(np.isfinite(values)) or not np.all(np.isfinite(residual)):
             raise ValueError('Nonfinite measurement or residual')
         return values, residual
 
-    def weighted_residual(self, measured):
+    def weighted_residual(self, measured, *, knob_values=None):
         """Return the objective rows for a retained measurement without rerunning feedback."""
-        _, residual = self._read_snapshot({self.measurement: measured})
+        _, residual = self._read_snapshot({self.measurement: measured}, knob_values=knob_values)
         return residual[:self.n_objectives]
 
     def constraint_status(self, *, action_results, knob_changes=None):

@@ -75,6 +75,16 @@ def waist_metrics(optimizer, measured):
     return metrics
 
 
+class WaistAcquisition(Acquisition):
+    """One synchronous Twiss and the quadrupole, orbit and tune settings that produced it."""
+
+    def __init__(self, twiss, *, line, knobs, feedback, iterations=(), ideal=False):
+        super().__init__(twiss, ideal=ideal)
+        self.knob_values = np.array(line.get(knobs), dtype=float)
+        self.feedback_values = np.array(line.get(feedback.names), dtype=float)
+        self.iterations = iterations
+
+
 class WaistMeasurement(Measurement):
     """Project retained physical optics onto the rows requested by the fit."""
 
@@ -148,17 +158,20 @@ class WaistCorrection:
     """Own the feedback and acquire one machine state for each trial."""
 
     stage = 'waist'
+    knob_regularization_weight = .03
 
     def __init__(self, optimizer):
         self.optimizer = optimizer
         self.measurement = optimizer.measurement
         self.model = self.measurement.model
+        self.line = self.model.line
         self.feedback = self.measurement.feedback
         self.knobs = self.measurement.knobs
-        self.last_twiss = self.last_feedback = self.measured = None
+        self.entrance = self.measurement.from_acquisition(self.measurement.entrance.acquisition)
+        self.retain(self.entrance)
 
     def set(self, values):
-        self.model.line.set(self.knobs, values)
+        self.line.set(self.knobs, values)
 
     def acquire(self, *, ideal=False):
         # This reset must also happen for each of Xdeps' +/- response probes.
@@ -169,21 +182,41 @@ class WaistCorrection:
         tune_error = max(abs(v) for v in final['tune_error'])
         if orbit_error > 1e-9 or tune_error > 1e-7:
             raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, tune error={tune_error:g}')
-        self.last_twiss, self.last_feedback = tw, final
-        return Acquisition(tw, ideal=ideal)
+        return WaistAcquisition(tw, line=self.line, knobs=self.knobs, feedback=self.feedback,
+                                iterations=iterations, ideal=ideal)
 
     def measure(self, *, ideal=False):
         return self.measurement.from_acquisition(self.acquire(ideal=ideal))
+
+    def correction_direction(self, measured):
+        """Propose physical increments with the penalty anchored at stage entry."""
+        return self.optimizer.correction_direction(measured,
+            knob_values=measured.acquisition.knob_values,
+            knob_regularization_weight=self.knob_regularization_weight,
+            knob_regularization_target=self.entrance.acquisition.knob_values)
+
+    def retain(self, measured):
+        self.measured = measured
+        self.last_twiss = measured.twiss
+        rows = measured.acquisition.iterations
+        self.last_feedback = rows[-1] if rows else None
+
+    def restore(self, acquisition):
+        """Restore the accepted machine without another feedback solve."""
+        self.set(acquisition.knob_values)
+        self.line.set(self.feedback.names, acquisition.feedback_values)
 
 
 def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=slice(None),
                                optics=None, ideal=False):
     """Use identical targets and varies for clean probes and correction on a seed."""
     measurement = WaistMeasurement(model, feedback, optics=optics)
-    measurement.entrance = measurement.optics.from_twiss(initial, ideal=ideal)
-    targets = build_waist_targets(measurement, measurement.entrance, model.ref)
     vary = build_waist_vary(model.line, model.ref)[columns]
     measurement.knobs = [v.name for v in vary]
+    entrance = WaistAcquisition(initial, line=model.line, knobs=measurement.knobs,
+                                feedback=feedback, ideal=ideal)
+    measurement.entrance = measurement.optics.from_acquisition(entrance)
+    targets = build_waist_targets(measurement, measurement.entrance, model.ref)
     reference = measurement.reference = xt.Table(dict(
         name=np.array(measurement.names), value=np.array([t.value for t in targets])))
     optimizer = CorrectionOptimizer(

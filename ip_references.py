@@ -60,12 +60,16 @@ def ip_directory(directory, settings, joint):
                   workers=lattice_digest(Path(__file__).with_name('ip_response_workers.py')))
     root = directory/'ip_responses'
     path = root/cache.fingerprint(inputs)
-    # The b514ecb probe layout is compatible only with this verified readout.
-    if not path.exists() and inputs['waist'] == '12c4c5ddeeadea5c09b61a37702129c700a8fd3de312f9f43b95767f2a1d3261':
-        previous = dict(inputs, waist='c2c7b094df2f772771488503de4f47068fc7d6c9cf528a22cb8c77c7c3170160')
-        legacy = root/cache.fingerprint(previous)
-        if (legacy/'responses.json').is_file():
-            return legacy, previous
+    # Only the verified readouts below can reuse the earlier nominal probes.
+    compatible = ('88ff9bda8f19d286859bcdbe40f3982acde9a4ee64598a6c0cbb1a2630170a80',
+                  '12c4c5ddeeadea5c09b61a37702129c700a8fd3de312f9f43b95767f2a1d3261',
+                  'c2c7b094df2f772771488503de4f47068fc7d6c9cf528a22cb8c77c7c3170160')
+    if not path.exists() and inputs['waist'] in compatible:
+        for digest in compatible[compatible.index(inputs['waist'])+1:]:
+            previous = dict(inputs, waist=digest)
+            legacy = root/cache.fingerprint(previous)
+            if (legacy/'responses.json').is_file():
+                return legacy, previous
     return path, inputs
 
 

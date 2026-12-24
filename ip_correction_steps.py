@@ -19,31 +19,34 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
     if waist:
         optimizer = evaluation.optimizer
         evaluation = optimizer.correction
+        ridge = evaluation.knob_regularization_weight
 
     def evaluate_trial():
         if waist:
             snapshot = evaluation.measure()
-            snapshot['residual'] = optimizer.weighted_residual(snapshot)
+            snapshot['residual'] = optimizer.weighted_residual(
+                snapshot, knob_values=snapshot.acquisition.knob_values)
             return snapshot, snapshot.residual
         return None, evaluation.evaluate() - target
 
-    def retained_state(previous=None):
+    def retained_state():
+        if waist:
+            evaluation.restore(snapshot.acquisition)
+            return snapshot, snapshot.residual
         evaluation.set(values + u * scales)
-        if waist and previous is not None:
-            # Restore the feedback trims without sampling the accepted reading again.
-            evaluation.acquire()
-            return previous, previous.residual
         return evaluate_trial()
 
-    def assess(snapshot):
+    def retain_and_assess(snapshot):
         if waist:
+            evaluation.retain(snapshot)
             metrics = optimizer.compute_metrics(snapshot)
             return metrics, optimizer.goal(snapshot, metrics=metrics)
         metrics = evaluation.model.metrics(evaluation.last_twiss)
         return metrics, target_met(metrics)
 
-    snapshot, residual = retained_state()
-    metrics, reached = assess(snapshot)
+    evaluation.set(values)
+    snapshot, residual = evaluate_trial()
+    metrics, reached = retain_and_assess(snapshot)
     attempt = response_attempt = accepted_steps = 0
     stop_reason = 'iteration_limit'
     while response_attempt < settings.max_iterations:
@@ -52,9 +55,7 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             break
         if waist:
             # Xdeps returns physical increments. The trial loop uses normalized trims.
-            direction = optimizer.correction_direction(snapshot,
-                knob_regularization_weight=ridge, knob_regularization_target=values)
-            step = direction / scales
+            step = evaluation.correction_direction(snapshot) / scales
         else:
             step = ip_response.solve(response, residual, u, ridge=ridge)
         step *= min(1., 20 / max(1e-20, max(abs(step))))
@@ -66,7 +67,8 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             evaluation.set(values + (u + gain * step) * scales)
             try:
                 candidate, trial = evaluate_trial()
-                guard_failures = trial_guard(evaluation.last_twiss) if trial_guard else []
+                trial_twiss = candidate.twiss if waist else evaluation.last_twiss
+                guard_failures = trial_guard(trial_twiss) if trial_guard else []
                 if guard_failures:
                     continue
             except (ValueError, RuntimeError) as exc:
@@ -75,14 +77,14 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             if float(trial @ trial + ridge**2*np.sum((u+gain*step)**2)) < before:
                 u += gain * step
                 snapshot, residual = candidate, trial
-                metrics, reached = assess(snapshot)
+                metrics, reached = retain_and_assess(snapshot)
                 accepted = True
                 accepted_steps += 1
                 break
         # Discard rejected trials, including their inner orbit/tune corrections.
         if not accepted:
-            snapshot, residual = retained_state(snapshot)
-            metrics, reached = assess(snapshot)
+            snapshot, residual = retained_state()
+            metrics, reached = retain_and_assess(snapshot)
         report(dict(iteration=attempt, accepted=accepted,
                     objective=float(residual @ residual + ridge**2*(u @ u)), metrics=metrics,
                     target_met=bool(reached),
@@ -106,14 +108,12 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             # The replacement must get correction attempts, even if the nominal
             # response stalled on its last allowed iteration.
             response_attempt = 0
-            snapshot, residual = retained_state(snapshot)
-            metrics, reached = assess(snapshot)
+            snapshot, residual = retained_state()
+            metrics, reached = retain_and_assess(snapshot)
             continue
         if before - float(residual @ residual + ridge**2*(u @ u)) < settings.minimum_relative_improvement * max(before, 1.):
             stop_reason = 'small_improvement'
             break
-    if waist:
-        evaluation.measured = snapshot
     return dict(u=u, metrics=metrics, objective=float(residual @ residual + ridge**2*(u @ u)),
                 stop_reason=stop_reason, target_met=bool(reached),
                 accepted_steps=accepted_steps, attempts=attempt, measured=measured)
