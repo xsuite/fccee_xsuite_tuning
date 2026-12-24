@@ -510,8 +510,14 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
                 self.accepted_metrics = {}
 
             # This toy ring has no interaction regions. test_joint_101 covers the IP stages.
-            def correct_ip(self):
+            def prepare_ip(self):
                 pass
+
+            def correct_waist(self):
+                pass
+
+            def correct_chromatic_dy_and_coupling(self):
+                self.ip_report.update(status='completed')
 
             def correct_chromatic_optics(self):
                 pass

@@ -289,12 +289,21 @@ before installing the machine errors and correction knobs.
 
 | Stage | Workflow method | Object after `%run 101_correct.py` |
 | --- | --- | --- |
-| [IP waist](corr_waist.py) | `IPCorrection.correct_ip_waist` | `waist_correction` |
-| [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) | `IPCorrection.correct_chromatic_dy_and_coupling` | `chromatic_dy_and_coupling_correction` |
+| [IP preparation](commissioning_workflow.py) | `CommissioningWorkflow.prepare_ip` | `workflow.ip_model` |
+| [IP waist](corr_waist.py) | `CommissioningWorkflow.correct_waist` | `waist_correction` |
+| [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) | `CommissioningWorkflow.correct_chromatic_dy_and_coupling` | `chromatic_dy_and_coupling_correction` |
 | [Chromatic optics](corr_chromatic_optics.py) | `CommissioningWorkflow.correct_chromatic_optics` | `chromatic_optics_correction` |
 | [Conditional recovery](commissioning_workflow.py) | `CommissioningWorkflow.recover_coupling` | `workflow.recovery` |
 
-Each IP stage has the same entry point. For example, the waist stage runs as follows.
+[`CommissioningWorkflow.run`](commissioning_workflow.py) calls the stages in
+this order. The workflow owns the live line, accepted settings and checkpoints.
+The waist and chromatic Dy and coupling stages share `ip_report` and the
+`ip_correction/` directory. Chromatic optics writes `chromatic_optics_report`
+and the files under `normal_optics/`. Recovery starts with a separate line
+loaded from the saved waist. It reuses the same stage methods for the refit.
+
+All three correction objects have the same entry point. For example, the waist
+stage runs as follows.
 
 ```python
 correction = build_waist_correction(
@@ -865,7 +874,9 @@ then runs the configured radiating corrections and exports the retained machine.
 After `%run 101_correct.py`, `line` is `workflow.line` and `twiss` is
 `workflow.accepted_twiss`. Inspect `global_twiss` for the state before the IP fits.
 `workflow.stage_seconds` and `report['stage_seconds']` give wall times by stage,
-including checkpoint writes. The logged `101 total` also includes preflight
+including checkpoint writes. IP preparation, waist and chromatic Dy and coupling
+have separate timings under `prepare_ip`, `correct_waist` and
+`correct_chromatic_dy_and_coupling`. The logged `101 total` also includes preflight
 and machine preparation.
 The default run also exposes `waist_correction`, `chromatic_dy_and_coupling_correction` and
 `chromatic_optics_correction`. Each retains its evaluation and, when a fit ran,

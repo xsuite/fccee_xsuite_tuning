@@ -1,18 +1,13 @@
 """Commissioning path from a finite waist checkpoint to a chromatic Dy and coupling fit."""
 from copy import copy
 from dataclasses import replace
-from pathlib import Path
-from time import perf_counter
 
 import numpy as np
 
-from corr_ip import IPOrbitTuneFeedback, IPSettings, Model
+from corr_ip import IPSettings, Model
 from commissioning_radiation import load_correction_line
 from correction_quality import require_finite
-from ip_response_cache import fingerprint
-from corr_chromatic_dy_and_coupling import (
-    ChromaticDyAndCouplingSettings, build_chromatic_dy_and_coupling_correction)
-from radiation_tools import save_json
+from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
 
 
 def commissioning_ip_settings():
@@ -39,29 +34,16 @@ def load_radiating_checkpoint(path, clean):
     return Model(line, clean.ref, clean.kw, clean.reference_dir)
 
 
-def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, settings,
-                                  fit, report, correction=None):
-    """Apply the nominal response once, then check the serialized machine independently."""
-    started = perf_counter()
-    model = correction.model if correction is not None else load_radiating_checkpoint(waist, clean)
-    baseline = model.twiss()
-    feedback = IPOrbitTuneFeedback(model, baseline, orbit, settings=fit.feedback)
-    guard = skew_preservation_settings(settings, model.metrics(baseline))
-    ev = build_chromatic_dy_and_coupling_correction(
-        model, feedback, guard, fit, response=response, spec=spec)
-    if correction is not None:
-        correction.chromatic_dy_and_coupling_correction = ev
-    before = ev.metrics()
-    result = ev.correct(report=report).copy()
-    candidate = Path(output) / 'after_joint_skew.json.gz'
-    model.line.to_json(candidate)
-    save_json(output/'joint_skew_trims.json', ev.trim_report())
-    # The live evaluation and its optimizer stay bound to the commissioning line.
-    ev = copy(ev)
+def validate_skew_checkpoint(correction, candidate, clean, settings):
+    """Check the saved skew machine without disturbing the retained optimizer or line."""
+    feedback = correction.feedback
+    baseline = feedback.base
+    fit = correction.fit
+    ev = copy(correction)
     ev.readback(load_radiating_checkpoint(candidate, clean))
     # Restore the absolute reporting thresholds for the independent reload.
     ev.settings = settings
-    failures = list(dict.fromkeys(result['failures'] + ev.acceptance()))
+    failures = list(dict.fromkeys(correction.result['failures'] + ev.acceptance()))
     errors = feedback.errors(ev.last_twiss)
     tunes = [ev.last_twiss.qx - baseline.qx, ev.last_twiss.qy - baseline.qy]
     if not np.isfinite([*errors.values(), *tunes]).all():
@@ -70,12 +52,7 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
         failures.append(f'Reloaded orbit RMS exceeds {fit.feedback.orbit_tolerance_m * 1e9:g} nm')
     if not all(abs(x) <= fit.feedback.tune_tolerance for x in tunes):
         failures.append(f'Reloaded tune error exceeds {fit.feedback.tune_tolerance:g}')
-    result.update(before=before, metrics=ev.metrics(), target_met=not failures,
-                  waist_preservation_limits=dict(max_ip_alpha=guard.waist_alpha_tolerance,
-                      max_ip_beta_relative_error=guard.waist_beta_relative_tolerance),
-                  acceptance_failures=failures, reload_checked=True,
-                  reloaded_orbit_rms_m=errors, reloaded_tune_errors=tunes,
-                  orbit_tolerance_m=fit.feedback.orbit_tolerance_m, tune_tolerance=fit.feedback.tune_tolerance,
-                  response=fingerprint(spec),
-                  elapsed_s=perf_counter()-started)
-    return candidate, result
+    return dict(metrics=ev.metrics(), target_met=not failures, acceptance_failures=failures,
+                reload_checked=True, reloaded_orbit_rms_m=errors, reloaded_tune_errors=tunes,
+                orbit_tolerance_m=fit.feedback.orbit_tolerance_m,
+                tune_tolerance=fit.feedback.tune_tolerance)

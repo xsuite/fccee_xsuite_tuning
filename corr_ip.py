@@ -1,11 +1,11 @@
 """IP waist and joint dispersion/coupling correction with reusable responses."""
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import hashlib
 import inspect
 import json
 import logging
-import shutil
 import time
 
 import numpy as np
@@ -16,13 +16,13 @@ from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer
 from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
 from response_cache import CachedResponses
 from machine_preparation import prepare_nominal_machine
-from radiation_tools import report_json, save_json
+from radiation_tools import save_json
 from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correction_kwargs,
-                                     enable_mean_radiation, reference_twiss, load_correction_line)
+                                     reference_twiss)
 from optics_scan import OpticsScan
 import ip_response_cache as ip_response
 from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
-from corr_waist import build_waist_corr_optimizer, build_waist_correction, waist_targets_met
+from corr_waist import build_waist_corr_optimizer, waist_targets_met
 from correction_quality import require_finite, target_issues, warning_issues
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
@@ -324,157 +324,25 @@ def record_joint_quality(progress, settings, joint_fit):
     progress['warnings'] = waist['warnings'] + skew['warnings']
 
 
-class IPCorrection:
-    """Run the radiating IP stages on a single line and retain their evaluations."""
-
-    def correct_chromatic_dy_and_coupling(self, joint_fit):
-        """Continue from the best finite waist checkpoint, including an unmet waist."""
-        output, progress, event = self.output, self.progress, self.event
-        result = output/'corrected_machine.json.gz'
-        from corr_joint_ip import run_chromatic_dy_and_coupling
-        stage = 'chromatic_dy_and_coupling'
-        row = dict(stage=stage, iterations=[], response_source='nominal cache')
-        progress['history'].append(row)
-        candidate = output/'after_waist.json.gz'
-        waist = progress['history'][0]
-        require_finite(waist['metrics'], 'waist')
-        if 'objective' in waist:
-            require_finite(waist['objective'], 'waist objective')
-        event(stage, 'correcting', 'Fitting chromatic Dy and coupling', response_source=row['response_source'])
-
-        def record_iteration(item):
-            item = report_json(item)
-            row['accepted_steps'] = item['accepted_steps']
-            row['iterations'].append(item)
-            save_json(output/'progress.json', progress)
-            event(stage, 'correcting', 'Chromatic Dy and coupling trial evaluated',
-                  response_source=row['response_source'], **item)
-
-        candidate, outcome = run_chromatic_dy_and_coupling(
-            candidate, output, self.prepared[0], self.orbit_data, self.responses[stage],
-            self.definitions[stage], self.settings, joint_fit, record_iteration, self)
-        require_finite(outcome['metrics'], stage)
-        if 'objective' in outcome:
-            require_finite(outcome['objective'], 'chromatic Dy and coupling objective')
-        row.update(report_json(outcome))
-        record_joint_quality(progress, self.settings, joint_fit)
-        final_metrics = row['metrics']
-        failures = row['acceptance_failures']
-        event(stage, 'completed' if row['target_met'] else 'incomplete',
-              'Chromatic Dy and coupling correction accepted' if row['target_met'] else 'Chromatic Dy and coupling targets unmet',
-              **{k:v for k,v in row.items() if k not in ('stage','iterations')})
-        shutil.copy2(candidate, result)
-        return final_metrics, failures
-
-    def retry_chromatic_dy_and_coupling(self, output, fit):
-        """Start from the saved waist on a separate line, keeping the original pass intact."""
-        from corr_joint_ip import run_chromatic_dy_and_coupling
-        output.mkdir(parents=True, exist_ok=True)
-        stage = 'chromatic_dy_and_coupling'
-        iterations = []
-
-        def report(row):
-            iterations.append(report_json(row))
-            save_json(output/'progress.json', dict(status='running', iterations=iterations))
-            self.event(stage, 'correcting', 'Recovery chromatic Dy and coupling trial evaluated', **iterations[-1])
-
-        candidate, row = run_chromatic_dy_and_coupling(self.output/'after_waist.json.gz', output,
-            self.prepared[0], self.orbit_data, self.responses[stage],
-            self.definitions[stage], self.settings, fit, report)
-        save_json(output/'progress.json', report_json(dict(row, iterations=iterations,
-            joint_fit=asdict(fit), input=str(self.output/'after_waist.json.gz'), output=str(candidate))))
-        require_finite(row['metrics'], 'recovery chromatic Dy and coupling')
-        require_finite(row['objective'], 'recovery chromatic Dy and coupling objective')
-        if reloaded_feedback_issues(row):
-            raise ValueError('Recovery chromatic Dy and coupling failed orbit or tune validation after reload')
-        return candidate
-
-    def run(self, input_file, output_dir, reference_dir, *, settings=None,
-            progress_callback=None, joint_fit=None, line=None, prepared=None, waist_reference=None):
-        from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit
-        from commissioning_settings import make_commissioning_settings
-        if joint_fit is None:
-            joint_fit = commissioning_joint_fit(make_commissioning_settings())
-        if not joint_fit.bpm_rdt_limits or not joint_fit.feedback.joint:
-            raise ValueError('Joint commissioning requires BPM RDT limits and joint orbit/tune checks')
-        self.chromatic_dy_and_coupling_correction = None
-        self.chromatic_optics_correction = None
-        event = self.event = progress_callback or globals()['event']
-        self.input_file = Path(input_file)
-        settings = self.settings = settings or commissioning_ip_settings()
-        output = self.output = Path(output_dir)
-        output.mkdir(parents=True,exist_ok=True)
-        started = time.perf_counter()
-        progress = self.progress = dict(status='running',input=str(input_file),history=[],settings=asdict(settings),
-            scope='Waist and simultaneous on- and off-momentum Dy and coupling correction',
-            joint_fit=asdict(joint_fit))
-        if waist_reference is not None:
-            progress['waist_reference'] = waist_reference
-        save_json(output/'progress.json',progress)
-        try:
-            if prepared is None:
-                from ip_references import load_ip_references
-                prepared = load_ip_references(reference_dir, settings)
-            self.prepared = prepared
-            nominal, self.responses, self.definitions = prepared
-            if line is None:
-                line = load_correction_line(input_file, reference_dir, start=settings.start)
-            else:
-                # Preserve the actual magnet taper and RF phases through the change of origin.
-                line.cycle(name_first_element=settings.start, inplace=True)
-                enable_mean_radiation(line)
-            model = self.model = Model(line, nominal.ref, nominal.kw, reference_dir)
-            self.initial = model.twiss()
-            progress['before'] = model.metrics(self.initial)
-            self.orbit_data = orbit_response_data(reference_dir)
-
-            self.correct_ip_waist()
-            result = output/'corrected_machine.json.gz'
-            final_metrics, failures = self.correct_chromatic_dy_and_coupling(joint_fit)
-            accepted = not failures and not progress.get('issues') and all(row['target_met'] for row in progress['history'])
-            progress.update(status='completed',
-                accepted=accepted, targets_met=accepted,
-                acceptance_failures=failures, after=final_metrics,output=str(result),elapsed_s=time.perf_counter()-started,
-                synchrobetatron_tune_residual=float(final_metrics['qx']-int(nominal.ref.qx)-2.2*abs(final_metrics['qs'])))
-            save_json(output/'progress.json',progress)
-            if progress_callback:
-                event('validation',progress['status'],'IP restoration validated',metrics=final_metrics)
-            else:
-                logger.info('IP correction completed',extra={'event':'ip_finished','progress':progress})
-            return result,progress
-        except Exception as exc:
-            progress.update(status='failed',error=repr(exc),elapsed_s=time.perf_counter()-started)
-            save_json(output/'progress.json',progress)
-            if progress_callback:
-                event('validation','failed','IP restoration failed',error=repr(exc))
-            else:
-                logger.exception('IP correction failed; global-corrected input retained',extra={'event':'ip_finished','progress':progress})
-            raise
-
-    def correct_ip_waist(self):
-        """Fit the waist with preservation targets fixed at the entrance."""
-        stage = 'waist'
-        model, settings = self.model, self.settings
-        line = model.line
-        progress, event, output = self.progress, self.event, self.output
-        stage_started = time.perf_counter()
-        feedback = IPOrbitTuneFeedback(model, model.twiss(), self.orbit_data, settings=settings.waist_feedback)
-        self.waist_correction = build_waist_correction(
-            model, feedback, self.initial, settings=settings,
-            response=self.responses[stage], spec=self.definitions[stage])
-        row = dict(stage=stage, response_source='nominal cache', iterations=[])
-        progress['history'].append(row)
-        event(stage, 'correcting', 'Fitting IP waist', response_source=row['response_source'])
-
-        def report_iteration(item):
-            row['iterations'].append(item)
-            save_json(output/'progress.json',progress)
-            event(stage,'correcting','IP correction trial evaluated',response_source=row['response_source'],**item)
-        outcome = self.waist_correction.correct(report=report_iteration)
-        row.update(outcome)
-        row['elapsed_s'] = time.perf_counter()-stage_started
-        line.to_json(output/f'after_{stage}.json.gz')
-        save_json(output/f'{stage}_trims.json', self.waist_correction.trim_report())
-        save_json(output/'progress.json',progress)
-        event(stage,'completed' if outcome['target_met'] else 'incomplete',f"IP stage finished: {outcome['stop_reason']}",
-              response_source=row['response_source'],**outcome)
+@contextmanager
+def ip_progress(source, output, settings, joint_fit, *, waist_reference=None):
+    """Publish one progress file for the waist and chromatic Dy and coupling stages."""
+    output.mkdir(parents=True, exist_ok=True)
+    started = time.perf_counter()
+    progress = dict(status='running', input=str(source), history=[], settings=asdict(settings),
+                    scope='Waist and simultaneous on- and off-momentum Dy and coupling correction',
+                    joint_fit=asdict(joint_fit))
+    if waist_reference is not None:
+        progress['waist_reference'] = waist_reference
+    save_json(output/'progress.json', progress)
+    try:
+        yield progress
+    except Exception as exc:
+        progress.update(status='failed', error=repr(exc), elapsed_s=time.perf_counter() - started)
+        save_json(output/'progress.json', progress)
+        logger.exception('IP correction failed, retaining the input checkpoint',
+                         extra={'event': 'ip_finished', 'progress': progress})
+        raise
+    progress['elapsed_s'] = time.perf_counter() - started
+    save_json(output/'progress.json', progress)
+    logger.info('IP correction %s', progress['status'], extra={'event': 'ip_finished', 'progress': progress})

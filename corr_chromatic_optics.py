@@ -3,6 +3,7 @@
 Responses are prepared on the clean reference only. Actual trials restore the
 BPM orbit and tunes and must pass independently evaluated optics guards.
 """
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -11,7 +12,6 @@ import inspect
 import json
 import logging
 import re
-import shutil
 import time
 
 import numpy as np
@@ -19,7 +19,6 @@ import xtrack as xt
 from corr_ip import FEEDBACK_SOURCES, IPSettings, Model, IPOrbitTuneFeedback, nominal_model, orbit_response_data
 from radiation_tools import report_json, save_json
 from corr_chromatic_dy_and_coupling import rms
-from corr_joint_ip import load_radiating_checkpoint
 from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
@@ -640,108 +639,76 @@ def _propose(optimizer, measured, knobs, initial, *, return_info):
     return result
 
 
-def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, waist_metrics,
-                         settings=None, ip_settings=None, prepared=None, correction=None):
-    """Keep the incoming taper and check the waist-relative limits throughout."""
-    settings=settings or ChromaticOpticsSettings();settings.validate()
-    ip_settings=ip_settings or IPSettings(waist_alpha_tolerance=.03,c_minus_tolerance=5e-4)
-    if joint_fit is None or waist_metrics is None or tuple(settings.momentum_offsets) != tuple(ip_settings.momentum_offsets):
-        raise ValueError('Chromatic optics requires the skew fit, waist metrics and matching IP momentum offsets')
-    source=Path(input_file).resolve();output=Path(output_dir);output.mkdir(parents=True,exist_ok=True)
-    started=time.perf_counter()
-    report=dict(status='preparing',input=str(source),output=str(source),
-        input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-        settings=asdict(settings),ip_limits=asdict(ip_settings),iterations=[],accepted_steps=0,
-        retained_input=True,response_source='nominal cache')
-    def publish(status,message,**data):
-        report.update(status=status,message=message,elapsed_s=time.perf_counter()-started,**data)
-        save_json(output/'progress.json',report_json(report))
-        event(status,message,limits=report['settings'],**{k:v for k,v in report.items()
-            if k not in ('status','message','iterations','settings') and (k!='iteration' or 'iteration' in data)})
-    publish('preparing','Preparing chromatic optics')
+def validate_chromatic_optics_input(correction, report):
+    """The incoming machine must remain a valid fallback if the fit stalls."""
+    report['before'] = correction.metrics()
+    require_finite(report['before'])
+    report['input_validation'] = validation(correction)
+    for offset, row in report['input_validation'].items():
+        if 'error' in row:
+            raise ValueError(f"Invalid input optics at {offset}: {row['error']}")
+    report['issues'] = correction.incoming_issues
+    report['warnings'] = warning_issues(report['issues'])
+    report['targets_met'] = not report['issues']
+    failures = correction.failures()
+    if failures:
+        raise ValueError(f'Invalid joint input: {failures}')
+    report['initial_objective'] = correction.objective(correction.entrance)
+    if not np.isfinite(report['initial_objective']):
+        raise ValueError('Nonfinite input objective')
+
+
+def validate_chromatic_optics_checkpoint(correction, candidate):
+    """Check the serialized candidate on an independent line with its saved taper."""
+    line = xt.load(candidate, with_progress=False)
+    line.build_tracker()
+    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
+    line.configure_radiation(model='mean')
+    check = copy(correction)
+    check.model = copy(correction.model)
+    check.line = check.model.line = line
+    check.readback()
+    failures = check.failures()
+    final = check.objective(check.measured)
+    if not np.isfinite(final) or final >= correction.result['initial_objective']:
+        failures.append('No objective improvement after reload')
+    actual = check.metrics()
+    stages = {name: check.ip_settings.targets_met(name, actual)
+              for name in ('waist', 'chromatic_dy_and_coupling')}
+    grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
+            for key, row in validation(check).items()]
+    failures.extend(f"Invalid optics at {row['offset']:+.4f}" for row in grid if 'error' in row)
+    return dict(validation=grid, ip_targets_met=stages, metrics=actual,
+                objective=final, failures=failures)
+
+
+@contextmanager
+def chromatic_optics_progress(source, output, settings, ip_settings):
+    """Keep the progress file and viewer in sync through validation and failure."""
+    source = source.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    started = time.perf_counter()
+    report = dict(status='preparing', input=str(source), output=str(source),
+                  input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                  settings=asdict(settings), ip_limits=asdict(ip_settings), iterations=[],
+                  accepted_steps=0, retained_input=True, response_source='nominal cache')
+
+    def publish(status, message, **data):
+        report.update(status=status, message=message, elapsed_s=time.perf_counter()-started, **data)
+        save_json(output/'progress.json', report_json(report))
+        event(status, message, limits=report['settings'], **{
+            k: v for k, v in report.items() if k not in ('status', 'message', 'iterations', 'settings')
+            and (k != 'iteration' or 'iteration' in data)})
+
+    publish('preparing', 'Preparing chromatic optics')
     try:
-        clean,spec,response,path=prepared or prepare_chromatic_optics_responses(reference_dir,settings=settings,ip_settings=ip_settings,allow_build=False)
-        report['cache']=str(path)
-        model = correction.model if correction is not None else load_radiating_checkpoint(source, clean)
-        line = model.line
-        feedback = IPOrbitTuneFeedback(model, model.twiss(), orbit_response_data(reference_dir),
-                                       settings=joint_fit.feedback)
-        evaluation = build_chromatic_optics_correction(
-            model, clean, feedback, settings, ip_settings, response=response, spec=spec,
-            waist=waist_metrics, joint_fit=joint_fit)
-        report.update(joint_fit=asdict(joint_fit), taper_preserved=True)
-        if correction is not None:
-            correction.chromatic_optics_correction = evaluation
-        baseline=evaluation.metrics();report['before']=baseline
-        # This input may become the final machine if the fit stalls.
-        require_finite(baseline)
-        report['input_validation'] = validation(evaluation)
-        for offset, row in report['input_validation'].items():
-            if 'error' in row:
-                raise ValueError(f"Invalid input optics at {offset}: {row['error']}")
-        report['issues'] = evaluation.incoming_issues
-        report['warnings'] = warning_issues(report['issues'])
-        report['targets_met'] = not report['issues']
-        failures = evaluation.failures()
-        if failures:
-            raise ValueError(f'Invalid joint input: {failures}')
-        report['initial_objective'] = evaluation.objective(evaluation.entrance)
-        if not np.isfinite(report['initial_objective']):
-            raise ValueError('Nonfinite input objective')
-        publish('correcting','Fitting BPM phases, Dx and tunes using the nominal cache',metrics=evaluation.metrics())
-        def iteration(row):
-            report['iterations'].append(row)
-            publish('correcting','Chromatic optics trial evaluated',**row)
-        fit = evaluation.correct(report=iteration)
-        report.update(fit)
-        require_finite(fit['objective'], 'chromatic optics objective')
-        if not fit['accepted_steps']:
-            publish('retained','Input retained — no admissible improvement',after=baseline)
-            return source,report
-        candidate = output/'normal_candidate.json.gz'
-        line.to_json(candidate)
-        save_json(output/'normal_trims.json', evaluation.trim_report())
-        publish('validating','Reloading the chromatic optics candidate with its saved taper')
-        check=xt.load(candidate,with_progress=False);check.build_tracker()
-        check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False;check.configure_radiation(model='mean')
-        # Isolate reload checks from the in-memory model and the retained optimizer.
-        model = copy(model)
-        evaluation = copy(evaluation)
-        evaluation.model = model
-        model.line=check;evaluation.line=check
-        evaluation.readback()
-        failures = evaluation.failures()
-        final = evaluation.objective(evaluation.measured)
-        if not np.isfinite(final) or final>=fit['initial_objective']:
-            failures.append('No objective improvement after reload')
-        actual = evaluation.metrics()
-        stages = {name: ip_settings.targets_met(name, actual)
-                  for name in ('waist', 'chromatic_dy_and_coupling')}
-        grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
-                for key, row in validation(evaluation).items()]
-        failures.extend(f"Invalid optics at {row['offset']:+.4f}" for row in grid if 'error' in row)
-        publish('validating','Checked joint constraints and validation offsets',
-                validation=grid, ip_targets_met=stages)
-        report['candidate_metrics']=actual
-        if failures:
-            publish('retained','Input retained: final validation failed',stop_reason='validation_failed',
-                candidate=str(candidate),acceptance_failures=failures,after=baseline)
-            return source,report
-        result=output/'corrected_machine.json.gz'
-        report['issues'] = evaluation.issues(actual)
-        report['warnings'] = warning_issues(report['issues'])
-        report['targets_met'] = not report['issues']
-        shutil.copy2(candidate, result)
-        publish('completed','Chromatic optics improvement accepted',output=str(result.resolve()),
-            retained_input=False,after=actual,objective=final,acceptance_failures=[])
-        return result,report
+        yield report, publish
     except FileNotFoundError:
-        # A configuration/preparation error must not silently disable a requested stage.
-        publish('failed','Required input or cache missing; run preparation first')
+        publish('failed', 'Required input or cache missing, run preparation first')
         raise
     except Exception as error:
-        publish('failed','Chromatic optics evaluation failed',error=repr(error))
+        publish('failed', 'Chromatic optics evaluation failed', error=repr(error))
         raise
     finally:
-        logger.info(report['message'],extra={'event':'chromatic_optics_finished','progress':{
-            k:v for k,v in report.items() if k!='iterations'}})
+        logger.info(report['message'], extra={'event': 'chromatic_optics_finished', 'progress': {
+            k: v for k, v in report.items() if k != 'iterations'}})
