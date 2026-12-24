@@ -8,7 +8,7 @@ from corr_ip import Feedback, IPSettings
 import corr_waist
 from corr_waist import build_waist_corr_optimizer
 from correction_optimizer import CorrectionOptimizer
-from ip_correction_steps import fit_waist
+from ip_correction_steps import fit_waist, scan_gains
 import ip_response_cache as cache
 
 
@@ -50,6 +50,53 @@ def waist_problem(monkeypatch, *, settings=None):
     settings = settings or IPSettings(waist_alpha_tolerance=1e-4, response_workers=1)
     opt = build_waist_corr_optimizer(model, feedback, base, settings=settings)
     return opt, initial, scales, readings
+
+
+def test_gain_scan_retries_from_the_same_point_and_keeps_first_improvement(monkeypatch):
+    opt, initial, scales, readings = waist_problem(monkeypatch)
+    correction = opt.correction
+    total = np.array([.25, 0.])
+    correction.set(initial + scales * total)
+    correction.retain(correction.measure())
+    both = correction.feedback.both
+
+    def feedback():
+        result = both()
+        if len(readings) == 2:
+            raise RuntimeError('failed feedback')
+        return result
+
+    monkeypatch.setattr(correction.feedback, 'both', feedback)
+    updated, trials = scan_gains(
+        correction, np.array([1., 0.]), initial=initial, scales=scales, total=total,
+        trial_guard=lambda tw: ['guard'] if len(readings) == 3 else [])
+    assert [t['gain'] for t in trials] == [1., .5, .25]
+    assert 'failed feedback' in trials[0]['error']
+    assert trials[1]['guard_failures'] == ['guard']
+    assert trials[2]['objective'] == correction.objective(correction.measured)
+    np.testing.assert_allclose(np.array(readings)[:, 0], [.25, 1.25, .75, .5])
+    np.testing.assert_allclose(updated, [.5, 0.])
+    np.testing.assert_array_equal(correction.line.get(correction.knobs), initial + scales * updated)
+    np.testing.assert_array_equal(correction.line.get(['orbit', 'tune']), [4., -4.])
+
+
+def test_gain_scan_restores_trims_on_interruption(monkeypatch):
+    opt, initial, scales, readings = waist_problem(monkeypatch)
+    correction = opt.correction
+    measured = correction.measure()
+    correction.retain(measured)
+
+    def interrupt(row, trial, candidate):
+        assert candidate is not None
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        scan_gains(correction, np.array([1., 0.]), initial=initial,
+                   scales=scales, total=np.zeros(2), diagnostics=interrupt)
+    assert correction.measured is measured
+    assert len(readings) == 2
+    np.testing.assert_array_equal(correction.line.get(correction.knobs), initial)
+    np.testing.assert_array_equal(correction.line.get(['orbit', 'tune']), [1., -1.])
 
 
 def test_waist_phase_advances_include_wrap_and_ignore_common_phase(monkeypatch):

@@ -25,6 +25,7 @@ from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
 from ip_acquisition import ChromaticOpticsReading, IPCorrectionBase, MultiMomentumCorrection
+from ip_correction_steps import scan_gains
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import joint_limits, target_issues, regressions, require_finite, warning_issues
@@ -616,6 +617,9 @@ class _ArrayCorrection:
         self.evaluation = evaluation
         self.measurement, self.vary = _array_fit(evaluation)
 
+    def set(self, values):
+        self.evaluation.set(values)
+
     def measure(self):
         ev = self.evaluation
         vector = ev.evaluate()
@@ -713,27 +717,18 @@ def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=No
     for iteration in range(settings.max_iterations):
         dk, solver = correction.correction_direction(measured, return_info=True)
         direction = dk / evaluation.scales
-        accepted = False
-        trials = []
         if solver['success']:
-            for gain in (1., .5, .25, .125, .0625):
-                trial = u + gain*direction
-                evaluation.set(values + trial*evaluation.scales)
-                try:
-                    candidate = correction.measure()
-                    accepted, info = correction.is_accepted(candidate, measured, current_cost=current,
-                                                            return_info=True)
-                except (RuntimeError, ValueError) as error:
-                    trials.append(dict(gain=gain, error=repr(error)))
-                    continue
-                trials.append(dict(gain=gain, **info))
-                if accepted:
-                    u, current, measured = trial, info['objective'], candidate
-                    correction.retain(measured)
-                    accepted_steps += 1
-                    break
-        if not accepted:
+            updated, trials = scan_gains(
+                correction, direction, initial=values, scales=evaluation.scales, total=u,
+                current_cost=current)
+        else:
+            updated, trials = None, []
             correction.restore(measured.acquisition)
+        accepted = updated is not None
+        if accepted:
+            u, current = updated, trials[-1]['objective']
+            measured = correction.measured
+            accepted_steps += 1
         report(dict(iteration=iteration, accepted=accepted, accepted_steps=accepted_steps,
             objective=current, solver=solver, trials=trials, metrics=optimizer.compute_metrics(measured),
             acceptance_failures=correction.failures(measured)))

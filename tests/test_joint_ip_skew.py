@@ -104,7 +104,11 @@ def test_rejected_trials_restore_feedback_and_optics():
     assert ev.last_off == dict(call=1) and ev.last_feedback == 1
     assert ev.last_twiss == ev.values['skew']
     assert np.isfinite(ev.last_vector).all()
-    assert len(rows[-1]['trials']) == len(ev.fit.gains)
+    assert [row['gain'] for row in rows[-1]['trials']] == list(ev.fit.gains)
+    for row in rows[-1]['trials']:
+        assert np.isfinite(row['predicted'])
+        assert 'Bad optics' in row['error']
+        assert 'feedback' not in row and 'objective' not in row
 
 
 def test_declarations_drive_nominal_probes_step_and_trial_cost(tmp_path, monkeypatch):

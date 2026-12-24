@@ -256,11 +256,19 @@ change in active knobs, each divided by its `Vary.weight` and multiplied by
 The score uses the supplied reading without running feedback or drawing new
 noise. Each stage checks its physical limits and goal separately.
 
-Within a gain scan, compare the two readings before changing the retained
-state. The same calls work for all three stages.
+All three stages use [`scan_gains`](ip_correction_steps.py) to try a proposed
+step. Waist and chromatic optics try gains of 1, 0.5, 0.25, 0.125 and 0.0625.
+Chromatic Dy and coupling uses `fit.gains` (1, 0.5 and 0.25 by default). Each trial starts
+from the same retained settings, so a failed step never accumulates into the
+next one. The first accepted gain ends the scan.
+
+This example shows one half-gain trial while the line is at the current
+correction stage.
 
 ```python
 measured = correction.measured
+dk = correction.correction_direction(measured)
+gain = 0.5
 correction.set(measured.acquisition.knob_values + gain * dk)
 candidate = correction.measure()
 if correction.is_accepted(candidate, measured):
@@ -276,6 +284,11 @@ and honors an optional trial guard. Chromatic optics also requires every
 physical guard to pass. Chromatic Dy and coupling gives priority to recovering
 feasibility. With fixed BPM RDT bounds it checks the measured C− separately
 after the gain scan. An accepted step can still be short of the stage goal.
+
+The scan records failed measurements and tries the next gain. If all gains
+fail or the scan is interrupted, it restores the retained knobs and feedback
+trims. The stage loop decides whether to stop, recalibrate or try another
+iteration.
 
 The chromatic controllers extend the base with `MultiMomentumCorrection`.
 They apply feedback at the synchronous momentum and reuse its closed orbit

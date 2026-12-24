@@ -16,6 +16,7 @@ from ip_acquisition import (ChromaticOpticsReading, IPCorrectionBase, MultiMomen
 from measurement import Measurement, MultiMomentumAcquisition
 from correction_optimizer import CorrectionOptimizer
 from corr_ip import Evaluation, Feedback, IPS
+from ip_correction_steps import scan_gains
 from ip_joint_correction import JointEvaluation
 from ip_response_cache import fingerprint, solve
 from joint_ip_cminus import BPMCoupling, phase_target_constraints
@@ -873,6 +874,9 @@ class _ArrayTrials(MultiMomentumCorrection):
         self.line, self.knobs, self.feedback = ev.model.line, ev.knobs, ev.feedback
         self.entrance = self.measured = self.capture()
 
+    def set(self, values):
+        self.ev.set(values)
+
     def correction_direction(self, measured, *, return_info=False):
         # Keep the recalibrated BPM bound for the predictions in this gain scan.
         self.constraints = proposal_constraints(self.ev, measured.vector)
@@ -945,69 +949,58 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     failures = correction.trial_failures(measured)
     phase = ({c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
              if optimizer is not None else {})
-    try:
-        for i in range(fit.max_iterations):
-            vector = measured.vector
-            dk, info = correction.correction_direction(measured, return_info=True)
-            if dk is None:
-                stop = 'no_feasible_proposal'
-                report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted,
-                            objective=cost, failures=failures, metrics=correction.metrics(measured),
-                            elapsed_s=perf_counter() - started))
-                break
-            step = dk / scales
-            prediction = matrix @ step
-            bpm_group = next((g for g in correction.constraints if g['name'] == 'bpm_coupling'), None)
-            trials = []
-            old_cost = cost
-            was_feasible = not failures
-            for gain in fit.gains:
-                u = total + gain * step
-                row = dict(gain=gain, predicted=_model_objective(ev, vector + gain * prediction, u))
-                if phase:
-                    values = (vector + gain * prediction) * optimizer.measurement.scales
-                    row['predicted_c_minus'] = {
-                        k: c.evaluate(values[c.indices]) for k, c in phase.items()}
-                if bpm_group is not None:
-                    idx = bpm_group['indices']
-                    row['predicted_c_minus_from_bpms'] = (bpm_group['c_minus_per_norm']
-                        * np.linalg.norm(vector[idx] + gain * prediction[idx]))
-                trials.append(row)
-                ev.set(base + scales * u)
-                try:
-                    candidate = correction.measure()
-                    keep, details = correction.is_accepted(candidate, measured, current_cost=cost,
-                                                           current_failures=failures, return_info=True)
-                except (ValueError, RuntimeError) as error:
-                    row['error'] = repr(error)
-                    continue
-                row['feedback'] = candidate.feedback
-                if phase:
-                    row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
-                if bpm_group is not None:
-                    row['actual_c_minus'] = candidate[0.].c_minus
-                row.update(details)
-                if keep:
-                    measured = candidate
-                    correction.retain(measured)
-                    total, cost = u, details['objective']
-                    failures = details['failures']
-                    accepted += 1
-                    break
-            else:
-                stop = 'stalled'
-                correction.retain(measured)
-            report(dict(iteration=i, solver=info, trials=trials, accepted_steps=accepted,
+    for i in range(fit.max_iterations):
+        vector = measured.vector
+        dk, info = correction.correction_direction(measured, return_info=True)
+        if dk is None:
+            stop = 'no_feasible_proposal'
+            report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted,
                         objective=cost, failures=failures, metrics=correction.metrics(measured),
                         elapsed_s=perf_counter() - started))
-            if stop == 'stalled':
-                break
-            if was_feasible and old_cost - cost < fit.minimum_relative_improvement * max(1., old_cost):
-                stop = 'small_improvement'
-                break
-    finally:
-        correction.restore(measured.acquisition)
-        correction.retain(measured)
+            break
+        step = dk / scales
+        prediction = matrix @ step
+        bpm_group = next((g for g in correction.constraints if g['name'] == 'bpm_coupling'), None)
+
+        def add_diagnostics(row, trial, candidate):
+            predicted = vector + row['gain'] * prediction
+            row['predicted'] = _model_objective(ev, predicted, trial)
+            if phase:
+                values = predicted * optimizer.measurement.scales
+                row['predicted_c_minus'] = {
+                    k: c.evaluate(values[c.indices]) for k, c in phase.items()}
+            if bpm_group is not None:
+                row['predicted_c_minus_from_bpms'] = (bpm_group['c_minus_per_norm']
+                    * np.linalg.norm(predicted[bpm_group['indices']]))
+            if candidate is None:
+                return
+            row['feedback'] = candidate.feedback
+            if phase:
+                row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
+            if bpm_group is not None:
+                row['actual_c_minus'] = candidate[0.].c_minus
+
+        old_cost = cost
+        was_feasible = not failures
+        updated, trials = scan_gains(
+            correction, step, initial=base, scales=scales, total=total,
+            gains=fit.gains, diagnostics=add_diagnostics,
+            current_cost=cost, current_failures=failures)
+        if updated is not None:
+            measured = correction.measured
+            total, cost = updated, trials[-1]['objective']
+            failures = trials[-1]['failures']
+            accepted += 1
+        else:
+            stop = 'stalled'
+        report(dict(iteration=i, solver=info, trials=trials, accepted_steps=accepted,
+                    objective=cost, failures=failures, metrics=correction.metrics(measured),
+                    elapsed_s=perf_counter() - started))
+        if stop == 'stalled':
+            break
+        if was_feasible and old_cost - cost < fit.minimum_relative_improvement * max(1., old_cost):
+            stop = 'small_improvement'
+            break
     # Verify the retained machine only after the last line search. A failed
     # C- check is reported without influencing any step or the fallback.
     verification = correction.acceptance(measured) if fit.bpm_rdt_limits else failures
