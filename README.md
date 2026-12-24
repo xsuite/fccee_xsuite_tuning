@@ -256,6 +256,27 @@ change in active knobs, each divided by its `Vary.weight` and multiplied by
 The score uses the supplied reading without running feedback or drawing new
 noise. Each stage checks its physical limits and goal separately.
 
+Within a gain scan, compare the two readings before changing the retained
+state. The same calls work for all three stages.
+
+```python
+measured = correction.measured
+correction.set(measured.acquisition.knob_values + gain * dk)
+candidate = correction.measure()
+if correction.is_accepted(candidate, measured):
+    correction.retain(candidate)
+else:
+    correction.restore(measured.acquisition)
+```
+
+`is_accepted()` returns a boolean and leaves both the retained reading and the line
+unchanged. Use `keep, info = correction.is_accepted(candidate, measured, return_info=True)`
+to inspect the candidate objective and checks. Waist requires a lower cost
+and honors an optional trial guard. Chromatic optics also requires every
+physical guard to pass. Chromatic Dy and coupling gives priority to recovering
+feasibility. With fixed BPM RDT bounds it checks the measured C− separately
+after the gain scan. An accepted step can still be short of the stage goal.
+
 The chromatic controllers extend the base with `MultiMomentumCorrection`.
 They apply feedback at the synchronous momentum and reuse its closed orbit
 as the starting guess for each offset. `correction.last_off[.003]` gives the

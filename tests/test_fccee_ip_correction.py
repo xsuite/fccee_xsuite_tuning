@@ -214,6 +214,13 @@ def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch)
         np.testing.assert_array_equal(correction.correction_direction(saved), step)
         assert correction.objective(saved) == pytest.approx(.5**2 + 2.5**2 + .03**2*(total @ total))
         assert correction.objective(other) == pytest.approx(.03**2)
+        assert correction.is_accepted(other, saved) is True
+        assert correction.is_accepted(saved, other) is False
+        assert correction.is_accepted(saved, saved) is False
+        keep, info = correction.is_accepted(other, saved, trial_guard=lambda tw: ['guard'], return_info=True)
+        assert not keep and info['guard_failures'] == ['guard']
+        assert info['objective'] == pytest.approx(.03**2)
+        np.testing.assert_allclose(info['residual'], 0., atol=1e-10)
         assert opt.compute_metrics(saved) == metrics
         assert not opt.goal(saved)
         assert opt.response.svd is svd

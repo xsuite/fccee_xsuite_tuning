@@ -111,6 +111,16 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     r = (measured.vector - correction.target)[:opt.n_objectives]
     total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / correction.spec['scales']
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
+    assert correction.is_accepted(measured, other) is True
+    assert correction.is_accepted(other, measured) is False
+    # A feasible point can replace an infeasible one even at higher cost.
+    with monkeypatch.context() as patch:
+        patch.setattr(correction, 'trial_failures', lambda m: ['ip_dy'] if m is measured else [])
+        keep, info = correction.is_accepted(other, measured, return_info=True)
+        assert keep and info['failures'] == []
+        assert info['objective'] > correction.objective(measured)
+        assert correction.is_accepted(measured, other) is False
+    assert correction.measured is other
     assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.07)
     assert opt.compute_metrics(measured) == metrics
     assert opt.goal(measured) and len(calls) == 4

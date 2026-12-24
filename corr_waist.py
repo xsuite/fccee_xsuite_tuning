@@ -171,6 +171,17 @@ class WaistCorrection(IPCorrectionBase):
             knob_regularization_weight=self.knob_regularization_weight,
             knob_regularization_target=self.entrance.acquisition.knob_values)
 
+    def is_accepted(self, candidate, measured, *, current_cost=None, trial_guard=None, return_info=False):
+        """Keep a lower-cost waist trial if its optional physical guard passes."""
+        if current_cost is None:
+            current_cost = self.objective(measured)
+        cost, residual = self.objective(candidate, return_residual=True)
+        failures = trial_guard(candidate.twiss) if trial_guard else []
+        accepted = not failures and cost < current_cost
+        if return_info:
+            return accepted, dict(objective=cost, guard_failures=failures, residual=residual)
+        return accepted
+
     def retain(self, measured):
         super().retain(measured)
         rows = measured.acquisition.iterations

@@ -281,6 +281,17 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         return _propose(self.optimizer, measured, measured.acquisition.knob_values,
                         self.entrance.acquisition.knob_values, return_info=return_info)
 
+    def is_accepted(self, candidate, measured, *, current_cost=None, return_info=False):
+        """Require a finite improvement and all guards on the actual optics."""
+        if current_cost is None:
+            current_cost = self.objective(measured)
+        failures = self.failures(candidate)
+        cost = self.objective(candidate)
+        accepted = bool(np.isfinite(cost) and not failures and cost < current_cost)
+        if return_info:
+            return accepted, dict(objective=cost, failures=failures)
+        return accepted
+
     def metrics(self, measured=None):
         measured = self.measured if measured is None else measured
         sync, base, bpm = measured[0.], self.base, self.model.obs
@@ -599,6 +610,7 @@ class _ArrayCorrection:
     """Adapt standalone array studies to the same retained-reading trial loop."""
 
     knob_regularization_weight = IPCorrectionBase.knob_regularization_weight
+    is_accepted = ChromaticOpticsCorrection.is_accepted
 
     def __init__(self, evaluation):
         self.evaluation = evaluation
@@ -709,17 +721,17 @@ def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=No
                 evaluation.set(values + trial*evaluation.scales)
                 try:
                     candidate = correction.measure()
-                    failures = correction.failures(candidate)
-                    cost = correction.objective(candidate)
-                    trials.append(dict(gain=gain, objective=cost, failures=failures))
-                    if np.isfinite(cost) and not failures and cost < current:
-                        u, current, measured = trial, cost, candidate
-                        correction.retain(measured)
-                        accepted = True
-                        accepted_steps += 1
-                        break
+                    accepted, info = correction.is_accepted(candidate, measured, current_cost=current,
+                                                            return_info=True)
                 except (RuntimeError, ValueError) as error:
                     trials.append(dict(gain=gain, error=repr(error)))
+                    continue
+                trials.append(dict(gain=gain, **info))
+                if accepted:
+                    u, current, measured = trial, info['objective'], candidate
+                    correction.retain(measured)
+                    accepted_steps += 1
+                    break
         if not accepted:
             correction.restore(measured.acquisition)
         report(dict(iteration=iteration, accepted=accepted, accepted_steps=accepted_steps,

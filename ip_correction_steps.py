@@ -9,18 +9,14 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
     u = np.zeros(len(values))
     optimizer = correction.optimizer
 
-    def measure():
-        reading = correction.measure()
-        cost, reading['residual'] = correction.objective(reading, return_residual=True)
-        return reading, cost
-
     def retain(reading):
         correction.retain(reading)
         metrics = optimizer.compute_metrics(reading)
         return metrics, optimizer.goal(reading, metrics=metrics)
 
     correction.set(values)
-    snapshot, cost = measure()
+    snapshot = correction.measure()
+    cost, snapshot['residual'] = correction.objective(snapshot, return_residual=True)
     metrics, reached = retain(snapshot)
     attempt = response_attempt = accepted_steps = 0
     stop_reason = 'iteration_limit'
@@ -38,18 +34,18 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
         for gain in [1., .5, .25, .125, .0625]:
             correction.set(values + (u + gain * step) * scales)
             try:
-                candidate, trial_cost = measure()
-                guard_failures = trial_guard(candidate.twiss) if trial_guard else []
-                if guard_failures:
-                    continue
+                candidate = correction.measure()
+                accepted, info = correction.is_accepted(candidate, snapshot, current_cost=cost,
+                                                        trial_guard=trial_guard, return_info=True)
+                guard_failures = info['guard_failures']
             except (ValueError, RuntimeError) as exc:
                 trial_errors.append(dict(gain=gain, error=str(exc)))
                 continue
-            if trial_cost < before:
+            if accepted:
                 u += gain * step
-                snapshot, cost = candidate, trial_cost
+                snapshot, cost = candidate, info['objective']
+                snapshot['residual'] = info['residual']
                 metrics, reached = retain(snapshot)
-                accepted = True
                 accepted_steps += 1
                 break
         # Discard rejected trials, including their inner orbit/tune corrections.

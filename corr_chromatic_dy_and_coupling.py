@@ -441,6 +441,30 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
                 row['bpm_rdt_rms'] = {k: rms(abs(tw[k][bpm])) for k in ('f1001', 'f1010')}
         return result
 
+    def trial_failures(self, measured):
+        """With BPM RDT limits, defer the independent C- check until the fit ends."""
+        if self.fit.bpm_rdt_limits:
+            return self.acceptance(measured, verify_c_minus=False)
+        return self.acceptance(measured)
+
+    def is_accepted(self, candidate, measured, *, current_cost=None, current_failures=None,
+                    return_info=False):
+        """Prefer feasibility, then lower cost. Allow bounded progress during repair."""
+        self.validate(candidate)
+        if current_cost is None:
+            current_cost = self.objective(measured)
+        if current_failures is None:
+            current_failures = self.trial_failures(measured)
+        cost = self.objective(candidate)
+        failures = self.trial_failures(candidate)
+        violation = np.linalg.norm(self.violations(candidate.vector))
+        previous = np.linalg.norm(self.violations(measured.vector)) if current_failures else 0.
+        accepted = improves(current_failures, failures, previous, violation, current_cost, cost,
+                            joint_repair=self.fit.joint_repair)
+        if return_info:
+            return bool(accepted), dict(objective=cost, failures=failures, violation=violation)
+        return bool(accepted)
+
     def acceptance(self, measured=None, *, verify_c_minus=True):
         if measured is None:
             measured = getattr(self, 'measured', None)
@@ -838,8 +862,13 @@ def _model_objective(ev, vector, total):
 class _ArrayTrials(MultiMomentumCorrection):
     """Keep standalone direct C- experiments on the same trial and rollback loop."""
 
+    is_accepted = ChromaticDyAndCouplingCorrection.is_accepted
+    trial_failures = ChromaticDyAndCouplingCorrection.trial_failures
+
     def __init__(self, ev, response):
         self.ev = ev
+        self.fit = ev.fit
+        self.violations = ev.violations
         self.response = response
         self.line, self.knobs, self.feedback = ev.model.line, ev.knobs, ev.feedback
         self.entrance = self.measured = self.capture()
@@ -910,16 +939,10 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     ev.optimizer = optimizer
     correction = ev if hasattr(ev, 'measured') else _ArrayTrials(ev, response)
 
-    def trial_failures(reading):
-        if fit.bpm_rdt_limits:
-            return correction.acceptance(reading, verify_c_minus=False)
-        return correction.acceptance(reading)
-
     measured = correction.measured
     correction.validate(measured)
     cost = initial = correction.objective(measured)
-    failures = trial_failures(measured)
-    violation = np.linalg.norm(ev.violations(measured.vector))
+    failures = correction.trial_failures(measured)
     phase = ({c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
              if optimizer is not None else {})
     try:
@@ -953,8 +976,8 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
                 ev.set(base + scales * u)
                 try:
                     candidate = correction.measure()
-                    correction.validate(candidate)
-                    value = correction.objective(candidate)
+                    keep, details = correction.is_accepted(candidate, measured, current_cost=cost,
+                                                           current_failures=failures, return_info=True)
                 except (ValueError, RuntimeError) as error:
                     row['error'] = repr(error)
                     continue
@@ -963,15 +986,12 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
                     row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
                 if bpm_group is not None:
                     row['actual_c_minus'] = candidate[0.].c_minus
-                errors = trial_failures(candidate)
-                distance = np.linalg.norm(ev.violations(candidate.vector))
-                row.update(objective=value, failures=errors, violation=distance)
-                if improves(failures, errors, violation, distance, cost, value,
-                            joint_repair=fit.joint_repair):
+                row.update(details)
+                if keep:
                     measured = candidate
                     correction.retain(measured)
-                    total, cost = u, value
-                    failures, violation = errors, distance
+                    total, cost = u, details['objective']
+                    failures = details['failures']
                     accepted += 1
                     break
             else:

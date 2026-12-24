@@ -216,6 +216,15 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     r = (measured.vector - correction.target)[correction.fit]
     total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / correction.scales
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
+    other = correction.measured
+    assert correction.is_accepted(measured, other) is True
+    assert correction.is_accepted(measured, measured) is False
+    with monkeypatch.context() as patch:
+        patch.setattr(correction, 'failures', lambda candidate: ['dispersion'])
+        keep, info = correction.is_accepted(measured, other, return_info=True)
+        assert not keep and info['failures'] == ['dispersion']
+        assert info['objective'] == correction.objective(measured)
+    assert correction.measured is other
     assert len(calls) == 4
     retained = correction.measured
     correction.restore(acquisition)
