@@ -11,7 +11,7 @@ from commissioning_radiation import load_correction_line
 from correction_quality import require_finite
 from ip_response_cache import fingerprint
 from corr_chromatic_dy_and_coupling import (
-    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingEvaluation,
+    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection,
     JointOrbitTuneFeedback, fit_chromatic_dy_and_coupling)
 from radiation_tools import save_json
 
@@ -52,7 +52,7 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
     baseline = model.twiss()
     feedback = JointOrbitTuneFeedback(model, baseline, orbit)
     guard = skew_preservation_settings(settings, model.metrics(baseline))
-    ev = ChromaticDyAndCouplingEvaluation(model, feedback, guard, response['clean_off'], fit)
+    ev = ChromaticDyAndCouplingCorrection(model, feedback, guard, response['clean_off'], fit)
     if correction is not None:
         correction.chromatic_dy_and_coupling_correction = ev
     if ev.spec != spec:
@@ -69,11 +69,7 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
         for k, a, b in zip(ev.knobs, values, values + u*np.asarray(spec['scales']))})
     # The live evaluation and its optimizer stay bound to the commissioning line.
     ev = copy(ev)
-    ev.model = load_radiating_checkpoint(candidate, clean)
-    ev.last_twiss = ev.model.twiss()
-    ev.last_off = ev.off_twiss(ev.last_twiss)
-    ev.last_vector = ev.fit_vector(ev.blocks(ev.last_twiss, ev.last_off))
-    ev.validate()
+    ev.readback(load_radiating_checkpoint(candidate, clean))
     # Restore the absolute reporting thresholds for the independent reload.
     ev.settings = settings
     failures = list(dict.fromkeys(result['failures'] + ev.acceptance()))

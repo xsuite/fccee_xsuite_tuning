@@ -20,7 +20,7 @@ from corr_chromatic_optics import report_json
 from ip_joint_correction import JointEvaluation
 import ip_response_cache as cache
 from corr_chromatic_dy_and_coupling import (
-    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingEvaluation, JointOrbitTuneFeedback,
+    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection, JointOrbitTuneFeedback,
     RetryTuneFeedback, fit_chromatic_dy_and_coupling, rdt_response)
 from radiation_tools import save_json
 
@@ -79,7 +79,7 @@ def run(seed, clean, orbit, ref, response, *, source=None, output=None):
             feedback = JointOrbitTuneFeedback
         tune_limit = feedback.tune_tolerance if FIT.check_after_tune else 1e-7
         record['tune_tolerance'] = tune_limit
-        ev = ChromaticDyAndCouplingEvaluation(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
+        ev = ChromaticDyAndCouplingCorrection(model, feedback(model, baseline, orbit), IP, ref.base_off, FIT)
         if ev.spec != ref.spec:
             raise ValueError('Joint response metadata mismatch')
         record['before'] = ev.metrics()
@@ -89,11 +89,7 @@ def run(seed, clean, orbit, ref, response, *, source=None, output=None):
         candidate = folder / 'candidate.json.gz'
         model.line.to_json(candidate)
         check = load_model(candidate, clean)
-        ev.model = check
-        ev.last_twiss = check.twiss()
-        ev.last_off = ev.off_twiss(ev.last_twiss)
-        ev.last_vector = ev.fit_vector(ev.blocks(ev.last_twiss, ev.last_off))
-        ev.validate()
+        ev.readback(check)
         failures = ev.acceptance()
         reloaded_orbit = ev.feedback.errors(ev.last_twiss)
         reloaded_tunes = [ev.last_twiss.qx - baseline.qx, ev.last_twiss.qy - baseline.qy]

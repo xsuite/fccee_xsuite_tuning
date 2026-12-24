@@ -249,7 +249,8 @@ def test_repair_only_changes_violated_bpm_predictions(monkeypatch, failure):
     ev.optimizer = skew.build_chromatic_dy_and_coupling_optimizer(ev, response)
     original = [c.limit for c in ev.optimizer.constraints]
     attempts = []
-    def check(response, vector, target, total, groups, fit, *, optimizer):
+    def check(response, vector, target, total, groups, fit, *, optimizer, measured):
+        assert measured is None
         attempts.append(groups[0]['radius'])
         assert [g['radius'] for g in groups[1:]] == [1., 1.]
         assert [c.limit for c in optimizer.constraints] == [attempts[-1]*.01, .01, .0085]

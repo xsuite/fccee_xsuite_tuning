@@ -26,7 +26,7 @@ from corr_joint_ip import load_radiating_checkpoint
 from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
-from ip_acquisition import IPOpticsAcquisition, MultiMomentumCorrection
+from ip_acquisition import ChromaticOpticsReading, IPOpticsAcquisition, MultiMomentumCorrection
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import joint_limits, target_issues, regressions, require_finite, warning_issues
@@ -491,22 +491,6 @@ def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_setti
 
 def objective(evaluation,residual,total):
     return float(residual[evaluation.fit]@residual[evaluation.fit]+.03**2*(total@total))
-
-
-class ChromaticOpticsReading(dict):
-    """Tables by momentum, with the same data in the nominal response row order."""
-
-    def __init__(self, tables, acquisition, vector, scales):
-        super().__init__(tables)
-        self.acquisition = acquisition
-        self.vector = vector
-        self.value = vector * scales
-
-    def __getitem__(self, key):
-        # Keep the synchronous table at 0. distinct from response row zero.
-        if isinstance(key, tuple) and key[0] == 'value':
-            return self.value[key[1]]
-        return super().__getitem__(key)
 
 
 class ChromaticOpticsMeasurement(Measurement):

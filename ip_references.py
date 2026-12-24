@@ -16,7 +16,7 @@ from corr_ip import (IPS, Evaluation, Feedback, Model, make_evaluation, nominal_
                      orbit_response_data, stage_names)
 from corr_waist import prepare_waist_matrix
 from ip_joint_correction import JointEvaluation
-from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingEvaluation, rdt_fit_rows, rdt_response
+from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection, rdt_fit_rows, rdt_response
 from radiation_tools import STEPS_R_MATRIX, save_json
 from reference_optics import lattice_digest, load_twiss, save_twiss
 from response_cache import CachedResponses, save_optimizer_responses
@@ -111,7 +111,7 @@ def nominal_chromatic_evaluation(model, feedback, settings):
     from commissioning_settings import make_commissioning_settings
     from corr_joint_ip import commissioning_joint_fit
     fit = commissioning_joint_fit(make_commissioning_settings())
-    return ChromaticDyAndCouplingEvaluation(model, feedback, settings, clean_off=None, fit=fit)
+    return ChromaticDyAndCouplingCorrection(model, feedback, settings, clean_off=None, fit=fit)
 
 
 def measure_chromatic_columns(ev, columns, report):
@@ -178,7 +178,9 @@ def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, all
         response = cache.save(path, ev.spec, matrix, n_objectives=ev.n_objectives)
         save_json(path.with_suffix('.json'), ev.spec)
     event(stage, 'cached', 'Loaded nominal IP response', response_source='nominal cache')
-    return dict(response, clean_off=ev.base_off), ev.spec
+    # Reference files also need the full nominal Twiss, including s and delta.
+    clean_off = {d: getattr(tw, 'twiss', tw) for d, tw in ev.base_off.items()}
+    return dict(response, clean_off=clean_off), ev.spec
 
 
 def save_ip_references(clean, responses, definitions, *, settings, joint):

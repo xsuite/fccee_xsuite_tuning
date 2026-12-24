@@ -15,6 +15,22 @@ class IPOpticsAcquisition(MultiMomentumAcquisition):
         self.iterations = iterations
 
 
+class ChromaticOpticsReading(dict):
+    """Tables by momentum, with the same data in the nominal response row order."""
+
+    def __init__(self, tables, acquisition, vector, scales):
+        super().__init__(tables)
+        self.acquisition = acquisition
+        self.vector = vector
+        self.value = vector * scales
+
+    def __getitem__(self, key):
+        # Keep the synchronous table at 0. distinct from response row zero.
+        if isinstance(key, tuple) and key[0] == 'value':
+            return self.value[key[1]]
+        return super().__getitem__(key)
+
+
 class MultiMomentumCorrection:
     """Acquire the full scan with feedback applied only on momentum."""
 

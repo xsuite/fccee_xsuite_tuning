@@ -11,6 +11,92 @@ from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings, propo
 LIMITS = ((0., .004, .004), (.003, .005, .005))
 
 
+def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
+    import xtrack as xt
+    from corr_ip import Model, IPSettings
+    from corr_chromatic_dy_and_coupling import (
+        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_optimizer)
+    from ip_references import measure_chromatic_columns
+
+    line = xt.Line()
+    line.set(['skew', 'feedback'], [0., 0.])
+    line.metadata['commissioning'] = dict(fixed_taper_sha256='taper')
+    line.metadata['correction_knobs'] = dict(coupling=dict(
+        knobs=['skew'], magnet_groups=[['sdy.l']]))
+    (tmp_path/'reference.json').write_text('{"reference_sha256": "ref"}')
+    settings = IPSettings(momentum_offsets=(.003,))
+    fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
+    machine = SimpleNamespace(qy=3.1, c_minus=.0001)
+
+    def twiss(*, delta0=0., **kwargs):
+        names = np.array(['bpm1', 'ipa', 'ipd', 'ipg', 'ipj', 'bpm2', 'sdy.l'])
+        data = dict(name=names, qx=2.2, qy=machine.qy + 10*delta0, qs=.01,
+                    particle_on_co=None, c_minus=machine.c_minus, c_minus_re_0=0., c_minus_im_0=0.)
+        for key in ('x', 'y', 'py', 'alfx', 'alfy', 'dx', 'dy', 'dpy', 'mux', 'muy'):
+            data[key] = np.zeros(len(names))
+        data['f1001'] = np.full(len(names), line['skew'], complex)
+        data['f1010'] = np.zeros(len(names), complex)
+        data['betx'] = np.ones(len(names))
+        data['bety'] = np.ones(len(names))
+        return xt.Table(data, col_names=[key for key, val in data.items() if np.ndim(val)])
+
+    monkeypatch.setattr(line, 'twiss', twiss)
+    kw = dict(radiation_method='kick_as_co', delta0=0., steps_R_matrix={})
+    model = Model(line, twiss(), kw, tmp_path)
+    history = [dict(orbit=dict(after=dict(x=0., y=0.)), tune_error=[0., 0.])]
+    feedback = SimpleNamespace(names=['feedback'], base=twiss(), reset=lambda: None,
+                               both=lambda: (twiss(), history))
+    nominal = ChromaticDyAndCouplingCorrection(model, feedback, settings, None, fit)
+    calls = []
+
+    def perturb(data):
+        calls.append(True)
+        data['f1001'] += 1e-5
+        data['uncertainty']['f1001'] = 1e-5
+
+    monkeypatch.setattr(nominal.measurement.optics.coupling_measurement, '_apply_noise', perturb)
+    matrix = measure_chromatic_columns(nominal, slice(None), lambda msg: None)
+    assert not calls
+    correction = ChromaticDyAndCouplingCorrection(
+        model, feedback, settings, {.003: twiss(delta0=.003)}, fit)
+    assert correction.spec == nominal.spec
+    opt = build_chromatic_dy_and_coupling_optimizer(correction, dict(matrix=matrix))
+    instrument = correction.measurement.optics.coupling_measurement
+    monkeypatch.setattr(instrument, '_apply_noise', perturb)
+    line.set(['skew', 'feedback'], [.0001, .02])
+    acquisition = correction.acquire()
+    measured = correction.measurement.from_acquisition(acquisition)
+    assert measured[0.]['f1001', 'bpm1'] == pytest.approx(.00011)
+    assert measured[.003].uncertainty['f1001'] == 1e-5
+    assert measured['value', 0] == measured[0.].qx
+    np.testing.assert_array_equal(correction.measurement.from_acquisition(acquisition).vector,
+                                  measured.vector)
+    assert len(calls) == 2
+    metrics = opt.compute_metrics(measured)
+    assert metrics['off_momentum']['+0.0030']['bpm_rdt_rms']['f1001'] == pytest.approx(.00011)
+    assert opt.goal(measured)
+    step = correction.correction_direction(measured)
+    assert step[0] == pytest.approx(-.00011, abs=1e-9)
+
+    machine.qy, machine.c_minus = 3.15, .0006
+    line.set(['skew', 'feedback'], [-.0002, .03])
+    other = correction.measure()
+    correction.retain(other)
+    correction.correction_direction(other)
+    assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.02)
+    assert not opt.goal(other)
+    assert correction.acceptance(other, verify_c_minus=False) == []
+
+    monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
+    monkeypatch.setattr(opt.vary[0], 'container', {})
+    np.testing.assert_array_equal(correction.correction_direction(measured), step)
+    assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.07)
+    assert opt.compute_metrics(measured) == metrics
+    assert opt.goal(measured) and len(calls) == 4
+    correction.restore(acquisition)
+    np.testing.assert_array_equal(line.get(['skew', 'feedback']), [.0001, .02])
+
+
 def test_complex_prediction_and_knob_derivative():
     rng = np.random.default_rng(132613)
     n = 15
