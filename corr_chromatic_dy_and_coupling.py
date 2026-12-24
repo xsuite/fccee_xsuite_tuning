@@ -293,7 +293,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         verification = self.acceptance(self.measured)
         result.update(fit_failures=self.fit_failures, verification_failures=verification,
                       failures=list(dict.fromkeys(self.fit_failures + verification)),
-                      metrics=self.metrics(self.measured))
+                      metrics=self.retained_metrics)
         return result
 
     def _scan_options(self, dk):
@@ -363,9 +363,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         self.retain(self.measure(ideal=self.nominal))
         return self.measured.vector
 
-    def metrics(self, measured=None):
-        if measured is None:
-            measured = self.measured
+    def _compute_metrics(self, measured):
         sync = measured[0.]
         bpm, ip = self.model.obs, self.model.ii
         result = self.model.metrics(sync)

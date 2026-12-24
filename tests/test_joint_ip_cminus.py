@@ -122,7 +122,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
         assert correction.is_accepted(measured, other) is False
     assert correction.measured is other
     assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.07)
-    assert opt.compute_metrics(measured) == metrics
+    assert opt.compute_metrics(measured) is metrics
     assert opt.goal(measured) and len(calls) == 4
     monkeypatch.setattr(feedback, 'reset', lambda: pytest.fail('Unexpected feedback reset'))
     correction.restore(acquisition)

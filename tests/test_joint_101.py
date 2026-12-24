@@ -102,12 +102,14 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         self.report['status'] = 'completed'
         self.accepted_twiss, self.accepted_metrics = model.twiss(), {}
     monkeypatch.setattr(workflow.CommissioningWorkflow, 'polish', polish)
-    retry_model = object()
+    retry_twiss = object()
+    retry_model = SimpleNamespace(twiss=lambda: retry_twiss)
     def load_retry(source, clean):
         assert source.read_bytes() == b'waist' and clean == 'clean'
         return retry_model
 
-    def fit_retry(self, current, out, report):
+    def fit_retry(self, current, out, report, *, baseline):
+        assert baseline is retry_twiss
         calls.append('retry')
         assert self.joint_fit.bpm_repair_fractions == (.5, .75, 1.)
         assert current is retry_model and self.line is None
@@ -151,7 +153,8 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
             self.ip_report.update(status='incomplete')
             return
         first = self.line is machine
-        self.chromatic_dy_and_coupling_correction = self.waist_correction
+        self.chromatic_dy_and_coupling_correction = SimpleNamespace(
+            source=self.waist_correction, last_off={.003: self.line})
         if first:
             trims.update(orbit=1., tune=2.)
             self.line.to_json = lambda p: p.write_bytes(b'normal')
@@ -161,11 +164,13 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
             issues=[dict(stage='chromatic_dy_and_coupling', message='RDT')] if case=='warning' else [])
         self.ip_report['history'].append(dict(stage='chromatic_dy_and_coupling',
                                              before=waist if first else {}, issues=warnings))
-        self._accept_ip_checkpoint(target, {})
+        self.chromatic_dy_and_coupling_correction.last_twiss = self.ip_model.twiss()
+        self._accept_ip_checkpoint(target, {}, self.chromatic_dy_and_coupling_correction)
 
     def build_optics(current, clean, feedback, settings, ip_settings, **kw):
         calls.append('normal')
         assert kw['response'] == 'response' and kw['waist'] is waist
+        assert kw['initial_off'][.003] is current.line
         first = current.line is machine
         def correct(*, report):
             if first:
@@ -174,10 +179,12 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
                     raise RuntimeError('Normal trial failed')
             elif case == 'recovery_failed':
                 raise RuntimeError('Invalid trial')
+            correction.last_twiss = current.twiss()
             return dict(objective=.5, accepted_steps=int(case != 'retained'))
-        return SimpleNamespace(model=current, correct=correct, trim_report=lambda: {},
+        correction = SimpleNamespace(model=current, correct=correct, trim_report=lambda: {}, last_off={},
                                issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
                                entrance=object(), retain=lambda reading: None)
+        return correction
 
     cls = workflow.CommissioningWorkflow
     monkeypatch.setattr(workflow, 'load_radiating_checkpoint', load_retry)
@@ -238,7 +245,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         if case == 'recovered':
             assert ns['line'] is not machine and ns['twiss'] == dict(orbit=6.)
             assert ns['waist_correction'] == 'recovered'
-            assert ns['chromatic_dy_and_coupling_correction'] == 'recovered'
+            assert ns['chromatic_dy_and_coupling_correction'].source == 'recovered'
             assert ns['chromatic_optics_report'] is ns['workflow'].chromatic_optics_report
             assert final.read_bytes() == b'recovered'
             return
@@ -264,11 +271,11 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
                  c_minus=.0004, max_ip_f1001=.0001, max_ip_f1010=.0001)
     line=SimpleNamespace(to_json=lambda p:p.write_bytes(b'trial'),get=lambda knobs:[.125],build_tracker=lambda:None,
         tracker=SimpleNamespace(track_flags=SimpleNamespace()),configure_radiation=lambda **kw:None)
-    model=SimpleNamespace(line=line,twiss=lambda:None)
+    model=SimpleNamespace(line=line,twiss=lambda:pytest.fail('Unexpected live Twiss'))
     retained = []
     line.set = lambda *args: None
     ev=SimpleNamespace(model=model, ip_settings=ip, retain=retained.append, knobs=['q'],scales=np.ones(1),
-        last=None,last_off={},off=lambda tw:{},metrics=lambda:metrics,
+        last_twiss=object(),last_off={},off=lambda tw:{},metrics=lambda:metrics,
         entrance=1., measured=2. if case=='objective' else .1,
         objective=lambda reading: reading**2, readback=lambda: None)
     checks=iter([[], ['Waist C-'] if case=='guard' else []])
@@ -277,12 +284,18 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev.issues=lambda actual:[]
     run = ip_workflow(line, tmp_path, ip, fit)
     run.ip_model, run.ip_orbit_data = model, {}
+    run.accepted_twiss = incoming = object()
+    run.accepted_off = incoming_off = {.003: object()}
     run.output, run.ready = source, True
     run.accepted_knob_values = [0.]
     run.ip_report = dict(history=[dict(before={})])
     run.chromatic_optics_prepared = (None, {}, {}, 'cache')
-    monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', lambda *a, **kw: None)
-    monkeypatch.setattr(workflow, 'build_chromatic_optics_correction', lambda *a, **kw: ev)
+    def build(model, clean, feedback, *args, **kwargs):
+        assert feedback is incoming
+        assert kwargs['initial_off'] is incoming_off
+        return ev
+    monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', lambda model, baseline, *a, **kw: baseline)
+    monkeypatch.setattr(workflow, 'build_chromatic_optics_correction', build)
     monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
     def optimize(*, report):
         report(dict(iteration=0, accepted=case!='no_step', objective=.5,
@@ -315,6 +328,8 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     assert report['retained_input']==(case!='pass')
     assert report['status']==('completed' if case=='pass' else 'retained')
     assert (out/'corrected_machine.json.gz').exists()==(case=='pass')
+    assert run.accepted_twiss is (ev.last_twiss if case == 'pass' else incoming)
+    assert run.accepted_off is (ev.last_off if case == 'pass' else incoming_off)
     assert result.read_bytes()==(b'trial' if case=='pass' else b'accepted skew')
     if case != 'no_step':
         assert json.loads((out/'normal_trims.json').read_text()) == {'q': dict(before=0., after=.125)}
@@ -373,9 +388,10 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
     line = SimpleNamespace(to_json=lambda p: p.write_bytes(b'waist' if 'waist' in p.name else b'skew'),
                            get=lambda names: [0.], cycle=lambda **kw: None)
-    model = SimpleNamespace(line=line, twiss=lambda: None, metrics=lambda tw: metrics,
+    initial = object()
+    model = SimpleNamespace(line=line, twiss=iter([initial]).__next__, metrics=lambda tw: metrics,
                             ref=SimpleNamespace(qx=170.12), kw={})
-    waist = SimpleNamespace(
+    waist = SimpleNamespace(last_twiss=object(),
         correct=lambda *, report: dict(target_met=False, metrics=metrics, objective=1., stop_reason='stalled'),
         trim_report=lambda: {})
     monkeypatch.setattr(workflow, 'build_waist_correction', lambda *a, **kw: waist)
@@ -383,7 +399,9 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     monkeypatch.setattr(workflow, 'Model', lambda *a: model)
     monkeypatch.setattr(workflow, 'orbit_response_data', lambda *a: {})
     feedback_settings = []
-    monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', lambda *a, settings: feedback_settings.append(settings))
+    def feedback(model, baseline, data, *, settings):
+        feedback_settings.append((baseline, settings))
+    monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', feedback)
     run = ip_workflow(line, tmp_path, ip, fit)
     stages = {'waist': {}, 'chromatic_dy_and_coupling': {}}
     run.ip_prepared = (model, stages, stages)
@@ -394,7 +412,8 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         assert stage['accepted_steps'] == 1
         assert stage['iterations'][0]['trials'] == [dict(cost=None)]
         return dict(objective=.5, accepted_steps=1)
-    correction = SimpleNamespace(correct=skew, metrics=lambda: joint_metrics(ip), trim_report=lambda: {})
+    correction = SimpleNamespace(correct=skew, last_twiss=object(), last_off={.003: object()},
+                                 metrics=lambda: joint_metrics(ip), trim_report=lambda: {})
     monkeypatch.setattr(workflow, 'build_chromatic_dy_and_coupling_correction', lambda *a, **kw: correction)
     monkeypatch.setattr(workflow, 'validate_skew_checkpoint', lambda *a: dict(
         metrics=joint_metrics(ip), reload_checked=True, reloaded_orbit_rms_m={'x':0.,'y':0.},
@@ -404,7 +423,8 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         run.correct_waist()
         run.correct_chromatic_dy_and_coupling()
     candidate, report = run.output, run.ip_report
-    assert feedback_settings == [ip.waist_feedback, fit.feedback]
+    assert feedback_settings == [(initial, ip.waist_feedback), (waist.last_twiss, fit.feedback)]
+    assert run.accepted_twiss is correction.last_twiss and run.accepted_off is correction.last_off
     assert run.chromatic_dy_and_coupling_correction is correction
     assert report['history'][1]['iterations'][0]['accepted']
     assert [row['stage'] for row in report['history']] == ['waist', 'chromatic_dy_and_coupling']

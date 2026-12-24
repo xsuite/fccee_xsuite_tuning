@@ -1,6 +1,7 @@
 """Combined skew/orbit acceptance through CouplingCorrection."""
 
 import importlib
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,7 +52,7 @@ def problem(monkeypatch, temp_context_default_func):
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                        coupling_rms=np.array([abs(tw.skew), 0.]), coupling_ip=0., dy_ip=0.),
         c_minus_tol=.003, dy_rms_tol=np.inf)
-    coupling.goal = lambda measured: importlib.import_module('corr_coupling').goal(coupling, measured)
+    coupling.goal = partial(importlib.import_module('corr_coupling').goal, coupling)
     cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
@@ -79,6 +80,12 @@ def problem(monkeypatch, temp_context_default_func):
 
 def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem, monkeypatch):
     p = problem
+    evaluated = []
+    compute = p.coupling.compute_metrics
+    def count_metrics(measured):
+        evaluated.append(measured)
+        return compute(measured)
+    monkeypatch.setattr(p.coupling, 'compute_metrics', count_metrics)
     original = p.cleanup.correct_orbit_at_fixed_weight
     def clean(**kwargs):
         result = original(**kwargs)
@@ -92,6 +99,11 @@ def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem,
     assert result.report['status'] == 'converged'
     assert result.report['iterations_attempted'] == 1  # Even though entry C- passes.
     assert len(p.directions) == 1 and len(p.calls) == 3
+    assert len(evaluated) == 4  # Input, cleaned baseline, rejected gain, accepted gain.
+    assert evaluated[-1] is result.measurement
+    correction = p.namespace['correction']
+    correction._goal(result.initial_measurement)
+    assert evaluated[-1] is result.initial_measurement
     first, second = result.report['trials']
     assert first['gain'] == .5 and not first['accepted']
     assert second['gain'] == .25 and second['accepted']
@@ -100,7 +112,6 @@ def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem,
     assert result.twiss.c_minus > p.kwargs['twiss'].c_minus
     assert result.report['after']['dy_rms'] == .1  # Startup has no Dy gate.
     np.testing.assert_allclose(p.line.get(['skew', 'orbit']), [.5, .105])
-    correction = p.namespace['correction']
     np.testing.assert_array_equal(correction.direction, [-2.])
     assert correction.last_trial is second
     assert p.line['on_errors'] == p.line['on_nonlinear'] == 1.

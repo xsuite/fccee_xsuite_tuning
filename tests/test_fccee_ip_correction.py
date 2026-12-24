@@ -508,8 +508,17 @@ def test_waist_targets_stop_without_calibrating_residual_floor(monkeypatch):
     settings = IPSettings(waist_alpha_tolerance=1e-4)
     opt, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
     opt.set_response(corr_waist.measure_waist_response(opt))
+    evaluated = []
+    compute = opt.compute_metrics
+    def count_metrics(measured):
+        evaluated.append(measured)
+        return compute(measured)
+    monkeypatch.setattr(opt, 'compute_metrics', count_metrics)
     rows = []
     result = opt.correction.correct(report=rows.append)
+    assert len(evaluated) == 2  # Initial reading and one accepted step.
+    assert result['metrics'] is rows[0]['metrics']
+    assert not opt.correction._goal(evaluated[0])
     assert result['stop_reason'] == 'targets_met'
     assert result['accepted_steps'] == 1
     assert result['objective'] > 0.

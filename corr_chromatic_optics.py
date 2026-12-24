@@ -175,7 +175,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
 
     stage = 'chromatic_optics'
 
-    def __init__(self, model, clean, feedback, settings, ip_settings, spec=None):
+    def __init__(self, model, clean, feedback, settings, ip_settings, spec=None, *, initial_off=None):
         self.settings, self.ip_settings = settings, ip_settings
         self.model, self.clean, self.feedback = model, clean, feedback
         self.line = model.line
@@ -194,7 +194,10 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         self.reference = optics.from_acquisition(reference)
         self.clean_off = {d: self.reference[d] for d in nominal}
 
-        initial = self.scan(feedback.base, ideal=model is clean)
+        # Share only the raw tables. This stage has its own instruments and trims.
+        if initial_off is not None and tuple(initial_off) != tuple(settings.momentum_offsets):
+            raise ValueError('Incoming off-momentum offsets differ')
+        initial = self.scan(feedback.base, off=initial_off, ideal=model is clean)
         entrance = optics.from_acquisition(initial)
         self.base = entrance[0.]
         self.base_off = {d: entrance[d] for d in nominal}
@@ -284,7 +287,8 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
     def _finish_step(self, row, trials, solver, previous):
         if not row['accepted'] and not solver['success']:
             self.restore()
-        row.update(solver=solver, trials=trials, acceptance_failures=self.failures(self.measured))
+        failures = trials[-1]['failures'] if row['accepted'] else self.failures(self.measured)
+        row.update(solver=solver, trials=trials, acceptance_failures=failures)
         if not row['accepted']:
             return 'no_improving_trial' if solver['success'] else 'solver_failed'
 
@@ -299,8 +303,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
             return accepted, dict(objective=cost, failures=failures)
         return accepted
 
-    def metrics(self, measured=None):
-        measured = self.measured if measured is None else measured
+    def _compute_metrics(self, measured):
         sync, base, bpm = measured[0.], self.base, self.model.obs
         metrics = self.model.metrics(sync)
         metrics.update(
@@ -365,8 +368,8 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
 class ChromaticOpticsEvaluation(ChromaticOpticsCorrection):
     """Keep the nominal response layout. Check the extra guards on actual optics."""
 
-    def __init__(self, *args, waist, joint_fit):
-        super().__init__(*args)
+    def __init__(self, *args, waist, joint_fit, initial_off=None):
+        super().__init__(*args, initial_off=initial_off)
         self.waist = waist
         self.joint_fit = joint_fit
         self.incoming_issues = self.issues(self.metrics())
@@ -374,9 +377,8 @@ class ChromaticOpticsEvaluation(ChromaticOpticsCorrection):
     def issues(self, metrics):
         return target_issues('chromatic_optics', metrics, self.ip_settings, self.joint_fit, self.waist)
 
-    def metrics(self, measured=None):
-        measured = self.measured if measured is None else measured
-        result = super().metrics(measured)
+    def _compute_metrics(self, measured):
+        result = super()._compute_metrics(measured)
         obs = self.model.obs
         result['dy_rms_m'] = rms(measured[0.].dy[obs])
         for d, tw in measured.items():
@@ -594,10 +596,10 @@ def goal(optimizer, measured):
 
 
 def build_chromatic_optics_correction(model, clean, feedback, settings, ip_settings, *,
-                                     response, spec, waist, joint_fit):
+                                     response, spec, waist, joint_fit, initial_off=None):
     """Bind the nominal response and the guards from the preceding IP stages."""
     correction = ChromaticOpticsEvaluation(model, clean, feedback, settings, ip_settings,
-                                           spec, waist=waist, joint_fit=joint_fit)
+                                           spec, waist=waist, joint_fit=joint_fit, initial_off=initial_off)
     build_chromatic_optics_optimizer(correction, response)
     return correction
 

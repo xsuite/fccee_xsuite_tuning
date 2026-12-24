@@ -41,7 +41,7 @@ def problem(monkeypatch, temp_context_default_func):
 
     monkeypatch.setattr(line, 'twiss4d', measure)
     p.optimizer = SimpleNamespace(measurement=module.TuneMeasurement(line), vary=[SimpleNamespace(name=key) for key in ('tune_x', 'tune_y')],
-        goal=lambda tw: np.all(abs(errors(tw)) < 1e-5),
+        goal=lambda tw, *, metrics=None: np.all(abs(errors(tw)) < 1e-5),
         compute_metrics=lambda tw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)), correction_direction=direction)
     p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
         measurement=SyntheticMeasurement(line),

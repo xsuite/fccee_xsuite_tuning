@@ -165,7 +165,7 @@ class WaistCorrection(IPCorrectionBase):
         cost, snapshot['residual'] = self.objective(snapshot, return_residual=True)
         self.retain(snapshot)
         result = self._run_iterations(cost, report)
-        result.update(metrics=self.optimizer.compute_metrics(self.measured),
+        result.update(metrics=self.retained_metrics,
                       target_met=result['stop_reason'] == 'targets_met')
         return result
 
@@ -182,7 +182,8 @@ class WaistCorrection(IPCorrectionBase):
             return 'small_improvement'
 
     def _goal(self, measured):
-        return self.optimizer.goal(measured)
+        metrics = self.retained_metrics if measured is self.measured else None
+        return self.optimizer.goal(measured, metrics=metrics)
 
     def correction_direction(self, measured, *, return_info=False):
         """Propose physical increments with the penalty anchored at stage entry."""

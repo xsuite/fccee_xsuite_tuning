@@ -100,7 +100,16 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     feedback = SimpleNamespace(names=['feedback'], base=twiss(), reset=lambda: None,
                                correct=lambda: (twiss(), []))
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
-    correction = normal.ChromaticOpticsCorrection(model, clean, feedback, settings, IPSettings())
+    off = {.003: twiss(delta0=.003)}
+    with monkeypatch.context() as patch:
+        patch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected entrance Twiss'))
+        with pytest.raises(ValueError, match='Incoming off-momentum offsets'):
+            normal.ChromaticOpticsCorrection(model, clean, feedback, settings, IPSettings(), initial_off={})
+        correction = normal.ChromaticOpticsCorrection(
+            model, clean, feedback, settings, IPSettings(), initial_off=off)
+    assert correction.entrance.twiss is feedback.base
+    assert correction.entrance.acquisition[.003].twiss is off[.003]
+    np.testing.assert_array_equal(correction.entrance.acquisition.knob_values, [0.])
     measurement = correction.measurement
     calls = []
 
@@ -138,7 +147,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert not opt.goal(correction.measured)
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
     monkeypatch.setattr(opt.vary[0], 'container', {})
-    assert opt.compute_metrics(measured) == metrics
+    assert opt.compute_metrics(measured) is metrics
     assert opt.goal(measured)
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
     indices = [target.tar[1] for target in measurement.objectives]

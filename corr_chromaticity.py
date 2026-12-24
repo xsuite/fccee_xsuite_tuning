@@ -95,8 +95,10 @@ class ChromaticityCorrection(CorrectionWithOrbit):
         super().__init__(line, optimizer=chromaticity_optimizer)
 
 
-def goal(optimizer, tw):
-    error = optimizer.compute_metrics(tw)['chromaticity_error']
+def goal(optimizer, tw, *, metrics=None):
+    if metrics is None:
+        metrics = optimizer.compute_metrics(tw)
+    error = metrics['chromaticity_error']
     return error is not None and bool(np.all(np.abs(error) < optimizer.chromaticity_tol))
 
 

@@ -366,15 +366,13 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
         if np.all(rms <= bpm_tol):
             break
         iterations = iteration
-        candidate_measurement = _try_trajectory_step(
-            optimizers, measurement, trajectory, rms, iteration=iteration,
+        step = _try_trajectory_step(
+            optimizers, measurement, trajectory, objective=np.sum(rms**2), iteration=iteration,
             max_backtracks=max_backtracks, history=history)
-        if candidate_measurement is None:
+        if step is None:
             status = 'stalled'
             break
-        trajectory = candidate_measurement
-        rms_all = _section_rms(measurement, trajectory)
-        rms = np.array([opt.compute_metrics(trajectory)['bpm_rms'] for opt in optimizers])
+        trajectory, rms, rms_all = step
     converged = bool(np.all(rms <= bpm_tol))
     if converged:
         status = 'converged'
@@ -579,15 +577,14 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
         if np.all(window_rms <= bpm_tol):
             break
         iterations = iteration
-        rms = np.array([opt.compute_metrics(trajectory)['bpm_rms'] for opt in optimizers])
-        candidate_measurement = _try_trajectory_step(
-            optimizers, measurement, trajectory, rms, iteration=iteration,
+        step = _try_trajectory_step(
+            optimizers, measurement, trajectory, iteration=iteration,
             max_backtracks=max_backtracks, history=history,
-            objective_function=_boundary_objective)
-        if candidate_measurement is None:
+            objective=_boundary_objective(optimizers, trajectory), objective_function=_boundary_objective)
+        if step is None:
             status = 'stalled'
             break
-        trajectory = candidate_measurement
+        trajectory, _, _ = step
         window_rms = _boundary_rms(optimizers, trajectory)
         history[-1]['window_rms'] = window_rms.tolist()
         logger.info(f'  Window RMS x/y [um]: turn one {1e6*window_rms[0]}, '
@@ -667,7 +664,7 @@ def _boundary_objective(optimizers, trajectory):
                      for opt in optimizers))
 
 
-def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
+def _try_trajectory_step(optimizers, measurement, trajectory, *, objective, iteration,
                          max_backtracks, history, objective_function=None):
     """Apply one combined direction with backtracking from a fixed baseline.
 
@@ -679,8 +676,8 @@ def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
         Shared acquisition action.
     trajectory : xtrack.Table
         Accepted baseline measurement.
-    rms : numpy.ndarray
-        Baseline horizontal and vertical correctable-BPM RMS in metres.
+    objective : float
+        Acceptance objective at the retained trajectory.
     iteration : int
         Iteration number for reporting.
     max_backtracks : int
@@ -693,8 +690,9 @@ def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
 
     Returns
     -------
-    trajectory : xtrack.Table or None
-        Accepted trial, or None with baseline restored if no trial improves.
+    tuple or None
+        Accepted trajectory, correctable RMS and all-BPM RMS. If no trial
+        improves, restore the baseline and return None.
     """
     line = measurement.line
     knobs = [vary.name for optimizer in optimizers for vary in optimizer.vary]
@@ -705,9 +703,6 @@ def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
         direction = np.array(line.get(knobs)) - baseline
     finally:
         line.set(knobs, baseline)
-    objective = np.sum(rms**2)
-    if objective_function is not None:
-        objective = objective_function(optimizers, trajectory)
     for backtrack in range(max_backtracks + 1):
         gain = 2.**(-backtrack)
         try:
@@ -719,9 +714,8 @@ def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
         except Exception:
             line.set(knobs, baseline)
             raise
-        candidate_objective = np.sum(candidate_rms**2)
-        if objective_function is not None:
-            candidate_objective = objective_function(optimizers, candidate_measurement)
+        candidate_objective = (np.sum(candidate_rms**2) if objective_function is None
+                               else objective_function(optimizers, candidate_measurement))
         accepted = bool(candidate_objective < objective)
         history.append(dict(iteration=iteration, gain=gain, accepted=accepted,
                             rms_x=float(candidate_rms[0]), rms_y=float(candidate_rms[1]),
@@ -733,7 +727,7 @@ def _try_trajectory_step(optimizers, measurement, trajectory, rms, *, iteration,
             f'all BPMs = {1e6*candidate_rms_all[0]:.3f}/{1e6*candidate_rms_all[1]:.3f} um; '
             f'{"accepted" if accepted else "rejected"}')
         if accepted:
-            return candidate_measurement
+            return candidate_measurement, candidate_rms, candidate_rms_all
         line.set(knobs, baseline)
     return None
 

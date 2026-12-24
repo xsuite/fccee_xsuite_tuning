@@ -19,6 +19,7 @@ def check_inner_feedback(iterations):
 class IPCorrectionBase(Correction):
     """Keep trial measurements separate from the retained state and the live line."""
 
+    measured = None
     knob_regularization_weight = .03
     default_gains = (1., .5, .25, .125, .0625)
 
@@ -27,6 +28,7 @@ class IPCorrectionBase(Correction):
         self.history = []
         self.result = None
         cost = initial_objective
+        self.retained_metrics = self.optimizer.compute_metrics(self.measured)
 
         def prepare_scan(dk):
             return dict(current_cost=cost, **self._scan_options(dk))
@@ -36,8 +38,9 @@ class IPCorrectionBase(Correction):
             previous = cost
             if accepted:
                 cost = trials[-1]['objective']
+                self.retained_metrics = self.optimizer.compute_metrics(self.measured)
             row = dict(iteration=index, accepted=accepted, accepted_steps=self.accepted_steps,
-                       objective=cost, metrics=self.optimizer.compute_metrics(self.measured))
+                       objective=cost, metrics=self.retained_metrics)
             reason = self._finish_step(row, trials, solver, previous)
             self.history.append(row)
             if report is not None:
@@ -90,6 +93,8 @@ class IPCorrectionBase(Correction):
 
     def retain(self, measured):
         """Keep a reading for inspection and the next step, without touching the line."""
+        if measured is not self.measured:
+            self.retained_metrics = None
         self.measured = measured
         self.last_twiss = measured.twiss
 
@@ -115,6 +120,7 @@ class ChromaticOpticsReading(dict):
         self.feedback = acquisition.iterations
         self.vector = vector
         self.value = vector * scales
+        self.metrics = None
 
     def __getitem__(self, key):
         # Keep the synchronous table at 0. distinct from response row zero.
@@ -125,6 +131,13 @@ class ChromaticOpticsReading(dict):
 
 class MultiMomentumCorrection(IPCorrectionBase):
     """Acquire the full scan with feedback applied only on momentum."""
+
+    def metrics(self, measured=None):
+        """Share diagnostics across guards and reports for this stage's reading."""
+        measured = self.measured if measured is None else measured
+        if measured.metrics is None:
+            measured.metrics = self._compute_metrics(measured)
+        return measured.metrics
 
     def off(self, sync, line=None, offsets=None):
         offsets = self.settings.momentum_offsets if offsets is None else offsets

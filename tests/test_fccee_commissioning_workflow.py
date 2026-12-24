@@ -82,14 +82,14 @@ def problem(monkeypatch, tmp_path):
                     tw = line.twiss4d()
                     tw.c_minus, tw.original_ready = p.polished_c_minus, p.polished_ready
                     status = p.polishing_status
-                metrics = squeeze.combined_correction.evaluate(tw)
+                metrics = evaluate(tw)
                 if status == 'converged' and not metrics['all_targets_met']:
                     status = 'stalled'
                 return SimpleNamespace(twiss=tw, measurement=tw, metrics=metrics,
                     report=dict(status=status, iterations_attempted=2, **metrics))
             if len(p.prepared) == 1 and p.start_ready:
                 tw = line.twiss4d()
-                return SimpleNamespace(twiss=tw, measurement=tw,
+                return SimpleNamespace(twiss=tw, measurement=tw, metrics=evaluate(tw),
                     report=dict(status='converged', on_momentum_ready=True, iterations_attempted=0))
             mode = p.initial_mode if len(p.prepared) == 1 else p.mode
             # Every stage can change a different trim; all must roll back on rejection.
@@ -100,7 +100,7 @@ def problem(monkeypatch, tmp_path):
                 raise KeyError('Injected failure')
             ready = mode != 'reject' and (mode != 'first_reject' or len(p.prepared) > 2)
             tw = line.twiss4d()
-            return SimpleNamespace(twiss=tw, measurement=tw,
+            return SimpleNamespace(twiss=tw, measurement=tw, metrics=evaluate(tw),
                 report=dict(status='converged' if ready else 'stalled',
                             on_momentum_ready=ready, all_targets_met=ready and mode != 'reject_chromaticity', iterations_attempted=2))
         def clean_initial(*, co_guess, require_ready):
@@ -135,7 +135,6 @@ def problem(monkeypatch, tmp_path):
                 all_targets_met=ready and chromaticity_ready is not False)
         return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromaticity=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
             reference_twiss=None, tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
-            evaluate=evaluate,
             orbit_cleanup=SimpleNamespace(run=clean_initial,
                 correct_orbit_at_fixed_weight=clean_destination))
     monkeypatch.setattr(module, 'CommissioningCorrection', prepare)

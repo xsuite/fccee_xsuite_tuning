@@ -1,6 +1,7 @@
 """Optional tune correction inside a combined trial, using the shared tune stage."""
 
 import importlib
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,7 +20,7 @@ def inner(problem, monkeypatch):
     def errors(tw):
         return np.array([tw.qx-.31, tw.qy-.32])
     p.tunes = SimpleNamespace(measurement=tune_module.TuneMeasurement(p.line), vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
-        goal=lambda tw: np.all(abs(errors(tw)) < 1e-5),
+        goal=lambda tw, *, metrics=None: np.all(abs(errors(tw)) < 1e-5),
         compute_metrics=lambda tw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)),
         correction_direction=lambda tw: -errors(tw))
     p.tune_correction = tune_module.TuneCorrection(p.line, tune_optimizer=p.tunes)
@@ -47,7 +48,7 @@ def test_global_feedback_can_use_the_ip_stopping_rules(inner, orbit_limit, solve
     p = inner
     p.variance = 0.
     # The standalone tune stage would already stop at this point.
-    p.tunes.goal = lambda tw: abs(tw.qx - .31) < .015
+    p.tunes.goal = lambda tw, *, metrics=None: abs(tw.qx - .31) < .015
     settings = FeedbackSettings(max_tune_steps=5, tune_tolerance=1e-6,
                                 orbit_tolerance_m=orbit_limit)
     feedback = GlobalOrbitTuneFeedback(p.measurement, settings=settings,
@@ -197,7 +198,7 @@ def test_coupling_can_use_the_same_inner_tune_correction(inner):
         c_minus_tol=.003, dy_rms_tol=np.inf,
         objective=lambda tw: tw.quad**2+tw.kick**2,
         correction_direction=lambda tw, **kw: np.array([-2*tw.quad]))
-    optimizer.goal = lambda measured: module.goal(optimizer, measured)
+    optimizer.goal = partial(module.goal, optimizer)
     correction = module.CouplingCorrection(p.line, coupling_optimizer=optimizer)
     feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=p.cleanup,
         orbit_corrector_strength_weight=100., tune_correction=p.tune_correction, tune_gains=(1., .5))

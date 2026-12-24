@@ -1,6 +1,7 @@
 """Exercise the coupling/optics sequence with inner tunes and final-state readiness."""
 
 import importlib
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -83,9 +84,9 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
     coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), compute_metrics=coupling_metrics,
         settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
         c_minus_tol=.003, dy_rms_tol=.003)
-    coupling.goal = lambda measured: module.corr_coupling.goal(coupling, measured)
+    coupling.goal = partial(module.corr_coupling.goal, coupling)
     optics = SimpleNamespace(compute_metrics=optics_metrics,
-        goal=lambda m: m.twiss.phase < .0003 and abs(m.twiss.tune) < 1e-5,
+        goal=lambda m, *, metrics=None: m.twiss.phase < .0003 and abs(m.twiss.tune) < 1e-5,
         measurement=SyntheticMeasurement(line, readout=measured))
     orbit_cleanup = SimpleNamespace(measurement=SyntheticMeasurement(line),
         optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
@@ -211,8 +212,8 @@ def test_disabled_stage_goal_does_not_block_enabled_goals(monkeypatch, disabled_
     phase = SyntheticMeasurement(line)
     coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), c_minus_tol=.0003,
         compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)),
-        goal=lambda m: m.c_minus < .0003)
-    optics = SimpleNamespace(measurement=phase, goal=lambda m: disabled_stage != 'optics',
+        goal=lambda m, *, metrics=None: m.c_minus < .0003)
+    optics = SimpleNamespace(measurement=phase, goal=lambda m, *, metrics=None: disabled_stage != 'optics',
         compute_metrics=lambda m: dict(phase_rms=np.zeros(2), dx_rms=0., tune_error=np.zeros(2)))
 
     class Stage:
@@ -259,11 +260,11 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
     phase = SyntheticMeasurement(line)
     coupling = SimpleNamespace(measurement=phase, c_minus_tol=.003,
         compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)),
-        goal=lambda m: m.c_minus < .003)
-    optics = SimpleNamespace(measurement=phase, goal=lambda m: True,
+        goal=lambda m, *, metrics=None: m.c_minus < .003)
+    optics = SimpleNamespace(measurement=phase, goal=lambda m, *, metrics=None: True,
         compute_metrics=lambda m: dict(phase_rms=np.zeros(2), dx_rms=0., tune_error=np.zeros(2)))
     qprime = SyntheticMeasurement(line, readout=lambda tw: reads.append(tw.c_minus) or {})
-    chromaticity = SimpleNamespace(measurement=qprime, goal=lambda m: abs(m.dqx) < .1,
+    chromaticity = SimpleNamespace(measurement=qprime, goal=lambda m, *, metrics=None: abs(m.dqx) < .1,
         compute_metrics=lambda m: dict(chromaticity_error=[m.dqx, 0.], objective=m.dqx**2))
     class Stage:
         def __init__(self, name):
@@ -296,6 +297,12 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
     correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
     correction.enabled.chromaticity = enabled
+    evaluated = []
+    evaluate = correction.evaluate
+    def record(measured):
+        evaluated.append(measured)
+        return evaluate(measured)
+    monkeypatch.setattr(correction, 'evaluate', record)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(1.,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True, feedback=FeedbackSettings(),
         tunes=SimpleNamespace(gains=(1.,)), chromaticity=SimpleNamespace(gains=(1.,)))
@@ -303,6 +310,9 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
                                 orbit_corrector_strength_weight=100.)
     assert result.metrics['all_targets_met']
     assert calls[:4] == ['coupling', 'optics', 'coupling', 'optics']
+    # Reuse the readiness check when Q' is skipped, recheck after each new reading.
+    assert len(evaluated) == (5 if enabled else 2)
+    assert evaluated[-1] is result.measurement
     if enabled:
         assert calls[4:] == ['chromaticity', 'coupling', 'optics', 'chromaticity']
         assert all(value < .003 for value in reads)

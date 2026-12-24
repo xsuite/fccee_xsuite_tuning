@@ -195,8 +195,8 @@ class CommissioningCorrection:
                 kick_rms=float(np.sqrt(np.mean(kicks**2))), kick_max=float(np.max(np.abs(kicks))))
 
         # Check each optimizer's goals on this retained machine state.
-        coupling_target_met = coupling.goal(measured_coupling)
-        optics_target_met = optics.goal(measured_optics)
+        coupling_target_met = coupling.goal(measured_coupling, metrics=coupling_metrics)
+        optics_target_met = optics.goal(measured_optics, metrics=optics_metrics)
         tune_target_met = tunes.goal(measured_tunes)
 
         # Combine all readiness criteria and return the metrics together.
@@ -207,7 +207,8 @@ class CommissioningCorrection:
             measured_chromaticity = acquisition.get(self.chromaticity_optimizer.measurement)
             chromaticity_metrics = {key: np.asarray(value).tolist() for key, value in
                 self.chromaticity_optimizer.compute_metrics(measured_chromaticity).items()}
-            chromaticity_target_met = self.chromaticity_optimizer.goal(measured_chromaticity)
+            chromaticity_target_met = self.chromaticity_optimizer.goal(
+                measured_chromaticity, metrics=chromaticity_metrics)
         all_targets_met = (orbit_ready and tune_target_met
             and (not self.enabled.coupling or coupling_target_met)
             and (not self.enabled.optics or optics_target_met)
@@ -261,9 +262,13 @@ class CommissioningCorrection:
             previous_values = np.array(line.get(all_knobs))
             iteration_report = dict(iteration=iteration, stages={})
             history.append(iteration_report)
+            checked_optics = None
             for stage in stages:
-                if stage == 'chromaticity' and not self.evaluate(measured_optics)['on_momentum_ready']:
-                    continue
+                if stage == 'chromaticity':
+                    checked_optics = measured_optics
+                    metrics = self.evaluate(checked_optics)
+                    if not metrics['on_momentum_ready']:
+                        continue
                 logger.info('Correction stage: %s (iteration %d).', stage, iteration,
                             extra={'event': 'stage_started', 'progress': {'stage': stage, 'iteration': iteration}})
                 stage_started = perf_counter()
@@ -304,7 +309,9 @@ class CommissioningCorrection:
                     status = stage_result.report['status']
                     break
 
-            metrics = self.evaluate(measured_optics)
+            # A skipped or unchanged chromaticity step leaves the same reading.
+            if measured_optics is not checked_optics:
+                metrics = self.evaluate(measured_optics)
             iteration_report.update(metrics)
             logger.info(f'Outer iteration {iteration}: C-={metrics["coupling"]["c_minus"]:.3g}, '
                      f'Dy RMS={metrics["coupling"]["dy_rms"]:.3g} m, '

@@ -152,10 +152,11 @@ def compute_metrics(optimizer, tw):
     )
 
 
-def goal(optimizer, tw):
-    m = optimizer.compute_metrics(tw)
-    return bool(abs(m['c_minus']) < optimizer.c_minus_tol
-                and m['dy_rms'] < optimizer.dy_rms_tol)
+def goal(optimizer, tw, *, metrics=None):
+    if metrics is None:
+        metrics = optimizer.compute_metrics(tw)
+    return bool(abs(metrics['c_minus']) < optimizer.c_minus_tol
+                and metrics['dy_rms'] < optimizer.dy_rms_tol)
 
 
 def print_metrics(optimizer, tw, *, log=print):

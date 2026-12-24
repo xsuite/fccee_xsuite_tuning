@@ -129,10 +129,11 @@ def phase_metrics(optimizer, measured):
                 objective_variance=phase_objective_variance(optimizer.targets, measured, residual))
 
 
-def phase_goal(optimizer, measured):
-    metrics = phase_diagnostics(optimizer, measured)
-    return bool(np.all(metrics['phase_rms'] < optimizer.phase_rms_tol)
-                and np.all(metrics['phase_max'] < optimizer.phase_max_tol)
+def phase_goal(optimizer, measured, *, metrics=None):
+    if metrics is None:
+        metrics = phase_diagnostics(optimizer, measured)
+    return bool(np.all(np.asarray(metrics['phase_rms']) < optimizer.phase_rms_tol)
+                and np.all(np.asarray(metrics['phase_max']) < optimizer.phase_max_tol)
                 and metrics['dx_rms'] < optimizer.horizontal_dispersion_rms_tol
                 and np.all(np.abs(metrics['tune_error']) < optimizer.tune_tol))
 

@@ -32,7 +32,7 @@ class CorrectionWithOrbit(Correction):
         self.orbit_tune_feedback = None
         self.correction_knobs = [vary.name for vary in optimizer.vary]
         self.knob_names = self.correction_knobs
-        self.measured = self.accepted_knob_values = None
+        self.measured = self.retained_metrics = self.accepted_knob_values = None
         self.direction = self.last_trial = self.report = None
 
     @property
@@ -76,7 +76,7 @@ class CorrectionWithOrbit(Correction):
             if alternate_orbit and (min_iterations or not self._goal(measured)
                                     or not orbit_tune_feedback.orbit_ready(measured)):
                 measured, orbit_report = orbit_tune_feedback.clean_orbit(measured)
-                baseline = self._metrics(measured)
+                baseline = self.retained_metrics if measured is self.measured else self._metrics(measured)
                 self._validate(measured, baseline)
                 self.retain(measured)
                 self.retained_metrics = baseline
@@ -194,7 +194,8 @@ class CorrectionWithOrbit(Correction):
         return self.optimizer.correction_direction(measured)
 
     def _goal(self, measured):
-        return self.optimizer.goal(measured)
+        metrics = self.retained_metrics if measured is self.measured else None
+        return self.optimizer.goal(measured, metrics=metrics)
 
     def _accept(self, before, after):
         return dict(accepted=bool(after['objective'] < before['objective']))
