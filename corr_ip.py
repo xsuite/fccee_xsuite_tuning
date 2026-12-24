@@ -1,12 +1,10 @@
 """IP waist and joint dispersion/coupling correction with reusable responses."""
-from contextlib import contextmanager
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from pathlib import Path
 import hashlib
 import inspect
 import json
 import logging
-import time
 
 import numpy as np
 import xtrack as xt
@@ -16,7 +14,6 @@ from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer
 from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
 from response_cache import CachedResponses
 from machine_preparation import prepare_nominal_machine
-from radiation_tools import save_json
 from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correction_kwargs,
                                      reference_twiss)
 from optics_scan import OpticsScan
@@ -322,27 +319,3 @@ def record_joint_quality(progress, settings, joint_fit):
         row['warnings'] = warning_issues(row['issues'])
     progress['issues'] = waist['issues'] + skew['issues']
     progress['warnings'] = waist['warnings'] + skew['warnings']
-
-
-@contextmanager
-def ip_progress(source, output, settings, joint_fit, *, waist_reference=None):
-    """Publish one progress file for the waist and chromatic Dy and coupling stages."""
-    output.mkdir(parents=True, exist_ok=True)
-    started = time.perf_counter()
-    progress = dict(status='running', input=str(source), history=[], settings=asdict(settings),
-                    scope='Waist and simultaneous on- and off-momentum Dy and coupling correction',
-                    joint_fit=asdict(joint_fit))
-    if waist_reference is not None:
-        progress['waist_reference'] = waist_reference
-    save_json(output/'progress.json', progress)
-    try:
-        yield progress
-    except Exception as exc:
-        progress.update(status='failed', error=repr(exc), elapsed_s=time.perf_counter() - started)
-        save_json(output/'progress.json', progress)
-        logger.exception('IP correction failed, retaining the input checkpoint',
-                         extra={'event': 'ip_finished', 'progress': progress})
-        raise
-    progress['elapsed_s'] = time.perf_counter() - started
-    save_json(output/'progress.json', progress)
-    logger.info('IP correction %s', progress['status'], extra={'event': 'ip_finished', 'progress': progress})

@@ -253,7 +253,8 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
 
 
 @pytest.mark.parametrize('case', ['pass', 'grid', 'no_step', 'guard', 'objective', 'exception', 'invalid_input'])
-def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, case):
+def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, case, caplog):
+    caplog.set_level('INFO', logger=normal.__name__)
     ip = commissioning_ip_settings()
     fit = commissioning_joint_fit(make_commissioning_settings())
     source=tmp_path/'input.json.gz'
@@ -284,6 +285,10 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     monkeypatch.setattr(workflow, 'build_chromatic_optics_correction', lambda *a, **kw: ev)
     monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
     def optimize(*, report):
+        report(dict(iteration=0, accepted=case!='no_step', objective=.5,
+                    trials=[dict(gain=1., predicted=np.array([.5, np.nan]))]))
+        saved = json.loads((out/'progress.json').read_text())
+        assert saved['iterations'][0]['trials'][0]['predicted'] == [.5, None]
         if case=='exception':raise RuntimeError('unstable')
         ev.result = dict(initial_objective=1., objective=.5, accepted_steps=int(case!='no_step'),
                          stop_reason='test')
@@ -301,6 +306,10 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         return
     run.correct_chromatic_optics()
     result, report = run.output, run.chromatic_optics_report
+    updates = [r.progress for r in caplog.records if getattr(r, 'event', None) == 'chromatic_optics_progress']
+    assert [update['iteration'] for update in updates if 'iteration' in update] == [0]
+    assert all('iterations' not in update for update in updates)
+    assert len(report['iterations']) == 1
     assert retained == ([] if case == 'pass' else [ev.entrance])
     assert source.read_bytes()==b'accepted skew'
     assert report['retained_input']==(case!='pass')
@@ -324,6 +333,35 @@ def test_incompatible_joint_settings_fail_before_global_work(tmp_path, offsets, 
     with pytest.raises(ValueError, match=reason):
         runner.run_commissioning(config, ip_settings=ip)
     assert not config.output_dir.exists()
+
+
+def test_waist_checkpoint_failure_preserves_fit_and_progress(tmp_path, monkeypatch):
+    ip = commissioning_ip_settings()
+    fit = commissioning_joint_fit(make_commissioning_settings())
+    def fail_save(path):
+        raise OSError('Cannot write checkpoint')
+
+    line = SimpleNamespace(to_json=fail_save)
+    run = ip_workflow(line, tmp_path, ip, fit)
+    run.ip_model = SimpleNamespace(twiss=lambda: None, metrics=lambda tw: {})
+    run.ip_prepared = (None, {'waist': {}}, {'waist': {}})
+    run.ip_orbit_data = {}
+    monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', lambda *a, **kw: None)
+
+    def correct(*, report):
+        report(dict(iteration=0, accepted=True, objective=.25))
+        saved = json.loads((run.ip_dir/'progress.json').read_text())
+        assert saved['history'][0]['iterations'][0]['objective'] == .25
+        return dict(objective=.25, target_met=True, stop_reason='targets_met')
+
+    monkeypatch.setattr(workflow, 'build_waist_correction', lambda *a, **kw: SimpleNamespace(correct=correct))
+    with pytest.raises(OSError, match='Cannot write checkpoint'):
+        with workflow.ip_progress(tmp_path/'global', run.ip_dir, ip, fit) as run.ip_report:
+            run.correct_waist()
+    saved = json.loads((run.ip_dir/'progress.json').read_text())
+    assert saved['status'] == 'failed'
+    assert saved['history'][0]['stop_reason'] == 'targets_met'
+    assert saved['history'][0]['objective'] == .25
 
 
 @pytest.mark.parametrize('custom_feedback', [False, True])
@@ -351,7 +389,10 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     run.ip_prepared = (model, stages, stages)
     def skew(*, report):
         assert (run.ip_dir/'after_waist.json.gz').read_bytes() == b'waist'
-        report(dict(iteration=0, accepted=True, accepted_steps=1))
+        report(dict(iteration=0, accepted=True, accepted_steps=1, trials=[dict(cost=np.inf)]))
+        stage = json.loads((run.ip_dir/'progress.json').read_text())['history'][1]
+        assert stage['accepted_steps'] == 1
+        assert stage['iterations'][0]['trials'] == [dict(cost=None)]
         return dict(objective=.5, accepted_steps=1)
     correction = SimpleNamespace(correct=skew, metrics=lambda: joint_metrics(ip), trim_report=lambda: {})
     monkeypatch.setattr(workflow, 'build_chromatic_dy_and_coupling_correction', lambda *a, **kw: correction)

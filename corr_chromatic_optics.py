@@ -3,7 +3,6 @@
 Responses are prepared on the clean reference only. Actual trials restore the
 BPM orbit and tunes and must pass independently evaluated optics guards.
 """
-from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -12,12 +11,10 @@ import inspect
 import json
 import logging
 import re
-import time
 
 import numpy as np
 import xtrack as xt
 from corr_ip import FEEDBACK_SOURCES, IPSettings, Model, IPOrbitTuneFeedback, nominal_model, orbit_response_data
-from radiation_tools import report_json, save_json
 from corr_chromatic_dy_and_coupling import rms
 from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
@@ -680,35 +677,3 @@ def validate_chromatic_optics_checkpoint(correction, candidate):
     failures.extend(f"Invalid optics at {row['offset']:+.4f}" for row in grid if 'error' in row)
     return dict(validation=grid, ip_targets_met=stages, metrics=actual,
                 objective=final, failures=failures)
-
-
-@contextmanager
-def chromatic_optics_progress(source, output, settings, ip_settings):
-    """Keep the progress file and viewer in sync through validation and failure."""
-    source = source.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    started = time.perf_counter()
-    report = dict(status='preparing', input=str(source), output=str(source),
-                  input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-                  settings=asdict(settings), ip_limits=asdict(ip_settings), iterations=[],
-                  accepted_steps=0, retained_input=True, response_source='nominal cache')
-
-    def publish(status, message, **data):
-        report.update(status=status, message=message, elapsed_s=time.perf_counter()-started, **data)
-        save_json(output/'progress.json', report_json(report))
-        event(status, message, limits=report['settings'], **{
-            k: v for k, v in report.items() if k not in ('status', 'message', 'iterations', 'settings')
-            and (k != 'iteration' or 'iteration' in data)})
-
-    publish('preparing', 'Preparing chromatic optics')
-    try:
-        yield report, publish
-    except FileNotFoundError:
-        publish('failed', 'Required input or cache missing, run preparation first')
-        raise
-    except Exception as error:
-        publish('failed', 'Chromatic optics evaluation failed', error=repr(error))
-        raise
-    finally:
-        logger.info(report['message'], extra={'event': 'chromatic_optics_finished', 'progress': {
-            k: v for k, v in report.items() if k != 'iterations'}})

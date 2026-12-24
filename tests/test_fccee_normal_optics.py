@@ -6,6 +6,7 @@ import xtrack as xt
 import corr_chromatic_optics as normal
 from corr_ip import IPSettings
 from constraints import constrained_step
+from radiation_tools import report_json
 
 
 def test_masked_objective_still_enforces_excluded_guard_rows():
@@ -51,7 +52,7 @@ def test_normal_offsets_follow_sawtooth_and_phase_includes_wrap():
 
 def test_nonfinite_diagnostic_is_saved_without_losing_failure_details():
     import json
-    data=normal.report_json({'settings':{'bound':1.},'trials':[{'objective':np.inf}],
+    data=report_json({'settings':{'bound':1.},'trials':[{'objective':np.inf}],
         'metrics':{'x':np.array([np.nan,1.])}})
     assert json.loads(json.dumps(data,allow_nan=False))==dict(
         settings=dict(bound=1.),trials=[dict(objective=None)],metrics=dict(x=[None,1.]))

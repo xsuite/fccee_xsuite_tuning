@@ -14,13 +14,14 @@ import xtrack as xt
 
 from commissioning_correction import CommissioningCorrection
 from corr_threading import thread_trajectory, close_trajectory
-from corr_ip import (IPOrbitTuneFeedback, Model, event as ip_event, ip_progress,
+from corr_ip import (IPOrbitTuneFeedback, Model,
                      orbit_response_data, record_joint_quality, reloaded_feedback_issues)
 from corr_waist import build_waist_correction
 from corr_chromatic_dy_and_coupling import build_chromatic_dy_and_coupling_correction
 from corr_joint_ip import load_radiating_checkpoint, skew_preservation_settings, validate_skew_checkpoint
-from corr_chromatic_optics import (build_chromatic_optics_correction, chromatic_optics_progress,
+from corr_chromatic_optics import (build_chromatic_optics_correction,
                                    validate_chromatic_optics_input, validate_chromatic_optics_checkpoint)
+from correction_progress import CorrectionProgress, ip_progress, chromatic_optics_progress
 from ip_response_cache import fingerprint
 from correction_quality import (final_issues, needs_coupling_recovery, recovery_improves,
                                 require_finite, warning_issues)
@@ -375,23 +376,12 @@ class CommissioningWorkflow:
                                        settings=settings.waist_feedback)
         correction = self.waist_correction = build_waist_correction(
             model, feedback, initial, settings=settings, response=responses['waist'], spec=specs['waist'])
-        row = dict(stage='waist', response_source='nominal cache', iterations=[])
-        self.ip_report['history'].append(row)
-        ip_event('waist', 'correcting', 'Fitting IP waist', response_source=row['response_source'])
-
-        def report_iteration(item):
-            row['iterations'].append(item)
-            save_json(self.ip_dir/'progress.json', self.ip_report)
-            ip_event('waist', 'correcting', 'IP correction trial evaluated',
-                     response_source=row['response_source'], **item)
-
-        outcome = correction.correct(report=report_iteration)
-        row.update(outcome, elapsed_s=perf_counter()-started)
+        progress = CorrectionProgress('waist', self.ip_dir, self.ip_report)
+        outcome = correction.correct(report=progress.record_iteration)
+        progress.record_result(outcome, elapsed_s=perf_counter()-started)
         self.line.to_json(self.ip_dir/'after_waist.json.gz')
         save_json(self.ip_dir/'waist_trims.json', correction.trim_report())
-        save_json(self.ip_dir/'progress.json', self.ip_report)
-        ip_event('waist', 'completed' if outcome['target_met'] else 'incomplete',
-                 f"IP stage finished: {outcome['stop_reason']}", response_source=row['response_source'], **outcome)
+        progress.finish_ip_stage()
 
     def _fit_chromatic_dy_and_coupling(self, model, output, report):
         """Use the same fit and checkpoint checks for commissioning and the recovery retry."""
@@ -418,40 +408,25 @@ class CommissioningWorkflow:
 
     def correct_chromatic_dy_and_coupling(self):
         """Finish the IP checkpoint and report absolute limits after reloading it."""
-        stage = 'chromatic_dy_and_coupling'
-        progress = self.ip_report
-        waist = progress['history'][0]
+        waist = self.ip_report['history'][0]
         require_finite(waist['metrics'], 'waist')
         require_finite(waist['objective'], 'waist objective')
-        row = dict(stage=stage, iterations=[], response_source='nominal cache')
-        progress['history'].append(row)
-        ip_event(stage, 'correcting', 'Fitting chromatic Dy and coupling', response_source=row['response_source'])
-
-        def report_iteration(item):
-            item = report_json(item)
-            row['accepted_steps'] = item['accepted_steps']
-            row['iterations'].append(item)
-            save_json(self.ip_dir/'progress.json', progress)
-            ip_event(stage, 'correcting', 'Chromatic Dy and coupling trial evaluated',
-                     response_source=row['response_source'], **item)
-
+        progress = CorrectionProgress('chromatic_dy_and_coupling', self.ip_dir, self.ip_report)
         self.chromatic_dy_and_coupling_correction, candidate, outcome = self._fit_chromatic_dy_and_coupling(
-            self.ip_model, self.ip_dir, report_iteration)
-        row.update(report_json(outcome))
-        record_joint_quality(progress, self.ip_settings, self.joint_fit)
-        ip_event(stage, 'completed' if row['target_met'] else 'incomplete',
-                 'Chromatic Dy and coupling correction accepted' if row['target_met']
-                 else 'Chromatic Dy and coupling targets unmet',
-                 **{k: v for k, v in row.items() if k not in ('stage', 'iterations')})
+            self.ip_model, self.ip_dir, progress.record_iteration)
+        row = progress.record_result(outcome)
+        record_joint_quality(self.ip_report, self.ip_settings, self.joint_fit)
+        progress.finish_ip_stage()
         result = self.ip_dir/'corrected_machine.json.gz'
         shutil.copy2(candidate, result)
         metrics = row['metrics']
-        accepted = not row['acceptance_failures'] and not progress['issues'] and all(
-            step['target_met'] for step in progress['history'])
-        progress.update(status='completed', accepted=accepted, targets_met=accepted, after=metrics,
-                        output=str(result), acceptance_failures=row['acceptance_failures'],
-                        synchrobetatron_tune_residual=float(
-                            metrics['qx'] - int(self.ip_model.ref.qx) - 2.2*abs(metrics['qs'])))
+        failures = row['acceptance_failures']
+        accepted = not failures and not self.ip_report['issues'] and all(
+            step['target_met'] for step in self.ip_report['history'])
+        self.ip_report.update(status='completed', accepted=accepted, targets_met=accepted, after=metrics,
+                              output=str(result), acceptance_failures=failures,
+                              synchrobetatron_tune_residual=float(
+                                  metrics['qx'] - int(self.ip_model.ref.qx) - 2.2*abs(metrics['qs'])))
         self._accept_ip_checkpoint(result, metrics)
 
     def _accept_ip_checkpoint(self, path, metrics):
@@ -478,8 +453,8 @@ class CommissioningWorkflow:
         correction = None
         retained = True
         try:
-            with chromatic_optics_progress(self.output, output, settings, self.ip_settings) as (report, publish):
-                self.chromatic_optics_report = report
+            with chromatic_optics_progress(self.output, output, settings, self.ip_settings) as progress:
+                report = self.chromatic_optics_report = progress.report
                 clean, spec, response, path = self.chromatic_optics_prepared
                 report['cache'] = str(path)
                 feedback = IPOrbitTuneFeedback(model, model.twiss(), self.ip_orbit_data,
@@ -489,38 +464,27 @@ class CommissioningWorkflow:
                     waist=waist, joint_fit=self.joint_fit)
                 report.update(joint_fit=asdict(self.joint_fit), taper_preserved=True)
                 validate_chromatic_optics_input(correction, report)
-                publish('correcting', 'Fitting BPM phases, Dx and tunes using the nominal cache',
-                        metrics=report['before'])
-
-                def report_iteration(row):
-                    report['iterations'].append(row)
-                    publish('correcting', 'Chromatic optics trial evaluated', **row)
-
-                fit = correction.correct(report=report_iteration)
-                report.update(fit)
+                progress.start_optics()
+                fit = correction.correct(report=progress.record_iteration)
+                progress.record_result(fit)
                 require_finite(fit['objective'], 'chromatic optics objective')
                 if not fit['accepted_steps']:
-                    publish('retained', 'Input retained — no admissible improvement', after=report['before'])
+                    progress.retain_input()
                     return
                 candidate = output/'normal_candidate.json.gz'
                 self.line.to_json(candidate)
                 save_json(output/'normal_trims.json', correction.trim_report())
-                publish('validating', 'Reloading the chromatic optics candidate with its saved taper')
+                progress.validating_optics()
                 check = validate_chromatic_optics_checkpoint(correction, candidate)
-                publish('validating', 'Checked joint constraints and validation offsets',
-                        validation=check['validation'], ip_targets_met=check['ip_targets_met'])
-                report['candidate_metrics'] = check['metrics']
+                progress.checked_optics(check)
                 if check['failures']:
-                    publish('retained', 'Input retained: final validation failed', stop_reason='validation_failed',
-                            candidate=str(candidate), acceptance_failures=check['failures'], after=report['before'])
+                    progress.retain_input(candidate, check['failures'])
                     return
 
                 result = output/'corrected_machine.json.gz'
                 issues = correction.issues(check['metrics'])
                 shutil.copy2(candidate, result)
-                publish('completed', 'Chromatic optics improvement accepted', output=str(result.resolve()),
-                        retained_input=False, after=check['metrics'], objective=check['objective'],
-                        acceptance_failures=[], issues=issues, warnings=warning_issues(issues), targets_met=not issues)
+                progress.finish_optics(result, check, issues)
                 self._accept_ip_checkpoint(result, check['metrics'])
                 retained = False
         finally:
@@ -532,19 +496,10 @@ class CommissioningWorkflow:
 
     def retry_chromatic_dy_and_coupling(self, waist, output):
         """Retry from the saved waist on a separate machine before refitting the IP."""
-        output.mkdir(parents=True, exist_ok=True)
-        iterations = []
-
-        def report_iteration(row):
-            iterations.append(report_json(row))
-            save_json(output/'progress.json', dict(status='running', iterations=iterations))
-            ip_event('chromatic_dy_and_coupling', 'correcting',
-                     'Recovery chromatic Dy and coupling trial evaluated', **iterations[-1])
-
+        progress = CorrectionProgress.retry(output)
         model = load_radiating_checkpoint(waist, self.ip_prepared[0])
-        _, candidate, row = self._fit_chromatic_dy_and_coupling(model, output, report_iteration)
-        save_json(output/'progress.json', report_json(dict(row, iterations=iterations,
-            joint_fit=asdict(self.joint_fit), input=str(waist), output=str(candidate))))
+        _, candidate, row = self._fit_chromatic_dy_and_coupling(model, output, progress.record_iteration)
+        progress.finish_retry(row, self.joint_fit, waist, candidate)
         if reloaded_feedback_issues(row):
             raise ValueError('Recovery chromatic Dy and coupling failed orbit or tune validation after reload')
         return candidate

@@ -308,8 +308,14 @@ stage runs as follows.
 ```python
 correction = build_waist_correction(
     model, feedback, initial, settings=settings, response=response, spec=spec)
-result = correction.correct(report=report_iteration)  # report is optional
+progress = CorrectionProgress('waist', self.ip_dir, self.ip_report)
+result = correction.correct(report=progress.record_iteration)
 ```
+
+[`CorrectionProgress`](correction_progress.py) saves each iteration in
+`progress.json` and sends an update to the viewer. The correction retains
+its own `history` and `result` even when you call `correction.correct()`
+without a reporting callback.
 
 The builders bind the nominal response and the targets for the incoming machine.
 All three controllers use [`IPCorrectionBase`](ip_acquisition.py) to keep the
@@ -1653,7 +1659,7 @@ requires an OpenMP-capable compiler, e.g. `export CC="$CONDA_PREFIX/bin/clang"`.
 | `corr_tune.py`, `corr_chromaticity.py` | Tune and chromatic corrections. |
 | [`response_builders.py`](response_builders.py) | Analytical orbit, normal-quadrupole, and skew-quadrupole responses. |
 | [`error_ramp_workflow.py`](error_ramp_workflow.py) | Adaptive error/nonlinear ramp using the shared commissioning correction engine. |
-| [`progress_log.py`](progress_log.py), [`progress_viewer.py`](progress_viewer.py), [`viewer/`](viewer/) | Structured progress logging and a local read-only HTML/JavaScript dashboard. |
+| [`correction_progress.py`](correction_progress.py), [`progress_log.py`](progress_log.py), [`progress_viewer.py`](progress_viewer.py), [`viewer/`](viewer/) | Structured progress logging and a local read-only HTML/JavaScript dashboard. |
 | [`tests/`](tests/) | Focused installation, response, workflow, and analysis checks. |
 
 Read the [response-matrix note](doc/response_matrices.pdf) for the equations,
