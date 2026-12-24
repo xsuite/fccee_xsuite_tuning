@@ -59,6 +59,21 @@ class CouplingMeasurement(Measurement):
         self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(line)
         self.tune_measurement = tune_measurement or TuneMeasurement(line)
 
+    @staticmethod
+    def add_rdt_views(data):
+        """Expose NumPy views so Table need not evaluate a complex expression per BPM."""
+        columns = []
+        for key in ('f1001', 'f1010'):
+            data[key + '.real'] = data[key].real
+            data[key + '.imag'] = data[key].imag
+            columns.extend([key + '.real', key + '.imag'])
+        return columns
+
+    def _read(self, acquisition):
+        data, columns = super()._read(acquisition)
+        # Use the final arrays after readout effects, including any replacements.
+        return data, columns + self.add_rdt_views(data)
+
     def _extract(self, acquisition):
         twiss = acquisition.twiss
         dispersion = acquisition.get(self.dispersion_measurement)

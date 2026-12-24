@@ -83,29 +83,38 @@ def test_coupling_installer_rejects_existing_knobs(coupling_problem, tmp_path, r
 @pytest.fixture
 def coupling_response_problem(coupling_problem, monkeypatch):
     import xdeps as xd
+    from response_builders import skew_quadrupole_response
 
     install, line = coupling_problem
     module = importlib.import_module('corr_coupling')
     knobs = install(line)
-    # The response has quantity blocks, while observations deliberately reverse table order.
-    matrix = np.random.default_rng(42).normal(size=(10, 2))
-    monkeypatch.setattr(module, 'skew_quadrupole_response',
-                        lambda *args: (matrix.copy(), np.array([.5, 2.])))
+    def optics():
+        # The split and unsplit magnet midpoints give scales .5 and 2.
+        return xd.Table(dict(
+            name=np.array(['sf.0', 'unused', 'sd']), particle_on_co=object(),
+            completed_init='periodic', periodic=True, qx=.31, qy=.32, c_minus=.002,
+            s=np.array([0., 4., 5.]), betx=np.full(3, 2.), bety=np.full(3, 2.),
+            alfx=np.array([1., 0., 2.]), alfy=np.array([1., 0., 2.]),
+            mux=np.array([0., .11, .18]), muy=np.array([0., .08, .15]),
+            f1001=np.array([.1 + .2j, 10j, .3 + .4j]),
+            f1010=np.array([.5 + .6j, 20j, .7 + .8j]),
+            dx=np.array([.4, 0., .2]), dpx=np.array([.1, 0., -.02]),
+            dy=np.array([.01, 30., .02])), col_names=['name', 'f1001', 'f1010', 'dx', 'dy'])
+
+    reference = optics()
+    groups = line.metadata['correction_knobs']['coupling']['magnet_groups']
+    # Standalone responses group by quantity, with BPMs deliberately in reverse ring order.
+    matrix, scales = skew_quadrupole_response(line, reference, groups, ['sd', 'sf.0'])
+    np.testing.assert_allclose(scales, [.5, 2.])
 
     def evaluate(co_guess=None, **kwargs):
         changes = matrix @ np.array(line.get(knobs))
-        tw = xd.Table(dict(
-            name=np.array(['sf.0', 'unused', 'sd']), particle_on_co=object(),
-            completed_init='periodic', periodic=True, qx=.31, qy=.32, c_minus=.002,
-            f1001=np.array([.1 + .2j, 10j, .3 + .4j]),
-            f1010=np.array([.5 + .6j, 20j, .7 + .8j]),
-            dx=np.zeros(3), dy=np.array([.01, 30., .02])), col_names=['name', 'f1001', 'f1010', 'dx', 'dy'])
+        tw = optics()
         tw.f1001[[2, 0]] += changes[:2] + 1j * changes[2:4]
         tw.f1010[[2, 0]] += changes[4:6] + 1j * changes[6:8]
         tw.dy[[2, 0]] += changes[8:]
         return tw
 
-    reference = evaluate()
     monkeypatch.setattr(line, 'twiss', evaluate)
     monkeypatch.setattr(line, 'twiss4d', evaluate)
     return module, line, knobs, matrix, reference, evaluate
@@ -129,6 +138,83 @@ def test_coupling_targets_match_response_in_observation_order(coupling_response_
     np.testing.assert_allclose(status.residue, expected @ errors)
     opt.run_lstsq(action_results=[tw])
     np.testing.assert_allclose(line.get(knobs), 0., atol=1e-14)
+
+
+def test_coupling_targets_and_varies_drive_response_cache_and_step(
+        coupling_response_problem, monkeypatch, tmp_path):
+    from response_cache import CachedResponses, save_optimizer_responses
+    module, line, _, blocks, reference, evaluate = coupling_response_problem
+    original_targets = module.build_coupling_targets
+    original_vary = module.build_coupling_vary
+    selected = [('dy', 'sf.0'), ('f1001.imag', 'sd'), ('f1010.real', 'sd')]
+
+    def targets(*args):
+        by_key = {t.tar: t for t in original_targets(*args)}
+        by_key['dy', 'sf.0'].tag = 'dispersion at split magnet'
+        return [by_key[key] for key in selected]
+
+    def build(response=None):
+        return module.build_coupling_corr_optimizer(
+            line, reference, observation_names=['sd', 'sf.0'], response=response)
+
+    monkeypatch.setattr(module, 'build_coupling_targets', targets)
+    monkeypatch.setattr(module, 'build_coupling_vary', lambda *args: original_vary(*args)[::-1])
+    opt = build()
+    np.testing.assert_array_equal(opt.response.matrix, blocks[[9, 2, 4], ::-1])
+    np.testing.assert_allclose([v.weight for v in opt.vary], [2., .5])
+    measured = opt.measurement.from_twiss(evaluate())
+    measured.f1010[0] += .01j
+    assert opt.objective(measured) == 0.
+    np.testing.assert_array_equal(opt.correction_direction(measured), [0., 0.])
+    previous = opt.response.to_dict(include_svd=True)
+
+    # Adding one row to the definition also changes the objective and step.
+    selected.insert(1, ('f1010.imag', 'sf.0'))
+    expanded = build()
+    expected = blocks[[9, 7, 2, 4], ::-1]
+    np.testing.assert_array_equal(expanded.response.matrix, expected)
+    with pytest.raises(ValueError, match='Response shape'):
+        build(previous)
+    save_optimizer_responses(tmp_path, {'coupling': expanded})
+    def unexpected(*args, **kwargs):
+        pytest.fail('Cache reuse must skip analytical derivatives and SVD factorization')
+    monkeypatch.setattr(module, 'skew_quadrupole_derivatives', unexpected)
+    monkeypatch.setattr(np.linalg, 'svd', unexpected)
+    restored = build(CachedResponses(tmp_path)['coupling'])
+    assert restored.objective(measured) == pytest.approx(.01**2 / 2)
+    step = np.linalg.lstsq(expected, [0., -.01, 0., 0.], rcond=None)[0]
+    np.testing.assert_allclose(restored.correction_direction(measured), step, atol=1e-14)
+
+
+def test_coupling_acceptance_uses_active_weights_and_original_reading(
+        coupling_response_problem, commissioning_settings):
+    module, line, _, _, reference, evaluate = coupling_response_problem
+    opt = module.build_coupling_corr_optimizer(
+        line, reference, observation_names=['sd', 'sf.0'], settings=commissioning_settings)
+    correction = module.CouplingCorrection(line, coupling_optimizer=opt)
+    correction.rescale_tunes = True
+    before = opt.measurement.from_twiss(evaluate())
+    before['qx'] += .05
+    before.f1001[2] += .01
+    after = opt.measurement.from_twiss(evaluate())
+    after.dy[0] += .002
+    correction._direction(before)
+    assert correction._metrics(before)['objective'] == pytest.approx(.01**2/2)
+
+    def accepted():
+        return correction._accept(correction._metrics(before), correction._metrics(after))['accepted']
+
+    assert not accepted()
+    dy = next(t for t in opt.targets if t.tar == ('dy', 'sf.0'))
+    dy.weight = 1.
+    assert accepted()
+    dy.active = False
+    after.dy[0] += .01
+    assert opt.objective(after) == 0.
+    assert not opt.goal(after)  # The physical Dy limit still covers all BPMs.
+    after.dy[:] = reference.dy
+    after['c_minus'] = .01
+    assert not opt.goal(after)
 
 
 @pytest.fixture
@@ -163,6 +249,11 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
     before = np.array(line.get(knobs))
     tw = opt.measurement.from_twiss(evaluate())
     original = {key: tw[key].copy() for key in ('f1001', 'f1010', 'dy')}
+    subset = tw.rows[['sd', 'sf.0']]
+    for key in ('f1001', 'f1010'):
+        for part in ('real', 'imag'):
+            assert np.shares_memory(tw[f'{key}.{part}'], tw[key])
+            np.testing.assert_array_equal(subset[f'{key}.{part}'], getattr(subset[key], part))
     r_minus = (tw.f1001 - reference.f1001)[[2, 0]]
     r_plus = (tw.f1010 - reference.f1010)[[2, 0]]
     dy = (tw.dy - reference.dy)[[2, 0]]

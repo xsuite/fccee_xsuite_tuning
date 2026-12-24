@@ -288,54 +288,56 @@ def normal_quadrupole_response(
     return matrix, scales
 
 
-def skew_quadrupole_response(line, reference, groups, observations):
-    """Joint f1001/f1010/Dy derivative per integrated skew strength [m^-1].
-
-    Each group is one physical sextupole, possibly split into several elements.
-    Its skew strength is distributed in proportion to piece length. Responses
-    use the coil midpoint. Rows: Re/Im f1001, Re/Im f1010, Dy.
-    """
-    skew_groups = groups
-    indices = reference.rows.indices[observations]
-    skew_indices = reference.rows.indices[[names[0] for names in skew_groups]]
-    skew_lengths = np.array(
-        [sum(line.get(n).length for n in names) for names in skew_groups]
-    )
-    ell = skew_lengths / 2
-    skew_beta, skew_mu = {}, {}
+def skew_quadrupole_optics(line, reference, groups):
+    """Midpoint optics and trim scales for physical sextupoles, including split magnets."""
+    skew_indices = reference.rows.indices[[names[0] for names in groups]]
+    ell = np.array([sum(line.get(n).length for n in names) for names in groups]) / 2
+    optics = dict(s=reference.s[skew_indices] + ell,
+                  dx=reference.dx[skew_indices] + ell * reference.dpx[skew_indices])
     for plane in 'xy':
         beta = reference['bet' + plane][skew_indices]
         alpha = reference['alf' + plane][skew_indices]
-        skew_beta[plane] = beta - 2 * alpha * ell + (1 + alpha**2) / beta * ell**2
-        skew_mu[plane] = reference['mu' + plane][skew_indices] + np.arctan2(
+        optics['bet' + plane] = beta - 2 * alpha * ell + (1 + alpha**2) / beta * ell**2
+        optics['mu' + plane] = reference['mu' + plane][skew_indices] + np.arctan2(
             ell, beta - alpha * ell
         ) / (2 * np.pi)
-    skew_scale = 1 / np.sqrt(skew_beta['x'] * skew_beta['y'])
-    source_s = reference.s[skew_indices] + ell
-    wrap = source_s[None, :] > reference.s[indices, None]
+    optics['scale'] = 1 / np.sqrt(optics['betx'] * optics['bety'])
+    return optics
+
+
+def skew_quadrupole_derivatives(reference, optics, observations):
+    """Return each BPM observable's derivative per integrated skew strength [m^-1]."""
+    indices = reference.rows.indices[observations]
+    wrap = optics['s'][None, :] > reference.s[indices, None]
     dmu = {
         plane: reference['mu' + plane][indices, None]
-        - skew_mu[plane][None, :]
+        - optics['mu' + plane][None, :]
         + wrap * reference['q' + plane]
         for plane in 'xy'
     }
-    coupling_blocks = []
-    for sign in (-1, 1):
+    derivatives = {}
+    for key, sign in [('f1001', -1), ('f1010', 1)]:
         response = (
-            np.sqrt(skew_beta['x'] * skew_beta['y'])[None, :]
+            np.sqrt(optics['betx'] * optics['bety'])[None, :]
             * np.exp(2j * np.pi * (dmu['x'] + sign * dmu['y']))
             / (4 * (1 - np.exp(2j * np.pi * (reference.qx + sign * reference.qy))))
         )
-        coupling_blocks.extend([response.real, response.imag])
+        derivatives[key + '.real'] = response.real
+        derivatives[key + '.imag'] = response.imag
     # A thin skew quad gives delta(py) = delta(ksl[1])*x. Differentiating
     # with respect to delta gives a vertical kick Dx*delta(ksl[1]). In the
     # clean straight sextupole, propagate Dx to the same midpoint as beta/mu.
-    skew_dx = reference.dx[skew_indices] + ell * reference.dpx[skew_indices]
-    dispersion_response = (
-        np.sqrt(reference.bety[indices, None] * skew_beta['y'][None, :])
+    derivatives['dy'] = (
+        np.sqrt(reference.bety[indices, None] * optics['bety'][None, :])
         * np.cos(2 * np.pi * dmu['y'] - np.pi * reference.qy)
         / (2 * np.sin(np.pi * reference.qy))
-        * skew_dx[None, :]
+        * optics['dx'][None, :]
     )
-    coupling_response = np.vstack(coupling_blocks + [dispersion_response])
-    return coupling_response, skew_scale
+    return derivatives
+
+
+def skew_quadrupole_response(line, reference, groups, observations):
+    """Standalone matrix in Re/Im f1001, Re/Im f1010, Dy block order and knob scales."""
+    optics = skew_quadrupole_optics(line, reference, groups)
+    derivatives = skew_quadrupole_derivatives(reference, optics, observations)
+    return np.vstack(list(derivatives.values())), optics['scale']

@@ -838,11 +838,11 @@ analytical derivative. Stopping goals, safety limits and diagnostics remain
 explicit decisions. A term that preserves the incoming optics, for example,
 can contribute to the fit without becoming a stopping condition.
 
-The [IP waist](corr_waist.py), [tune](corr_tune.py), [chromaticity](corr_chromaticity.py)
-and [phase optics](corr_optics.py) fits follow this rule. The coupling response
-still defines rows separately. When updating a module, test that adding a
-target in one place changes both the regenerated response and the step
-computed from a saved measurement.
+The [IP waist](corr_waist.py), [tune](corr_tune.py), [chromaticity](corr_chromaticity.py),
+[phase optics](corr_optics.py) and [global coupling](corr_coupling.py) fits
+follow this rule. When updating a module, test that adding a target in one
+place changes both the regenerated response and the step computed from a
+saved measurement.
 
 ## Shared observable measurements
 
@@ -1032,9 +1032,10 @@ at the retained orbit weight and attempts one direction with backtracking.
 Coupling uses gains 1/2 through 1/512; optics and inner tunes use 1 through 1/256.
 A trial computes periodic optics with `chrom=False`, corrects orbit to the
 fixed-weight endpoint, remeasures, and optionally adjusts tunes. The complete
-endpoint must pass the BPM bounds. Coupling requires strict decrease of its
-unscaled RDT/Dy objective; optics uses the noisy phase/Dx/tune objective and
-its three-sigma margin. Tunes remain in the optics objective and goal.
+endpoint must pass the BPM bounds. Coupling requires a strict decrease of its
+weighted RDT/Dy objective on the original readings. Optics uses the noisy
+phase/Dx/tune objective and its three-sigma margin. Tunes remain in the optics
+objective and goal.
 
 `corr_tune.TuneCorrection` skips already acceptable tunes. Otherwise it tries
 one direction with backtracking and requires a smaller sum of squared weighted
@@ -1367,10 +1368,20 @@ optimizer = corr_coupling.build_coupling_corr_optimizer(
     settings=settings)
 ```
 
-Supply BPMs in `observation_names`; each BPM has equal weight. The default SVD cutoff is `rcond=1e-6`.
-Build using clean reference optics at the current beta setting. The response
-comes directly from analytic formulas, with no tracking probe or discrepancy
-gate. Model preparation and restoration of errors and trims belong to the caller.
+Supply BPMs in `observation_names`. The default fit weights each BPM equally
+and uses an SVD cutoff of `rcond=1e-6`.
+
+Edit `build_coupling_targets` and `build_coupling_vary` in
+[`corr_coupling.py`](corr_coupling.py) to change the fit. Run `100b` after
+changing its layout. The analytical response selects each row by observable
+and BPM and each column by knob name. Each physical sextupole has one integrated
+skew trim, even when the lattice splits it into several elements. The knob
+scale comes from the beta functions at the magnet midpoint. Loading an existing
+response checks these scales without recalculating the BPM derivatives.
+
+The measured table exposes `f1001.real`, `f1001.imag`, `f1010.real` and
+`f1010.imag` as views of the two complex readings. They share the same noise
+draws as the complex values.
 
 After restoring the erroneous machine and measuring it with
 `correction_twiss(line, reference=reference, chrom=False, co_guess=...)`:
@@ -1389,10 +1400,12 @@ The direction is an array of integrated skew-strength increments in
 `optimizer.vary` order. With `rescale_tunes=True`, `CouplingCorrection._direction`
 prepares this fit reading by rescaling the complex RDT residuals by the ratio
 of current to reference resonance denominators. Dispersion stays unchanged.
-The optimizer reuses the nominal response SVD. Acceptance uses the original
-reading. The objective is the unscaled mean of
-`abs(delta_f1001)**2 + abs(delta_f1010)**2 + (10 * delta_dy)**2` with the
-settings above. The combined workflow requires both `abs(c_minus) < 0.003` and
+The optimizer reuses the nominal response SVD. Acceptance requires a strict
+decrease in the sum of squares of `optimizer.weighted_residual(measured)`
+on the original reading, without tune rescaling or a noise margin. With the
+default targets and the settings above, this is the BPM mean of
+`abs(delta_f1001)**2 + abs(delta_f1010)**2 + (10 * delta_dy)**2`.
+The combined workflow requires both `abs(c_minus) < 0.003` and
 BPM vertical-dispersion residual RMS below 3 mm from the first iteration. There
 are no separate RDT or IP completion gates. `CouplingCorrection.correct()` and
 its `CorrectionWithOrbit` parent own trial gains, orbit cleanup, acceptance and

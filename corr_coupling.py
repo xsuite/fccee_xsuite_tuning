@@ -10,7 +10,7 @@ from correction_optimizer import CorrectionOptimizer
 from correction_with_orbit import CorrectionWithOrbit
 from beam_measurements import CouplingMeasurement
 from machine_layout import sextupole_groups
-from response_builders import skew_quadrupole_response
+from response_builders import skew_quadrupole_derivatives, skew_quadrupole_optics
 
 
 DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
@@ -19,6 +19,52 @@ DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
     dispersion_rms_tol=0.001,
     dispersion_weight=1.,
 )
+
+
+def build_coupling_targets(measurement, reference, observation_names, settings):
+    """Match both complex RDTs and vertical dispersion at the BPMs."""
+    rdt_weight = 1 / np.sqrt(len(observation_names))
+    dy_weight = settings.dispersion_weight / np.sqrt(len(observation_names))
+    targets = []
+    for name in observation_names:
+        for key in ('f1001', 'f1010'):
+            for part in ('real', 'imag'):
+                quantity = f'{key}.{part}'
+                targets.append(measurement.target(quantity, at=name,
+                    value=reference[quantity, name], tol=1e-15,
+                    weight=rdt_weight, tag=f'{part}_{key}@{name}'))
+        targets.append(measurement.target('dy', at=name,
+            value=reference['dy', name], tol=1e-15,
+            weight=dy_weight, tag=f'dy@{name}'))
+    return targets
+
+
+def build_coupling_vary(knobs, scales):
+    """One integrated skew trim per physical sextupole, scaled at its midpoint."""
+    return [xt.Vary(knob, step=1e-7, weight=scale)
+            for knob, scale in zip(knobs, scales, strict=True)]
+
+
+def coupling_response(optimizer, optics):
+    """Select analytical rows and magnet columns in the declared fit order."""
+    knobs = optimizer.measurement.line.metadata['correction_knobs']['coupling']['knobs']
+    magnet_index = {name: i for i, name in enumerate(knobs)}
+    columns = [magnet_index[v.name] for v in optimizer.vary]
+    sources = {key: values[columns] for key, values in optics.items()}
+
+    observations = []
+    for target in optimizer.targets:
+        if not isinstance(target.tar, tuple) or target.optimize_log:
+            raise ValueError(f'Expected a linear coupling target at a BPM, got {target.tar}')
+        observations.append(target.tar[1])
+    observations = list(dict.fromkeys(observations))
+    derivatives = skew_quadrupole_derivatives(optimizer.reference, sources, observations)
+    rows = {(key, name): row for key, block in derivatives.items()
+            for name, row in zip(observations, block, strict=True)}
+    try:
+        return np.vstack([rows[t.tar] for t in optimizer.targets])
+    except KeyError as exc:
+        raise ValueError(f'No analytical skew quadrupole response for {exc}') from exc
 
 
 def build_coupling_corr_optimizer(line, reference, *, observation_names,
@@ -34,38 +80,16 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
     """
     if settings is None:
         settings = copy(DEFAULT_COUPLING_CORR_SETTINGS)
-    circuits = line.metadata['correction_knobs']['coupling']
-    knobs = circuits['knobs']
-    # Empty observations compute only knob scales when reusing a raw response.
-    analytical_response, scales = skew_quadrupole_response(
-        line, reference, circuits['magnet_groups'],
-        observation_names if response is None else [])
-    if response is None:
-        # Analytical rows group by quantity; targets group by location.
-        response = analytical_response.reshape(5, len(observation_names), len(knobs))
-        response = response.transpose(1, 0, 2).reshape(5 * len(observation_names), len(knobs))
-
     if measurement is None:
         measurement = CouplingMeasurement(line)
         measurement.twiss_kwargs.update(twiss_kwargs)
     measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
-    rdt_weight = 1 / np.sqrt(len(observation_names))
-    dy_weight = settings.dispersion_weight / np.sqrt(len(observation_names))
-    targets = []
-    for name in observation_names:
-        for key in ('f1001', 'f1010'):
-            for part in ('real', 'imag'):
-                quantity = f'{key}.{part}'
-                targets.append(measurement.target(quantity, at=name,
-                    value=target_values[quantity, name], tol=1e-15,
-                    weight=rdt_weight, tag=f'{part}_{key}@{name}'))
-        targets.append(measurement.target('dy', at=name,
-            value=target_values['dy', name], tol=1e-15,
-            weight=dy_weight, tag=f'dy@{name}'))
+    targets = build_coupling_targets(measurement, target_values, observation_names, settings)
 
-    vary = [xt.Vary(knob, step=1e-7, weight=scale)
-            for knob, scale in zip(knobs, scales, strict=True)]
+    circuits = line.metadata['correction_knobs']['coupling']
+    optics = skew_quadrupole_optics(line, reference, circuits['magnet_groups'])
+    vary = build_coupling_vary(circuits['knobs'], optics['scale'])
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: target_values},
@@ -76,6 +100,8 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
     optimizer.reference_measurement = target_values
     optimizer.coupling_indices = reference.rows.indices[observation_names]
     optimizer.rcond = settings.rcond
+    if response is None:
+        response = coupling_response(optimizer, optics)
     optimizer.set_response(response)
     optimizer.objective = partial(objective, optimizer)
 
@@ -129,10 +155,9 @@ def compute_metrics(optimizer, tw):
 
 
 def objective(optimizer, tw):
-    """Equal-observation RDT/Dy objective, without tune-dependent rescaling."""
-    m = optimizer.compute_metrics(tw)
-    return float(np.sum(m['coupling_rms']**2)
-                 + optimizer.settings.dispersion_weight**2 * m['dy_rms']**2)
+    """Evaluate the active fit on the original reading, before tune rescaling."""
+    residual = optimizer.weighted_residual(tw)
+    return float(np.sum(residual**2))
 
 
 def goal(optimizer, tw):
@@ -155,6 +180,7 @@ def rescale_coupling_measurement(measured, reference):
         current = 1 - np.exp(2j * np.pi * (measured.qx + sign * measured.qy))
         nominal = 1 - np.exp(2j * np.pi * (reference.qx + sign * reference.qy))
         scaled[key] = reference[key] + (current / nominal) * (measured[key] - reference[key])
+    CouplingMeasurement.add_rdt_views(scaled)
     return xt.Table(scaled, col_names=measured.cols.names)
 
 
