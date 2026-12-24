@@ -64,6 +64,36 @@ def test_waist_phase_advances_include_wrap_and_ignore_common_phase(monkeypatch):
         assert rows['qx'] == 3. and rows['ip_alfx@ip'] == -.01
 
 
+def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
+    opt, _, _, readings = waist_problem(monkeypatch)
+    measurement = opt.measurement
+    beta = measurement.optics.beta_measurement
+    calls = []
+
+    def offset(data):
+        calls.append(True)
+        data['alfx'][-1] += .01
+        data['uncertainty']['alfx'] = .003
+        data['uncertainty']['betx'] = np.full(4, .02)
+
+    monkeypatch.setattr(beta, '_apply_noise', offset)
+    opt.set_response(corr_waist.measure_waist_response(opt))
+    assert not calls
+    readings.clear()
+    measured = opt.correction.measure()
+    assert measured.twiss.alfx[-1] == -.01
+    assert measured['value', 'ip_alfx@ip'] == 0.
+    assert measured.uncertainty['value'][measurement.names.index('ip_alfx@ip')] == .003
+    assert measured.uncertainty['value'][measurement.names.index('ip_log_betx@ip')] == .02
+    np.testing.assert_allclose(opt.correction_direction(measured), 0.)
+    measured.twiss.alfx[-1] = 99.
+    opt.correction.last_twiss = None
+    assert opt.compute_metrics(measured)['max_ip_alpha'] == 0.
+    assert opt.goal(measured)
+    assert len(calls) == len(readings) == 1
+    assert measured.acquisition.get(beta).alfx[-1] == 0.
+
+
 def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch):
     opt, initial, scales, readings = waist_problem(monkeypatch)
     ev = opt.measurement
@@ -118,6 +148,28 @@ def test_waist_beta_only_diagnostic_even_after_measured_fallback(monkeypatch):
     assert result['measured'] and result['target_met']
     assert result['u'][0] == pytest.approx(1/(1+.03**2))
     assert result['metrics']['bpm_beta_change_rms']['betx'] == pytest.approx(.01*result['u'][0])
+
+
+def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypatch):
+    opt, initial, scales, readings = waist_problem(monkeypatch)
+    matrix = corr_waist.measure_waist_response(opt)
+    opt.set_response(matrix)
+    calls = []
+    readings.clear()
+    def noise(data):
+        calls.append(data['alfx'][-1])
+        data['alfx'][-1] += len(calls)*1e-6
+    monkeypatch.setattr(opt.measurement.optics.beta_measurement, '_apply_noise', noise)
+    result = correct_stage(opt.correction, dict(matrix=matrix), initial, scales, None,
+        settings=opt.settings, measured=False, fallback=None, target_met=None,
+        report=lambda _: None, trial_guard=lambda tw: ['reject'])
+    assert result['stop_reason'] == 'stalled'
+    assert result['accepted_steps'] == 0
+    assert len(calls) == 6  # Initial reading and five rejected trials.
+    assert len(readings) == 7  # One additional feedback solve to restore the machine.
+    assert opt.correction.measured['value', 'ip_alfx@ip'] == pytest.approx(-.01+1e-6)
+    assert result['metrics']['max_ip_alpha'] == pytest.approx(.01-1e-6)
+    np.testing.assert_array_equal(opt.correction.model.line.get(opt.correction.knobs), initial)
 
 
 def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tmp_path):

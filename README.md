@@ -272,6 +272,21 @@ limits the normalized step, and tests decreasing gains with orbit and tune
 feedback. After `%run`, inspect `waist_correction.optimizer` and
 `ip_report['history'][0]` for the waist response, metrics and trial history.
 
+`WaistCorrection` resets the inner correctors and runs orbit and tune feedback
+for each trial. The optimizer, metrics and stopping decision share the retained
+reading. To inspect it after the line has moved on, use
+
+```python
+measured = waist_correction.measured
+optics = measured.acquisition.get(waist_correction.measurement.optics)
+optics['alfy', 'ipa']
+waist_correction.optimizer.compute_metrics(measured)
+waist_correction.optimizer.goal(measured)
+```
+
+The IP orbit readout uses the lattice frame. Local noise and BPM alignment
+effects are off by default. Nominal waist probes always bypass instrument errors.
+
 The joint fit continues on the line saved as `ip_correction/after_waist.json.gz`.
 `100c` and `101` share three declarations in
 [`corr_chromatic_dy_and_coupling.py`](corr_chromatic_dy_and_coupling.py).
@@ -869,11 +884,29 @@ saved measurement.
 ## Shared observable measurements
 
 Commissioning uses the common `Measurement` interface in `measurement.py` for
-orbit, phase advances, dispersion, coupling RDTs and tunes. A measurement
+orbit, phase advances, dispersion, coupling RDTs, tunes and IP waist optics. A measurement
 extracts simulated observables, applies `_apply_systematics(data, twiss)` and
 `_apply_noise(data)`, then retains the readings. These hooks are the extension
 points for future instrument errors. They change readout data, not the lattice
 or the source Twiss table.
+
+`MultiMomentumAcquisition` groups existing Twiss tables by local momentum
+offset. Each offset has its own `Acquisition`. Instruments shared across
+readouts are sampled once per offset. For example, with `sync` and `off`
+from the same machine state, and `off` keyed by momentum offset,
+
+```python
+from measurement import MultiMomentumAcquisition
+
+acquisition = MultiMomentumAcquisition({0.: sync, **off})
+instrument = waist_correction.measurement.optics
+readings = instrument.from_acquisition(acquisition)
+readings[0.003]['dx', instrument.phase_measurement.bpm_names[0]]
+acquisition[0.003].get(instrument.tune_measurement).qx
+```
+
+The composite `IPOpticsMeasurement` keeps lattice row names. Its `dmux` and
+`dmuy` columns give adjacent phase advances at BPMs and are undefined elsewhere.
 
 `101_correct.py` enables independent Gaussian readout noise: 1 um RMS per BPM
 and plane (threading, turn boundary and closed orbit), and 1.25e-3 RMS magnitude

@@ -18,16 +18,21 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
     ridge = .03
     if waist:
         optimizer = evaluation.optimizer
+        evaluation = optimizer.correction
 
     def evaluate_trial():
         if waist:
-            snapshot = optimizer.measurement.run()
+            snapshot = evaluation.measure()
             snapshot['residual'] = optimizer.weighted_residual(snapshot)
             return snapshot, snapshot.residual
         return None, evaluation.evaluate() - target
 
-    def retained_state():
+    def retained_state(previous=None):
         evaluation.set(values + u * scales)
+        if waist and previous is not None:
+            # Restore the feedback trims without sampling the accepted reading again.
+            evaluation.acquire()
+            return previous, previous.residual
         return evaluate_trial()
 
     def assess(snapshot):
@@ -76,7 +81,7 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
                 break
         # Discard rejected trials, including their inner orbit/tune corrections.
         if not accepted:
-            snapshot, residual = retained_state()
+            snapshot, residual = retained_state(snapshot)
             metrics, reached = assess(snapshot)
         report(dict(iteration=attempt, accepted=accepted,
                     objective=float(residual @ residual + ridge**2*(u @ u)), metrics=metrics,
@@ -101,12 +106,14 @@ def correct_stage(evaluation, response, values, scales, target, *, settings,
             # The replacement must get correction attempts, even if the nominal
             # response stalled on its last allowed iteration.
             response_attempt = 0
-            snapshot, residual = retained_state()
+            snapshot, residual = retained_state(snapshot)
             metrics, reached = assess(snapshot)
             continue
         if before - float(residual @ residual + ridge**2*(u @ u)) < settings.minimum_relative_improvement * max(before, 1.):
             stop_reason = 'small_improvement'
             break
+    if waist:
+        evaluation.measured = snapshot
     return dict(u=u, metrics=metrics, objective=float(residual @ residual + ridge**2*(u @ u)),
                 stop_reason=stop_reason, target_met=bool(reached),
                 accepted_steps=accepted_steps, attempts=attempt, measured=measured)

@@ -10,7 +10,49 @@ import xtrack as xt
 from beam_measurements import (
     CouplingMeasurement, DispersionMeasurement, PhaseOpticsMeasurement, TuneMeasurement)
 from commissioning_correction import CommissioningCorrection
-from measurement import Acquisition
+from measurement import Acquisition, MultiMomentumAcquisition
+
+
+def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
+    from beam_measurements import IPOpticsMeasurement
+
+    def state(dx):
+        data = dict(name=np.array(['a', 'ip', 'b']), qx=2.5, qy=3.5,
+                    mux=np.array([0., .5, 1.]), muy=np.array([0., .6, 1.5]),
+                    dx=np.full(3, dx), dy=np.zeros(3), betx=np.ones(3), bety=np.ones(3),
+                    alfx=np.zeros(3), alfy=np.zeros(3), x=np.zeros(3), y=np.zeros(3),
+                    f1001=np.zeros(3, complex), f1010=np.zeros(3, complex), c_minus=.001)
+        return xt.Table(data, col_names=[key for key, value in data.items() if np.ndim(value)])
+
+    tables = {0.: state(1.), .003: state(2.)}
+    optics = IPOpticsMeasurement(xt.Line(), tables[0.], observation_names=['a', 'b'])
+    calls = []
+
+    def offset(data):
+        calls.append(data['dx'][0])
+        data['dx'] += .05
+        data['dy'] += len(calls)*.001
+        data['uncertainty']['dy'] = .001
+
+    monkeypatch.setattr(optics.dispersion_measurement, '_apply_noise', offset)
+    acquisition = MultiMomentumAcquisition(tables)
+    coupling = acquisition[.003].get(optics.coupling_measurement)
+    assert calls == [2.]
+    measured = optics.from_acquisition(acquisition)
+    assert measured[.003]['dx', 'b'] == 2.05
+    assert measured[.003]['dmux', 'b'] == 1.5
+    assert measured[0.]['dy', 'ip'] == .002
+    assert measured[.003].uncertainty['dy'] == .001
+    np.testing.assert_array_equal(measured[.003].dy, coupling.dy)
+    np.testing.assert_array_equal(optics.from_acquisition(acquisition)[0.].dy, .002)
+    assert calls == [2., 1.]
+    ideal = optics.from_acquisition(MultiMomentumAcquisition(tables, ideal=True))
+    assert calls == [2., 1.]
+    assert ideal[.003].uncertainty['dy'] == 0.
+    np.testing.assert_array_equal(ideal[.003].dy, 0.)
+    np.testing.assert_array_equal(tables[.003].dx, 2.)
+    tables[.003].dx[:] = 42.
+    np.testing.assert_array_equal(measured[.003].dx, 2.05)
 
 
 def test_shared_readouts_are_lazy_and_sampled_once():

@@ -36,16 +36,37 @@ def reference_inputs(directory, settings):
                 offsets=list(settings.momentum_offsets), steps_R_matrix=STEPS_R_MATRIX)
 
 
+def waist_implementation():
+    """Include the physical readouts used in nominal waist probes."""
+    from beam_measurements import (BetaMeasurement, CouplingMeasurement, DispersionMeasurement,
+                                   IPOpticsMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
+    from corr_orbit import OrbitMeasurement
+    from measurement import Acquisition, Measurement
+    sources = (Acquisition, Measurement, IPOpticsMeasurement, BetaMeasurement,
+               CouplingMeasurement, DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, phase_advances,
+               TuneMeasurement)
+    return cache.fingerprint([lattice_digest(Path(__file__).with_name('corr_waist.py')),
+                              *(inspect.getsource(source) for source in sources)])
+
+
 def ip_directory(directory, settings, joint):
     inputs = reference_inputs(directory, settings)
     sources = [Model, Feedback, Evaluation, nominal_model, make_evaluation, cache.measure,
                JointEvaluation, rdt_fit_rows, rdt_response]
-    inputs['waist'] = lattice_digest(Path(__file__).with_name('corr_waist.py'))
+    inputs['waist'] = waist_implementation()
     inputs.update(joint=joint, ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
                   implementation=[hashlib.sha256(inspect.getsource(f).encode()).hexdigest()
                                   for f in sources],
                   workers=lattice_digest(Path(__file__).with_name('ip_response_workers.py')))
-    return directory/'ip_responses'/cache.fingerprint(inputs), inputs
+    root = directory/'ip_responses'
+    path = root/cache.fingerprint(inputs)
+    # The b514ecb probe layout is compatible only with this verified readout.
+    if not path.exists() and inputs['waist'] == '12c4c5ddeeadea5c09b61a37702129c700a8fd3de312f9f43b95767f2a1d3261':
+        previous = dict(inputs, waist='c2c7b094df2f772771488503de4f47068fc7d6c9cf528a22cb8c77c7c3170160')
+        legacy = root/cache.fingerprint(previous)
+        if (legacy/'responses.json').is_file():
+            return legacy, previous
+    return path, inputs
 
 
 def waist_spec(response):

@@ -289,7 +289,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     line.metadata = dict(commissioning=dict(fixed_taper_sha256='fixed'))
     spec = dict(knobs=['q'], scales=[.1], steps=[.025], taper='fixed', **model.kw)
     monkeypatch.setattr(corr_ip, 'build_waist_corr_optimizer', lambda *a, **kw:
-        SimpleNamespace(measurement=SimpleNamespace(), vary=[SimpleNamespace(step=.025)],
+        SimpleNamespace(correction=SimpleNamespace(), vary=[SimpleNamespace(step=.025)],
                         set_response=lambda response: None))
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
     monkeypatch.setattr(corr_ip, 'prepare_ip_responses',lambda *a,**kw:

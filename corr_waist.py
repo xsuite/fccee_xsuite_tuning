@@ -6,7 +6,9 @@ import re
 import numpy as np
 import xtrack as xt
 
+from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
+from measurement import Acquisition, Measurement
 
 
 def build_waist_targets(measurement, initial, reference):
@@ -23,8 +25,8 @@ def build_waist_targets(measurement, initial, reference):
         *targets('y', at=bpms, value=initial.y[bpms], weight=1/(2e-6*norm)),
 
         # Keep adjacent phase advances, including the pair across the ring boundary.
-        *targets('dmux', at=bpms, value=phase_advances(initial, bpms, 'x'), weight=1/(1e-3*norm)),
-        *targets('dmuy', at=bpms, value=phase_advances(initial, bpms, 'y'), weight=1/(1e-3*norm)),
+        *targets('dmux', at=bpms, value=initial.dmux[bpms], weight=1/(1e-3*norm)),
+        *targets('dmuy', at=bpms, value=initial.dmuy[bpms], weight=1/(1e-3*norm)),
 
         # Center the waist and restore nominal beta star in both planes.
         *targets('alfx', at=ips, value=0., weight=1/.01),
@@ -63,32 +65,29 @@ def waist_goal(optimizer, measured, *, metrics=None):
 
 def waist_metrics(optimizer, measured):
     measurement = optimizer.measurement
-    tw = measured.twiss
-    metrics = measurement.model.metrics(tw)
+    optics = measured.acquisition.get(measurement.optics)
+    metrics = measurement.model.metrics(optics)
     obs = measurement.model.obs
-    base = measurement.feedback.base
+    base = measurement.entrance
     metrics['bpm_beta_change_rms'] = {
-        k: float(np.sqrt(np.mean((tw[k][obs] / base[k][obs] - 1.)**2)))
+        k: float(np.sqrt(np.mean((optics[k][obs] / base[k][obs] - 1.)**2)))
         for k in ('betx', 'bety')}
     return metrics
 
 
-def phase_advances(tw, indices, plane):
-    mu = tw['mu' + plane][indices]
-    return np.diff(mu, append=mu[0] + tw['q' + plane])
-
-
-class WaistMeasurement(xt.Action):
-    """Read the requested Twiss quantities after orbit and tune feedback."""
+class WaistMeasurement(Measurement):
+    """Project retained physical optics onto the rows requested by the fit."""
 
     stage = 'waist'
 
-    def __init__(self, model, feedback):
+    def __init__(self, model, feedback, *, optics=None):
+        super().__init__(model.line, reference=model.ref)
         self.model = model
         self.feedback = feedback
+        self.optics = optics or IPOpticsMeasurement(model.line, model.ref,
+            observation_names=model.ref.name[model.obs])
         self.groups = []
         self.names = []
-        self.last_twiss = self.last_feedback = None
 
     def targets(self, quantity, *, at=None, value, weight):
         """Declare a scalar or one target per observation, in physical units."""
@@ -105,28 +104,63 @@ class WaistMeasurement(xt.Action):
         return [self.target('value', at=i, value=v, weight=weight, tol=1e-15, tag=name)
                 for i, (name, v) in enumerate(zip(names, values), first)]
 
-    def read(self, tw):
-        parts = []
+    def _extract(self, acquisition):
+        optics = acquisition.get(self.optics)
+        parts, errors = [], []
         for key, indices in self.groups:
-            if indices is None:
-                part = [tw[key]]
-            elif key in ('dmux', 'dmuy'):
-                part = phase_advances(tw, indices, key[-1])
-            elif key in ('log_betx', 'log_bety'):
-                part = np.log(tw[key[4:]][indices])
+            quantity = key.removeprefix('log_')
+            if quantity in optics:
+                values = optics[quantity]
+                sigma = optics.uncertainty[quantity]
             else:
-                part = tw[key][indices]
+                # Additional Twiss columns without an instrument model are exact.
+                values, sigma = acquisition.twiss[quantity], 0.
+            if indices is None:
+                part = np.array([values])
+            else:
+                part = values[indices]
+                if np.ndim(sigma):
+                    sigma = sigma[indices]
+            if key.startswith('log_'):
+                sigma = sigma / part
+                part = np.log(part)
             parts.append(part)
-        return np.concatenate(parts)
+            errors.append(np.broadcast_to(sigma, part.shape))
+        return dict(name=self.reference.name, value=np.concatenate(parts),
+                    uncertainty=dict(value=np.concatenate(errors))), ['name', 'value']
+
+    def read(self, tw):
+        return self.from_twiss(tw, ideal=True).value
+
+    def run(self, allow_failure=False):
+        """Xdeps action entry point, including ideal finite-difference probes."""
+        return self.optimizer.correction.measure(ideal=self._probe_kwargs is not None)
 
     def set(self, values):
-        self.model.line.set(self.knobs, values)
+        self.optimizer.correction.set(values)
 
     def evaluate(self):
         """Return physical readings for optional directional checks."""
         return self.run().value
 
-    def run(self, allow_failure=False):
+
+class WaistCorrection:
+    """Own the feedback and acquire one machine state for each trial."""
+
+    stage = 'waist'
+
+    def __init__(self, optimizer):
+        self.optimizer = optimizer
+        self.measurement = optimizer.measurement
+        self.model = self.measurement.model
+        self.feedback = self.measurement.feedback
+        self.knobs = self.measurement.knobs
+        self.last_twiss = self.last_feedback = self.measured = None
+
+    def set(self, values):
+        self.model.line.set(self.knobs, values)
+
+    def acquire(self, *, ideal=False):
         # This reset must also happen for each of Xdeps' +/- response probes.
         self.feedback.reset()
         tw, iterations = self.feedback.both()
@@ -136,15 +170,18 @@ class WaistMeasurement(xt.Action):
         if orbit_error > 1e-9 or tune_error > 1e-7:
             raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, tune error={tune_error:g}')
         self.last_twiss, self.last_feedback = tw, final
-        values = self.read(tw)
-        return xt.Table(dict(name=self.reference.name, value=values, twiss=tw),
-                        col_names=['name', 'value'])
+        return Acquisition(tw, ideal=ideal)
+
+    def measure(self, *, ideal=False):
+        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
 
 
-def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=slice(None)):
+def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=slice(None),
+                               optics=None, ideal=False):
     """Use identical targets and varies for clean probes and correction on a seed."""
-    measurement = WaistMeasurement(model, feedback)
-    targets = build_waist_targets(measurement, initial, model.ref)
+    measurement = WaistMeasurement(model, feedback, optics=optics)
+    measurement.entrance = measurement.optics.from_twiss(initial, ideal=ideal)
+    targets = build_waist_targets(measurement, measurement.entrance, model.ref)
     vary = build_waist_vary(model.line, model.ref)[columns]
     measurement.knobs = [v.name for v in vary]
     reference = measurement.reference = xt.Table(dict(
@@ -157,13 +194,15 @@ def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=sl
     optimizer.reference_measurement = reference
     optimizer.rcond = 0.
     measurement.optimizer = optimizer
+    optimizer.correction = WaistCorrection(optimizer)
     return optimizer
 
 
 def measure_waist_response(optimizer):
     """Xdeps uses Target order and physical Vary.step for centered differences."""
     try:
-        return optimizer.build_response().matrix
+        with optimizer.measurement.ideal_probes():
+            return optimizer.build_response().matrix
     finally:
         optimizer.measurement.feedback.reset()
 
@@ -173,7 +212,7 @@ def _nominal_columns(reference_dir, settings, columns):
     model = nominal_model(reference_dir, settings)
     initial = model.twiss()
     feedback = Feedback(model, initial, orbit_response_data(reference_dir))
-    opt = build_waist_corr_optimizer(model, feedback, initial, settings=settings, columns=columns)
+    opt = build_waist_corr_optimizer(model, feedback, initial, settings=settings, columns=columns, ideal=True)
     matrix = measure_waist_response(opt)
     return tuple(t.tag for t in opt.targets), [(v.name, v.step) for v in opt.vary], matrix
 

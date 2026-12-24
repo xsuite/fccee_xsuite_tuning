@@ -319,7 +319,7 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
         feedback = Feedback(nominal, nominal.twiss(), orbit_data)
         if stage == 'waist':
             from ip_references import prepare_waist_response
-            optimizer = build_waist_corr_optimizer(nominal, feedback, feedback.base, settings=settings)
+            optimizer = build_waist_corr_optimizer(nominal, feedback, feedback.base, settings=settings, ideal=True)
             responses[stage], definitions[stage] = prepare_waist_response(
                 optimizer, settings=settings, joint=joint, allow_build=allow_build, event=event)
             continue
@@ -574,7 +574,7 @@ class IPCorrection:
                     or model.kw['delta0'] != spec['delta0']
                     or model.kw['radiation_method'] != spec['radiation_method']):
                 raise ValueError('Actual waist probe settings differ from the cache')
-            evaluation = optimizer.measurement
+            evaluation = optimizer.correction
             evaluation.spec = spec
             target = None  # The optimizer owns the physical targets.
         else:
@@ -588,11 +588,12 @@ class IPCorrection:
         if settings.check_directions:
             # Compare both directions in the same units used by the fit.
             matrix = response['matrix']
-            evaluate = evaluation.evaluate
             if stage == 'waist':
                 matrix = optimizer.response.svd.matrix
                 def evaluate():
-                    return optimizer.weighted_residual(evaluation.run())
+                    return optimizer.weighted_residual(evaluation.measure(ideal=True))
+            else:
+                evaluate = evaluation.evaluate
             check = ip_response.check(matrix,evaluation.set,evaluate,values,scales,
                 directions=settings.check_directions,tolerance=settings.response_tolerance)
         row = dict(stage=stage,nominal_response_check=check,response_source='nominal cache',iterations=[])

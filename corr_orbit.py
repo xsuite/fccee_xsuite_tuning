@@ -26,6 +26,10 @@ class OrbitMeasurement(Measurement):
     ----------
     line : xtrack.Line
         Machine with installed orbit knobs and optional BPM alignment errors.
+    observation_names : sequence of str, optional
+        Read only these BPMs without collecting correction trims.
+    apply_alignment : bool, optional
+        Apply the installed BPM offsets and rolls. Defaults to True.
     noise_std : float, optional
         Independent Gaussian RMS per BPM and plane, in metres. Default is zero.
     rng : numpy.random.Generator, optional
@@ -42,15 +46,20 @@ class OrbitMeasurement(Measurement):
     Rebuild after changing BPM names, correction knobs or alignment metadata.
     """
 
-    def __init__(self, line, *, noise_std=0., rng=None, **twiss_kwargs):
+    def __init__(self, line, *, noise_std=0., rng=None, observation_names=None,
+                 apply_alignment=True, **twiss_kwargs):
         super().__init__(line, rng=rng, **dict(twiss_kwargs, only_orbit=True))
         self.noise_std = noise_std
-        circuits = line.metadata['correction_knobs']['orbit']
-        self.bpm_names = list(dict.fromkeys(
-            circuits['x']['monitors'] + circuits['y']['monitors']))
-        self.knob_names = list(dict.fromkeys(
-            circuits['x']['knobs'] + circuits['y']['knobs']))
-        self.alignment_refs = alignment_refs(line, self.bpm_names)
+        if observation_names is None:
+            circuits = line.metadata['correction_knobs']['orbit']
+            self.bpm_names = list(dict.fromkeys(
+                circuits['x']['monitors'] + circuits['y']['monitors']))
+            self.knob_names = list(dict.fromkeys(
+                circuits['x']['knobs'] + circuits['y']['knobs']))
+        else:
+            self.bpm_names = list(observation_names)
+            self.knob_names = []
+        self.alignment_refs = alignment_refs(line, self.bpm_names) if apply_alignment else None
         self.knob_refs = [line.vars[name].xdeps for name in self.knob_names]
 
     def _extract(self, acquisition):

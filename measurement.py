@@ -1,5 +1,6 @@
 """One acquisition, retained observable readings, and common readout hooks."""
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 
 import xtrack as xt
@@ -28,6 +29,24 @@ class Acquisition:
         return xt.Table(dict(data, twiss=self.twiss, acquisition=self), col_names=columns)
 
 
+class MultiMomentumAcquisition(Mapping):
+    """One independent acquisition per local momentum offset, including zero."""
+
+    def __init__(self, twiss, *, ideal=False):
+        if 0. not in twiss:
+            raise ValueError('Missing synchronous Twiss at delta=0')
+        self._states = {delta: Acquisition(tw, ideal=ideal) for delta, tw in twiss.items()}
+
+    def __getitem__(self, delta):
+        return self._states[delta]
+
+    def __iter__(self):
+        return iter(self._states)
+
+    def __len__(self):
+        return len(self._states)
+
+
 class Measurement(xt.Action):
     """Extract observables, apply readout effects, then retain the result.
 
@@ -49,7 +68,8 @@ class Measurement(xt.Action):
     def ideal_probes(self, **twiss_kwargs):
         """Use the reference orbit and bypass readout errors for numerical responses."""
         options = dict(self.twiss_kwargs, **twiss_kwargs)
-        options.setdefault('co_guess', self.reference_twiss.particle_on_co)
+        if hasattr(self.reference_twiss, 'particle_on_co'):
+            options.setdefault('co_guess', self.reference_twiss.particle_on_co)
         options.setdefault('radiation_integrals', False)
         if getattr(self.line, '_radiation_model', None) != 'mean':
             options.setdefault('delta0', 0.)
@@ -70,7 +90,13 @@ class Measurement(xt.Action):
 
     def from_twiss(self, twiss, *, ideal=False):
         """Start a new acquisition; use its get() method to share other readings."""
-        return Acquisition(twiss, ideal=ideal).get(self)
+        return self.from_acquisition(Acquisition(twiss, ideal=ideal))
+
+    def from_acquisition(self, acquisition):
+        """Read one retained state or a table per momentum, without running Twiss."""
+        if isinstance(acquisition, MultiMomentumAcquisition):
+            return {delta: state.get(self) for delta, state in acquisition.items()}
+        return acquisition.get(self)
 
     def _read(self, acquisition):
         data, columns = self._extract(acquisition)
