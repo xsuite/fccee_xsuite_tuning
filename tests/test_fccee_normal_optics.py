@@ -180,7 +180,11 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
         data['dmux'] += len(calls)*1e-5 if len(calls) <= 2 else 1e-3
 
     monkeypatch.setattr(measurement.optics.phase_measurement, '_apply_noise', shift)
+    resets = []
+    monkeypatch.setattr(feedback, 'reset', lambda: resets.append(line['trim']))
     column = normal.probe_chromatic_optics_column(correction, np.zeros(1), 0)
+    # The two probes and the final set() each reset before installing the trims.
+    assert len(resets) == 3
     assert not calls
     opt = normal.build_chromatic_optics_optimizer(correction, dict(matrix=column[:, None]),
                                                  settings=settings, measured=correction.entrance)
@@ -210,7 +214,15 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert opt.goal(measured)
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
     assert len(calls) == 4
+    retained = correction.measured
     correction.restore(acquisition)
+    assert len(resets) == 3
+    assert correction.measured is retained
+    correction.retain(measured)
+    assert correction.last_twiss is correction.last is acquisition[0.].twiss
+    assert correction.last_off[.003] is acquisition[.003].twiss
+    assert correction.last_feedback is acquisition.iterations
+    assert len(calls) == 4
     np.testing.assert_array_equal(line.get(['trim', 'feedback']), [.25, .02])
 
 

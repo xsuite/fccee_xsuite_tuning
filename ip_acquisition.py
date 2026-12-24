@@ -5,14 +5,47 @@ import numpy as np
 from measurement import MultiMomentumAcquisition
 
 
-class IPOpticsAcquisition(MultiMomentumAcquisition):
-    """Retain the settings that produced this synchronous and off-momentum scan."""
+def check_inner_feedback(iterations):
+    """Check the tight orbit and tune tolerances used by waist and nominal skew probes."""
+    final = iterations[-1]
+    orbit_error = max(final['orbit']['after'].values())
+    tune_error = max(abs(v) for v in final['tune_error'])
+    if orbit_error > 1e-9 or tune_error > 1e-7:
+        raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, tune error={tune_error:g}')
+    return final
 
-    def __init__(self, sync, off, *, line, knobs, feedback, iterations=(), ideal=False):
-        super().__init__({0.: sync, **off}, ideal=ideal)
-        self.knob_values = np.array(line.get(knobs), dtype=float)
-        self.feedback_values = np.array(line.get(feedback.names), dtype=float)
-        self.iterations = iterations
+
+class IPCorrectionBase:
+    """Keep trial measurements separate from the retained state and the live line."""
+
+    def set(self, values):
+        self.line.set(self.knobs, values)
+
+    def capture_settings(self, acquisition, *, iterations=()):
+        """Record the physical settings that produced the Twiss data."""
+        acquisition.knob_values = np.array(self.line.get(self.knobs), dtype=float)
+        acquisition.feedback_values = np.array(self.line.get(self.feedback.names), dtype=float)
+        acquisition.iterations = iterations
+        return acquisition
+
+    def measure(self, *, ideal=False):
+        """Read one trial without replacing the accepted reading."""
+        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
+
+    def retain_entrance(self, acquisition):
+        """Project the entrance acquisition once the fit rows have been declared."""
+        self.entrance = self.measurement.from_acquisition(acquisition)
+        self.retain(self.entrance)
+
+    def retain(self, measured):
+        """Keep a reading for inspection and the next step, without touching the line."""
+        self.measured = measured
+        self.last_twiss = measured.twiss
+
+    def restore(self, acquisition):
+        """Reinstall the exact trims without a feedback reset, solve or new reading."""
+        self.line.set(self.knobs, acquisition.knob_values)
+        self.line.set(self.feedback.names, acquisition.feedback_values)
 
 
 class ChromaticOpticsReading(dict):
@@ -21,6 +54,8 @@ class ChromaticOpticsReading(dict):
     def __init__(self, tables, acquisition, vector, scales):
         super().__init__(tables)
         self.acquisition = acquisition
+        self.twiss = acquisition[0.].twiss
+        self.feedback = acquisition.iterations
         self.vector = vector
         self.value = vector * scales
 
@@ -31,7 +66,7 @@ class ChromaticOpticsReading(dict):
         return super().__getitem__(key)
 
 
-class MultiMomentumCorrection:
+class MultiMomentumCorrection(IPCorrectionBase):
     """Acquire the full scan with feedback applied only on momentum."""
 
     def off(self, sync, line=None, offsets=None):
@@ -43,22 +78,22 @@ class MultiMomentumCorrection:
                     chrom=False, coupling_edw_teng=True, steps_R_matrix=kw['steps_R_matrix'])
                 for d in offsets}
 
-    def scan(self, sync, *, iterations=(), ideal=False):
-        return IPOpticsAcquisition(sync, self.off(sync), line=self.line,
-            knobs=self.knobs, feedback=self.feedback, iterations=iterations, ideal=ideal)
+    def scan(self, sync, *, off=None, iterations=(), ideal=False):
+        if off is None:
+            off = self.off(sync)
+        acquisition = MultiMomentumAcquisition({0.: sync, **off}, ideal=ideal)
+        return self.capture_settings(acquisition, iterations=iterations)
 
     def acquire(self, *, ideal=False):
         sync, iterations = self.feedback.both()
         return self.scan(sync, iterations=iterations, ideal=ideal)
 
-    def measure(self, *, ideal=False):
-        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
-
     def set(self, values):
         self.feedback.reset()
-        self.line.set(self.knobs, values)
+        super().set(values)
 
-    def restore(self, acquisition):
-        """Undo a rejected trial, including the exact inner feedback trims."""
-        self.line.set(self.knobs, acquisition.knob_values)
-        self.line.set(self.feedback.names, acquisition.feedback_values)
+    def retain(self, measured):
+        super().retain(measured)
+        self.last_off = {d: state.twiss for d, state in measured.acquisition.items() if d != 0.}
+        self.last_vector = measured.vector
+        self.last_feedback = measured.feedback

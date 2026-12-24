@@ -8,6 +8,7 @@ import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
+from ip_acquisition import IPCorrectionBase, check_inner_feedback
 from measurement import Acquisition, Measurement
 
 
@@ -73,16 +74,6 @@ def waist_metrics(optimizer, measured):
         k: float(np.sqrt(np.mean((optics[k][obs] / base[k][obs] - 1.)**2)))
         for k in ('betx', 'bety')}
     return metrics
-
-
-class WaistAcquisition(Acquisition):
-    """One synchronous Twiss and the quadrupole, orbit and tune settings that produced it."""
-
-    def __init__(self, twiss, *, line, knobs, feedback, iterations=(), ideal=False):
-        super().__init__(twiss, ideal=ideal)
-        self.knob_values = np.array(line.get(knobs), dtype=float)
-        self.feedback_values = np.array(line.get(feedback.names), dtype=float)
-        self.iterations = iterations
 
 
 class WaistMeasurement(Measurement):
@@ -154,39 +145,25 @@ class WaistMeasurement(Measurement):
         return self.run().value
 
 
-class WaistCorrection:
+class WaistCorrection(IPCorrectionBase):
     """Own the feedback and acquire one machine state for each trial."""
 
     stage = 'waist'
     knob_regularization_weight = .03
 
-    def __init__(self, optimizer):
-        self.optimizer = optimizer
-        self.measurement = optimizer.measurement
-        self.model = self.measurement.model
+    def __init__(self, measurement):
+        self.measurement = measurement
+        self.model = measurement.model
         self.line = self.model.line
-        self.feedback = self.measurement.feedback
-        self.knobs = self.measurement.knobs
-        self.entrance = self.measurement.from_acquisition(self.measurement.entrance.acquisition)
-        self.retain(self.entrance)
-
-    def set(self, values):
-        self.line.set(self.knobs, values)
+        self.feedback = measurement.feedback
+        self.knobs = measurement.knobs
 
     def acquire(self, *, ideal=False):
         # This reset must also happen for each of Xdeps' +/- response probes.
         self.feedback.reset()
         tw, iterations = self.feedback.both()
-        final = iterations[-1]
-        orbit_error = max(final['orbit']['after'].values())
-        tune_error = max(abs(v) for v in final['tune_error'])
-        if orbit_error > 1e-9 or tune_error > 1e-7:
-            raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, tune error={tune_error:g}')
-        return WaistAcquisition(tw, line=self.line, knobs=self.knobs, feedback=self.feedback,
-                                iterations=iterations, ideal=ideal)
-
-    def measure(self, *, ideal=False):
-        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
+        check_inner_feedback(iterations)
+        return self.capture_settings(Acquisition(tw, ideal=ideal), iterations=iterations)
 
     def correction_direction(self, measured):
         """Propose physical increments with the penalty anchored at stage entry."""
@@ -196,15 +173,9 @@ class WaistCorrection:
             knob_regularization_target=self.entrance.acquisition.knob_values)
 
     def retain(self, measured):
-        self.measured = measured
-        self.last_twiss = measured.twiss
+        super().retain(measured)
         rows = measured.acquisition.iterations
         self.last_feedback = rows[-1] if rows else None
-
-    def restore(self, acquisition):
-        """Restore the accepted machine without another feedback solve."""
-        self.set(acquisition.knob_values)
-        self.line.set(self.feedback.names, acquisition.feedback_values)
 
 
 def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=slice(None),
@@ -213,8 +184,8 @@ def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=sl
     measurement = WaistMeasurement(model, feedback, optics=optics)
     vary = build_waist_vary(model.line, model.ref)[columns]
     measurement.knobs = [v.name for v in vary]
-    entrance = WaistAcquisition(initial, line=model.line, knobs=measurement.knobs,
-                                feedback=feedback, ideal=ideal)
+    correction = WaistCorrection(measurement)
+    entrance = correction.capture_settings(Acquisition(initial, ideal=ideal))
     measurement.entrance = measurement.optics.from_acquisition(entrance)
     targets = build_waist_targets(measurement, measurement.entrance, model.ref)
     reference = measurement.reference = xt.Table(dict(
@@ -227,7 +198,9 @@ def build_waist_corr_optimizer(model, feedback, initial, *, settings, columns=sl
     optimizer.reference_measurement = reference
     optimizer.rcond = 0.
     measurement.optimizer = optimizer
-    optimizer.correction = WaistCorrection(optimizer)
+    optimizer.correction = correction
+    correction.optimizer = optimizer
+    correction.retain_entrance(entrance)
     return optimizer
 
 

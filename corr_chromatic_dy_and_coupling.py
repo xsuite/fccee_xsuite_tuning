@@ -11,7 +11,7 @@ import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
 from constraints import Constraint, constrained_step, response_targets
-from ip_acquisition import ChromaticOpticsReading, IPOpticsAcquisition, MultiMomentumCorrection
+from ip_acquisition import ChromaticOpticsReading, MultiMomentumCorrection, check_inner_feedback
 from measurement import Measurement, MultiMomentumAcquisition
 from correction_optimizer import CorrectionOptimizer
 from corr_ip import Evaluation, Feedback, IPS
@@ -302,12 +302,8 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
     def acquire(self, *, ideal=False):
         acquisition = super().acquire(ideal=ideal or self.nominal)
         if not isinstance(self.feedback, JointOrbitTuneFeedback):
-            # Nominal probes use the tighter tune tolerance of Evaluation.
-            final = acquisition.iterations[-1]
-            orbit_error = max(final['orbit']['after'].values())
-            tune_error = max(abs(v) for v in final['tune_error'])
-            if orbit_error > 1e-9 or tune_error > 1e-7:
-                raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, tune error={tune_error:g}')
+            # JointOrbitTuneFeedback checks its own limits on the synchronous Twiss.
+            check_inner_feedback(acquisition.iterations)
         return acquisition
 
     def _prepare_measurement(self):
@@ -315,8 +311,8 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
         optics = IPOpticsMeasurement(self.line, model.ref, observation_names=model.ref.name[model.obs])
         self.measurement = ChromaticDyAndCouplingMeasurement(self, optics=optics)
         vary = build_chromatic_dy_and_coupling_vary(self.line, model.ref)
-        initial = IPOpticsAcquisition(self.baseline, self.base_off, line=self.line,
-            knobs=[v.name for v in vary], feedback=self.feedback, ideal=self.nominal)
+        self.knobs = [v.name for v in vary]
+        initial = self.scan(self.baseline, off=self.base_off, ideal=self.nominal)
         entrance = optics.from_acquisition(initial)
         self.baseline = entrance[0.]
         self.base_off = {d: entrance[d] for d in self.base_off}
@@ -327,15 +323,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
             clean = optics.from_acquisition(reference)
             self.clean_off = {d: clean[d] for d in self.base_off}
         self.measurement.declare_fit(vary=vary)
-        self.entrance = self.measurement.from_acquisition(initial)
-        self.retain(self.entrance)
-
-    def retain(self, measured):
-        self.measured = measured
-        self.last_twiss = measured.acquisition[0.].twiss
-        self.last_off = {d: measured.acquisition[d].twiss for d in self.base_off}
-        self.last_vector = measured.vector
-        self.last_feedback = measured.feedback
+        self.retain_entrance(initial)
 
     def readback(self, model):
         """Read the serialized candidate with no feedback or simulated errors."""
@@ -845,8 +833,7 @@ class _ArrayTrials(MultiMomentumCorrection):
 
     def capture(self):
         ev = self.ev
-        acquisition = IPOpticsAcquisition(ev.last_twiss, ev.last_off, line=self.line,
-            knobs=self.knobs, feedback=self.feedback)
+        acquisition = self.scan(ev.last_twiss, off=ev.last_off)
         tables = {d: state.twiss for d, state in acquisition.items()}
         scales = ev.optimizer.measurement.scales if ev.optimizer is not None else 1.
         measured = ChromaticOpticsReading(tables, acquisition, ev.last_vector, scales)

@@ -24,7 +24,7 @@ from corr_joint_ip import load_radiating_checkpoint
 from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
-from ip_acquisition import ChromaticOpticsReading, IPOpticsAcquisition, MultiMomentumCorrection
+from ip_acquisition import ChromaticOpticsReading, IPCorrectionBase, MultiMomentumCorrection
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import joint_limits, target_issues, regressions, require_finite, warning_issues
@@ -204,8 +204,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         self.base = entrance[0.]
         self.base_off = {d: entrance[d] for d in nominal}
         self.measurement.declare_fit()
-        self.entrance = self.measurement.from_acquisition(initial)
-        self.retain(self.entrance)
+        self.retain_entrance(initial)
         self.spec = self.response_spec()
         if spec is not None:
             if spec != self.spec:
@@ -261,11 +260,10 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         values = {name: v for name, v, _ in self.blocks(sync, off)}
         return np.concatenate([values[name]/scale for name, (_, scale) in self.slices.items()])
 
-    def retain(self, measured):
-        self.measured = measured
-        self.last_feedback = measured.acquisition.iterations
-        self.last = measured.acquisition[0.].twiss
-        self.last_off = {d: measured.acquisition[d].twiss for d in self.base_off}
+    @property
+    def last(self):
+        """Synchronous Twiss for the independent validation scan."""
+        return self.last_twiss
 
     def evaluate(self, *, ideal=False):
         """Compatibility with array-based probes and standalone studies."""
@@ -434,7 +432,7 @@ def chromatic_optics_implementation():
                                    PhaseMeasurement, TuneMeasurement)
     from corr_orbit import OrbitMeasurement
     from measurement import Acquisition
-    sources = (Acquisition, MultiMomentumAcquisition, Measurement, IPOpticsAcquisition,
+    sources = (Acquisition, MultiMomentumAcquisition, Measurement, IPCorrectionBase,
                MultiMomentumCorrection, IPOpticsMeasurement, BetaMeasurement, CouplingMeasurement,
                DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances,
                ChromaticOpticsCorrection, ChromaticOpticsReading, ChromaticOpticsMeasurement,

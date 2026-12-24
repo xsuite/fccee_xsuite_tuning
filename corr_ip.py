@@ -17,6 +17,7 @@ from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correc
                                      enable_mean_radiation, reference_twiss, load_correction_line)
 from optics_scan import OpticsScan
 import ip_response_cache as ip_response
+from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
 from ip_correction_steps import fit_waist
 from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_targets_met
 from correction_quality import require_finite, target_issues, warning_issues
@@ -135,7 +136,8 @@ class Model:
         reference = json.loads((self.reference_dir / 'reference.json').read_text())
         definitions = dict(version=2, inner_feedback='restore baseline BPM orbit and tunes', stage=stage, reference_sha256=reference['reference_sha256'],
             implementation_sha256=ip_response.fingerprint([inspect.getsource(item) for item in
-                (Model, Feedback, Evaluation, nominal_model, ip_response.measure)]),
+                (Model, Feedback, Evaluation, nominal_model, ip_response.measure,
+                 IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback)]),
             xtrack_version=xt.__version__, radiation='mean', method='5d',
             radiation_method=self.kw['radiation_method'], delta0=self.kw['delta0'],
             taper=self.line.metadata['commissioning']['fixed_taper_sha256'],
@@ -258,13 +260,8 @@ class Evaluation:
 
     def evaluate(self):
         tw, iterations = self.feedback.both()
-        final = iterations[-1]
-        orbit_error = max(final['orbit']['after'].values())
-        tune_error = max(abs(v) for v in final['tune_error'])
-        # Numerical tune derivatives have a few 1e-9 of noise on this lattice.
-        if orbit_error > 1e-9 or tune_error > 1e-7:
-            raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, tune error={tune_error:g}')
-        self.last_twiss, self.last_feedback = tw, final
+        self.last_feedback = check_inner_feedback(iterations)
+        self.last_twiss = tw
         return self.model.vector(tw)
 
 

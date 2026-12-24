@@ -140,6 +140,51 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
     np.testing.assert_allclose(ev.model.line.get(ev.knobs), initial + result['u'] * scales)
 
 
+def test_waist_probes_reset_feedback_and_rollback_never_runs_it(monkeypatch):
+    opt, initial, scales, readings = waist_problem(monkeypatch)
+    correction = opt.correction
+    entrance = correction.entrance
+    assert correction.measured is entrance
+    assert correction.last_feedback is None
+    np.testing.assert_array_equal(entrance.acquisition.knob_values, initial)
+    resets = []
+    reset = correction.feedback.reset
+
+    def record_reset():
+        resets.append(len(readings))
+        reset()
+
+    monkeypatch.setattr(correction.feedback, 'reset', record_reset)
+    correction.set(initial + scales)
+    assert not resets
+    # A response probe can write the knobs via Xdeps without calling set().
+    first = correction.measure(ideal=True)
+    second = correction.measure()
+    assert resets == [0, 1]
+    assert first.acquisition.ideal and not second.acquisition.ideal
+    assert correction.measured is entrance
+    correction.retain(first)
+    assert correction.last_twiss is first.twiss
+    np.testing.assert_array_equal(correction.line.get(correction.feedback.names), [2., -2.])
+    correction.restore(entrance.acquisition)
+    assert correction.measured is first
+    np.testing.assert_array_equal(correction.line.get(correction.knobs), initial)
+    np.testing.assert_array_equal(correction.line.get(correction.feedback.names), [0., 0.])
+    assert resets == [0, 1] and len(readings) == 2
+
+
+@pytest.mark.parametrize('orbit, tune', [(1.01e-9, 0.), (0., -1.01e-7)])
+def test_waist_feedback_failure_leaves_retained_state_unchanged(monkeypatch, orbit, tune):
+    opt, *_ = waist_problem(monkeypatch)
+    correction = opt.correction
+    rows = [dict(orbit=dict(after=dict(x=orbit, y=0.)), tune_error=[0., tune])]
+    monkeypatch.setattr(correction.feedback, 'both', lambda: (None, rows))
+    with pytest.raises(RuntimeError, match='Inner correction failed'):
+        correction.measure()
+    assert correction.measured is correction.entrance
+    assert correction.last_twiss is correction.entrance.twiss
+
+
 def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch):
     opt, initial, scales, readings = waist_problem(monkeypatch)
     opt.set_response(corr_waist.measure_waist_response(opt))

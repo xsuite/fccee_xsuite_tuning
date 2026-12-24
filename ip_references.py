@@ -13,6 +13,7 @@ import xtrack as xt
 import ip_response_cache as cache
 from corr_ip import IPS, IP_STAGES, Evaluation, Feedback, Model, nominal_model, orbit_response_data
 from corr_waist import prepare_waist_matrix
+from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
 from ip_joint_correction import JointEvaluation
 from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
 from radiation_tools import STEPS_R_MATRIX, save_json
@@ -40,7 +41,8 @@ def waist_implementation():
                                    IPOpticsMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
     from corr_orbit import OrbitMeasurement
     from measurement import Acquisition, Measurement
-    sources = (Acquisition, Measurement, IPOpticsMeasurement, BetaMeasurement,
+    sources = (Acquisition, Measurement, IPCorrectionBase, check_inner_feedback,
+               IPOpticsMeasurement, BetaMeasurement,
                CouplingMeasurement, DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, phase_advances,
                TuneMeasurement)
     return cache.fingerprint([lattice_digest(Path(__file__).with_name('corr_waist.py')),
@@ -49,7 +51,7 @@ def waist_implementation():
 
 def ip_directory(directory, settings):
     inputs = reference_inputs(directory, settings)
-    sources = (Model, Feedback, Evaluation, nominal_model, cache.measure, JointEvaluation,
+    sources = (Model, Feedback, Evaluation, nominal_model, cache.measure, JointEvaluation, MultiMomentumCorrection,
                nominal_chromatic_evaluation, measure_chromatic_columns, _chromatic_columns)
     inputs.update(ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
                   waist=waist_implementation(),

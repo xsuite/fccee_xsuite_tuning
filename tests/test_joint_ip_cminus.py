@@ -103,7 +103,15 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
     assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.07)
     assert opt.compute_metrics(measured) == metrics
     assert opt.goal(measured) and len(calls) == 4
+    monkeypatch.setattr(feedback, 'reset', lambda: pytest.fail('Unexpected feedback reset'))
     correction.restore(acquisition)
+    assert correction.measured is other
+    correction.retain(measured)
+    assert correction.last_twiss is acquisition[0.].twiss
+    assert correction.last_off[.003] is acquisition[.003].twiss
+    assert correction.last_feedback is history[-1]
+    assert correction.last_vector is measured.vector
+    assert len(calls) == 4
     np.testing.assert_array_equal(line.get(['skew', 'feedback']), [.0001, .02])
 
 

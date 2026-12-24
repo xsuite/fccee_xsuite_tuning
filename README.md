@@ -228,6 +228,30 @@ before installing the machine errors and correction knobs.
 | [Chromatic optics](corr_chromatic_optics.py) | `CommissioningWorkflow.correct_chromatic_optics` | `chromatic_optics_correction` |
 | [Conditional recovery](commissioning_workflow.py) | `CommissioningWorkflow.recover_coupling` | `workflow.recovery` |
 
+All three controllers share [`IPCorrectionBase`](ip_acquisition.py).
+`correction.measure()` runs feedback and reads a candidate. The accepted
+reading stays in `correction.measured` until `correction.retain(candidate)`
+selects a new one. After a rejected trial, `correction.restore(measured.acquisition)`
+reinstalls the saved stage, orbit and tune trims without another Twiss or
+measurement. Retaining a reading alone leaves the live line unchanged.
+
+After `%run`, inspect the same quantities on any of the three controllers.
+
+```python
+correction = chromatic_dy_and_coupling_correction
+measured = correction.measured
+measured.acquisition.knob_values      # order follows correction.knobs
+measured.acquisition.feedback_values  # order follows correction.feedback.names
+measured.acquisition.iterations       # inner feedback history
+correction.last_twiss                 # retained synchronous Twiss
+correction.correction_direction(measured)
+```
+
+The chromatic controllers extend the base with `MultiMomentumCorrection`.
+They apply feedback at the synchronous momentum and reuse its closed orbit
+as the starting guess for each offset. `correction.last_off[.003]` gives the
+retained Twiss at +0.3% with the default momentum grid.
+
 The skew checkpoint is saved in `ip_correction/after_joint_skew.json.gz`.
 The optional chromatic optics fit writes its trial and validation report in
 `normal_optics/`.
