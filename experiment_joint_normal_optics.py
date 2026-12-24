@@ -84,7 +84,7 @@ def run(seed, source, folder, prepared, orbit):
         vector = ev.readback()
         actual = ev.metrics()
         failures = ev.failures()
-        stages = {stage: skew.IP.targets_met(stage, actual) for stage in ('waist', 'coupling_dispersion')}
+        stages = {stage: skew.IP.targets_met(stage, actual) for stage in ('waist', 'chromatic_dy_and_coupling')}
         if not all(stages.values()):
             failures.append('IP restoration needed')
         objective = normal.objective(ev, vector-ev.target, u)

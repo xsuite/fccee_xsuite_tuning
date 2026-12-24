@@ -1,7 +1,6 @@
 """Offline radiating reference optics and the response definitions used by 101."""
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
-import hashlib
 import inspect
 import json
 from multiprocessing import get_context
@@ -12,11 +11,10 @@ import numpy as np
 import xtrack as xt
 
 import ip_response_cache as cache
-from corr_ip import (IPS, Evaluation, Feedback, Model, make_evaluation, nominal_model,
-                     orbit_response_data, stage_names)
+from corr_ip import IPS, IP_STAGES, Evaluation, Feedback, Model, nominal_model, orbit_response_data
 from corr_waist import prepare_waist_matrix
 from ip_joint_correction import JointEvaluation
-from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection, rdt_fit_rows, rdt_response
+from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
 from radiation_tools import STEPS_R_MATRIX, save_json
 from reference_optics import lattice_digest, load_twiss, save_twiss
 from response_cache import CachedResponses, save_optimizer_responses
@@ -49,28 +47,14 @@ def waist_implementation():
                               *(inspect.getsource(source) for source in sources)])
 
 
-def ip_directory(directory, settings, joint):
+def ip_directory(directory, settings):
     inputs = reference_inputs(directory, settings)
-    sources = [Model, Feedback, Evaluation, nominal_model, make_evaluation, cache.measure,
-               JointEvaluation, rdt_fit_rows, rdt_response]
-    inputs['waist'] = waist_implementation()
-    inputs.update(joint=joint, ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
-                  implementation=[hashlib.sha256(inspect.getsource(f).encode()).hexdigest()
-                                  for f in sources],
-                  workers=lattice_digest(Path(__file__).with_name('ip_response_workers.py')))
-    root = directory/'ip_responses'
-    path = root/cache.fingerprint(inputs)
-    # Only the verified readouts below can reuse the earlier nominal probes.
-    compatible = ('88ff9bda8f19d286859bcdbe40f3982acde9a4ee64598a6c0cbb1a2630170a80',
-                  '12c4c5ddeeadea5c09b61a37702129c700a8fd3de312f9f43b95767f2a1d3261',
-                  'c2c7b094df2f772771488503de4f47068fc7d6c9cf528a22cb8c77c7c3170160')
-    if not path.exists() and inputs['waist'] in compatible:
-        for digest in compatible[compatible.index(inputs['waist'])+1:]:
-            previous = dict(inputs, waist=digest)
-            legacy = root/cache.fingerprint(previous)
-            if (legacy/'responses.json').is_file():
-                return legacy, previous
-    return path, inputs
+    sources = (Model, Feedback, Evaluation, nominal_model, cache.measure, JointEvaluation,
+               nominal_chromatic_evaluation, measure_chromatic_columns, _chromatic_columns)
+    inputs.update(ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
+                  waist=waist_implementation(),
+                  implementation=cache.fingerprint([inspect.getsource(f) for f in sources]))
+    return directory/'ip_responses'/cache.fingerprint(inputs), inputs
 
 
 def waist_spec(response):
@@ -80,10 +64,10 @@ def waist_spec(response):
                 layout_sha256=cache.fingerprint(layout), **response['metadata'])
 
 
-def prepare_waist_response(optimizer, *, settings, joint, allow_build, event):
+def prepare_waist_response(optimizer, *, settings, allow_build, event):
     """Prepare the actual Xdeps response, including the factors used during correction."""
     model = optimizer.measurement.model
-    directory, inputs = ip_directory(model.reference_dir, settings, joint)
+    directory, inputs = ip_directory(model.reference_dir, settings)
     steps = [v.step for v in optimizer.vary]
     metadata = dict(steps=steps, reference_sha256=inputs['reference_sha256'],
                     taper=model.line.metadata['commissioning']['fixed_taper_sha256'],
@@ -147,12 +131,8 @@ def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, all
     stage = 'chromatic_dy_and_coupling'
     directory = model.reference_dir/'ip_responses'/cache.fingerprint(ev.spec)
     path = directory/f'{stage}.npz'
-    legacy = directory/'chromatic_coupling_dispersion.npz'
     if path.exists():
         response = cache.load(path, ev.spec)
-    elif 'projection_sha256' not in ev.spec and legacy.exists():
-        # response_spec verified the original rows, weights, knobs and steps.
-        response = rdt_response(cache.load(legacy, ev.spec), ev.slices)
     else:
         if not allow_build:
             raise FileNotFoundError(f'Missing {path}. Run 100c_prepare_ip_responses.py first.')
@@ -187,41 +167,34 @@ def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, all
     return dict(response, clean_off=clean_off), ev.spec
 
 
-def save_ip_references(clean, responses, definitions, *, settings, joint):
+def save_ip_references(clean, responses, definitions, *, settings):
     """Publish synchronous and off-energy optics and both projected responses."""
-    directory, inputs = ip_directory(clean.reference_dir, settings, joint)
+    directory, inputs = ip_directory(clean.reference_dir, settings)
     directory.mkdir(parents=True, exist_ok=True)
     save_twiss(directory/'synchronous.npz', clean.ref, metadata=inputs)
     for index, delta in enumerate(settings.momentum_offsets):
         save_twiss(directory/f'offset_{index}.npz', clean.off_momentum[delta],
                    metadata=dict(inputs, delta=delta))
 
-    # The waist matrix, target/vary layout and weighted SVD were saved together.
-    if joint:
-        # The joint fit omits the C- rows, which enter as nonlinear constraints.
-        response = responses['chromatic_dy_and_coupling']
-        spec = definitions['chromatic_dy_and_coupling']
-        np.savez_compressed(directory/'joint_skew.npz', metadata=json.dumps(spec),
-                            fingerprint=cache.fingerprint(spec),
-                            **{k: response[k] for k in ('matrix', 'U', 's', 'Vh')})
-        # Keep the prepared cache readable by both versions of 101.
-        definitions = definitions.copy()
-        definitions['joint_skew'] = definitions.pop('chromatic_dy_and_coupling')
+    # The waist response was saved by prepare_waist_response.
+    stage = 'chromatic_dy_and_coupling'
+    spec = definitions[stage]
+    np.savez_compressed(directory/f'{stage}.npz', metadata=json.dumps(spec),
+                        fingerprint=cache.fingerprint(spec),
+                        **{k: responses[stage][k] for k in ('matrix', 'U', 's', 'Vh')})
     save_json(directory/'references.json', dict(inputs=inputs, kw=clean.kw, definitions=definitions))
 
 
-def load_ip_references(reference_dir, settings, *, joint):
+def load_ip_references(reference_dir, settings):
     """Load the prepared IP data without constructing a lattice or running Twiss."""
     root = Path(reference_dir)
-    directory, inputs = ip_directory(root, settings, joint)
+    directory, inputs = ip_directory(root, settings)
     path = directory/'references.json'
     if not path.is_file():
         raise FileNotFoundError(f'Missing {path}. Run 100c_prepare_ip_responses.py first.')
     saved = json.loads(path.read_text())
     definitions = saved['definitions']
-    if joint and 'joint_skew' in definitions and 'chromatic_dy_and_coupling' not in definitions:
-        definitions['chromatic_dy_and_coupling'] = definitions.pop('joint_skew')
-    if saved['inputs'] != inputs or set(definitions) != set(stage_names(settings, joint=joint)):
+    if saved['inputs'] != inputs or set(definitions) != set(IP_STAGES):
         raise ValueError('Incompatible IP references. Run 100c_prepare_ip_responses.py.')
     ref = load_twiss(directory/'synchronous.npz', metadata=inputs)
     if saved['kw'] != dict(correction_kwargs(ref.delta[0]), chrom=False):
@@ -233,8 +206,7 @@ def load_ip_references(reference_dir, settings, *, joint):
     clean = SimpleNamespace(ref=ref, kw=saved['kw'], reference_dir=root, off_momentum=off)
     responses = {}
     for stage, spec in definitions.items():
-        expected = 'chromatic_coupling_dispersion' if stage == 'chromatic_dy_and_coupling' else stage
-        if (spec['stage'] != expected or spec['reference_sha256'] != inputs['reference_sha256']
+        if (spec['stage'] != stage or spec['reference_sha256'] != inputs['reference_sha256']
                 or spec['taper'] != inputs['taper'] or spec['delta0'] != float(ref.delta[0])
                 or spec['radiation_method'] != inputs['radiation_method']
                 or spec['reference_tunes'] != [ref.qx, ref.qy, ref.qs]
@@ -244,26 +216,22 @@ def load_ip_references(reference_dir, settings, *, joint):
             responses[stage] = CachedResponses(directory)[stage]
             if spec != waist_spec(responses[stage]):
                 raise ValueError('Inconsistent waist response. Run 100c_prepare_ip_responses.py.')
-        elif stage == 'chromatic_dy_and_coupling':
-            responses[stage] = cache.load(directory/'joint_skew.npz', spec)
-            responses[stage]['clean_off'] = off
         else:
-            raw = root/'ip_responses'/cache.fingerprint(spec)/f'{stage}.npz'
-            responses[stage] = cache.load(raw, spec)
+            responses[stage] = cache.load(directory/f'{stage}.npz', spec)
+            responses[stage]['clean_off'] = off
     return clean, responses, definitions
 
 
-def chromatic_optics_directory(directory, settings, ip_settings, *, implementation=None):
+def chromatic_optics_directory(directory, settings, ip_settings):
     from corr_chromatic_optics import chromatic_optics_implementation
     inputs = reference_inputs(directory, ip_settings)
     inputs['offsets'] = list(settings.momentum_offsets)
-    inputs['implementation_sha256'] = implementation or chromatic_optics_implementation()
+    inputs['implementation_sha256'] = chromatic_optics_implementation()
     return directory/'normal_off_momentum_responses'/cache.fingerprint(inputs), inputs
 
 
 def save_chromatic_optics_references(clean, spec, *, settings, ip_settings):
-    directory, inputs = chromatic_optics_directory(clean.reference_dir, settings, ip_settings,
-                                                  implementation=spec['implementation_sha256'])
+    directory, inputs = chromatic_optics_directory(clean.reference_dir, settings, ip_settings)
     directory.mkdir(parents=True, exist_ok=True)
     save_json(directory/'references.json', dict(inputs=inputs, spec=spec))
 
@@ -272,14 +240,9 @@ def load_chromatic_optics_references(reference_dir, settings, ip_settings, clean
     """Share the synchronous and 5D tables used for IP correction."""
     settings.validate()
     root = Path(reference_dir)
-    from corr_chromatic_optics import compatible_implementations
-    for implementation in compatible_implementations():
-        directory, inputs = chromatic_optics_directory(root, settings, ip_settings,
-                                                      implementation=implementation)
-        index = directory/'references.json'
-        if index.is_file():
-            break
-    else:
+    directory, inputs = chromatic_optics_directory(root, settings, ip_settings)
+    index = directory/'references.json'
+    if not index.is_file():
         raise FileNotFoundError(f'Missing {index}. Run 100d_prepare_off_momentum_responses.py first.')
     saved = json.loads(index.read_text())
     spec = saved['spec']
@@ -293,9 +256,3 @@ def load_chromatic_optics_references(reference_dir, settings, ip_settings, clean
         raise ValueError('Normal and IP reference momenta differ')
     path = root/'normal_off_momentum_responses'/cache.fingerprint(spec)/'response.npz'
     return clean, spec, cache.load(path, spec), path
-
-
-# Older standalone studies import these helpers directly.
-load_normal_references = load_chromatic_optics_references
-save_normal_references = save_chromatic_optics_references
-normal_directory = chromatic_optics_directory

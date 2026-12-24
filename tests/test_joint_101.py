@@ -15,15 +15,7 @@ import corr_chromatic_optics as normal
 import ip_response_cache as cache
 
 
-def test_previous_campaign_switch_survives_recovery_config_copy(tmp_path):
-    from dataclasses import replace
-    config = runner.CommissioningRunConfig(seed=1, reference_dir=tmp_path, output_dir=tmp_path,
-                                           run_off_momentum_optics=True)
-    assert config.run_chromatic_optics
-    assert replace(config, output_dir=tmp_path/'recovery').run_chromatic_optics
-
-
-def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
+def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_path, monkeypatch):
     import ip_references
     ref = object()
     model = SimpleNamespace(ref=ref, twiss=lambda: ref, reference_dir=tmp_path)
@@ -38,32 +30,30 @@ def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
         return {}, dict(stage='waist')
     monkeypatch.setattr(ip_references, 'prepare_waist_response', cached_waist)
     def evaluation(model, feedback, settings):
-        stage = 'chromatic_coupling_dispersion'
+        stage = 'chromatic_dy_and_coupling'
         stages.append(stage)
-        return SimpleNamespace(spec=dict(stage=stage), base_off={.003: ref},
-            slices={'global_cminus': (slice(1, 3), .001)})
+        return SimpleNamespace(spec=dict(stage=stage), base_off={.003: ref})
     monkeypatch.setattr(ip_references, 'nominal_chromatic_evaluation', evaluation)
-    monkeypatch.setattr(corr_ip, 'make_evaluation', lambda *a: SimpleNamespace(spec={}))
     def forbidden(*args, **kwargs):
         pytest.fail('Correction must use the prepared matrices')
-    monkeypatch.setattr(corr_ip, 'measure_response', forbidden)
     monkeypatch.setattr(ip_references, 'measure_chromatic_columns', forbidden)
     matrix = np.arange(8.).reshape(4, 2)
-    name = 'chromatic_coupling_dispersion'
+    name = 'chromatic_dy_and_coupling'
     spec = dict(stage=name)
     path = tmp_path/'ip_responses'/cache.fingerprint(spec)/f'{name}.npz'
     cache.save(path, spec, matrix)
-    _, responses, definitions = corr_ip.prepare_ip_responses(tmp_path, joint=True, allow_build=False)
-    assert stages == ['waist', 'chromatic_coupling_dispersion']
-    np.testing.assert_array_equal(responses['chromatic_dy_and_coupling']['matrix'], matrix[[0, 3]])
+    _, responses, definitions = corr_ip.prepare_ip_responses(tmp_path, allow_build=False)
+    assert stages == ['waist', 'chromatic_dy_and_coupling']
+    np.testing.assert_array_equal(responses['chromatic_dy_and_coupling']['matrix'], matrix)
     assert responses['chromatic_dy_and_coupling']['clean_off'][.003] is ref
-    assert definitions['chromatic_dy_and_coupling']['stage'] == 'chromatic_coupling_dispersion'
-    with pytest.raises(FileNotFoundError, match='coupling_dispersion.npz'):
+    assert definitions['chromatic_dy_and_coupling']['stage'] == 'chromatic_dy_and_coupling'
+    path.unlink()
+    with pytest.raises(FileNotFoundError, match='chromatic_dy_and_coupling.npz'):
         corr_ip.prepare_ip_responses(tmp_path, allow_build=False)
 
 
 @pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'warning',
-                                  'legacy', 'resolved', 'recovered', 'rejected', 'recovery_failed'])
+                                  'resolved', 'recovered', 'rejected', 'recovery_failed'])
 def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     calls = []
     waist = {'off_momentum': {}}
@@ -91,7 +81,6 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     monkeypatch.setattr(runner, 'start_progress_log', lambda *a, **kw: None)
     monkeypatch.setattr(runner, 'load_ip_references', lambda *a, **kw: ('clean', {}, {}))
     monkeypatch.setattr(runner, 'load_chromatic_optics_references', lambda *a: 'preloaded')
-    monkeypatch.setattr(workflow, 'load_radiating_checkpoint', lambda *a: model)
     monkeypatch.setattr(workflow.xt, 'load', lambda *a, **kw: machine)
     for name in ('thread_trajectory','close_trajectory'):
         monkeypatch.setattr(workflow, name, lambda *a, **kw: None)
@@ -127,12 +116,9 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         trims.update(orbit=1., tune=2.)
         calls.append('ip')
         assert source.read_bytes() == b'global'
-        assert settings == commissioning_ip_settings(joint=case!='legacy')
-        if case=='legacy':
-            assert joint_fit is None
-        else:
-            assert joint_fit == commissioning_joint_fit(make_commissioning_settings())
-            assert joint_fit.joint_repair and joint_fit.check_after_tune
+        assert settings == commissioning_ip_settings()
+        assert joint_fit == commissioning_joint_fit(make_commissioning_settings())
+        assert joint_fit.joint_repair and joint_fit.check_after_tune
         out.mkdir()
         target = out/'corrected_machine.json.gz'
         target.write_bytes(b'skew')
@@ -157,8 +143,8 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         trims.update(orbit=3., tune=4., normal=5.)
         if case == 'normal_failed':
             raise RuntimeError('Normal trial failed')
-        assert kw['waist_metrics'] is (None if case=='legacy' else waist)
-        assert (kw['joint_fit'] is None) == (case=='legacy')
+        assert kw['waist_metrics'] is waist
+        assert kw['joint_fit'] == commissioning_joint_fit(make_commissioning_settings())
         out.mkdir()
         trial = out/'trial'
         trial.write_bytes(b'normal')
@@ -167,10 +153,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     monkeypatch.setattr(workflow, 'run_chromatic_optics', improve)
     entry = Path(runner.__file__).with_name('101_correct.py')
     script = tmp_path/entry.name
-    source = entry.read_text()
-    if case=='legacy':
-        source = source.replace('USE_JOINT_IP = True', 'USE_JOINT_IP = False')
-    script.write_text(source)
+    script.write_text(entry.read_text())
     if case == 'normal_failed':
         with pytest.raises(RuntimeError, match='Normal trial failed'):
             runpy.run_path(str(script))
@@ -178,7 +161,6 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         assert not (tmp_path/'experiments/commissioning_132504/final_machine.json.gz').exists()
         return
     ns = runpy.run_path(str(script))
-    assert ns['USE_JOINT_IP'] == (case!='legacy')
     assert ns['RUN_CHROMATIC_OPTICS']
     final = ns['OUTPUT_DIR']/'final_machine.json.gz'
     if case=='skew_failed':
@@ -229,10 +211,6 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev.failures=lambda:next(checks)
     ev.incoming_issues=[]
     ev.issues=lambda actual:[]
-    def forbidden(*a,**kw):
-        pytest.fail('A joint fit must not retaper or rerun IP correction')
-    for name in ('load_correction_line','run_ip_correction'):
-        monkeypatch.setattr(normal,name,forbidden)
     monkeypatch.setattr(normal,'load_radiating_checkpoint',lambda *a:model)
     monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
     monkeypatch.setattr(normal,'JointOrbitTuneFeedback',lambda *a:None)
@@ -272,15 +250,17 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
 def test_incompatible_joint_settings_fail_before_global_work(tmp_path, offsets, reason):
     from dataclasses import replace
     config = runner.CommissioningRunConfig(123, tmp_path, tmp_path/'out',
-                                            use_joint_ip=True, run_chromatic_optics=True)
+                                            run_chromatic_optics=True)
     ip = replace(commissioning_ip_settings(), momentum_offsets=offsets)
     with pytest.raises(ValueError, match=reason):
         runner.run_commissioning(config, ip_settings=ip)
     assert not config.output_dir.exists()
 
 
-def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypatch):
+@pytest.mark.parametrize('supply_fit', [False, True])
+def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypatch, supply_fit):
     import corr_joint_ip
+    import ip_references
     ip = commissioning_ip_settings()
     fit = commissioning_joint_fit(make_commissioning_settings())
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
@@ -293,17 +273,17 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         SimpleNamespace(correction=SimpleNamespace(), vary=[SimpleNamespace(step=.025)],
                         set_response=lambda response: None))
     nominal = SimpleNamespace(ref=SimpleNamespace(qx=170.12),kw={})
-    monkeypatch.setattr(corr_ip, 'prepare_ip_responses',lambda *a,**kw:
+    monkeypatch.setattr(ip_references, 'load_ip_references',lambda *a,**kw:
                         (nominal,{'waist':{},'chromatic_dy_and_coupling':{}},{'waist':spec,'chromatic_dy_and_coupling':{}}))
     monkeypatch.setattr(corr_ip, 'load_correction_line',lambda *a,**kw:line)
     monkeypatch.setattr(corr_ip, 'Model',lambda *a:model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data',lambda *a:{})
     monkeypatch.setattr(corr_ip, 'Feedback',lambda *a:None)
-    monkeypatch.setattr(corr_ip, 'make_evaluation',lambda *a:SimpleNamespace(spec=spec))
-    monkeypatch.setattr(corr_ip, 'correct_stage',lambda *a,**kw:dict(
+    monkeypatch.setattr(corr_ip, 'fit_waist',lambda *a,**kw:dict(
         u=np.zeros(1),target_met=False,metrics=metrics,stop_reason='stalled'))
     def skew(source, output, *args):
         assert source.read_bytes()==b'waist'
+        assert args[-3] == fit
         candidate=output/'skew.json.gz'
         candidate.write_bytes(b'skew')
         m=joint_metrics(ip)
@@ -312,7 +292,8 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
             accepted_steps=1,acceptance_failures=[],target_met=True)
     monkeypatch.setattr(corr_joint_ip, 'run_chromatic_dy_and_coupling',skew)
     candidate, report = corr_ip.run_ip_correction(tmp_path/'global',tmp_path/'out',tmp_path,
-                                                   settings=ip,joint_fit=fit)
+                                                   **(dict(settings=ip, joint_fit=fit) if supply_fit else {}))
+    assert [row['stage'] for row in report['history']] == ['waist', 'chromatic_dy_and_coupling']
     assert candidate.read_bytes()==b'skew'
     assert report['status']=='completed' and not report['targets_met']
     assert [i['observable'] for i in report['issues']]==['max_ip_alpha','max_ip_beta_relative_error']
@@ -375,10 +356,10 @@ def test_refit_cannot_move_the_original_waist_reference():
 
 def test_polishing_miss_requires_valid_nominal_optics():
     report=dict(status='polishing_incomplete',nominal_reached=True,polishing=dict(status='stalled'))
-    assert runner.global_ready(report,True)
-    assert not runner.global_ready(report,False)
-    assert not runner.global_ready(dict(report,nominal_reached=False),True)
-    assert not runner.global_ready(dict(report,polishing=dict(status='failed')),True)
+    assert workflow.global_ready(report,True)
+    assert not workflow.global_ready(report,False)
+    assert not workflow.global_ready(dict(report,nominal_reached=False),True)
+    assert not workflow.global_ready(dict(report,polishing=dict(status='failed')),True)
 
 
 def test_failure_removes_stale_final_and_keeps_checkpoint(tmp_path):
@@ -405,7 +386,7 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
                                 errors=lambda tw:dict(x=0.,y=0.))
     ev.incoming_issues=ev.issues(metrics)
     extra=[]
-    monkeypatch.setattr(normal.NormalEvaluation,'change_failures',
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection,'change_failures',
                         lambda self, metrics:list(extra))
     assert ev.failures()==[]
     metrics['max_ip_alpha']=.04
@@ -473,10 +454,10 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
 @pytest.mark.parametrize('incoming_beta', [.003, .00574, 1.2])
 @pytest.mark.parametrize('commissioning', [False, True])
 def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta, commissioning):
-    from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingEvaluation,
+    from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingCorrection,
         ChromaticDyAndCouplingMeasurement, ChromaticDyAndCouplingSettings,
         build_chromatic_dy_and_coupling_constraints)
-    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
+    ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.settings = skew_preservation_settings(commissioning_ip_settings(),
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
     ev.model = SimpleNamespace(ii=np.array([0]), ref=dict(betx=np.array([.4]), bety=np.array([.0008])))

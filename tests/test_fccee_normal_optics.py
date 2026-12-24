@@ -6,7 +6,7 @@ import pytest
 import xtrack as xt
 import corr_chromatic_optics as normal
 from corr_ip import IPSettings
-from ip_joint_correction import constrained_step
+from constraints import constrained_step
 
 
 def test_masked_objective_still_enforces_excluded_guard_rows():
@@ -61,43 +61,13 @@ def test_missing_normal_cache_never_builds_on_seed(tmp_path,monkeypatch):
     monkeypatch.setattr(normal,'nominal_model',lambda *a:model)
     monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
     monkeypatch.setattr(normal,'Feedback',lambda *a:None)
-    monkeypatch.setattr(normal,'NormalEvaluation',lambda *a:SimpleNamespace(spec={'reference':'test'}))
+    monkeypatch.setattr(normal,'ChromaticOpticsCorrection',lambda *a:SimpleNamespace(spec={'reference':'test'}))
     with pytest.raises(FileNotFoundError,match='100d_prepare_off_momentum_responses'):
         normal.prepare_chromatic_optics_responses(tmp_path,allow_build=False)
 
 
-def test_optional_failure_retains_exact_input(tmp_path,monkeypatch):
-    source=tmp_path/'input.json.gz';source.write_bytes(b'accepted machine')
-    def failure(*a,**k):raise RuntimeError('unstable optics')
-    monkeypatch.setattr(normal,'prepare_chromatic_optics_responses',failure)
-    output,report=normal.run_chromatic_optics(source,tmp_path/'out',tmp_path)
-    assert output==source and source.read_bytes()==b'accepted machine'
-    assert report['retained_input'] and report['status']=='retained'
-    assert not (tmp_path/'out/corrected_machine.json.gz').exists()
-
-
-def test_restoration_failure_does_not_release_candidate(tmp_path,monkeypatch):
-    source=tmp_path/'input.json.gz';source.write_bytes(b'accepted machine')
-    line=SimpleNamespace(to_json=lambda p:p.write_text('trial'))
-    clean=SimpleNamespace(ref=None,kw={})
-    monkeypatch.setattr(normal,'load_correction_line',lambda *a,**k:line)
-    model=SimpleNamespace(twiss=lambda:None)
-    monkeypatch.setattr(normal,'Model',lambda *a:model)
-    monkeypatch.setattr(normal,'Feedback',lambda *a:None)
-    monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
-    metrics=dict(max_ip_alpha=0.,max_ip_beta_relative_error=0.,c_minus=0.,max_ip_f1001=0.,max_ip_f1010=0.,max_ip_dy_m=0.)
-    evaluation=SimpleNamespace(metrics=lambda:metrics,evaluate=lambda:np.ones(1),target=np.zeros(1),knobs=['q'],fit=np.ones(1,dtype=bool),scales=np.ones(1))
-    monkeypatch.setattr(normal,'NormalEvaluation',lambda *a:evaluation)
-    monkeypatch.setattr(normal,'fit_chromatic_optics',lambda *a:dict(initial_objective=1.,objective=.5,accepted_steps=1,stop_reason='iteration_limit',u=np.ones(1),values=np.zeros(1)))
-    monkeypatch.setattr(normal,'run_ip_correction',lambda *a,**k:(tmp_path/'rejected',dict(status='incomplete',acceptance_failures=['alpha'])))
-    result,report=normal.run_chromatic_optics(source,tmp_path/'out',tmp_path,prepared=(clean,{}, {},tmp_path/'cache'))
-    assert result==source and report['stop_reason']=='restoration_failed'
-    assert report['after']==metrics and report['retained_input']
-    assert source.read_bytes()==b'accepted machine'
-
-
 def test_normal_offsets_follow_sawtooth_and_phase_includes_wrap():
-    evaluation=normal.NormalEvaluation.__new__(normal.NormalEvaluation)
+    evaluation=normal.ChromaticOpticsCorrection.__new__(normal.ChromaticOpticsCorrection)
     evaluation.settings=normal.ChromaticOpticsSettings(momentum_offsets=(-.003,.003))
     evaluation.line=SimpleNamespace(twiss=lambda **kw:kw['delta0'])
     evaluation.model=SimpleNamespace(kw=dict(steps_R_matrix={}, delta0=.0017, radiation_method='kick_as_co'))
@@ -105,32 +75,6 @@ def test_normal_offsets_follow_sawtooth_and_phase_includes_wrap():
     np.testing.assert_allclose(list(result.values()),[-.0013,.0047])
     tw={'mux':np.array([.1,.4,.8]),'qx':1.2}
     np.testing.assert_allclose(normal.phase(tw,np.arange(3),'x'),[.3,.4,.5])
-
-
-def test_reload_guard_failure_rolls_back_after_successful_ip_restore(tmp_path,monkeypatch):
-    source=tmp_path/'input.json.gz';source.write_bytes(b'accepted machine')
-    line=SimpleNamespace(to_json=lambda p:p.write_text('trial'),build_tracker=lambda:None,
-        tracker=SimpleNamespace(track_flags=SimpleNamespace()),configure_radiation=lambda **kw:None)
-    model=SimpleNamespace(twiss=lambda:None,kw={})
-    clean=SimpleNamespace(ref=None,kw={})
-    monkeypatch.setattr(normal,'load_correction_line',lambda *a,**k:line)
-    monkeypatch.setattr(normal,'Model',lambda *a:model)
-    monkeypatch.setattr(normal,'Feedback',lambda *a:None)
-    monkeypatch.setattr(normal,'orbit_response_data',lambda *a:{})
-    metrics=dict(max_ip_alpha=0.,max_ip_beta_relative_error=0.,c_minus=0.,max_ip_f1001=0.,max_ip_f1010=0.,max_ip_dy_m=0.)
-    evaluation=SimpleNamespace(metrics=lambda:metrics,evaluate=lambda:np.ones(1),target=np.zeros(1),
-        knobs=['q'],fit=np.ones(1,dtype=bool),scales=np.ones(1),off=lambda tw:{},
-        failures=lambda:['Off-momentum coupling after restoration'],readback=lambda:np.array([.5]))
-    monkeypatch.setattr(normal,'NormalEvaluation',lambda *a:evaluation)
-    monkeypatch.setattr(normal,'fit_chromatic_optics',lambda *a:dict(initial_objective=1.,objective=.5,
-        accepted_steps=1,stop_reason='iteration_limit',u=np.ones(1),values=np.zeros(1)))
-    monkeypatch.setattr(normal,'run_ip_correction',lambda *a,**k:(tmp_path/'candidate',dict(status='completed')))
-    monkeypatch.setattr(normal.xt,'load',lambda *a,**k:line)
-    result,report=normal.run_chromatic_optics(source,tmp_path/'out',tmp_path,
-        settings=normal.ChromaticOpticsSettings(validation_offsets=()),prepared=(clean,{}, {},tmp_path/'cache'))
-    assert result==source and report['stop_reason']=='validation_failed'
-    assert report['retained_input'] and source.read_bytes()==b'accepted machine'
-    assert not (tmp_path/'out/corrected_machine.json.gz').exists()
 
 
 def test_nonfinite_diagnostic_is_saved_without_losing_failure_details():
@@ -300,11 +244,11 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     monkeypatch.setattr(normal, 'nominal_model', lambda *args: model)
     monkeypatch.setattr(normal, 'Feedback', lambda *args: feedback)
     monkeypatch.setattr(normal, 'orbit_response_data', lambda *args: {})
-    monkeypatch.setattr(normal.NormalEvaluation, 'off', lambda *a, **kw: {.003: None})
-    monkeypatch.setattr(normal.NormalEvaluation, 'blocks', lambda ev, tw, off: [
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'off', lambda *a, **kw: {.003: None})
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'blocks', lambda ev, tw, off: [
         (key, np.array([tw[key]]), 1.) for key in ('guard', 'extra', 'error')])
-    monkeypatch.setattr(normal.NormalEvaluation, 'metrics', lambda ev, measured=None: {})
-    monkeypatch.setattr(normal.NormalEvaluation, 'failures', lambda ev, measured=None: [])
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'metrics', lambda ev, measured=None: {})
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'failures', lambda ev, measured=None: [])
 
     def measure(ev, *args, **kwargs):
         start = np.array(line.get(ev.knobs))
@@ -323,7 +267,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
             tmp_path, settings=settings, ip_settings=ip, allow_build=build)[1:3]
 
     def correct(spec, response):
-        ev = normal.NormalEvaluation(model, model, feedback, settings, ip, spec)
+        ev = normal.ChromaticOpticsCorrection(model, model, feedback, settings, ip, spec)
         result = normal.fit_chromatic_optics(ev, response, settings, lambda row: None)
         line.set(['left', 'right'], [0., 0.])
         return ev, result
@@ -345,7 +289,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
             return twiss(), [len(acquisitions)]
 
         patch.setattr(feedback, 'both', both)
-        patch.setattr(normal.NormalEvaluation, 'failures',
+        patch.setattr(normal.ChromaticOpticsCorrection, 'failures',
                       lambda ev, measured: ['guard'] if measured[0.]['error'] != -2. else [])
         ev, rejected = correct(original, response)
         assert rejected['accepted_steps'] == 0 and len(acquisitions) == 6

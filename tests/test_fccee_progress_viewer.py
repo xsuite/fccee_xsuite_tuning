@@ -116,12 +116,13 @@ def test_ip_plan_survives_progress_serialization(tmp_path, settings):
     path = tmp_path / 'progress.jsonl'
     with closing(ProgressLog(path, workflow='squeeze', settings=settings,
                              input_file='input.json')) as log:
-        emit(log, 'ip_planned', dict(stage_names=['waist', 'coupling_dispersion']))
+        from corr_ip import IP_STAGES
+        emit(log, 'ip_planned', dict(stage_names=IP_STAGES))
         snapshot = RunFeed(path).snapshot()
         assert snapshot['ip_status'] == 'planned'
         assert snapshot['ip_stages'] == {
             'waist': {'status': 'pending'},
-            'coupling_dispersion': {'status': 'pending'},
+            'chromatic_dy_and_coupling': {'status': 'pending'},
         }
 
 
@@ -154,23 +155,21 @@ def test_ip_plot_history_keeps_trial_decisions_and_restarts_cleanly(tmp_path, se
     path = tmp_path / 'progress.jsonl'
     with closing(ProgressLog(path, workflow='squeeze', settings=settings,
                              input_file='input.json')) as log:
-        emit(log, 'ip_planned', dict(stage_names=['waist', 'coupling_dispersion']))
+        emit(log, 'ip_planned', dict(stage_names=['waist', 'chromatic_dy_and_coupling']))
         for index, accepted in enumerate([True, False]):
             emit(log, 'ip_progress', dict(stage='waist', status='correcting',
                 message='Trial evaluated', iteration=index, objective=3.,
                 accepted=accepted, metrics={'max_ip_alpha': .01},
-                response_source='nominal cache',
-                fit_method='standard' if index==0 else 'cached_restart'))
+                response_source='nominal cache'))
         emit(log, 'ip_finished', dict(status='completed', before={'max_ip_alpha': .2},
                                       after={'max_ip_alpha': .01}))
         feed = RunFeed(path)
         state = feed.snapshot()
         history = state['ip_stages']['waist']['history']
         assert [item['accepted'] for item in history] == [True, False]
-        assert [item['fit_method'] for item in history] == ['standard', 'cached_restart']
         assert history[1]['metrics'] == {'max_ip_alpha': .01}
         assert state['ip_result']['before'] == {'max_ip_alpha': .2}
-        emit(log, 'ip_planned', dict(stage_names=['waist', 'coupling_dispersion']))
+        emit(log, 'ip_planned', dict(stage_names=['waist', 'chromatic_dy_and_coupling']))
         state = feed.snapshot()
         assert state['ip_result'] is None
         assert state['ip_stages']['waist'] == {'status': 'pending'}
@@ -404,18 +403,18 @@ def test_interrupted_checks_mark_pending_checks_not_run(tmp_path, settings):
 def test_live_ip_report_supplies_targets_and_true_stage_baselines(tmp_path,settings):
     path=tmp_path/'progress.jsonl'
     with closing(ProgressLog(path,workflow='Cached IP cohort',settings=settings,input_file='global.json')) as log:
-        emit(log,'ip_planned',dict(stage_names=['waist','coupling_dispersion']))
+        emit(log,'ip_planned',dict(stage_names=['waist','chromatic_dy_and_coupling']))
         directory=tmp_path/'correction';directory.mkdir()
         report=directory/'progress.json'
         report.write_text(json.dumps(dict(input='global.json',settings={'c_minus_tolerance':5e-4},
             before={'max_ip_alpha':.16},history=[
                 dict(stage='waist',metrics={'max_ip_alpha':.006}),
-                dict(stage='coupling_dispersion',iterations=[{'metrics':{'c_minus':.000327}}])])) )
+                dict(stage='chromatic_dy_and_coupling',iterations=[{'metrics':{'c_minus':.000327}}])])) )
         feed=RunFeed(path)
         context=feed.snapshot()['ip_context']
         assert context['settings']['c_minus_tolerance']==5e-4
         assert context['stage_before']['waist']=={'max_ip_alpha':.16}
-        assert context['stage_before']['coupling_dispersion']=={'max_ip_alpha':.006}
+        assert context['stage_before']['chromatic_dy_and_coupling']=={'max_ip_alpha':.006}
         # Never relabel the first accepted trial as the starting machine.
         assert context['stage_before']['waist']!={'max_ip_alpha':.006}
         started=feed.started
@@ -435,30 +434,6 @@ def test_ip_report_accepts_new_global_snapshot_in_same_run(tmp_path,settings):
         assert RunFeed(path).snapshot()['ip_context']['before']=={'max_ip_alpha':.2}
 
 
-@pytest.mark.parametrize('target_met,stage_status,expected',[
-    (True,'completed','Accepted — no further improvement'),
-    (False,'incomplete','IP stage finished: stalled'),
-    (True,'failed','IP stage finished: stalled'),
-])
-def test_accepted_optional_stage_keeps_solver_reason_in_diagnostics(tmp_path,settings,target_met,stage_status,expected):
-    path=tmp_path/'progress.jsonl'
-    with closing(ProgressLog(path,workflow='Cached IP cohort',settings=settings,input_file='global.json')) as log:
-        emit(log,'ip_planned',dict(stage_names=['chromatic_coupling_dispersion']))
-        record=logging.LogRecord('corr_ip',logging.INFO,'',0,'IP stage finished: stalled',(),None)
-        record.event='ip_progress'
-        record.progress=dict(stage='chromatic_coupling_dispersion',status=stage_status,
-            message='IP stage finished: stalled',stop_reason='stalled',target_met=target_met,
-            accepted_steps=0,acceptance_failures=[] if target_met else ['C− above limit'])
-        log.emit(record)
-        snapshot=RunFeed(path).snapshot()
-        assert snapshot['logs'][-1]['message']==expected
-        assert snapshot['logs'][-1]['raw_message']=='IP stage finished: stalled'
-        stage=snapshot['ip_stages']['chromatic_coupling_dispersion']
-        assert stage['stop_reason']=='stalled'
-        assert stage['status']==stage_status
-        assert stage['message']==expected
-
-
 def test_chromatic_optics_does_not_overwrite_ip_and_retention_is_accepted(tmp_path,settings):
     path=tmp_path/'progress.jsonl'
     with closing(ProgressLog(path,workflow='squeeze',settings=settings,input_file='ref')) as log:
@@ -470,7 +445,7 @@ def test_chromatic_optics_does_not_overwrite_ip_and_retention_is_accepted(tmp_pa
         state=feed.snapshot()
         assert state['status']=='in_progress'
         emit(log,'chromatic_optics_progress',dict(status='correcting',iteration=0,objective=1.,accepted=True))
-        emit(log,'chromatic_optics_progress',dict(status='restoring',message='Restore waist'))
+        emit(log,'chromatic_optics_progress',dict(status='validating',message='Check candidate'))
         state=feed.snapshot()
         assert state['ip_result']['after']=={'c_minus':.0002}
         assert len(state['chromatic_optics']['history'])==1
@@ -480,8 +455,8 @@ def test_chromatic_optics_does_not_overwrite_ip_and_retention_is_accepted(tmp_pa
         assert state['chromatic_optics']['retained_input']
 
 
-@pytest.mark.parametrize('stage', ['joint_skew', 'chromatic_dy_and_coupling'])
-def test_joint_fit_context_and_waist_baseline(tmp_path,settings,stage):
+def test_joint_fit_context_and_waist_baseline(tmp_path,settings):
+    stage = 'chromatic_dy_and_coupling'
     folder=tmp_path/'ip_correction'
     folder.mkdir()
     path=tmp_path/'progress.jsonl'
@@ -493,15 +468,11 @@ def test_joint_fit_context_and_waist_baseline(tmp_path,settings,stage):
         limits=dict(bpm_rdt_limits=[[0,.0028,.0028]])
         (folder/'progress.json').write_text(json.dumps(dict(input='global',joint_fit=limits,
             history=[dict(stage='waist'),dict(stage=stage,before=waist)])))
-        if stage == 'joint_skew':
-            emit(log, 'normal_optics_finished', dict(status='retained'))
         snap=RunFeed(path).snapshot()
         assert list(snap['ip_stages'])==['waist','chromatic_dy_and_coupling']
         assert snap['ip_stages']['chromatic_dy_and_coupling']['history'][0]['accepted']
         assert snap['ip_context']['stage_before']['chromatic_dy_and_coupling']==waist
         assert snap['ip_context']['joint_fit']==limits
-        if stage == 'joint_skew':
-            assert snap['chromatic_optics']['status'] == 'retained'
 
 
 def test_quality_survives_optional_checks_and_distinguishes_failure(tmp_path, settings):

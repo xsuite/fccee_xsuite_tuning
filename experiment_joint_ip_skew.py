@@ -17,11 +17,11 @@ import xtrack as xt
 from commissioning_settings import make_commissioning_settings
 from corr_ip import Feedback, IPSettings, Model, nominal_model, orbit_response_data
 from corr_chromatic_optics import report_json
-from ip_joint_correction import JointEvaluation
+from ip_references import nominal_chromatic_evaluation
 import ip_response_cache as cache
 from corr_chromatic_dy_and_coupling import (
     ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection, JointOrbitTuneFeedback,
-    RetryTuneFeedback, fit_chromatic_dy_and_coupling, rdt_response)
+    RetryTuneFeedback, fit_chromatic_dy_and_coupling)
 from radiation_tools import save_json
 
 ROOT = Path(__file__).resolve().parent
@@ -29,7 +29,7 @@ REF = ROOT / 'experiments/minimal_reference'
 OUTPUT = ROOT / 'experiments/joint_ip_phase_v1'
 SEEDS = (132615, 132614, 132620, 132613, 132612)
 IP = IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
-                cached_restart=False, allow_measured_fallback=False)
+                allow_measured_fallback=False)
 # Separate complex BPM RMS bounds at each |delta|, shared by all seeds.
 RDT_LIMITS = ((0., .0028, .0028), (.003, .0042, .0039), (.006, .0081, .0067))
 FIT = ChromaticDyAndCouplingSettings(check_after_tune=True, joint_repair=True, bpm_rdt_limits=RDT_LIMITS,
@@ -113,11 +113,9 @@ def main():
     OUTPUT.mkdir(parents=True, exist_ok=False)
     clean = nominal_model(REF, IP)
     orbit = orbit_response_data(REF)
-    ref = JointEvaluation(clean, Feedback(clean, clean.ref, orbit), IP)
+    ref = nominal_chromatic_evaluation(clean, Feedback(clean, clean.twiss(), orbit), IP)
     path = REF / 'ip_responses' / cache.fingerprint(ref.spec) / f'{ref.stage}.npz'
     response = cache.load(path, ref.spec)
-    if FIT.bpm_rdt_limits:
-        response = rdt_response(response, ref.slices)
     save_json(OUTPUT/'setup.json', dict(seeds=SEEDS, cache=str(path), setup_s=perf_counter()-start))
     for seed in SEEDS:
         print('Starting', seed)

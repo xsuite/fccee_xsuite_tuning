@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from joint_ip_cminus import CouplingConstraint, coupling_and_gradient, phase_constraints
-from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings, propose, rdt_fit_rows
+from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings, propose
 
 
 LIMITS = ((0., .004, .004), (.003, .005, .005))
@@ -61,6 +61,16 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(tmp_path, monkeypatch):
         model, feedback, settings, {.003: twiss(delta0=.003)}, fit)
     assert correction.spec == nominal.spec
     opt = build_chromatic_dy_and_coupling_optimizer(correction, dict(matrix=matrix))
+    # The phase constraints use the BPM real and imaginary parts. C- itself
+    # stays out of the response and of the regularized least-squares fit.
+    assert not any('cminus' in tag for tag in opt.response.rows)
+    for prefix, limit in [('', .004), ('off_+0.0030_', .005)]:
+        for rdt in ('f1001', 'f1010'):
+            name = prefix + 'bpm_' + rdt
+            group = next(g for g in correction.constraints if g['name'] == name)
+            assert len(group['indices']) == 4
+            scales = correction.measurement.scales[group['indices']]
+            np.testing.assert_allclose(group['radius'] * scales, limit * np.sqrt(2))
     instrument = correction.measurement.optics.coupling_measurement
     monkeypatch.setattr(instrument, '_apply_noise', perturb)
     line.set(['skew', 'feedback'], [.0001, .02])
@@ -135,7 +145,7 @@ def test_prediction_reanchors_after_removing_global_rows():
         for j, part in enumerate(('f1001_real', 'f1001_imag', 'f1010_real', 'f1010_imag')):
             k = offset + 2 + j
             slices[prefix+'bpm_'+part] = (slice(k, k+1), .001*(i+1))
-    ev = SimpleNamespace(slices=slices, fit_rows=rdt_fit_rows(slices, 12),
+    ev = SimpleNamespace(slices=slices, fit_rows=np.tile([False, False, True, True, True, True], 2),
         last_twiss=SimpleNamespace(qx=390.2, qy=331.25),
         last_off={-.003: SimpleNamespace(qx=390.2, qy=331.3)},
         base_off={-.003: SimpleNamespace(c_minus=.0006)},
@@ -262,7 +272,7 @@ def skew_example():
 
     line = xt.Line()
     line.set(['left', 'right'], [.002, -.001])
-    # Two objective rows, then one BPM per offset. C- rows exist only on disk.
+    # Two objective rows, then one BPM per offset. The fit excludes the raw C- rows.
     slices = {'phase': (slice(0, 2), .01)}
     for i, prefix in enumerate(('', 'off_-0.0030_')):
         start = 2 + 6*i
@@ -276,7 +286,7 @@ def skew_example():
     matrix[6] = [.01, -.01]
     tw = SimpleNamespace(qx=170.2, qy=138.1, c_minus=.0003)
     ev = SimpleNamespace(model=SimpleNamespace(line=line), knobs=['left', 'right'],
-        spec=dict(scales=[2e-5, 3e-6]), fit_rows=rdt_fit_rows(slices, 14), slices=slices,
+        spec=dict(scales=[2e-5, 3e-6]), fit_rows=np.isin(np.arange(14), np.r_[0:2, 4:8, 10:14]), slices=slices,
         last_twiss=tw, last_off={-.003: tw}, base_off={-.003: tw},
         target=matrix @ np.array([3., 3.]), last_vector=np.zeros(10),
         fit=ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03),

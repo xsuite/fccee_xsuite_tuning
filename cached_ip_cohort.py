@@ -37,8 +37,10 @@ def worker(kind,seed=None):
     if kind=='prepare':
         handler=start_progress_log(OUTPUT/'preparation/progress.jsonl',workflow='Shared IP response preparation',
             settings=make_commissioning_settings(),input_file=REFERENCE/'optics/fccee_z_lcc_nominal.json')
-        plan_ip_correction(SETTINGS)
-        _,_,specs=prepare_ip_responses(REFERENCE,settings=SETTINGS)
+        plan_ip_correction()
+        from ip_references import save_ip_references
+        clean, responses, specs = prepare_ip_responses(REFERENCE, settings=SETTINGS)
+        save_ip_references(clean, responses, specs, settings=SETTINGS)
         save_json(OUTPUT/'preparation/result.json',dict(status='completed',elapsed_s=time.perf_counter()-started,
             fingerprints={k:hashlib.sha256(json.dumps(v,sort_keys=True).encode()).hexdigest() for k,v in specs.items()}))
         handler.close()
@@ -53,7 +55,7 @@ def worker(kind,seed=None):
         folder=OUTPUT/f'seed_{seed}/ip'
         handler=start_progress_log(folder/'progress.jsonl',workflow='Cached IP cohort',
             settings=make_commissioning_settings(),input_file=global_input(seed))
-        plan_ip_correction(SETTINGS)
+        plan_ip_correction()
         _,result=run_ip_correction(global_input(seed),folder/'correction',REFERENCE,settings=SETTINGS)
         if any(row.get('measured') for row in result['history']):
             raise RuntimeError('Unexpected seed-specific response measurement')
@@ -91,7 +93,7 @@ def run():
         if not global_input(seed).exists():raise FileNotFoundError(global_input(seed))
     save_json(OUTPUT/'configuration.json',dict(settings=asdict(SETTINGS),saved_seeds=SAVED_SEEDS,new_seeds=NEW_SEEDS,
         source_sha256={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in
-            ('corr_ip.py','ip_joint_correction.py','ip_correction_steps.py','ip_response_workers.py','cached_ip_cohort.py')},
+            ('corr_ip.py','ip_joint_correction.py','ip_correction_steps.py','ip_references.py','cached_ip_cohort.py')},
         inputs={str(seed):dict(path=str(global_input(seed)),sha256=hashlib.sha256(global_input(seed).read_bytes()).hexdigest()) for seed in SAVED_SEEDS}))
     jobs=[dict(kind='prepare',seed=None,status='queued')]
     jobs += [dict(kind='global',seed=seed,status='queued') for seed in NEW_SEEDS]

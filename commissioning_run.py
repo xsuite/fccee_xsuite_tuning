@@ -1,5 +1,5 @@
 """Reusable entry point for the constants-configured commissioning script."""
-from dataclasses import InitVar, dataclass
+from dataclasses import dataclass
 import logging
 from pathlib import Path
 from time import perf_counter
@@ -12,12 +12,12 @@ from commissioning_radiation import GLOBAL_RESPONSES, apply_fixed_taper
 from reference_optics import lattice_digest
 from commissioning_settings import make_commissioning_settings
 from response_cache import OpticsResponseCache
-from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete, global_ready
+from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete
 from radiation_tools import save_json, report_json
 from correction_quality import final_issues, warning_issues
 from optics_scan import OpticsScan
 from progress_log import start_progress_log
-from corr_ip import IPSettings, plan_ip_correction
+from corr_ip import plan_ip_correction
 from corr_joint_ip import commissioning_ip_settings, commissioning_joint_fit
 from corr_chromatic_optics import ChromaticOpticsSettings, plan_chromatic_optics
 from ip_references import load_ip_references, load_chromatic_optics_references
@@ -46,30 +46,19 @@ class CommissioningRunConfig:
     boundary_max_iterations: int = 30
     boundary_max_backtracks: int = 10
     boundary_rcond: float = 1e-10
-    use_joint_ip: bool = False  # Preserve existing callers. 101 opts in explicitly.
-    run_off_momentum_optics: InitVar[bool | None] = None  # Older campaign configurations.
-
-    def __post_init__(self, run_off_momentum_optics):
-        if run_off_momentum_optics is not None:
-            if self.run_chromatic_optics and not run_off_momentum_optics:
-                raise ValueError('Conflicting chromatic optics switches')
-            object.__setattr__(self, 'run_chromatic_optics', run_off_momentum_optics)
 
 
 def run_commissioning(config, *, settings=None, ip_settings=None, check_settings=None,
-                      chromatic_optics_settings=None, normal_optics_settings=None):
+                      chromatic_optics_settings=None):
     """Run the same correction as 101, exposing retained intermediate objects."""
     if config.run_chromatic_optics and not config.run_ip_correction:
         raise ValueError('Chromatic optics requires IP correction')
     settings = settings or make_commissioning_settings()
-    joint = config.run_ip_correction and config.use_joint_ip
-    ip_settings = ip_settings or (commissioning_ip_settings() if joint else IPSettings())
-    joint_fit = commissioning_joint_fit(settings) if joint else None
+    ip_settings = ip_settings or commissioning_ip_settings()
+    joint_fit = commissioning_joint_fit(settings) if config.run_ip_correction else None
     check_settings = check_settings or CheckSettings()
-    if normal_optics_settings is not None and chromatic_optics_settings is not None:
-        raise ValueError('Supply only chromatic_optics_settings')
-    chromatic_optics_settings = chromatic_optics_settings or normal_optics_settings or ChromaticOpticsSettings()
-    if joint:
+    chromatic_optics_settings = chromatic_optics_settings or ChromaticOpticsSettings()
+    if config.run_ip_correction:
         offsets = ip_settings.momentum_offsets
         bounds = {d for d, _, _ in joint_fit.bpm_rdt_limits}
         if not offsets or any(abs(d) not in bounds or d == 0 for d in offsets):
@@ -105,8 +94,8 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
             if (RESPONSE_DIR.resolve() != ip_grid.resolve()
                     and lattice_digest(RESPONSE_DIR/'taper.json') != lattice_digest(ip_grid/'taper.json')):
                 raise ValueError('Global and IP references need the same fixed taper')
-            plan_ip_correction(ip_settings, joint=joint)
-            ip_prepared = load_ip_references(REFERENCE_DIR, ip_settings, joint=joint)
+            plan_ip_correction()
+            ip_prepared = load_ip_references(REFERENCE_DIR, ip_settings)
         if config.run_chromatic_optics:
             plan_chromatic_optics()
             # Fail early on missing/incompatible caches, before the global correction.
@@ -162,7 +151,6 @@ def run_commissioning(config, *, settings=None, ip_settings=None, check_settings
         reference_twiss=workflow.reference_twiss, threading_result=workflow.threading_result,
         closure_result=workflow.closure_result, measurement_rngs=measurement_rngs,
         quality=quality, ip_report=ip_report, chromatic_optics_report=chromatic_optics_report,
-        normal_optics_report=chromatic_optics_report,  # Older campaign scripts.
         check_report=locals().get('check_report'))
 
 

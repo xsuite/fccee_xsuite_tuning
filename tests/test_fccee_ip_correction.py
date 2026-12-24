@@ -8,7 +8,7 @@ from corr_ip import Feedback, IPSettings
 import corr_waist
 from corr_waist import build_waist_corr_optimizer
 from correction_optimizer import CorrectionOptimizer
-from ip_correction_steps import correct_stage
+from ip_correction_steps import fit_waist
 import ip_response_cache as cache
 
 
@@ -130,9 +130,9 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
         pytest.fail('Waist correction bypassed the optimizer')
     monkeypatch.setattr(cache, 'solve', forbid_old_solve)
     readings.clear()
-    result = correct_stage(ev, dict(matrix=matrix), initial, scales, None,
+    result = fit_waist(opt.correction, initial, scales,
         settings=opt.settings, measured=False, fallback=None,
-        target_met=None, report=lambda _: None,
+        report=lambda _: None,
         trial_guard=lambda tw: ['retry'] if len(readings) == 2 else [])
     assert result['accepted_steps'] == 2
     np.testing.assert_allclose(readings[2], .5 * readings[1], atol=1e-12)
@@ -183,9 +183,9 @@ def test_waist_beta_only_diagnostic_even_after_measured_fallback(monkeypatch):
     opt, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
     jac = corr_waist.measure_waist_response(opt)
     opt.set_response(-jac)
-    result = correct_stage(opt.measurement, {'matrix': -jac}, initial, scales, None,
+    result = fit_waist(opt.correction, initial, scales,
         settings=settings, measured=False, fallback=lambda *_: {'matrix': jac},
-        target_met=None, report=lambda _: None)
+        report=lambda _: None)
     assert result['measured'] and result['target_met']
     assert result['u'][0] == pytest.approx(1/(1+.03**2))
     assert result['metrics']['bpm_beta_change_rms']['betx'] == pytest.approx(.01*result['u'][0])
@@ -201,8 +201,8 @@ def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypat
         calls.append(data['alfx'][-1])
         data['alfx'][-1] += len(calls)*1e-6
     monkeypatch.setattr(opt.measurement.optics.beta_measurement, '_apply_noise', noise)
-    result = correct_stage(opt.correction, dict(matrix=matrix), initial, scales, None,
-        settings=opt.settings, measured=False, fallback=None, target_met=None,
+    result = fit_waist(opt.correction, initial, scales,
+        settings=opt.settings, measured=False, fallback=None,
         report=lambda _: None, trial_guard=lambda tw: ['reject'])
     assert result['stop_reason'] == 'stalled'
     assert result['accepted_steps'] == 0
@@ -230,7 +230,7 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
     nominal, _, scales, probes = waist_problem(monkeypatch)
     def prepare(opt, build):
         return ip_references.prepare_waist_response(opt, settings=opt.settings,
-            joint=True, allow_build=build, event=lambda *a, **kw: None)
+            allow_build=build, event=lambda *a, **kw: None)
 
     response, spec = prepare(nominal, True)
     assert len(probes) == 4
@@ -331,82 +331,44 @@ def test_feedback_removes_orbit_feeddown_from_probe(tmp_path):
     np.testing.assert_array_equal(line.get(feedback.names),np.zeros(4))
 
 
-class ToyEvaluation:
-    """A controllable waist residual with an irreducible preservation cost."""
-    def __init__(self):
-        self.value = 0.
-        self.model = SimpleNamespace(metrics=lambda tw: dict(
-            max_ip_alpha=abs(tw), max_ip_beta_relative_error=0.))
-        self.last_feedback = {}
-
-    def set(self, values):
-        self.value = float(values[0])
-
-    def evaluate(self):
-        self.last_twiss = self.value - 1.
-        return np.array([self.last_twiss, 3.])
-
-
-def toy_response(sign=1.):
-    matrix = np.array([[sign], [0.]])
-    u, s, vh = np.linalg.svd(matrix, full_matrices=False)
-    return dict(matrix=matrix, U=u, s=s, Vh=vh)
-
-
-def test_waist_targets_stop_without_calibrating_residual_floor():
-    evaluation = ToyEvaluation()
-    settings = IPSettings()
+def test_waist_targets_stop_without_calibrating_residual_floor(monkeypatch):
+    settings = IPSettings(waist_alpha_tolerance=1e-4, allow_measured_fallback=True)
+    opt, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
+    opt.set_response(corr_waist.measure_waist_response(opt))
     rows = []
-    def forbidden_fallback(*args):
-        pytest.fail('An already-corrected waist must not trigger calibration')
-    result = correct_stage(evaluation, toy_response(), np.zeros(1), np.ones(1),
-                           np.zeros(2), settings=settings, measured=False,
-                           fallback=forbidden_fallback,
-                           target_met=lambda m: settings.targets_met('waist', m),
-                           report=rows.append)
+    result = fit_waist(opt.correction, initial, scales, settings=settings, measured=False,
+                       fallback=lambda *_: pytest.fail('Unnecessary calibration'), report=rows.append)
     assert result['stop_reason'] == 'targets_met'
     assert result['accepted_steps'] == 1
-    assert result['objective'] >= 9.  # Preservation terms need not vanish.
+    assert result['objective'] > 0.
     assert not result['measured']
     assert rows[-1]['target_met']
-    assert abs(evaluation.value - 1.) < settings.waist_alpha_tolerance
 
 
-def test_fallback_on_last_iteration_gets_used():
-    evaluation = ToyEvaluation()
-    settings = IPSettings(max_iterations=1, allow_measured_fallback=True)
+@pytest.mark.parametrize('allow, succeeds', [(False, False), (True, True), (True, False)])
+def test_waist_fallback_has_its_own_budget_and_restores_retained_state(monkeypatch, allow, succeeds):
+    settings = IPSettings(max_iterations=1, waist_alpha_tolerance=1e-4, allow_measured_fallback=allow)
+    opt, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
+    matrix = corr_waist.measure_waist_response(opt)
+    opt.set_response(-matrix)
     calls, rows = [], []
+
     def fallback(values, reason):
         calls.append(values.copy())
-        return toy_response()
-    result = correct_stage(evaluation, toy_response(-1.), np.zeros(1), np.ones(1),
-                           np.zeros(2), settings=settings, measured=False,
-                           fallback=fallback,
-                           target_met=lambda m: settings.targets_met('waist', m),
-                           report=rows.append)
-    assert len(calls) == 1
-    np.testing.assert_array_equal(calls[0], [0.])
-    assert [row['accepted'] for row in rows] == [False, True]
-    assert result['attempts'] == 2
-    assert result['measured'] and result['target_met']
+        return dict(matrix=matrix if succeeds else -matrix)
 
-
-def test_unsuccessful_fallback_is_bounded_and_restores_retained_state():
-    evaluation = ToyEvaluation()
-    settings = IPSettings(max_iterations=1, allow_measured_fallback=True)
-    calls = []
-    def fallback(values, reason):
-        calls.append(values.copy())
-        return toy_response(-1.)
-    result = correct_stage(evaluation, toy_response(-1.), np.zeros(1), np.ones(1),
-                           np.zeros(2), settings=settings, measured=False,
-                           fallback=fallback, target_met=lambda m: False,
-                           report=lambda row: None)
-    assert len(calls) == 1
-    assert result['attempts'] == 2
-    assert result['stop_reason'] == 'stalled'
-    assert evaluation.value == 0.
-    assert result['accepted_steps'] == 0
+    result = fit_waist(opt.correction, initial, scales, settings=settings, measured=False,
+                       fallback=fallback, report=rows.append)
+    assert len(calls) == int(allow)
+    if allow:
+        np.testing.assert_array_equal(calls[0], initial)
+    assert result['measured'] == allow
+    assert result['attempts'] == 1 + int(allow)
+    assert [row['accepted'] for row in rows] == ([False, succeeds] if allow else [False])
+    assert result['target_met'] == succeeds
+    if not succeeds:
+        assert result['stop_reason'] == 'stalled'
+        np.testing.assert_array_equal(opt.correction.line.get(opt.correction.knobs), initial)
 
 
 def test_waist_targets_require_both_alpha_and_beta():
@@ -420,7 +382,7 @@ def test_waist_targets_require_both_alpha_and_beta():
 
 
 def test_joint_step_preserves_coupling_boundary_instead_of_rejecting_descent():
-    from ip_joint_correction import constrained_step
+    from constraints import constrained_step
     # Unconstrained descent would increase the first coordinate above the
     # coupling bound. A useful improvement is still available in coordinate 2.
     matrix=np.eye(3)
@@ -434,7 +396,7 @@ def test_joint_step_preserves_coupling_boundary_instead_of_rejecting_descent():
 
 
 def test_joint_step_repairs_initial_violation_without_relaxing_limit():
-    from ip_joint_correction import constrained_step
+    from constraints import constrained_step
     vector=np.array([1.5,0.,4.]);target=np.array([3.,0.,0.])
     groups=[dict(indices=np.array([0,1]),center=np.zeros(2),radius=1.,name='coupling')]
     step,result=constrained_step(np.eye(3),vector-target,np.zeros(3),vector,groups)
@@ -443,7 +405,7 @@ def test_joint_step_repairs_initial_violation_without_relaxing_limit():
 
 
 def test_joint_impossible_constraints_report_failure():
-    from ip_joint_correction import constrained_step
+    from constraints import constrained_step
     groups=[dict(indices=np.array([0]),center=np.zeros(1),radius=1.,name='coupling')]
     _,result=constrained_step(np.zeros((1,2)),np.array([2.]),np.zeros(2),np.array([2.]),groups)
     assert not result['success']
@@ -476,18 +438,6 @@ def test_ip_acceptance_does_not_relax_global_coupling():
     assert IPSettings().acceptance_failures(metrics)
 
 
-def test_cached_only_stall_never_requests_measurement():
-    evaluation=ToyEvaluation()
-    def forbidden(*args):
-        pytest.fail('Cached-only mode must never build a seed response')
-    result=correct_stage(evaluation,toy_response(-1.),np.zeros(1),np.ones(1),np.zeros(2),
-        settings=IPSettings(),measured=False,fallback=forbidden,target_met=lambda m:False,report=lambda row:None)
-    assert result['stop_reason']=='stalled'
-    assert not result['measured']
-    assert evaluation.value==0.
-    assert IPSettings().check_directions==0
-
-
 def test_missing_cache_does_not_build_during_correction(tmp_path,monkeypatch):
     import corr_ip
     import ip_references
@@ -504,20 +454,7 @@ def test_missing_cache_does_not_build_during_correction(tmp_path,monkeypatch):
         corr_ip.prepare_ip_responses(tmp_path,allow_build=False)
 
 
-def test_chromatic_restoration_is_a_separate_stage():
-    from corr_ip import stage_names
-    assert stage_names(IPSettings())==['waist','coupling_dispersion','chromatic_coupling_dispersion']
-    assert stage_names(IPSettings(momentum_offsets=()))==['waist','coupling_dispersion']
-
-
-def test_cached_joint_stall_never_requests_measurement(monkeypatch):
-    import ip_joint_correction as joint
-    evaluation=SimpleNamespace(set=lambda values:None,evaluate=lambda:np.array([1.]),
-        target=np.zeros(1),violations=lambda vector:np.zeros(1),constraints=[],
-        metrics=lambda:{'example':1.},acceptance=lambda:['unmet'],last_feedback={})
-    monkeypatch.setattr(joint,'constrained_step',lambda *args:(np.zeros(1),dict(success=False)))
-    def forbidden(*args):pytest.fail('Joint cached fit must not build a seed response')
-    result=joint.correct_joint_stage(evaluation,{'matrix':np.ones((1,1))},np.zeros(1),np.ones(1),
-        settings=IPSettings(),measured=False,fallback=forbidden,report=lambda row:None)
-    assert result['stop_reason']=='solver_failed' and result['attempts']==1
-    assert not result['measured'] and not result['target_met']
+def test_ip_response_preparation_requires_off_momentum_rows(tmp_path):
+    from corr_ip import prepare_ip_responses
+    with pytest.raises(ValueError, match='off-momentum'):
+        prepare_ip_responses(tmp_path, settings=IPSettings(momentum_offsets=()))

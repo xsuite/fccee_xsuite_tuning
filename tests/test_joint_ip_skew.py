@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingEvaluation, fit_chromatic_dy_and_coupling,
+from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection, fit_chromatic_dy_and_coupling,
                            improves, propose)
 
 
@@ -132,7 +132,7 @@ def test_declarations_drive_nominal_probes_step_and_trial_cost(tmp_path, monkeyp
             u = ev.values['skew'] - 1.
             probes.append(u)
             blocks = [('guard', [10. + 2*u], 2.), ('first', [u-2.], 1.), ('second', [u+1.], 1.)]
-            ev.last_vector = skew.ChromaticDyAndCouplingEvaluation.fit_vector(ev, blocks)
+            ev.last_vector = skew.ChromaticDyAndCouplingCorrection.fit_vector(ev, blocks)
             return ev.last_vector
         ev.evaluate = read
         ev.last_vector = read()
@@ -260,7 +260,7 @@ def test_repair_only_changes_violated_bpm_predictions(monkeypatch, failure):
         return (None if len(attempts) == 1 else np.array([-1.])), {}
     monkeypatch.setattr(skew, 'propose', check)
     def retry():
-        return ChromaticDyAndCouplingEvaluation.repair_proposal(ev, response, ev.last_vector, np.zeros(1), {})
+        return ChromaticDyAndCouplingCorrection.repair_proposal(ev, response, ev.last_vector, np.zeros(1), {})
     if failure:
         with pytest.raises(RuntimeError, match='solver failed'):
             retry()
@@ -276,10 +276,10 @@ def test_nonfinite_and_misassigned_modes_are_rejected():
                          clean_off={-.006: dict(qx=170.1, qy=138.2)},
                          last_off={-.006: dict(qx=-44., qy=-.88)})
     with pytest.raises(ValueError, match='modes'):
-        ChromaticDyAndCouplingEvaluation.validate(ev)
+        ChromaticDyAndCouplingCorrection.validate(ev)
     ev.last_vector[:] = np.nan
     with pytest.raises(ValueError, match='Nonfinite'):
-        ChromaticDyAndCouplingEvaluation.validate(ev)
+        ChromaticDyAndCouplingCorrection.validate(ev)
 
 
 def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
@@ -295,15 +295,15 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
     ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(), settings=ip, metrics=lambda: metrics,
                          base_off={-.006: SimpleNamespace(c_minus=.001)},
                          beta_limits={(-.006, k): .11 for k in ('betx', 'bety')})
-    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == []
+    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == []
     row['beta_error_rms']['bety'] = .12
-    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == ['Off-momentum bety error -0.0060']
+    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == ['Off-momentum bety error -0.0060']
     row['beta_error_rms']['bety'] = .03
     metrics['dy_rms_m'] = .0031
-    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == ['On-momentum BPM Dy']
+    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == ['On-momentum BPM Dy']
     metrics['dy_rms_m'] = .002
     row['c_minus'] = .00121
-    assert ChromaticDyAndCouplingEvaluation.acceptance(ev) == ['Off-momentum C- -0.0060']
+    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == ['Off-momentum C- -0.0060']
 
 
 def test_exception_rolls_back_unaccepted_trial(monkeypatch):
@@ -434,7 +434,7 @@ def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, 
     fb.base = SimpleNamespace(qx=0., qy=0.)
     fb.values[:] = [8e-7, -8e-7]
     fb.values[plane] = sign * error
-    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
+    ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.feedback = fb
     ev.fit_rows = slice(None)
     ev.off_twiss = lambda tw: {'qx': tw.qx}
@@ -447,7 +447,7 @@ def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, 
 def test_joint_feedback_rejects_unconverged_tunes_after_five_adjustments():
     fb = feedback_example(0.)
     fb.tune_jac *= 10.
-    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
+    ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.feedback = fb
     with pytest.raises(RuntimeError, match='Inner correction failed'):
         ev.evaluate()
@@ -558,53 +558,10 @@ def test_off_momentum_prediction_uses_local_rdts_and_fixed_waist_limit():
         ChromaticDyAndCouplingSettings(bpm_coupling_off_momentum=True)
 
 
-def test_fixed_rdt_fit_drops_cminus_from_response_and_ridge_fallback():
-    from corr_chromatic_dy_and_coupling import rdt_response
-    from ip_response_cache import solve
-
-    slices = {'global_cminus': (slice(1, 3), 3e-4),
-              'off_-0.0060_cminus': (slice(4, 6), .001)}
-    full = cached([[1., 0.], [1e4, -1e4], [1., 1.], [0., 1.], [7., 8.], [40., -20.]])
-    reduced = rdt_response(full, slices)
-    assert full['matrix'].shape == (6, 2)
-    np.testing.assert_array_equal(reduced['matrix'], np.eye(2))
-    residual = np.array([2., -1.])
-    np.testing.assert_allclose(solve(reduced, residual, np.zeros(2)), -residual / (1 + .03**2))
-    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
-    from corr_chromatic_dy_and_coupling import rdt_fit_rows
-    ev.fit_rows = rdt_fit_rows(slices, 6)
-    np.testing.assert_array_equal(ev.fit_vector([('x', np.arange(6.), 1.)]), [0., 3.])
-
-
-def test_fixed_rdt_bounds_remap_rows_and_combine_real_and_imaginary_parts():
-    from corr_chromatic_dy_and_coupling import rdt_constraints, rdt_fit_rows
-
-    slices = {'global_cminus': (slice(0, 2), 3e-4)}
-    start = 2
-    for prefix in ('', 'off_-0.0030_', 'off_+0.0030_'):
-        for key in ('f1001', 'f1010'):
-            for part in ('real', 'imag'):
-                slices[prefix+'bpm_'+key+'_'+part] = (slice(start, start+2), .002 * np.sqrt(2))
-                start += 2
-        if prefix:
-            slices[prefix+'cminus'] = (slice(start, start+2), .001)
-            start += 2
-    keep = rdt_fit_rows(slices, start+1)
-    groups = [dict(name='global_cminus'), dict(name='off_-0.0030_cminus'),
-              dict(name='ip_dy', indices=np.array([start]))]
-    bounds = ((0., .003, .002), (.003, .005, .004))
-    fitted = rdt_constraints(groups, slices, keep, [-.003, .003], bounds)
-    assert len(fitted) == 7 and fitted[0]['indices'].tolist() == [24]
-    np.testing.assert_allclose([g['radius'] for g in fitted[1:]], [1.5, 1., 2.5, 2., 2.5, 2.])
-    np.testing.assert_array_equal(np.concatenate([g['indices'] for g in fitted[1:]]), np.arange(24))
-    with pytest.raises(ValueError, match='Missing BPM RDT'):
-        rdt_constraints(groups, slices, keep, [.006], bounds)
-
-
 def test_cminus_only_decides_final_verification_with_fixed_rdts():
     from corr_ip import IPSettings
 
-    ev = object.__new__(ChromaticDyAndCouplingEvaluation)
+    ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.settings = IPSettings(c_minus_tolerance=5e-4)
     ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
     ev.constraints = [dict(name='bpm_f1001', indices=np.array([0, 1]), radius=1.)]

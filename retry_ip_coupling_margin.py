@@ -18,7 +18,7 @@ if __name__=='__main__':
     handler=start_progress_log(OUTPUT/'progress.jsonl',workflow='Cached IP: 5e-4 final coupling ceiling',
         settings=make_commissioning_settings(),input_file=INPUT)
     try:
-        plan_ip_correction(SETTINGS)
+        plan_ip_correction()
         run_ip_correction(INPUT,OUTPUT/'correction',REFERENCE,settings=SETTINGS)
     finally:
         logging.getLogger().removeHandler(handler);handler.close()

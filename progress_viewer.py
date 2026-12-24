@@ -15,11 +15,6 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent
 
 
-def stage_name(name):
-    """Read historical progress records using the current stage names."""
-    return {'joint_skew': 'chromatic_dy_and_coupling', 'normal_optics': 'chromatic_optics'}.get(name, name)
-
-
 class RunFeed:
     """Follow complete JSONL records; retain bounded chart and log histories."""
 
@@ -66,23 +61,8 @@ class RunFeed:
             self.reset()
             self.run_id = record['run_id']
         event, data, timestamp = record['event'], record.get('data', {}), record['time']
-        if event.startswith('normal_optics_'):
-            event = event.replace('normal_optics_', 'chromatic_optics_', 1)
-        if 'stage' in data:
-            data['stage'] = stage_name(data['stage'])
-        for field in ('issues', 'warnings', 'final_issues', 'final_warnings'):
-            for issue in data.get(field, ()):
-                if 'stage' in issue:
-                    issue['stage'] = stage_name(issue['stage'])
         self.updated = timestamp
         display_message = record.get('message')
-        if (event == 'ip_progress' and data.get('stage') == 'chromatic_coupling_dispersion'
-                and data.get('status') == 'completed' and data.get('target_met') is True
-                and not data.get('acceptance_failures')
-                and data.get('stop_reason') in ('stalled', 'solver_failed', 'iteration_limit', 'small_improvement')):
-            display_message = ('Accepted — no further improvement' if data.get('accepted_steps') == 0
-                               else 'Accepted — improvement retained')
-            data = dict(data, message=display_message)
         if record.get('message'):
             self.logs.append(dict(time=timestamp, level=record.get('level', 'INFO'),
                                   logger=record.get('logger', ''), message=display_message,
@@ -184,7 +164,7 @@ class RunFeed:
             self.ip_status = 'planned'
             self.ip_result = None
             names = data.get('stage_names', data.get('stages', []))
-            self.ip_stages = {stage_name(name): dict(status='pending') for name in names}
+            self.ip_stages = {name: dict(status='pending') for name in names}
         elif event == 'ip_progress':
             self.ip_status = 'in_progress'
             self.status, self.phase = 'in_progress', 'IP correction'
@@ -194,8 +174,7 @@ class RunFeed:
             if 'iteration' in data:
                 stage.setdefault('history', []).append(dict(iteration=data['iteration'],
                     objective=data['objective'], accepted=data.get('accepted'),
-                    metrics=data.get('metrics'), response_source=data.get('response_source'),
-                    fit_method=data.get('fit_method', 'standard')))
+                    metrics=data.get('metrics'), response_source=data.get('response_source')))
                 stage['history'] = stage['history'][-200:]
             self.stage = name.replace('_', ' ') + ': ' + data['message']
         elif event == 'ip_finished':
@@ -315,7 +294,7 @@ class RunFeed:
                 previous = before
                 baselines = {}
                 for row in report.get('history', []):
-                    baselines[stage_name(row['stage'])] = row.get('before', previous)
+                    baselines[row['stage']] = row.get('before', previous)
                     iterations = row.get('iterations', [])
                     previous = row.get('metrics') or (iterations[-1].get('metrics') if iterations else None) or previous
                 context = dict(before=before, settings=report.get('settings', {}), stage_before=baselines)

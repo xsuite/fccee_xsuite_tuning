@@ -6,19 +6,15 @@ orbit/tune feedback as its directional checks and actual correction trials.
 """
 import hashlib
 import inspect
-from pathlib import Path
-import time
 
 import numpy as np
 
-from constraints import constrained_step
 from corr_ip import Evaluation, IPS
-import ip_response_cache as cache
 
 
 class JointEvaluation(Evaluation):
     def __init__(self, model, feedback, settings):
-        super().__init__(model, 'chromatic_coupling_dispersion', feedback)
+        super().__init__(model, 'chromatic_dy_and_coupling', feedback)
         self.settings = settings
         self.baseline = feedback.base
         self.last_off = {}
@@ -27,9 +23,9 @@ class JointEvaluation(Evaluation):
         self.y_scale = .5*np.sqrt(model.ref.bety[model.ii]*settings.vertical_reference_emittance)
         self.py_scale = .5*np.sqrt(settings.vertical_reference_emittance/model.ref.bety[model.ii])
         self.layout = self.blocks(self.baseline, self.base_off)
-        on_target = model.target(self.baseline, self.stage)
+        on_target = model.target(self.baseline)
         targets = [on_target]
-        for name, values, scale in self.layout[len(model.blocks(self.baseline, self.stage)):]:
+        for name, values, scale in self.layout[len(model.blocks(self.baseline)):]:
             targets.append(values/scale if '_log_bet' in name else np.zeros(len(values)))
         self.target = np.concatenate(targets)
         self.spec.update(version=3, delta='local synchronous momentum plus fixed offsets',
@@ -53,7 +49,7 @@ class JointEvaluation(Evaluation):
 
     def blocks(self, sync, off):
         model = self.model
-        blocks = model.blocks(sync, self.stage)
+        blocks = model.blocks(sync)
         # Complex components, rather than a derivative of |C-| at zero.
         for d, tw in off.items():
             prefix = f'off_{d:+.4f}'
@@ -150,55 +146,3 @@ class JointEvaluation(Evaluation):
             if max(row['beta_change_rms'].values()) > self.settings.off_beta_rms_tolerance*(1+1e-7):
                 failures.append(f'Off-momentum beta RMS limit at {d:+.4f}')
         return failures
-
-
-def correct_joint_stage(evaluation,response,values,scales,*,settings,measured,fallback,report):
-    u=np.zeros(len(values));attempts=accepted_steps=0;response_attempt=0;stop='iteration_limit'
-    def retained():
-        evaluation.set(values+u*scales)
-        vector=evaluation.evaluate()
-        residual=vector-evaluation.target
-        return vector,residual,float(residual@residual+.03**2*(u@u))
-    vector,residual,cost=retained()
-    while response_attempt < settings.max_iterations:
-        old_violation=evaluation.violations(vector)
-        step,solver=constrained_step(response['matrix'],residual,u,vector,evaluation.constraints)
-        accepted=False;trials=[];before=cost
-        if solver['success']:
-            for gain in (1.,.5,.25,.125,.0625):
-                evaluation.set(values+(u+gain*step)*scales)
-                try:
-                    trial_vector=evaluation.evaluate();trial=trial_vector-evaluation.target
-                    violation=evaluation.violations(trial_vector)
-                    failures=evaluation.acceptance()
-                    # Feasible inputs stay feasible; infeasible inputs may
-                    # approach the boundary without relaxing the final limits.
-                    repair=(max(old_violation)>1e-7 and np.all(violation<=old_violation+1e-7)
-                            and np.linalg.norm(violation)<.999*np.linalg.norm(old_violation))
-                    trial_cost=float(trial@trial+.03**2*np.sum((u+gain*step)**2))
-                    trials.append(dict(gain=gain,objective=trial_cost,rejected_by=failures))
-                    if (not failures and trial_cost<cost) or repair:
-                        u+=gain*step;accepted=True;accepted_steps+=1
-                        vector,residual,cost=trial_vector,trial,trial_cost
-                        break
-                except (RuntimeError,ValueError) as error:
-                    trials.append(dict(gain=gain,error=str(error)))
-        if not accepted:
-            vector,residual,cost=retained()
-        metrics=evaluation.metrics();failures=evaluation.acceptance()
-        report(dict(iteration=attempts,accepted=accepted,objective=cost,metrics=metrics,
-            target_met=not failures,acceptance_failures=failures,trials=trials,solver=solver,
-            inner_feedback=evaluation.last_feedback))
-        attempts+=1;response_attempt+=1
-        if not accepted:
-            if not measured and settings.allow_measured_fallback:
-                response=fallback(values+u*scales,'Nominal constrained fit stalled')
-                measured=True;response_attempt=0
-                vector,residual,cost=retained()
-                continue
-            stop='stalled' if solver['success'] else 'solver_failed';break
-        if not failures and 0 <= before-cost < settings.minimum_relative_improvement*max(before,1.):
-            stop='small_improvement';break
-    return dict(u=u,metrics=evaluation.metrics(),objective=cost,stop_reason=stop,
-        target_met=not evaluation.acceptance(),acceptance_failures=evaluation.acceptance(),
-        accepted_steps=accepted_steps,attempts=attempts,measured=measured)

@@ -67,21 +67,19 @@
       </table></div>
       <div id="ip-off-momentum" hidden>
         <h4>Off-momentum coupling and vertical dispersion</h4>
-        <p id="ip-off-description" class="hint"></p>
-        <div class="table-wrap"><table><thead><tr><th>Δδ [%]</th><th>Dy RMS at BPMs [mm]</th><th>C−</th><th>C− limit</th><th>βx change RMS [%]</th><th>βy change RMS [%]</th><th>β RMS limit [%]</th></tr></thead><tbody id="ip-off-metrics"></tbody></table></div>
+        <p class="hint">Waist → joint fit. Each β error is relative to clean optics. The limit applies to its increase from the waist.</p>
+        <div class="table-wrap"><table><thead><tr><th>Δδ [%]</th><th>Dy RMS at BPMs [mm]</th><th>C−</th><th>C− limit</th><th>βx error RMS [%]</th><th>βy error RMS [%]</th><th>Allowed increase [pp]</th></tr></thead><tbody id="ip-off-metrics"></tbody></table></div>
       </div>
       <div id="ip-rdt-values" class="table-wrap"></div>
       <div class="ip-convergence">
         <article><div class="ip-chart-heading"><h4>Waist convergence</h4><span id="ip-waist-objective" class="hint"></span></div>
           <svg id="ip-waist-chart" viewBox="0 0 440 180" role="img" aria-label="Waist weighted objective at each correction trial"></svg></article>
-        <article><div class="ip-chart-heading"><h4>Coupling / dispersion convergence</h4><span id="ip-coupling-objective" class="hint"></span></div>
+        <article><div class="ip-chart-heading"><h4>Chromatic Dy and coupling convergence</h4><span id="ip-coupling-objective" class="hint"></span></div>
           <svg id="ip-coupling-chart" viewBox="0 0 440 180" role="img" aria-label="Coupling and dispersion weighted objective at each correction trial"></svg></article>
-        <article><div class="ip-chart-heading"><h4>Off-momentum convergence</h4><span id="ip-chromatic-objective" class="hint"></span></div>
-          <svg id="ip-chromatic-chart" viewBox="0 0 440 180" role="img" aria-label="Off-momentum weighted objective at each correction trial"></svg></article>
       </div>
       <p class="hint ip-plot-note">Weighted objective within each stage; lower is better. Points show retained optics after each trial. Filled dots: accepted steps; hollow dots: rejected trials.</p>
       <details id="ip-response-details" class="ip-details"><summary>Response matrices and solver diagnostics</summary>
-        <p class="hint">Routine correction reuses nominal responses without seed-specific measurements. Directional checks are optional. Every trial restores the BPM orbit and tunes. Waist and coupling/dispersion are restored on momentum before off-momentum improvement; beam–beam is reserved for transmission tests.</p>
+        <p class="hint">Routine correction reuses nominal responses without seed-specific measurements. Directional checks are optional. Every trial restores the BPM orbit and tunes. After the waist correction, one skew fit covers the synchronous and off-momentum optics.</p>
         <div id="ip-responses"></div>
       </details>
       <p id="ip-result" class="hint"></p>

@@ -10,12 +10,12 @@ import numpy as np
 import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
-from constraints import Constraint, response_targets
+from constraints import Constraint, constrained_step, response_targets
 from ip_acquisition import ChromaticOpticsReading, IPOpticsAcquisition, MultiMomentumCorrection
 from measurement import Measurement, MultiMomentumAcquisition
 from correction_optimizer import CorrectionOptimizer
 from corr_ip import Evaluation, Feedback, IPS
-from ip_joint_correction import JointEvaluation, constrained_step
+from ip_joint_correction import JointEvaluation
 from ip_response_cache import fingerprint, solve
 from joint_ip_cminus import BPMCoupling, phase_target_constraints
 
@@ -242,45 +242,6 @@ def _distance(vector, group):
     if 'relative_scales' in group:
         values = values * group['relative_scales']
     return np.linalg.norm(values - group.get('center', 0.))
-
-
-def rdt_fit_rows(slices, size):
-    """Keep the nominal cache layout intact on disk, omit every C- row in the fit."""
-    keep = np.ones(size, dtype=bool)
-    for name, (sl, _) in slices.items():
-        if name.endswith('_cminus'):
-            keep[sl] = False
-    return keep
-
-
-def rdt_response(response, slices):
-    matrix = response['matrix']
-    selected = matrix[rdt_fit_rows(slices, len(matrix))]
-    # The ridge fallback also needs factors of the reduced matrix.
-    u, s, vh = np.linalg.svd(selected, full_matrices=False)
-    return dict(matrix=selected, U=u, s=s, Vh=vh)
-
-
-def rdt_constraints(groups, slices, keep, offsets, limits):
-    """Bound the two complex RMS values independently at each momentum."""
-    bounds = {d: (a, b) for d, a, b in limits}
-    remap = np.cumsum(keep) - 1
-    result = [dict(g, indices=remap[g['indices']]) for g in groups
-              if not g['name'].endswith('_cminus')]
-    for d in (0., *offsets):
-        prefix = f'off_{d:+.4f}_' if d else ''
-        if abs(d) not in bounds:
-            raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
-        for rdt, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
-            name = prefix + 'bpm_' + rdt
-            real, scale = slices[name + '_real']
-            imag, other = slices[name + '_imag']
-            if scale != other or real.stop-real.start != imag.stop-imag.start:
-                raise ValueError('Incompatible complex BPM RDT blocks')
-            indices = np.concatenate((remap[real], remap[imag]))
-            result.append(dict(name=name, indices=indices, center=np.zeros(len(indices)),
-                               radius=limit * np.sqrt(len(remap[real])) / scale))
-    return result
 
 
 class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation):
@@ -536,10 +497,6 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection, JointEvaluation)
                 raise ValueError(f'Inconsistent off-momentum modes at {d:+.4f}')
 
 
-# Compatibility for standalone studies using the original evaluation name.
-ChromaticDyAndCouplingEvaluation = ChromaticDyAndCouplingCorrection
-
-
 def proposal_constraints(ev, vector):
     """Estimate C- from the distributed coupling response for one step.
 
@@ -697,21 +654,13 @@ class ChromaticDyAndCouplingMeasurement(Measurement):
                                limit=radius*scale, tag=group['name']+'@'+str(indices[0]))
 
     def response_spec(self):
-        """Keep the original cache key only for the exact historical projection."""
+        """Fingerprint every projected row, knob weight and physical probe step."""
         ev = self.evaluation
         raw = ev.spec
         scales = [float(v.weight) for v in self.vary]
         steps = [float(v.step) for v in self.vary]
         if not all(np.isfinite(s) and s > 0 for s in scales + steps):
             raise ValueError('Expected positive finite skew weights and probe steps')
-        original = np.concatenate([np.full(len(v), s) for _, v, s in ev.layout])
-        keep = rdt_fit_rows(ev.slices, len(original))
-        if (np.array_equal(ev.fit_rows, np.flatnonzero(keep))
-                and np.array_equal(self.scales, original[keep])
-                and len(self.objectives) == len(self.readings)
-                and ev.knobs == raw['knobs'] and scales == raw['scales']
-                and steps == [raw['finite_difference_step']*s for s in scales]):
-            return raw
         layout = dict(rows=self.tags.tolist(), scales=self.scales.tolist(),
                       objectives=len(self.objectives), steps=steps)
         spec = dict(raw, knobs=ev.knobs, scales=scales, projection_sha256=fingerprint(layout),

@@ -33,7 +33,7 @@ def run_job(config_path):
                 raise FileExistsError(f'Refusing to overwrite correction: {output}')
             result = run_commissioning(CommissioningRunConfig(seed=job['seed'],
                 reference_dir=Path(job['reference_dir']), output_dir=output,
-                use_joint_ip=True, run_chromatic_optics=True, run_checks=False))
+                run_chromatic_optics=True, run_checks=False))
             state['global_status'] = result.report['status']
             state['ip_status'] = (result.ip_report or {}).get('status')
             state.update(tracking_ready=result.quality['tracking_ready'],

@@ -11,7 +11,9 @@ import numpy as np
 
 from corr_ip import (IPSettings, Model, Feedback, Evaluation, nominal_model,
                      orbit_response_data)
-from ip_correction_steps import correct_stage
+from corr_waist import build_waist_corr_optimizer
+from ip_correction_steps import fit_waist
+from ip_references import load_ip_references
 import ip_response_cache as response_tools
 from radiation_tools import prepare_radiating_line, save_json
 
@@ -38,32 +40,28 @@ def finish_waist():
     if output.exists():raise FileExistsError(output)
     output.mkdir(parents=True)
     model,initial,feedback,path=prepare(132602)
-    stage='waist'
-    evaluation=Evaluation(model,stage,feedback)
-    spec=evaluation.spec
-    values=np.asarray(model.line.get(spec['knobs']),float)
-    scales=np.asarray(spec['scales'])
-    saved=ROOT/'experiments/commissioning_132602/ip_correction/waist_measured_response.npz'
-    with np.load(saved) as data: metadata=json.loads(str(data['metadata']))
-    assert metadata['knobs']==spec['knobs']
-    np.testing.assert_allclose(metadata['scales'],scales,rtol=1e-12,atol=0)
-    response=response_tools.load(saved,metadata)
-    check=response_tools.check(response['matrix'],evaluation.set,evaluation.evaluate,values,scales)
+    settings = IPSettings(max_iterations=6)
+    _, responses, specs = load_ip_references(REFERENCE, settings)
+    optimizer = build_waist_corr_optimizer(model, feedback, initial, settings=settings)
+    optimizer.set_response(responses['waist'])
+    correction = optimizer.correction
+    values = np.asarray(model.line.get(correction.knobs), float)
+    scales = np.asarray(specs['waist']['scales'])
+    check = response_tools.check(optimizer.response.svd.matrix, correction.set,
+        lambda: optimizer.weighted_residual(correction.measure(ideal=True)), values, scales)
     report=dict(status='correcting',seed=132602,scope='Additional on-momentum waist steps only',
         input=str(path),input_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
         before=model.metrics(initial),response_check=check,history=[])
     save_json(output/'progress.json',report)
     print('WAIST RESPONSE CHECK',check,flush=True)
     if not check['passed']:
-        raise RuntimeError('Existing measured waist response no longer validates')
+        raise RuntimeError('Nominal waist response failed directional validation')
     def record(item):
         report['history'].append(item)
         save_json(output/'progress.json',report)
         print('WAIST STEP',item['iteration'],item['accepted'],item['metrics'],flush=True)
-    result=correct_stage(evaluation,response,values,scales,model.target(initial,stage),
-        settings=IPSettings(max_iterations=6),measured=True,
-        fallback=lambda *args: (_ for _ in ()).throw(RuntimeError('Unexpected response fallback')),
-        target_met=lambda metrics:IPSettings().targets_met(stage,metrics),report=record)
+    result = fit_waist(correction, values, scales, settings=settings,
+                       measured=False, fallback=None, report=record)
     result.pop('u')
     metrics=result['metrics']
     preserved=(metrics['max_ip_f1001']<3e-4 and metrics['max_ip_f1010']<3e-4
@@ -91,7 +89,7 @@ class DispersionEvaluation(Evaluation):
                 coupling_edw_teng=True,steps_R_matrix=model.kw['steps_R_matrix'])
             self.guesses[offset]=tw.particle_on_co
             self.off_baseline[offset]=tw
-        on_target=model.target(initial,self.stage)
+        on_target=model.target(initial)
         extra_size=len(GUARD_OFFSETS)*(len(model.obs)+2*len(model.ii))
         self.target=np.r_[on_target,np.zeros(extra_size)]
 

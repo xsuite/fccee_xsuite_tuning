@@ -62,12 +62,11 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     taper = tmp_path/'global_responses_5d/taper.json'
     taper.parent.mkdir()
     taper.write_text('{}')
-    path, _ = ip_directory(tmp_path, ip, True)
-    assert ip_directory(tmp_path, replace(ip, max_iterations=2), True)[0] == path
-    assert ip_directory(tmp_path, ip, False)[0] != path
-    assert ip_directory(tmp_path, replace(ip, momentum_offsets=(.003,)), True)[0] != path
+    path, _ = ip_directory(tmp_path, ip)
+    assert ip_directory(tmp_path, replace(ip, max_iterations=2))[0] == path
+    assert ip_directory(tmp_path, replace(ip, momentum_offsets=(.003,)))[0] != path
     with pytest.raises(FileNotFoundError, match='100c'):
-        load_ip_references(tmp_path, ip, joint=True)
+        load_ip_references(tmp_path, ip)
 
     clean = SimpleNamespace(reference_dir=tmp_path, off_momentum=dict.fromkeys(ip.momentum_offsets))
     _, inputs = chromatic_optics_directory(tmp_path, normal, ip)
@@ -84,7 +83,7 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
         load_chromatic_optics_references(tmp_path, normal, ip, clean)
     lattice.write_text('{"changed": true}')
     with pytest.raises(ValueError, match='lattice changed'):
-        load_ip_references(tmp_path, ip, joint=True)
+        load_ip_references(tmp_path, ip)
 
 
 def test_roundtrip_reuses_factors_and_preserves_weight_invalidation(cleanup_problem, tmp_path, monkeypatch):

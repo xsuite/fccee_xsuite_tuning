@@ -36,12 +36,10 @@ OPTICS_DIR = REFERENCE_DIR / 'optics'
 RESPONSE_DIR = REFERENCE_DIR / GLOBAL_RESPONSES
 OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
 RUN_IP_CORRECTION = True
-# False selects the original sequential IP procedure for comparison.
-USE_JOINT_IP = True
 # Keep the verified IP machine if the chromatic optics trial fails validation.
 RUN_CHROMATIC_OPTICS = True
 chromatic_optics_settings = ChromaticOpticsSettings(response_workers=3)
-ip_settings = commissioning_ip_settings(joint=USE_JOINT_IP)
+ip_settings = commissioning_ip_settings()
 RUN_CHECKS = False  # Optional independent post-checks; transmission has its own script.
 check_settings = CheckSettings()  # ±1.5% scan and a 50-particle, 500-turn cooling check.
 LOG_LEVEL = logging.INFO  # DEBUG also shows individual correction trials.
@@ -67,7 +65,6 @@ state = run_commissioning(CommissioningRunConfig(
     seed=SEED, reference_dir=REFERENCE_DIR, output_dir=OUTPUT_DIR, start=START,
     input_file=INPUT, optics_dir=OPTICS_DIR, response_dir=RESPONSE_DIR,
     run_ip_correction=RUN_IP_CORRECTION, run_checks=RUN_CHECKS,
-    use_joint_ip=USE_JOINT_IP,
     run_chromatic_optics=RUN_IP_CORRECTION and RUN_CHROMATIC_OPTICS,
     section_length=SECTION_LENGTH, bpm_tol=BPM_TOL,
     threading_max_iterations=THREADING_MAX_ITERATIONS,

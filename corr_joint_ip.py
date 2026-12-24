@@ -16,9 +16,9 @@ from corr_chromatic_dy_and_coupling import (
 from radiation_tools import save_json
 
 
-def commissioning_ip_settings(*, joint=True):
+def commissioning_ip_settings():
     return IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4,
-                      cached_restart=not joint, allow_measured_fallback=False)
+                      allow_measured_fallback=False)
 
 
 def commissioning_joint_fit(settings):

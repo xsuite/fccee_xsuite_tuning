@@ -15,7 +15,6 @@ import xtrack as xt
 from commissioning_correction import CommissioningCorrection
 from corr_threading import thread_trajectory, close_trajectory
 from corr_ip import IPCorrection
-from corr_joint_ip import load_radiating_checkpoint
 from corr_chromatic_optics import run_chromatic_optics
 from correction_quality import (final_issues, needs_coupling_recovery, recovery_improves,
                                 require_finite, warning_issues)
@@ -106,7 +105,7 @@ class CommissioningWorkflow:
                 self._timed(self.correct_ip)
             if self.config.run_chromatic_optics:
                 self._timed(self.correct_chromatic_optics)
-            if self.ready and self.joint_fit is not None and self.ip_report:
+            if self.ready and self.ip_report:
                 warnings = warning_issues(final_issues(self.ip_report, self.chromatic_optics_report))
                 if needs_coupling_recovery(warnings):
                     self._timed(self.recover_coupling, warnings)
@@ -326,7 +325,7 @@ class CommissioningWorkflow:
             values = self.global_metrics.get(key)
             if values is not None:
                 require_finite(values, f'global.{key}')
-        self.ready = global_ready(self.report, self.joint_fit is not None)
+        self.ready = global_ready(self.report, self.config.run_ip_correction)
         name = 'global_machine.json.gz' if self.ready else 'partial_machine.json.gz'
         self.output = Path(self.config.output_dir) / name
         self.line.to_json(self.output)
@@ -349,7 +348,7 @@ class CommissioningWorkflow:
             self.accepted_metrics = self.ip_report['after']
             self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
         else:
-            # A rejected sequential IP pass must also undo cycling.
+            # Undo cycling if the IP stage did not complete.
             logger.warning('IP acceptance failed. Retaining %s', self.output)
             self.line = xt.load(self.output, with_progress=False)
             self.accepted_twiss = self.global_twiss
@@ -361,7 +360,6 @@ class CommissioningWorkflow:
                 'event': 'chromatic_optics_finished', 'progress': dict(
                     status='not_run', message='Skipped: preceding correction incomplete', retained_input=True)})
             return
-        joint = self.joint_fit is not None
         retained = True
         try:
             candidate, report = run_chromatic_optics(
@@ -369,26 +367,20 @@ class CommissioningWorkflow:
                 settings=self.chromatic_optics_settings, ip_settings=self.ip_settings,
                 prepared=self.chromatic_optics_prepared, joint_fit=self.joint_fit,
                 waist_metrics=self.ip_report.get('waist_reference',
-                    self.ip_report['history'][-1]['before']) if joint else None,
+                    self.ip_report['history'][-1]['before']),
                 correction=self.ip_correction)
             self.chromatic_optics_report = report
             self.chromatic_optics_correction = self.ip_correction.chromatic_optics_correction
             if report.get('status') == 'failed':
                 raise RuntimeError('Chromatic optics failed')
             if not report['retained_input']:
-                if not joint:
-                    # The sequential comparison includes an independent IP restoration.
-                    model = load_radiating_checkpoint(candidate, self.ip_prepared[0])
-                    self.line = model.line
-                else:
-                    model = self.ip_correction.model
-                self.accepted_twiss = model.twiss()
+                self.accepted_twiss = self.ip_correction.model.twiss()
                 self.accepted_metrics = report['after']
                 self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
                 self.output = candidate
                 retained = False
         finally:
-            if joint and retained:
+            if retained:
                 # Include the orbit and tune changes made by the inner feedback.
                 self.line.set(self.machine_knob_names, self.accepted_knob_values)
                 evaluation = self.chromatic_optics_correction
@@ -441,11 +433,11 @@ class CommissioningWorkflow:
             final.unlink(missing_ok=True)
 
 
-def global_ready(report, joint):
+def global_ready(report, run_ip_correction):
     if report.get('polishing', {}).get('status') in ('failed', 'not_ready'):
         return False
     if report['status'] == 'completed':
         return report.get('nominal_reached', True)
-    return (joint and report['status'] == 'polishing_incomplete'
+    return (run_ip_correction and report['status'] == 'polishing_incomplete'
             and report.get('nominal_reached', False)
             and report['polishing']['status'] in ('iteration_limit', 'stalled'))

@@ -120,21 +120,20 @@ def run():
 
 
 def wait_for_responses():
-    from corr_ip import IPSettings,nominal_model,orbit_response_data,Feedback,make_evaluation,STAGES
-    import ip_response_cache as cache
-    settings=IPSettings()
-    model=nominal_model(REFERENCE,settings)
-    orbit=orbit_response_data(REFERENCE)
-    for stage in STAGES:
-        evaluation=make_evaluation(model,stage,Feedback(model,model.twiss(),orbit),settings)
-        path=REFERENCE/'ip_responses'/cache.fingerprint(evaluation.spec)/f'{stage}.npz'
-        started=time.monotonic()
-        while not path.exists():
-            save_json(OUTPUT/'preparation_wait.json',dict(status='waiting',stage=stage,path=str(path)))
-            if (OUTPUT/'STOP').exists():return False
-            if time.monotonic()-started>3600:raise TimeoutError(f'Response preparation did not finish: {path}')
-            time.sleep(5)
-        cache.load(path,evaluation.spec)
+    from corr_joint_ip import commissioning_ip_settings
+    from ip_references import ip_directory, load_ip_references
+    settings = commissioning_ip_settings()
+    directory, _ = ip_directory(REFERENCE, settings)
+    path = directory/'references.json'
+    started = time.monotonic()
+    while not path.exists():
+        save_json(OUTPUT/'preparation_wait.json', dict(status='waiting', path=str(path)))
+        if (OUTPUT/'STOP').exists():
+            return False
+        if time.monotonic() - started > 3600:
+            raise TimeoutError(f'Response preparation did not finish: {path}')
+        time.sleep(5)
+    load_ip_references(REFERENCE, settings)
     save_json(OUTPUT/'preparation_wait.json',dict(status='ready'))
     return True
 

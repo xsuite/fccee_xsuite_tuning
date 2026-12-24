@@ -14,7 +14,7 @@ from commissioning_radiation import reference_twiss
 
 
 def worker(directory,index,count):
-    from corr_chromatic_optics import (NormalEvaluation, ChromaticOpticsSettings,
+    from corr_chromatic_optics import (ChromaticOpticsCorrection, ChromaticOpticsSettings,
                                        probe_chromatic_optics_column)
     directory=Path(directory);job=json.loads((directory/'job.json').read_text())
     spec=json.loads((directory/'spec.json').read_text())
@@ -23,7 +23,7 @@ def worker(directory,index,count):
     kw=job['twiss_kwargs'];reference=Path(job['reference_dir'])
     # Off-momentum probes need the actual closed-orbit particle as a starting guess.
     model=Model(line,reference_twiss(line),kw,reference)
-    evaluation=NormalEvaluation(model,model,Feedback(model,model.twiss(),orbit_response_data(reference)),
+    evaluation=ChromaticOpticsCorrection(model,model,Feedback(model,model.twiss(),orbit_response_data(reference)),
         ChromaticOpticsSettings(**job['settings']),IPSettings(**job['ip_settings']),spec)
     values=np.array(line.get(evaluation.knobs),float);columns=[];indices=[]
     for j in range(index,len(values),count):

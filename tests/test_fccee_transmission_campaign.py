@@ -79,7 +79,7 @@ def test_worker_exports_warning_and_requests_joint_101(tmp_path,monkeypatch):
     from campaign_worker import run_job
     import commissioning_run
     def run(config):
-        assert config.use_joint_ip and config.run_chromatic_optics and not config.run_checks
+        assert config.run_ip_correction and config.run_chromatic_optics and not config.run_checks
         config.output_dir.mkdir()
         (config.output_dir/'final_machine.json.gz').write_bytes(b'joint')
         return SimpleNamespace(report=dict(status='polishing_incomplete'),
