@@ -28,6 +28,39 @@ def make_optimizer():
     return opt, {action: reading}
 
 
+def test_objective_scores_active_targets_and_scaled_knobs(monkeypatch):
+    opt, data = make_optimizer()
+    measured = dict(next(iter(data.values())), left=4., right=100.)
+    # The 'left' row is shared with two constraints. 'right' is constraint-only.
+    cost, residual = opt.objective(measured, return_residual=True)
+    np.testing.assert_allclose(residual, [-12., .3])
+    assert cost == pytest.approx(144.09)
+    opt.targets['left'].active = False
+    opt.targets['phase'].weight = .5
+    opt.vary[0].weight = .25
+    for vary in opt.vary:
+        monkeypatch.setattr(vary, 'container', {})
+    saved = dict(knob_values={'b': 2., 'a': 1.5}, knob_regularization_weight=.5)
+    # Without an explicit reference the next increment starts at zero.
+    assert opt.objective(measured, **saved) == 4.
+    assert opt.objective(measured, **saved, knob_regularization_target=0.) == 4. + .25*(36. + 1.)
+    for reference in ([1., -2.], {'b': -2., 'a': 1.}):
+        assert opt.objective(measured, **saved, knob_regularization_target=reference) == 6.
+    opt.vary[1].active = False
+    assert opt.objective(measured, **saved, knob_regularization_target=[1., -2.]) == 5.
+
+
+def test_objective_rejects_invalid_regularization():
+    opt, data = make_optimizer()
+    measured = next(iter(data.values()))
+    for weight in (-1., np.inf, np.nan):
+        with pytest.raises(ValueError, match='regularization'):
+            opt.objective(measured, knob_regularization_weight=weight)
+    for reference in ([1.], [1., np.nan], {'a': 0.}):
+        with pytest.raises(ValueError):
+            opt.objective(measured, knob_regularization_weight=1., knob_regularization_target=reference)
+
+
 def test_shared_rows_activation_and_physical_status():
     opt, data = make_optimizer()
     assert opt.response.rows == ('phase', 'left', 'right')

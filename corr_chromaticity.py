@@ -94,8 +94,7 @@ def compute_metrics(optimizer, tw):
         return dict(chromaticities=None, chromaticity_error=None, objective=None)
     values = np.array([tw.dqx, tw.dqy])
     error = values - optimizer.ideal_chromaticities
-    residual = optimizer.weighted_residual(tw)
-    return dict(chromaticities=values, chromaticity_error=error, objective=float(residual @ residual))
+    return dict(chromaticities=values, chromaticity_error=error, objective=optimizer.objective(tw))
 
 
 class ChromaticityCorrection(CorrectionWithOrbit):

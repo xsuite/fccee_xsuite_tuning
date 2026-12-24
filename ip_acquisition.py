@@ -18,6 +18,16 @@ def check_inner_feedback(iterations):
 class IPCorrectionBase:
     """Keep trial measurements separate from the retained state and the live line."""
 
+    knob_regularization_weight = .03
+
+    def objective(self, measured, *, return_residual=False):
+        """Score the saved settings relative to the entrance of this stage."""
+        return self.optimizer.objective(measured,
+            knob_values=measured.acquisition.knob_values,
+            knob_regularization_weight=self.knob_regularization_weight,
+            knob_regularization_target=self.entrance.acquisition.knob_values,
+            return_residual=return_residual)
+
     def set(self, values):
         self.line.set(self.knobs, values)
 

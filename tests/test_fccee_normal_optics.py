@@ -213,6 +213,9 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert opt.compute_metrics(measured) == metrics
     assert opt.goal(measured)
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
+    r = (measured.vector - correction.target)[correction.fit]
+    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / correction.scales
+    assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
     assert len(calls) == 4
     retained = correction.measured
     correction.restore(acquisition)

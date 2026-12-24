@@ -105,8 +105,47 @@ class CorrectionOptimizer(OptimizeLine):
 
     def weighted_residual(self, measured, *, knob_values=None):
         """Return the objective rows for a retained measurement without rerunning feedback."""
-        _, residual = self._read_snapshot({self.measurement: measured}, knob_values=knob_values)
+        _, residual = self._read_snapshot([measured], knob_values=knob_values)
         return residual[:self.n_objectives]
+
+    def _knobs_and_offset(self, knob_values, weight, target):
+        """Return physical knobs and their scaled offsets in active Vary order."""
+        if not np.isfinite(weight) or weight < 0:
+            raise ValueError('Expected finite nonnegative knob_regularization_weight')
+
+        def in_vary_order(values):
+            if isinstance(values, dict):
+                try:
+                    values = [values[v.name] for v in self.vary]
+                except KeyError as exc:
+                    raise ValueError(f'Missing knob value for {exc}') from exc
+            return np.asarray(values, dtype=float)
+
+        knobs = in_vary_order(self._extract_knob_values() if knob_values is None else knob_values)
+        if knobs.shape != (len(self.vary),) or not np.isfinite(knobs).all():
+            raise ValueError('Expected finite knob values in full vary order')
+        active = self._err.mask_input
+        if not weight or target is None:
+            return knobs, np.zeros(active.sum())
+        reference = in_vary_order(target)
+        if reference.shape not in ((), knobs.shape) or not np.all(np.isfinite(reference)):
+            raise ValueError('Expected a finite scalar or reference in full vary order')
+        return knobs, self._err._knobs_to_x(knobs - reference)[active]
+
+    def objective(self, measured, *, knob_values=None, knob_regularization_weight=0.,
+                  knob_regularization_target=None, return_residual=False):
+        """Score a measurement without re-running actions or changing the line.
+
+        Sum the squared weighted target residuals, excluding constraint-only rows.
+        An explicit reference adds the squared penalty on active knob offsets
+        divided by Vary weights. With no reference the supplied point is the
+        origin of the next step, so its knob penalty is zero.
+        """
+        knobs, offset = self._knobs_and_offset(
+            knob_values, knob_regularization_weight, knob_regularization_target)
+        residual = self.weighted_residual(measured, knob_values=knobs)
+        cost = float(residual @ residual + knob_regularization_weight**2 * (offset @ offset))
+        return (cost, residual) if return_residual else cost
 
     def constraint_status(self, *, action_results, knob_changes=None):
         """Show constraint values and limits in unweighted observable units.
@@ -152,29 +191,15 @@ class CorrectionOptimizer(OptimizeLine):
         if self.response is None:
             raise ValueError('Constrained steps require a fixed response')
         ridge = knob_regularization_weight
-        if not np.isfinite(ridge) or ridge < 0 or not max_scaled_step > 0:
-            raise ValueError('Expected nonnegative regularization and a positive step bound')
-        if knob_values is not None:
-            knob_values = np.asarray(knob_values, dtype=float)
-            if knob_values.shape != (len(self.vary),) or not np.isfinite(knob_values).all():
-                raise ValueError('Expected finite knob values in full vary order')
-        vector, residual = self._read_snapshot(action_results, knob_values=knob_values)
+        if not max_scaled_step > 0:
+            raise ValueError('Expected a positive step bound')
+        knobs, total = self._knobs_and_offset(knob_values, ridge, knob_regularization_target)
+        vector, residual = self._read_snapshot(action_results, knob_values=knobs)
         fit = self._err.mask_output
         fit[self.n_objectives:] = False
         inputs = self._err.mask_input
         if not inputs.any() or not fit.any():
             raise ValueError('Need an active knob and objective')
-        knobs = (np.array(self._extract_knob_values(), dtype=float)
-                 if knob_values is None else knob_values)
-        reference = knob_regularization_target
-        total = np.zeros_like(knobs)
-        if ridge and reference is not None:
-            if isinstance(reference, dict):
-                reference = [reference[v.name] for v in self.vary]
-            reference = np.asarray(reference, float)
-            if reference.shape not in ((), knobs.shape) or not np.all(np.isfinite(reference)):
-                raise ValueError('Expected a finite scalar or reference in full vary order')
-            total = self._err._knobs_to_x(knobs - reference)
 
         bounds = []
         for v, current in zip(self.vary, knobs, strict=True):
@@ -209,7 +234,7 @@ class CorrectionOptimizer(OptimizeLine):
             else:
                 groups.extend(constraint.groups())
         step, solver = constrained_step(
-            matrix, residual, total[inputs], vector, groups, ridge=ridge,
+            matrix, residual, total, vector, groups, ridge=ridge,
             fit=None if fit.all() else fit, bounds=bounds, row_weights=weights,
             nonlinear=nonlinear)
         if not solver['success'] and not return_info:

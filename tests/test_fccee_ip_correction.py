@@ -135,6 +135,7 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
         report=lambda _: None,
         trial_guard=lambda tw: ['retry'] if len(readings) == 2 else [])
     assert result['accepted_steps'] == 2
+    assert result['objective'] == opt.correction.objective(opt.correction.measured)
     np.testing.assert_allclose(readings[2], .5 * readings[1], atol=1e-12)
     np.testing.assert_allclose(result['u'], readings[1], atol=1e-12)
     np.testing.assert_allclose(ev.model.line.get(ev.knobs), initial + result['u'] * scales)
@@ -211,6 +212,8 @@ def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch)
         for vary in opt.vary:
             patch.setattr(vary, 'container', {})
         np.testing.assert_array_equal(correction.correction_direction(saved), step)
+        assert correction.objective(saved) == pytest.approx(.5**2 + 2.5**2 + .03**2*(total @ total))
+        assert correction.objective(other) == pytest.approx(.03**2)
         assert opt.compute_metrics(saved) == metrics
         assert not opt.goal(saved)
         assert opt.response.svd is svd

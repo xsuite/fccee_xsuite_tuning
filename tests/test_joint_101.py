@@ -203,10 +203,10 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     line=SimpleNamespace(to_json=lambda p:p.write_bytes(b'trial'),build_tracker=lambda:None,
         tracker=SimpleNamespace(track_flags=SimpleNamespace()),configure_radiation=lambda **kw:None)
     model=SimpleNamespace(line=line,twiss=lambda:None)
-    ev=SimpleNamespace(knobs=['q'],scales=np.ones(1),fit=np.ones(1,dtype=bool),target=np.zeros(1),
+    ev=SimpleNamespace(knobs=['q'],scales=np.ones(1),
         last=None,last_off={},off=lambda tw:{},metrics=lambda:metrics,
-        entrance=SimpleNamespace(vector=np.array([1.])),
-        readback=lambda:np.array([2. if case=='objective' else .1]))
+        entrance=1., measured=2. if case=='objective' else .1,
+        objective=lambda reading: reading**2, readback=lambda: None)
     checks=iter([[], ['Waist C-'] if case=='guard' else []])
     ev.failures=lambda:next(checks)
     ev.incoming_issues=[]
@@ -216,7 +216,8 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     monkeypatch.setattr(normal,'JointOrbitTuneFeedback',lambda *a:None)
     monkeypatch.setattr(normal,'ChromaticOpticsEvaluation',lambda *a,**kw:ev)
     monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
-    def optimize(*args):
+    monkeypatch.setattr(normal, 'build_chromatic_optics_optimizer', lambda *a, **kw: object())
+    def optimize(*args, optimizer):
         if case=='exception':raise RuntimeError('unstable')
         return dict(initial_objective=1.,objective=.5,accepted_steps=int(case!='no_step'),
                     stop_reason='test',u=np.ones(1),values=np.zeros(1))

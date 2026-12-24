@@ -11,7 +11,8 @@ import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
 from constraints import Constraint, constrained_step, response_targets
-from ip_acquisition import ChromaticOpticsReading, MultiMomentumCorrection, check_inner_feedback
+from ip_acquisition import (ChromaticOpticsReading, IPCorrectionBase, MultiMomentumCorrection,
+                            check_inner_feedback)
 from measurement import Measurement, MultiMomentumAcquisition
 from correction_optimizer import CorrectionOptimizer
 from corr_ip import Evaluation, Feedback, IPS
@@ -743,16 +744,18 @@ def _solve_endpoint(response, vector, target, total, guarded, phase, bound, *,
     """Solve at one search bound. A rejected phase fit never falls back to ridge."""
     n = optimizer.n_objectives if optimizer is not None else len(target)
     residual = vector[:n] - target[:n]
+    ridge = IPCorrectionBase.knob_regularization_weight
     if optimizer is None:
         # Standalone array API and the experimental recalibrated BPM norm.
         step, info = constrained_step(response['matrix'], residual, total, vector,
-                                      guarded, bound=bound, nonlinear=phase)
+                                      guarded, bound=bound, nonlinear=phase, ridge=ridge)
     else:
+        ridge = getattr(optimizer.correction, 'knob_regularization_weight', ridge)
         measurement = optimizer.measurement
         dk, info = optimizer.compute_constrained_lstsq_step(
             action_results={measurement: measured if measured is not None else vector * measurement.scales},
             knob_values=measured.acquisition.knob_values if measured is not None else None,
-            knob_regularization_weight=.03,
+            knob_regularization_weight=ridge,
             knob_regularization_target=optimizer.response.reference_knobs,
             max_scaled_step=bound, return_info=True)
         step = dk / np.array([v.weight for v in optimizer.vary])
@@ -769,7 +772,7 @@ def _solve_endpoint(response, vector, target, total, guarded, phase, bound, *,
         endpoint = vector + delta
         feasible = (np.all(np.isfinite(endpoint)) and max(abs(step)) <= bound
                     and all(_distance(endpoint, g) <= g['radius'] * (1 + 1e-7) for g in guarded))
-        change = (delta[:n] @ (2 * residual + delta[:n]) + .03**2 * step @ (2 * total + step))
+        change = (delta[:n] @ (2 * residual + delta[:n]) + ridge**2 * step @ (2 * total + step))
         if feasible and change < 0:
             info['fallback'] = 'feasible descent'
             return step, info
@@ -778,7 +781,7 @@ def _solve_endpoint(response, vector, target, total, guarded, phase, bound, *,
             return None, info
         # The initial machine may be too far from the feasible set for
         # a single bounded step. Keep all momentum rows in the repair.
-        step = solve(dict(response, matrix=response['matrix'][:n]), residual, total)
+        step = solve(dict(response, matrix=response['matrix'][:n]), residual, total, ridge=ridge)
         step *= min(1., bound / max(1e-20, max(abs(step))))
         info['fallback'] = 'cached ridge'
     return step, info
@@ -824,6 +827,14 @@ def _physical_direction(ev, response, measured, entrance, groups, *, return_info
     return (dk, info) if return_info else dk
 
 
+def _model_objective(ev, vector, total):
+    """Score normalized cache rows for predictions and standalone fits without an optimizer."""
+    n = getattr(ev, 'n_objectives', len(ev.target))
+    residual = vector[:n] - ev.target[:n]
+    ridge = getattr(ev, 'knob_regularization_weight', IPCorrectionBase.knob_regularization_weight)
+    return float(residual @ residual + ridge**2 * (total @ total))
+
+
 class _ArrayTrials(MultiMomentumCorrection):
     """Keep standalone direct C- experiments on the same trial and rollback loop."""
 
@@ -838,6 +849,16 @@ class _ArrayTrials(MultiMomentumCorrection):
         self.constraints = proposal_constraints(self.ev, measured.vector)
         return _physical_direction(self.ev, self.response, measured, self.entrance,
                                    self.constraints, return_info=return_info)
+
+    def objective(self, measured):
+        initial = self.entrance.acquisition.knob_values
+        knobs = measured.acquisition.knob_values
+        if self.ev.optimizer is None:
+            total = (knobs - initial) / self.ev.spec['scales']
+            return _model_objective(self.ev, measured.vector, total)
+        return self.ev.optimizer.objective(measured.value, knob_values=knobs,
+            knob_regularization_weight=self.knob_regularization_weight,
+            knob_regularization_target=initial)
 
     def capture(self):
         ev = self.ev
@@ -879,12 +900,6 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     if matrix.shape != (len(ev.target), len(base)):
         raise ValueError('Incompatible joint response shape')
 
-    n = getattr(ev, 'n_objectives', len(ev.target))
-
-    def objective(vector, u):
-        r = vector[:n] - ev.target[:n]
-        return float(r @ r + .03**2 * (u @ u))
-
     stop = 'iteration_limit'
     accepted = 0
     started = perf_counter()
@@ -902,7 +917,7 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
 
     measured = correction.measured
     correction.validate(measured)
-    cost = initial = objective(measured.vector, total)
+    cost = initial = correction.objective(measured)
     failures = trial_failures(measured)
     violation = np.linalg.norm(ev.violations(measured.vector))
     phase = ({c.tag: c for c in optimizer.constraints if c.kind == 'callable'}
@@ -925,7 +940,7 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
             was_feasible = not failures
             for gain in fit.gains:
                 u = total + gain * step
-                row = dict(gain=gain, predicted=objective(vector + gain * prediction, u))
+                row = dict(gain=gain, predicted=_model_objective(ev, vector + gain * prediction, u))
                 if phase:
                     values = (vector + gain * prediction) * optimizer.measurement.scales
                     row['predicted_c_minus'] = {
@@ -939,10 +954,10 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
                 try:
                     candidate = correction.measure()
                     correction.validate(candidate)
+                    value = correction.objective(candidate)
                 except (ValueError, RuntimeError) as error:
                     row['error'] = repr(error)
                     continue
-                value = objective(candidate.vector, u)
                 row['feedback'] = candidate.feedback
                 if phase:
                     row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}

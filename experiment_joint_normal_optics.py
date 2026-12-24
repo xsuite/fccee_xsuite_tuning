@@ -81,13 +81,13 @@ def run(seed, source, folder, prepared, orbit):
                   for k, a, b in zip(ev.knobs, values, values + ev.scales*u)})
         check = skew.load_model(candidate, clean)
         ev.model, ev.line = check, check.line
-        vector = ev.readback()
+        ev.readback()
         actual = ev.metrics()
         failures = ev.failures()
         stages = {stage: skew.IP.targets_met(stage, actual) for stage in ('waist', 'chromatic_dy_and_coupling')}
         if not all(stages.values()):
             failures.append('IP restoration needed')
-        objective = normal.objective(ev, vector-ev.target, u)
+        objective = ev.objective(ev.measured)
         if not np.isfinite(objective) or objective >= fit['initial_objective']:
             failures.append('No improvement after reload')
         grid = validation(ev)

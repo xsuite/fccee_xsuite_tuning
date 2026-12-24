@@ -8,16 +8,11 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
         raise ValueError('IP max_iterations must be positive')
     u = np.zeros(len(values))
     optimizer = correction.optimizer
-    ridge = correction.knob_regularization_weight
-
-    def objective(reading, total):
-        return float(reading.residual @ reading.residual + ridge**2*(total @ total))
 
     def measure():
         reading = correction.measure()
-        reading['residual'] = optimizer.weighted_residual(
-            reading, knob_values=reading.acquisition.knob_values)
-        return reading
+        cost, reading['residual'] = correction.objective(reading, return_residual=True)
+        return reading, cost
 
     def retain(reading):
         correction.retain(reading)
@@ -25,7 +20,7 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
         return metrics, optimizer.goal(reading, metrics=metrics)
 
     correction.set(values)
-    snapshot = measure()
+    snapshot, cost = measure()
     metrics, reached = retain(snapshot)
     attempt = response_attempt = accepted_steps = 0
     stop_reason = 'iteration_limit'
@@ -36,24 +31,23 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
         # Xdeps returns physical increments. The trial loop uses normalized trims.
         step = correction.correction_direction(snapshot) / scales
         step *= min(1., 20 / max(1e-20, max(abs(step))))
-        before = objective(snapshot, u)
+        before = cost
         accepted = False
         guard_failures = []
         trial_errors = []
         for gain in [1., .5, .25, .125, .0625]:
             correction.set(values + (u + gain * step) * scales)
             try:
-                candidate = measure()
-                trial = candidate.residual
+                candidate, trial_cost = measure()
                 guard_failures = trial_guard(candidate.twiss) if trial_guard else []
                 if guard_failures:
                     continue
             except (ValueError, RuntimeError) as exc:
                 trial_errors.append(dict(gain=gain, error=str(exc)))
                 continue
-            if float(trial @ trial + ridge**2*np.sum((u+gain*step)**2)) < before:
+            if trial_cost < before:
                 u += gain * step
-                snapshot = candidate
+                snapshot, cost = candidate, trial_cost
                 metrics, reached = retain(snapshot)
                 accepted = True
                 accepted_steps += 1
@@ -62,7 +56,7 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
         if not accepted:
             correction.restore(snapshot.acquisition)
         report(dict(iteration=attempt, accepted=accepted,
-                    objective=objective(snapshot, u), metrics=metrics,
+                    objective=cost, metrics=metrics,
                     target_met=bool(reached),
                     guard_failures=guard_failures,
                     trial_errors=trial_errors,
@@ -85,9 +79,9 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
             response_attempt = 0
             correction.restore(snapshot.acquisition)
             continue
-        if before - objective(snapshot, u) < settings.minimum_relative_improvement * max(before, 1.):
+        if before - cost < settings.minimum_relative_improvement * max(before, 1.):
             stop_reason = 'small_improvement'
             break
-    return dict(u=u, metrics=metrics, objective=objective(snapshot, u),
+    return dict(u=u, metrics=metrics, objective=cost,
                 stop_reason=stop_reason, target_met=bool(reached),
                 accepted_steps=accepted_steps, attempts=attempt, measured=measured)

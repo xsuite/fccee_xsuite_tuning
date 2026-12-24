@@ -1,7 +1,6 @@
 """Coupling and vertical dispersion: setup, metrics, goals and reporting."""
 
 from copy import copy
-from functools import partial
 from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
@@ -103,7 +102,6 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
     if response is None:
         response = coupling_response(optimizer, optics)
     optimizer.set_response(response)
-    optimizer.objective = partial(objective, optimizer)
 
     optimizer.c_minus_tol = settings.c_minus_tol
     optimizer.dy_rms_tol = settings.dispersion_rms_tol
@@ -152,12 +150,6 @@ def compute_metrics(optimizer, tw):
         c_minus=float(tw.c_minus),
         dy_rms=float(np.sqrt(np.mean(dy[coupling_indices]**2))),
     )
-
-
-def objective(optimizer, tw):
-    """Evaluate the active fit on the original reading, before tune rescaling."""
-    residual = optimizer.weighted_residual(tw)
-    return float(np.sum(residual**2))
 
 
 def goal(optimizer, tw):

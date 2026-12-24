@@ -149,7 +149,6 @@ class WaistCorrection(IPCorrectionBase):
     """Own the feedback and acquire one machine state for each trial."""
 
     stage = 'waist'
-    knob_regularization_weight = .03
 
     def __init__(self, measurement):
         self.measurement = measurement

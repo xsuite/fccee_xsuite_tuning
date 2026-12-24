@@ -81,9 +81,8 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
 def compute_metrics(optimizer, tw):
     reference = optimizer.reference
     tunes = np.array([tw.qx, tw.qy])
-    residual = optimizer.weighted_residual(tw)
     return dict(tunes=tunes, tune_error=tunes - np.array([reference.qx, reference.qy]),
-                objective=float(residual @ residual))
+                objective=optimizer.objective(tw))
 
 
 def tune_goal(tw, reference, *, tolerance):

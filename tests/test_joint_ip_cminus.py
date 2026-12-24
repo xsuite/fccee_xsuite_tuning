@@ -108,6 +108,9 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
     monkeypatch.setattr(opt.vary[0], 'container', {})
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
+    r = (measured.vector - correction.target)[:opt.n_objectives]
+    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / correction.spec['scales']
+    assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
     assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.07)
     assert opt.compute_metrics(measured) == metrics
     assert opt.goal(measured) and len(calls) == 4
@@ -151,6 +154,7 @@ def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, m
     rows = []
     result = fit_chromatic_dy_and_coupling(correction, dict(matrix=matrix), rows.append)
     assert result['accepted_steps'] == len(proposals) == 2
+    assert result['objective'] == correction.objective(correction.measured)
     assert proposals[0] == pytest.approx((1e-4, -1e-4), abs=1e-9)
     assert proposals[1][0] == pytest.approx(proposals[0][0] + .5 * proposals[0][1])
     assert line['skew'] == pytest.approx(proposals[1][0] + .5 * proposals[1][1])

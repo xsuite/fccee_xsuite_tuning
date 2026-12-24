@@ -124,9 +124,8 @@ def phase_objective_variance(targets, measured, residual):
 
 def phase_metrics(optimizer, measured):
     """Evaluate the fit and physical diagnostics without drawing new noise."""
-    residual = optimizer.weighted_residual(measured)
-    return dict(phase_diagnostics(optimizer, measured),
-                objective=float(np.sum(residual**2)),
+    cost, residual = optimizer.objective(measured, return_residual=True)
+    return dict(phase_diagnostics(optimizer, measured), objective=cost,
                 objective_variance=phase_objective_variance(optimizer.targets, measured, residual))
 
 

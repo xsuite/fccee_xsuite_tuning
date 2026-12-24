@@ -467,10 +467,6 @@ def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_setti
     return clean,spec,response,path
 
 
-def objective(evaluation,residual,total):
-    return float(residual[evaluation.fit]@residual[evaluation.fit]+.03**2*(total@total))
-
-
 class ChromaticOpticsMeasurement(Measurement):
     """Share each reading between objectives, constraints and response probes."""
 
@@ -602,6 +598,8 @@ def _array_fit(ev):
 class _ArrayCorrection:
     """Adapt standalone array studies to the same retained-reading trial loop."""
 
+    knob_regularization_weight = IPCorrectionBase.knob_regularization_weight
+
     def __init__(self, evaluation):
         self.evaluation = evaluation
         self.measurement, self.vary = _array_fit(evaluation)
@@ -633,6 +631,13 @@ class _ArrayCorrection:
         optimizer = self.evaluation.optimizer
         return _propose(optimizer, measured.vector * optimizer.measurement.scales,
                         measured.acquisition, optimizer.response.reference_knobs, return_info=return_info)
+
+    def objective(self, measured):
+        optimizer = self.evaluation.optimizer
+        return optimizer.objective(measured.vector * optimizer.measurement.scales,
+            knob_values=measured.acquisition,
+            knob_regularization_weight=self.knob_regularization_weight,
+            knob_regularization_target=optimizer.response.reference_knobs)
 
 
 def compute_metrics(optimizer, measured):
@@ -676,19 +681,21 @@ def build_chromatic_optics_optimizer(evaluation, response, *, settings, measured
 def _propose(optimizer, measured, knobs, initial, *, return_info):
     return optimizer.compute_constrained_lstsq_step(
         action_results={optimizer.measurement: measured}, knob_values=knobs,
-        knob_regularization_weight=.03, knob_regularization_target=initial,
+        knob_regularization_weight=optimizer.correction.knob_regularization_weight,
+        knob_regularization_target=initial,
         max_scaled_step=20., return_info=return_info)
 
 
-def fit_chromatic_optics(evaluation, response, settings, report):
+def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=None):
     """Use the cached model for proposals, and actual optics for acceptance."""
     values = np.array(evaluation.line.get(evaluation.knobs), float)
     u = np.zeros(len(values))
     correction = evaluation if hasattr(evaluation, 'measurement') else _ArrayCorrection(evaluation)
     measured = correction.measure()
     correction.retain(measured)
-    optimizer = build_chromatic_optics_optimizer(correction, response, settings=settings, measured=measured)
-    current = initial = objective(evaluation, measured.vector-evaluation.target, u)
+    if optimizer is None:
+        optimizer = build_chromatic_optics_optimizer(correction, response, settings=settings, measured=measured)
+    current = initial = correction.objective(measured)
     accepted_steps = 0
     stop = 'iteration_limit'
     for iteration in range(settings.max_iterations):
@@ -703,7 +710,7 @@ def fit_chromatic_optics(evaluation, response, settings, report):
                 try:
                     candidate = correction.measure()
                     failures = correction.failures(candidate)
-                    cost = objective(evaluation, candidate.vector-evaluation.target, trial)
+                    cost = correction.objective(candidate)
                     trials.append(dict(gain=gain, objective=cost, failures=failures))
                     if np.isfinite(cost) and not failures and cost < current:
                         u, current, measured = trial, cost, candidate
@@ -768,15 +775,15 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
         failures = evaluation.failures()
         if failures:
             raise ValueError(f'Invalid joint input: {failures}')
-        initial_vector = evaluation.entrance.vector
-        report['initial_objective']=objective(evaluation,initial_vector-evaluation.target,np.zeros(len(evaluation.knobs)))
+        optimizer = build_chromatic_optics_optimizer(evaluation, response, settings=settings)
+        report['initial_objective'] = evaluation.objective(evaluation.entrance)
         if not np.isfinite(report['initial_objective']):
             raise ValueError('Nonfinite input objective')
         publish('correcting','Fitting BPM phases, Dx and tunes using the nominal cache',metrics=evaluation.metrics())
         def iteration(row):
             report['iterations'].append(row)
             publish('correcting','Chromatic optics trial evaluated',**row)
-        fit=fit_chromatic_optics(evaluation,response,settings,iteration)
+        fit = fit_chromatic_optics(evaluation, response, settings, iteration, optimizer=optimizer)
         u=fit.pop('u');values=fit.pop('values');report.update(fit)
         require_finite(fit['objective'], 'chromatic optics objective')
         if not fit['accepted_steps']:
@@ -794,9 +801,9 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
         evaluation = copy(evaluation)
         evaluation.model = model
         model.line=check;evaluation.line=check
-        checked_vector = evaluation.readback()
+        evaluation.readback()
         failures = evaluation.failures()
-        final = objective(evaluation, checked_vector-evaluation.target, u)
+        final = evaluation.objective(evaluation.measured)
         if not np.isfinite(final) or final>=fit['initial_objective']:
             failures.append('No objective improvement after reload')
         actual = evaluation.metrics()

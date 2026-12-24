@@ -244,8 +244,17 @@ measured.acquisition.knob_values      # order follows correction.knobs
 measured.acquisition.feedback_values  # order follows correction.feedback.names
 measured.acquisition.iterations       # inner feedback history
 correction.last_twiss                 # retained synchronous Twiss
+correction.objective(measured)        # weighted fit including the knob penalty
 correction.correction_direction(measured)
 ```
+
+`correction.objective(measured)` calls `CorrectionOptimizer.objective` with
+the saved knobs and the stage entrance as the regularization target. It sums
+the squared weighted residuals of active fit targets and adds the squared
+change in active knobs, each divided by its `Vary.weight` and multiplied by
+`knob_regularization_weight` (0.03). Constraint-only rows contribute no cost.
+The score uses the supplied reading without running feedback or drawing new
+noise. Each stage checks its physical limits and goal separately.
 
 The chromatic controllers extend the base with `MultiMomentumCorrection`.
 They apply feedback at the synchronous momentum and reuse its closed orbit
