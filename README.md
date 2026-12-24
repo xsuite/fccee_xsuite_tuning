@@ -273,7 +273,13 @@ feedback. After `%run`, inspect `waist_correction.optimizer` and
 `ip_report['history'][0]` for the waist response, metrics and trial history.
 
 The joint fit continues on the line saved as `ip_correction/after_waist.json.gz`.
-`100c` removes the direct complex C− rows from the chromatic response.
+`100c` and `101` share three declarations in
+[`corr_chromatic_dy_and_coupling.py`](corr_chromatic_dy_and_coupling.py).
+`build_chromatic_dy_and_coupling_targets` sets each physical reference and
+scale (inverse weight). `build_chromatic_dy_and_coupling_vary` selects the
+skew trims and probe steps. `build_chromatic_dy_and_coupling_constraints`
+sets the waist, dispersion, RDT and C− limits. The default declarations
+omit the direct complex C− response rows.
 The coupling constraints use the complex BPM resonance driving terms. The fit
 uses their phases to predict C− and checks C− independently on the saved
 machine. See [the derivation](doc/rdt_cminus.tex). Each plane must recover the
@@ -839,8 +845,15 @@ explicit decisions. A term that preserves the incoming optics, for example,
 can contribute to the fit without becoming a stopping condition.
 
 The [IP waist](corr_waist.py), [tune](corr_tune.py), [chromaticity](corr_chromaticity.py),
-[phase optics](corr_optics.py) and [global coupling](corr_coupling.py) fits
-follow this rule. When updating a module, test that adding a target in one
+[phase optics](corr_optics.py), [global coupling](corr_coupling.py) and
+[chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) fits follow
+this rule. In the chromatic Dy and coupling fit, use `measurement.targets`
+for a weighted objective and `measurement.rows` for a constraint. They share
+the same readings by block name. Constraint-only rows follow the objectives
+in the response and are excluded from the trial cost and ridge fallback.
+Run `100c_prepare_ip_responses.py` after changing the layout.
+
+When updating a module, test that adding a target in one
 place changes both the regenerated response and the step computed from a
 saved measurement.
 

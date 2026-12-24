@@ -32,11 +32,13 @@ def measure(set_values, evaluate, values, scales, step=.25, report=print):
     return matrix
 
 
-def save(path, metadata, matrix):
+def save(path, metadata, matrix, *, n_objectives=None):
     """Atomic single-file commit: matrix, its SVD, provenance and definitions."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    u, s, vh = np.linalg.svd(matrix, full_matrices=False)
+    # The ridge fallback minimizes only objective rows. The full matrix
+    # remains available for predicting the constraints.
+    u, s, vh = np.linalg.svd(matrix[:n_objectives], full_matrices=False)
     temporary = path.with_suffix('.tmp')
     with temporary.open('wb') as stream:
         np.savez_compressed(stream, metadata=json.dumps(metadata, sort_keys=True),

@@ -7,7 +7,7 @@ from xdeps import Table
 from xtrack.match import OptimizeLine
 
 from constraints import (CallablePrediction, Constraints, FEASIBILITY_TOL,
-                         constrained_step, target_list)
+                         constrained_step, response_targets, target_list)
 
 
 def _unconstrained(method):
@@ -38,11 +38,7 @@ class CorrectionOptimizer(OptimizeLine):
         self.constraints = Constraints()
         if constraints:
             objectives = target_list(kwargs['targets'])
-            rows = dict.fromkeys(objectives)
-            if len(rows) != len(objectives):
-                raise ValueError('Repeated objective target instance')
-            for constraint in constraints:
-                rows.update(dict.fromkeys(constraint.targets))
+            rows = response_targets(objectives, constraints)
             targets = list(rows)
             # Xdeps evaluates a numeric residual for every response row. A
             # constraint-only observable needs no user-supplied goal.

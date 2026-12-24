@@ -26,7 +26,7 @@ def test_previous_campaign_switch_survives_recovery_config_copy(tmp_path):
 def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
     import ip_references
     ref = object()
-    model = SimpleNamespace(ref=ref, twiss=lambda: ref)
+    model = SimpleNamespace(ref=ref, twiss=lambda: ref, reference_dir=tmp_path)
     monkeypatch.setattr(corr_ip, 'nominal_model', lambda *args: model)
     monkeypatch.setattr(corr_ip, 'orbit_response_data', lambda *args: {})
     monkeypatch.setattr(corr_ip, 'Feedback', lambda *args: SimpleNamespace(base=ref))
@@ -37,14 +37,17 @@ def test_joint_cache_uses_existing_chromatic_rows(tmp_path, monkeypatch):
         stages.append('waist')
         return {}, dict(stage='waist')
     monkeypatch.setattr(ip_references, 'prepare_waist_response', cached_waist)
-    def evaluation(model, stage, feedback, settings):
+    def evaluation(model, feedback, settings):
+        stage = 'chromatic_coupling_dispersion'
         stages.append(stage)
         return SimpleNamespace(spec=dict(stage=stage), base_off={.003: ref},
             slices={'global_cminus': (slice(1, 3), .001)})
-    monkeypatch.setattr(corr_ip, 'make_evaluation', evaluation)
+    monkeypatch.setattr(ip_references, 'nominal_chromatic_evaluation', evaluation)
+    monkeypatch.setattr(corr_ip, 'make_evaluation', lambda *a: SimpleNamespace(spec={}))
     def forbidden(*args, **kwargs):
         pytest.fail('Correction must use the prepared matrices')
     monkeypatch.setattr(corr_ip, 'measure_response', forbidden)
+    monkeypatch.setattr(ip_references, 'measure_chromatic_columns', forbidden)
     matrix = np.arange(8.).reshape(4, 2)
     name = 'chromatic_coupling_dispersion'
     spec = dict(stage=name)
@@ -467,8 +470,11 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
 
 
 @pytest.mark.parametrize('incoming_beta', [.003, .00574, 1.2])
-def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
-    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingEvaluation
+@pytest.mark.parametrize('commissioning', [False, True])
+def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta, commissioning):
+    from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingEvaluation,
+        ChromaticDyAndCouplingMeasurement, ChromaticDyAndCouplingSettings,
+        build_chromatic_dy_and_coupling_constraints)
     ev = object.__new__(ChromaticDyAndCouplingEvaluation)
     ev.settings = skew_preservation_settings(commissioning_ip_settings(),
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
@@ -476,11 +482,23 @@ def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     ev.base_off = {}
     keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
             'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
+    if commissioning:
+        ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
+        ev.fit_rows = slice(None)
+        ev.baseline = None
+        ev.model.norm = 1.
+        keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
     ev.slices = {key:(slice(i,i+1), .005) for i,key in enumerate(keys)}
     ev.target = np.zeros(len(keys))
     ev.target[2:4] = np.log([.4, .0008]) / .005
     with np.errstate(all='raise'):
-        groups = {g['name']:g for g in ev.make_constraints()}
+        if commissioning:
+            measurement = ChromaticDyAndCouplingMeasurement(ev)
+            measurement.readings = [measurement.rows(key)[0] for key in keys]
+            measurement.bind_limits(build_chromatic_dy_and_coupling_constraints(measurement))
+            groups = {g['name']:g for g in ev.constraints}
+        else:
+            groups = {g['name']:g for g in ev.make_constraints()}
     for name in ('ip_alfx', 'ip_alfy'):
         assert groups[name]['radius'] * .005 == pytest.approx(.039)
     for name in ('ip_log_betx', 'ip_log_bety'):

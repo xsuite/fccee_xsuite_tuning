@@ -21,6 +21,16 @@ def target_list(targets):
             for row in (item.targets if isinstance(item, TargetList) else [item])]
 
 
+def response_targets(objectives, constraints):
+    """Objective rows followed by distinct constraint-only readings in first-use order."""
+    rows = dict.fromkeys(objectives)
+    if len(rows) != len(objectives):
+        raise ValueError('Repeated objective target instance')
+    for constraint in constraints:
+        rows.update(dict.fromkeys(constraint.targets))
+    return list(rows)
+
+
 class Constraint:
     """Limits in observable units, independent of objective weights and activation.
 

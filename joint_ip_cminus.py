@@ -85,7 +85,11 @@ class CouplingConstraint:
 
 def _phase_inputs(ev):
     """Map the four RDT blocks to the reduced response at each momentum."""
-    remap = np.cumsum(ev.fit_rows) - 1
+    if hasattr(ev, 'measurement'):
+        remap = np.full(max(sl.stop for sl, _ in ev.slices.values()), -1)
+        remap[ev.fit_rows] = np.arange(len(ev.fit_rows))
+    else:
+        remap = np.cumsum(ev.fit_rows) - 1
     for d, tw in [(0., ev.last_twiss), *ev.last_off.items()]:
         prefix = f'off_{d:+.4f}_' if d else ''
         limit = ev.settings.c_minus_tolerance
@@ -95,6 +99,10 @@ def _phase_inputs(ev):
         for key in ('f1001', 'f1010'):
             for part in ('real', 'imag'):
                 sl, scale = ev.slices[prefix + 'bpm_' + key + '_' + part]
+                if np.any(remap[sl] < 0):
+                    raise ValueError('Missing BPM RDT rows for C- prediction')
+                if hasattr(ev, 'measurement'):
+                    scale = ev.measurement.scales[remap[sl][0]]
                 rows.append((remap[sl], scale))
         yield f'{d:+.4f}', tw, rows, limit*(1-ev.fit.phase_margin)
 

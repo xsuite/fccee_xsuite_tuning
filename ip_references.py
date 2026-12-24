@@ -1,8 +1,10 @@
 """Offline radiating reference optics and the response definitions used by 101."""
 
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import hashlib
 import inspect
 import json
+from multiprocessing import get_context
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,10 +12,11 @@ import numpy as np
 import xtrack as xt
 
 import ip_response_cache as cache
-from corr_ip import IPS, Evaluation, Feedback, Model, make_evaluation, nominal_model, stage_names
+from corr_ip import (IPS, Evaluation, Feedback, Model, make_evaluation, nominal_model,
+                     orbit_response_data, stage_names)
 from corr_waist import prepare_waist_matrix
 from ip_joint_correction import JointEvaluation
-from corr_chromatic_dy_and_coupling import rdt_fit_rows, rdt_response
+from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingEvaluation, rdt_fit_rows, rdt_response
 from radiation_tools import STEPS_R_MATRIX, save_json
 from reference_optics import lattice_digest, load_twiss, save_twiss
 from response_cache import CachedResponses, save_optimizer_responses
@@ -81,6 +84,80 @@ def prepare_waist_response(optimizer, *, settings, joint, allow_build, event):
         response = optimizer.response.to_dict(include_svd=True)
         event('waist', 'cached', 'Prepared nominal IP waist response', completed=len(steps), total=len(steps))
     return response, waist_spec(response)
+
+
+def nominal_chromatic_evaluation(model, feedback, settings):
+    from commissioning_settings import make_commissioning_settings
+    from corr_joint_ip import commissioning_joint_fit
+    fit = commissioning_joint_fit(make_commissioning_settings())
+    return ChromaticDyAndCouplingEvaluation(model, feedback, settings, clean_off=None, fit=fit)
+
+
+def measure_chromatic_columns(ev, columns, report):
+    """Probe physical Vary steps, returning normalized rows per unit scaled trim."""
+    values = np.array(ev.model.line.get(ev.knobs), float)
+    selected = ev.measurement.vary[columns]
+    steps = np.array([v.step for v in selected])
+    if not np.all(np.isfinite(steps) & (steps > 0)):
+        raise ValueError('Expected positive finite skew probe steps')
+
+    def set_values(probe):
+        trial = values.copy()
+        trial[columns] = probe
+        ev.set(trial)
+
+    matrix = cache.measure(set_values, ev.evaluate, values[columns], steps, step=1., report=report)
+    return matrix * (np.array([v.weight for v in selected]) / steps)
+
+
+def _chromatic_columns(reference_dir, settings, columns):
+    model = nominal_model(reference_dir, settings)
+    feedback = Feedback(model, model.twiss(), orbit_response_data(reference_dir))
+    ev = nominal_chromatic_evaluation(model, feedback, settings)
+    return ev.spec, measure_chromatic_columns(ev, columns, lambda message: None)
+
+
+def prepare_chromatic_dy_and_coupling_response(model, feedback, settings, *, allow_build, event):
+    ev = nominal_chromatic_evaluation(model, feedback, settings)
+    stage = 'chromatic_dy_and_coupling'
+    directory = model.reference_dir/'ip_responses'/cache.fingerprint(ev.spec)
+    path = directory/f'{stage}.npz'
+    legacy = directory/'chromatic_coupling_dispersion.npz'
+    if path.exists():
+        response = cache.load(path, ev.spec)
+    elif 'projection_sha256' not in ev.spec and legacy.exists():
+        # response_spec verified the original rows, weights, knobs and steps.
+        response = rdt_response(cache.load(legacy, ev.spec), ev.slices)
+    else:
+        if not allow_build:
+            raise FileNotFoundError(f'Missing {path}. Run 100c_prepare_ip_responses.py first.')
+        total = len(ev.knobs)
+        completed = 0
+
+        def progress(count):
+            nonlocal completed
+            completed += count
+            event(stage, 'calibrating', 'Preparing nominal IP response', completed=completed, total=total)
+
+        progress(0)
+        count = min(settings.response_workers, total)
+        if count == 1:
+            matrix = measure_chromatic_columns(ev, slice(None), lambda message: progress(1))
+        else:
+            matrix = np.empty((len(ev.target), total))
+            with ProcessPoolExecutor(count, mp_context=get_context('spawn')) as pool:
+                jobs = {pool.submit(_chromatic_columns, model.reference_dir, settings,
+                                    slice(i, None, count)): i for i in range(count)}
+                for job in as_completed(jobs):
+                    spec, data = job.result()
+                    if spec != ev.spec:
+                        raise ValueError('Chromatic Dy and coupling worker definitions differ')
+                    matrix[:, jobs[job]::count] = data
+                    progress(data.shape[1])
+        response = cache.save(path, ev.spec, matrix, n_objectives=ev.n_objectives)
+        save_json(path.with_suffix('.json'), ev.spec)
+    event(stage, 'cached', 'Loaded nominal IP response', response_source='nominal cache')
+    return dict(response, clean_off=ev.base_off), ev.spec
 
 
 def save_ip_references(clean, responses, definitions, *, settings, joint):

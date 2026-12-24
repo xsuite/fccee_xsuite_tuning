@@ -316,8 +316,6 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
     orbit_data = orbit_response_data(reference_dir)
     responses, definitions = {}, {}
     for stage in stage_names(settings, joint=joint):
-        # The chromatic matrix already contains all on- and off-momentum rows.
-        cache_stage = 'chromatic_coupling_dispersion' if stage == 'chromatic_dy_and_coupling' else stage
         feedback = Feedback(nominal, nominal.twiss(), orbit_data)
         if stage == 'waist':
             from ip_references import prepare_waist_response
@@ -325,12 +323,18 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
             responses[stage], definitions[stage] = prepare_waist_response(
                 optimizer, settings=settings, joint=joint, allow_build=allow_build, event=event)
             continue
-        evaluator = make_evaluation(nominal, cache_stage, feedback, settings)
+        if stage == 'chromatic_dy_and_coupling':
+            from ip_references import prepare_chromatic_dy_and_coupling_response
+            responses[stage], definitions[stage] = prepare_chromatic_dy_and_coupling_response(
+                nominal, feedback, settings, allow_build=allow_build, event=event)
+            nominal.off_momentum = responses[stage]['clean_off']
+            continue
+        evaluator = make_evaluation(nominal, stage, feedback, settings)
         spec = evaluator.spec
-        if cache_stage == 'chromatic_coupling_dispersion':
+        if stage == 'chromatic_coupling_dispersion':
             nominal.off_momentum = evaluator.base_off
         # Content-addressed caches preserve old definitions and matrices.
-        path = Path(reference_dir)/'ip_responses'/ip_response.fingerprint(spec)/f'{cache_stage}.npz'
+        path = Path(reference_dir)/'ip_responses'/ip_response.fingerprint(spec)/f'{stage}.npz'
         definitions[stage] = spec
         if path.exists():
             responses[stage] = ip_response.load(path,spec)
@@ -347,10 +351,6 @@ def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, prog
             matrix = measure_response(evaluator,values,np.array(spec['scales']),path.parent/'workers',settings,progress)
             responses[stage] = ip_response.save(path,spec,matrix)
             save_json(path.with_suffix('.json'),spec)
-        if stage == 'chromatic_dy_and_coupling':
-            from corr_chromatic_dy_and_coupling import rdt_response
-            responses[stage] = dict(rdt_response(responses[stage], evaluator.slices),
-                                    clean_off=evaluator.base_off)
     return nominal,responses,definitions
 
 

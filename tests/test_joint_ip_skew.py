@@ -107,6 +107,133 @@ def test_rejected_trials_restore_feedback_and_optics():
     assert len(rows[-1]['trials']) == len(ev.fit.gains)
 
 
+def test_declarations_drive_nominal_probes_step_and_trial_cost(tmp_path, monkeypatch):
+    import xtrack as xt
+    import corr_chromatic_dy_and_coupling as skew
+    import ip_references
+    from constraints import Constraint
+
+    settings = SimpleNamespace(response_workers=1)
+    model = SimpleNamespace(reference_dir=tmp_path)
+    probes = []
+
+    def evaluation(*args):
+        ev = Toy()
+        ev.model.ref = None
+        ev.spec.update(knobs=['skew'], finite_difference_step=.25)
+        ev.layout = [('guard', np.array([10.]), 2.), ('first', np.array([-2.]), 1.),
+                     ('second', np.array([1.]), 1.)]
+        ev.slices = {key: (slice(i, i+1), scale) for i, (key, _, scale) in enumerate(ev.layout)}
+        ev.base_off = {}
+        ev.measurement = skew.ChromaticDyAndCouplingMeasurement(ev)
+        ev.measurement.declare_fit()
+
+        def read():
+            u = ev.values['skew'] - 1.
+            probes.append(u)
+            blocks = [('guard', [10. + 2*u], 2.), ('first', [u-2.], 1.), ('second', [u+1.], 1.)]
+            ev.last_vector = skew.ChromaticDyAndCouplingEvaluation.fit_vector(ev, blocks)
+            return ev.last_vector
+        ev.evaluate = read
+        ev.last_vector = read()
+        ev.acceptance = lambda: []
+        ev.fit = ChromaticDyAndCouplingSettings(max_iterations=1)
+        return ev
+
+    monkeypatch.setattr(ip_references, 'nominal_chromatic_evaluation', evaluation)
+    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_vary',
+                        lambda *_: [xt.Vary('skew', step=.125, weight=1.)])
+    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_targets',
+                        lambda m: m.targets('first', value=0., scale=1.))
+    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_constraints', lambda m: [])
+
+    def prepare(build=True):
+        return ip_references.prepare_chromatic_dy_and_coupling_response(
+            model, None, settings, allow_build=build, event=lambda *a, **kw: None)
+
+    response, original = prepare()
+    assert probes[-2:] == [.125, -.125]
+    np.testing.assert_array_equal(response['matrix'], [[1.]])
+    first = fit_chromatic_dy_and_coupling(evaluation(), response, lambda row: None)
+    assert first['u'][0] == pytest.approx(2/(1+.03**2))
+
+    # Only the constraint declaration changes. It contributes a response
+    # row and caps the step, with no penalty for the offset of the guard.
+    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_constraints', lambda m: [
+        Constraint.norm(m.rows('guard'), center=10., limit=2., tag='guard')])
+    with pytest.raises(FileNotFoundError, match='100c'):
+        prepare(False)
+    response, guarded = prepare()
+    assert guarded != original
+    np.testing.assert_array_equal(response['matrix'], [[1.], [1.]])
+    assert response['U'].shape == (1, 1)
+    ev = evaluation()
+    rows = []
+    result = fit_chromatic_dy_and_coupling(ev, response, rows.append)
+    assert list(ev.optimizer.response.rows) == ['first@0', 'guard@0']
+    assert ev.optimizer.n_objectives == 1
+    assert result['initial_objective'] == first['initial_objective'] == 4.
+    assert result['u'][0] == pytest.approx(1.)
+    assert result['objective'] == pytest.approx(1.+.03**2)
+    assert rows[0]['trials'][0]['predicted'] == pytest.approx(result['objective'])
+    # The cached ridge fallback also excludes the guard row.
+    monkeypatch.setattr(ev.optimizer, 'compute_constrained_lstsq_step',
+                        lambda **kwargs: (np.zeros(1), dict(success=False)))
+    step, info = propose(response, np.array([-2., 5.]), ev.target, np.zeros(1),
+                         ev.constraints, ev.fit, optimizer=ev.optimizer)
+    assert info['fallback'] == 'cached ridge'
+    np.testing.assert_allclose(step, first['u'])
+
+    # Add one objective ahead of the existing rows and change its weight.
+    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_targets', lambda m: [
+        *m.targets('second', value=0., scale=.5), *m.targets('first', value=0., scale=1.)])
+    response, expanded = prepare()
+    assert expanded != guarded
+    np.testing.assert_array_equal(response['matrix'], [[2.], [1.], [1.]])
+    ev = evaluation()
+    result = fit_chromatic_dy_and_coupling(ev, response, lambda row: None)
+    assert result['initial_objective'] == 8.
+    assert ev.optimizer.n_objectives == 2
+    assert result['u'][0] == pytest.approx(-2/(5+.03**2))
+    assert len(ev.optimizer.targets) == 3
+    # Move the guard into the objective. Its row must occur only once.
+    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_targets', lambda m: [
+        *m.targets('second', value=0., scale=.5), *m.targets('first', value=0., scale=1.),
+        *m.targets('guard', value=10., scale=2.)])
+    response, shared = prepare()
+    assert expanded != shared
+    assert response['matrix'].shape == response['U'].shape == (3, 1)
+    assert evaluation().n_objectives == 3
+
+
+def test_chromatic_vary_controls_probe_order_steps_and_restoration():
+    import xtrack as xt
+    from ip_references import measure_chromatic_columns
+
+    line = xt.Line()
+    line.set(['left', 'right'], [1., 2.])
+    vary = [xt.Vary('right', step=.125, weight=.5), xt.Vary('left', step=.25, weight=2.)]
+    knobs = [v.name for v in vary]
+    readings = []
+    def evaluate():
+        right, left = line.get(knobs)
+        readings.append((right, left))
+        return np.array([right + 3*left])
+    ev = SimpleNamespace(model=SimpleNamespace(line=line), knobs=knobs,
+                         measurement=SimpleNamespace(vary=vary),
+                         evaluate=evaluate, set=lambda values: line.set(knobs, values))
+    matrix = measure_chromatic_columns(ev, slice(None), lambda message: None)
+    np.testing.assert_array_equal(matrix, [[.5, 6.]])
+    assert readings == [(2.125, 1.), (1.875, 1.), (2., 1.25), (2., .75)]
+    np.testing.assert_array_equal(line.get(knobs), [2., 1.])
+    def fail():
+        raise RuntimeError('Probe failed')
+    ev.evaluate = fail
+    with pytest.raises(RuntimeError, match='Probe failed'):
+        measure_chromatic_columns(ev, slice(1, None, 2), lambda message: None)
+    np.testing.assert_array_equal(line.get(knobs), [2., 1.])
+
+
 @pytest.mark.parametrize('failure', [False, True])
 def test_repair_only_changes_violated_bpm_predictions(monkeypatch, failure):
     import corr_chromatic_dy_and_coupling as skew
