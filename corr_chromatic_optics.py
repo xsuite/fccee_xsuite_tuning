@@ -20,7 +20,6 @@ from correction_progress import optics_event
 from corr_chromatic_dy_and_coupling import rms
 from constraints import Constraint
 from beam_measurements import IPOpticsMeasurement, phase_advances
-from correction_optimizer import CorrectionOptimizer
 from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
@@ -161,7 +160,6 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         self.line, self.reference, self.feedback = line, reference, feedback
         self.vary = build_chromatic_optics_vary(line, reference.twiss)
         self.knobs = [v.name for v in self.vary]
-        self.scales = np.array([v.weight for v in self.vary])
         optics = IPOpticsMeasurement(line, reference.twiss,
                                      observation_names=reference.twiss.name[reference.bpm_indices])
         if nominal:
@@ -195,14 +193,15 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         magnets = dict(zip(optics['knobs'], optics['quadrupoles'], strict=True))
         reference = json.loads((ref.reference_dir/'reference.json').read_text())
         steps = [v.step for v in self.vary]
+        scales = np.array([v.weight for v in self.vary])
         if not self.knobs or len(set(self.knobs)) != len(self.knobs):
             raise ValueError('Expected distinct chromatic optics knobs')
-        if not all(np.isfinite(x) and x > 0 for x in [*steps, *self.scales]):
+        if not all(np.isfinite(x) and x > 0 for x in [*steps, *scales]):
             raise ValueError('Expected positive chromatic optics weights and probe steps')
-        probes = (dict(finite_difference_step=.25) if np.array_equal(steps, .25*self.scales)
+        probes = (dict(finite_difference_step=.25) if np.array_equal(steps, .25*scales)
                   else dict(probe_steps=steps))
         return dict(version=1, knobs=self.knobs, magnets=[magnets.get(k) for k in self.knobs],
-            scales=self.scales.tolist(), reference_sha256=reference['reference_sha256'],
+            scales=scales.tolist(), reference_sha256=reference['reference_sha256'],
             implementation_sha256=chromatic_optics_implementation(),
             xtrack_version=xt.__version__, offsets=list(self.settings.momentum_offsets),
             start=self.ip_settings.start, method='6d reference, 5d correction at nominal local delta plus offset',
@@ -216,16 +215,11 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         """Synchronous Twiss for the independent validation scan."""
         return self.last_twiss
 
-    def evaluate(self, *, ideal=False):
-        """Compatibility with array-based probes and standalone studies."""
-        self.retain(self.measure(ideal=ideal))
-        return self.measured.vector
-
     def readback(self):
         """Independently check a reloaded candidate without changing its trims."""
         acquisition = self.scan(ip_twiss(self.line, self.reference), ideal=True)
         self.retain(self.measurement.from_acquisition(acquisition))
-        return self.measured.vector
+        return self.measured
 
     def correction_direction(self, measured, *, return_info=False):
         """Return physical quadrupole increments for the supplied reading."""
@@ -442,10 +436,6 @@ class ChromaticOpticsMeasurement(MultiMomentumMeasurement):
             yield build_chromatic_optics_targets(self, delta), build_chromatic_optics_constraints(self, delta)
 
 
-def compute_metrics(optimizer, measured):
-    return optimizer.correction.metrics(measured)
-
-
 def goal(optimizer, measured):
     """The reading passes the independent optics guards. Cost is checked separately."""
     return not optimizer.correction.failures(measured)
@@ -462,17 +452,9 @@ def build_chromatic_optics_correction(line, reference, feedback, settings, ip_se
 
 def build_chromatic_optics_optimizer(correction, response):
     """Bind the nominal cache without reevaluating the machine or changing its layout."""
-    measurement = correction.measurement
-    optimizer = CorrectionOptimizer(
-        line=correction.line, reference_twiss=correction.base, settings=correction.settings,
-        name='Chromatic optics', vary=measurement.vary, targets=measurement.objectives,
-        constraints=measurement.constraints, action_results={measurement: correction.measured},
-        compute_metrics=compute_metrics, goal=goal)
-    optimizer.measurement = measurement
-    optimizer.correction = correction
-    correction.optimizer = optimizer
-    measurement.bind_response(optimizer, response)
-    return optimizer
+    return correction.build_optimizer(response, name='Chromatic optics',
+                                      reference_twiss=correction.base,
+                                      settings=correction.settings, goal=goal)
 
 
 def _propose(optimizer, measured, knobs, initial, *, return_info):

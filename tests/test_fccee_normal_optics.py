@@ -159,9 +159,9 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert opt.compute_metrics(measured) is metrics
     assert opt.goal(measured)
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
-    indices = [target.tar[1] for target in measurement.objectives]
-    r = (measured.vector - correction.target)[indices]
-    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / correction.scales
+    r = np.array([(measured[t.tar] - t.value) * t.weight for t in measurement.objectives])
+    weights = [v.weight for v in measurement.vary]
+    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / weights
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
     other = correction.measured
     assert correction.is_accepted(measured, other) is True

@@ -50,6 +50,47 @@ def test_objective_scores_active_targets_and_scaled_knobs(monkeypatch):
     assert opt.objective(measured, **saved, knob_regularization_target=[1., -2.]) == 5.
 
 
+def test_prediction_matches_replayed_objective_without_live_reads(monkeypatch):
+    opt, data = make_optimizer()
+    measured = next(iter(data.values()))
+    for vary in opt.vary:
+        monkeypatch.setattr(vary, 'container', {})
+    knobs = np.array([1.5, 2.])
+    dk = np.array([.2, -.5])
+    opt.targets['phase'].weight = .5
+    opt.vary[0].weight = .25
+    assert opt.max_scaled_step(dk) == pytest.approx(.8)
+    # The right observable has a large weight but is only a guard.
+    trial = dict(phase=-4.3, left=1.2, right=-2.5)
+    for target in (None, 0., {'a': 1., 'b': -2.}):
+        options = dict(knob_regularization_weight=.5, knob_regularization_target=target)
+        before = opt.objective(measured, knob_values=knobs, **options)
+        expected = opt.objective(trial, knob_values=knobs + dk, knob_regularization_weight=.5,
+                                 knob_regularization_target=knobs if target is None else target)
+        assert opt.predicted_objective(measured, dk, knob_values=knobs, **options) == pytest.approx(expected)
+        change = opt.predicted_objective(measured, dk, knob_values=knobs, return_change=True, **options)
+        assert change == pytest.approx(expected - before)
+    opt.targets['left'].active = False
+    opt.vary[1].active = False
+    assert opt.predicted_objective(measured, [.2, 0.], knob_values=knobs) == pytest.approx(1.9**2)
+    with pytest.raises(ValueError, match='Inactive'):
+        opt.predicted_objective(measured, dk, knob_values=knobs)
+    for invalid in ([1.], [np.nan, 0.]):
+        with pytest.raises(ValueError, match='increments'):
+            opt.predicted_objective(measured, invalid, knob_values=knobs)
+    opt.set_response(None)
+    with pytest.raises(ValueError, match='fixed response'):
+        opt.predicted_objective(measured, dk, knob_values=knobs)
+
+
+def test_predicted_change_resolves_small_descent():
+    opt, data = make_optimizer()
+    measured = dict(next(iter(data.values())), phase=-1e16)
+    dk = [.1, 0.]
+    assert opt.predicted_objective(measured, dk) == opt.objective(measured)
+    assert opt.predicted_objective(measured, dk, return_change=True) < 0.
+
+
 def test_objective_rejects_invalid_regularization():
     opt, data = make_optimizer()
     measured = next(iter(data.values()))

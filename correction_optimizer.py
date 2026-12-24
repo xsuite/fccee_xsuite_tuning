@@ -143,8 +143,45 @@ class CorrectionOptimizer(OptimizeLine):
         knobs, offset = self._knobs_and_offset(
             knob_values, knob_regularization_weight, knob_regularization_target)
         residual = self.weighted_residual(measured, knob_values=knobs)
-        cost = float(residual @ residual + knob_regularization_weight**2 * (offset @ offset))
+        cost = self._cost(residual, offset, knob_regularization_weight)
         return (cost, residual) if return_residual else cost
+
+    @staticmethod
+    def _cost(residual, offset, weight):
+        return float(residual @ residual + weight**2 * (offset @ offset))
+
+    def max_scaled_step(self, dk):
+        """Largest absolute knob increment in units of its Vary weight."""
+        return float(np.max(np.abs(self._err._knobs_to_x(dk))))
+
+    def predicted_objective(self, measured, dk, *, knob_values=None,
+                            knob_regularization_weight=0., knob_regularization_target=None,
+                            return_change=False):
+        """Score a physical increment using the fixed response at a saved reading.
+
+        With no regularization target, penalize the increment from this reading.
+        Only active knobs and objective rows contribute. Request the change
+        directly to resolve small improvements near a solver boundary.
+        """
+        if self.response is None:
+            raise ValueError('Prediction requires a fixed response')
+        weight = knob_regularization_weight
+        knobs, offset = self._knobs_and_offset(knob_values, weight, knob_regularization_target)
+        dk = np.asarray(dk, float)
+        if dk.shape != knobs.shape or not np.isfinite(dk).all():
+            raise ValueError('Expected finite increments in full vary order')
+        active = self._err.mask_input
+        if np.any(dk[~active]):
+            raise ValueError('Inactive knobs must have zero increments')
+        residual = self.weighted_residual(measured, knob_values=knobs)
+        step = self._err._knobs_to_x(dk)
+        jacobian = self._err.get_jacobian(self._err._knobs_to_x(knobs))
+        delta = jacobian[:self.n_objectives] @ step
+        delta[~self._err.mask_output[:self.n_objectives]] = 0.
+        step = step[active]
+        if return_change:
+            return float(delta @ (2 * residual + delta) + weight**2 * (step @ (2 * offset + step)))
+        return self._cost(residual + delta, offset + step, weight)
 
     def compute_constrained_lstsq_step(self, *, action_results,
             knob_regularization_weight=0., knob_regularization_target=None,

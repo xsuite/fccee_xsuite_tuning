@@ -86,8 +86,8 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     assert measured[0.]['f1001', 'bpm1'] == pytest.approx(.00011)
     assert measured[.003].uncertainty['f1001'] == 1e-5
     assert measured['value', 0] == measured[0.].qx
-    np.testing.assert_array_equal(correction.measurement.from_acquisition(acquisition).vector,
-                                  measured.vector)
+    np.testing.assert_array_equal(correction.measurement.from_acquisition(acquisition).value,
+                                  measured.value)
     assert len(calls) == 2
     metrics = opt.compute_metrics(measured)
     assert metrics['off_momentum']['+0.0030']['bpm_rdt_rms']['f1001'] == pytest.approx(.00011)
@@ -107,8 +107,8 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
     monkeypatch.setattr(opt.vary[0], 'container', {})
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
-    r = (measured.vector - correction.target)[:opt.n_objectives]
-    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / correction.spec['scales']
+    r = np.array([(measured[t.tar] - t.value) * t.weight for t in correction.measurement.objectives])
+    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / [v.weight for v in opt.vary]
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
     assert correction.is_accepted(measured, other) is True
     assert correction.is_accepted(other, measured) is False
@@ -130,7 +130,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     assert correction.last_twiss is acquisition[0.].twiss
     assert correction.last_off[.003] is acquisition[.003].twiss
     assert correction.last_feedback is history[-1]
-    assert correction.last_vector is measured.vector
+    assert correction.measured is measured
     assert len(calls) == 4
     np.testing.assert_array_equal(line.get(['skew', 'feedback']), [.0001, .02])
 
@@ -182,7 +182,7 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
     fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
     correction = skew.ChromaticDyAndCouplingCorrection(
         line, reference, feedback, settings, fit)
-    response = dict(matrix=np.zeros((len(correction.target), 1)))
+    response = dict(matrix=np.zeros((len(correction.measurement.readings), 1)))
     failure = dict(success=False, rejected='Nonlinear C- constraints')
     monkeypatch.setattr(skew, 'propose', lambda *args, **kwargs: (None, failure))
     monkeypatch.setattr(correction, 'measure', lambda: pytest.fail('Unexpected trial'))
@@ -293,11 +293,13 @@ def test_wider_endpoint_is_scaled_and_next_proposal_remeasures(skew_machine):
     dk, info = correction.correction_direction(candidate, return_info=True)
     assert info['success'] and 'first_attempt' not in info
     # The second step still penalizes the total change from the entrance.
-    column = correction.response['matrix'][:, 0]
-    residual = candidate.vector - correction.target
+    opt = correction.optimizer
+    rows = correction.measurement.objectives
+    residual = np.array([(candidate[t.tar] - t.value) * t.weight for t in rows])
+    column = opt.response.matrix[:len(rows), 0] * opt.vary[0].weight * [t.weight for t in rows]
     ridge = correction.knob_regularization_weight
     expected = -(column @ residual - 2.*ridge**2) / (column @ column + ridge**2)
-    assert dk[0] == pytest.approx(expected * correction.spec['scales'][0], abs=1e-11)
+    assert dk[0] == pytest.approx(expected * opt.vary[0].weight, abs=1e-11)
 
 
 def test_infeasible_phase_constraint_rejects_both_endpoints(skew_machine):
@@ -351,5 +353,5 @@ def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch
     changed = skew_problem(skew_machine, initial=.0001)
     assert changed.spec['projection_sha256'] != original.spec['projection_sha256']
     assert changed.optimizer.n_objectives == original.optimizer.n_objectives + 2
-    np.testing.assert_array_equal(changed.response['matrix'][:-2], original.response['matrix'])
+    np.testing.assert_array_equal(changed.optimizer.response.matrix[:-2], original.optimizer.response.matrix)
     assert changed.objective(changed.measured) == pytest.approx(original.objective(original.measured) + .5)

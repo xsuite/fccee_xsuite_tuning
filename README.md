@@ -363,6 +363,13 @@ change in active knobs, each divided by its `Vary.weight` and multiplied by
 The score uses the supplied reading without running feedback or drawing new
 noise. Each stage checks its physical limits and goal separately.
 
+For chromatic Dy and coupling, `correction.predicted_objective(measured, dk)`
+scores a physical increment using the fixed response. It calls
+`CorrectionOptimizer.predicted_objective` with the same knobs, target weights
+and regularization as the measured objective. Use `return_change=True` to
+compute the predicted change directly. A negative value indicates descent.
+The gain scan still decides acceptance from a fresh measurement.
+
 All three stages use [`correction.scan_gains(dk)`](correction.py) to try a proposed
 step. Waist and chromatic optics try gains of 1, 0.5, 0.25, 0.125 and 0.0625.
 Chromatic Dy and coupling uses `fit.gains` (1, 0.5 and 0.25 by default). Each trial starts
@@ -510,6 +517,11 @@ each momentum's objectives followed by readings needed only for constraints.
 Run `100d_prepare_off_momentum_responses.py` after editing these declarations.
 
 Both chromatic stages use [`MultiMomentumMeasurement`](ip_acquisition.py).
+`measured.value` holds the physical readings in cache row order. Response
+probes divide these values by the declared scales. At load time,
+`MultiMomentumCorrection.build_optimizer` restores physical derivatives in
+optimizer order, including rows used only by constraints.
+
 Each target declaration supplies a function that reads the optics tables
 keyed by momentum offset. For example, the chromatic optics fit preserves
 on-momentum horizontal dispersion at the BPMs with

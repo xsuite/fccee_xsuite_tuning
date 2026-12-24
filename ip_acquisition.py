@@ -3,6 +3,7 @@
 import numpy as np
 
 from correction import Correction
+from correction_optimizer import CorrectionOptimizer
 from constraints import response_targets
 from measurement import Measurement, MultiMomentumAcquisition
 
@@ -114,13 +115,12 @@ class IPCorrectionBase(Correction):
 class ChromaticOpticsReading(dict):
     """Tables by momentum, with the same data in the nominal response row order."""
 
-    def __init__(self, tables, acquisition, values, scales):
+    def __init__(self, tables, acquisition, values):
         super().__init__(tables)
         self.acquisition = acquisition
         self.twiss = acquisition[0.].twiss
         self.feedback = acquisition.iterations
         self.value = values
-        self.vector = values / scales  # Normalized rows for the response cache.
         self.metrics = None
 
     def __getitem__(self, key):
@@ -132,6 +132,27 @@ class ChromaticOpticsReading(dict):
 
 class MultiMomentumCorrection(IPCorrectionBase):
     """Acquire the full scan with feedback applied only on momentum."""
+
+    def build_optimizer(self, response, *, name, reference_twiss, settings, goal):
+        """Bind the declared rows and nominal response to the retained reading."""
+        measurement = self.measurement
+        if response['matrix'].shape != (len(measurement.readings), len(measurement.vary)):
+            raise ValueError(f'Incompatible {name} response shape')
+        optimizer = CorrectionOptimizer(
+            line=self.line, name=name, reference_twiss=reference_twiss, settings=settings,
+            vary=measurement.vary, targets=measurement.objectives, constraints=measurement.constraints,
+            action_results={measurement: self.measured}, goal=goal,
+            compute_metrics=lambda opt, measured: opt.correction.metrics(measured))
+        optimizer.measurement = measurement
+        optimizer.correction = self
+        measurement.bind_response(optimizer, response)
+        self.optimizer = optimizer
+        return optimizer
+
+    def evaluate(self, *, ideal=False):
+        """Return normalized rows for a finite-difference response probe."""
+        self.retain(self.measure(ideal=ideal))
+        return self.measured.value / self.measurement.scales
 
     def metrics(self, measured=None):
         """Share diagnostics across guards and reports for this stage's reading."""
@@ -165,7 +186,6 @@ class MultiMomentumCorrection(IPCorrectionBase):
     def retain(self, measured):
         super().retain(measured)
         self.last_off = {d: state.twiss for d, state in measured.acquisition.items() if d != 0.}
-        self.last_vector = measured.vector
         self.last_feedback = measured.feedback
 
 
@@ -205,7 +225,6 @@ class MultiMomentumMeasurement(Measurement):
 
     def declare_fit(self, vary):
         """Keep response rows in declaration order within each momentum group."""
-        ev = self.evaluation
         self.vary, self.objectives, self.readings = vary, [], []
         self.readers, self.layout = [], []
         self.constraints, scales = [], []
@@ -221,7 +240,6 @@ class MultiMomentumMeasurement(Measurement):
         if not self.objectives or not vary:
             raise ValueError('Chromatic correction needs objectives and varying knobs')
         self.scales = np.asarray(scales, float)
-        ev.target = np.array([t.value for t in self.readings]) / self.scales
         for i, row in enumerate(self.readings):
             row.tar = ('value', i)
 
@@ -236,7 +254,7 @@ class MultiMomentumMeasurement(Measurement):
     def from_acquisition(self, acquisition):
         tables = self.optics.from_acquisition(acquisition)
         values = np.concatenate([np.atleast_1d(read(tables)) for read in self.readers])
-        return ChromaticOpticsReading(tables, acquisition, values, self.scales)
+        return ChromaticOpticsReading(tables, acquisition, values)
 
     def run(self, allow_failure=False):
         return self.evaluation.measure(ideal=self._probe_kwargs is not None)

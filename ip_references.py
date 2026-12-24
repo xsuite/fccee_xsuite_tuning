@@ -217,7 +217,7 @@ def prepare_chromatic_dy_and_coupling_response(line, reference, feedback, settin
         if count == 1:
             matrix = measure_chromatic_columns(ev, slice(None), lambda message: progress(1))
         else:
-            matrix = np.empty((len(ev.target), total))
+            matrix = np.empty((len(ev.measurement.readings), total))
             with ProcessPoolExecutor(count, mp_context=get_context('spawn')) as pool:
                 jobs = {pool.submit(_chromatic_columns, reference.reference_dir, settings,
                                     slice(i, None, count)): i for i in range(count)}
@@ -353,7 +353,7 @@ def skew_response_spec(ev):
     if not all(np.isfinite(s) and s > 0 for s in scales + steps):
         raise ValueError('Expected positive finite skew weights and probe steps')
     layout = dict(rows=[row.tag for row in measurement.readings], scales=measurement.scales.tolist(),
-                  objectives=ev.n_objectives, steps=steps)
+                  objectives=len(measurement.objectives), steps=steps)
     coupling = ev.line.metadata['correction_knobs']['coupling']
     magnets = dict(zip(coupling['knobs'], coupling['magnet_groups'], strict=True))
     kw, tw = ref.twiss_kwargs, ref.twiss
@@ -370,5 +370,5 @@ def skew_response_spec(ev):
         ridge=ev.knob_regularization_weight, delta='local synchronous momentum plus fixed offsets',
         offsets=list(settings.momentum_offsets), vertical_reference_emittance=settings.vertical_reference_emittance,
         knobs=ev.knobs, scales=scales, projection_sha256=cache.fingerprint(layout),
-        n_objectives=ev.n_objectives, probe_steps=steps, blocks=measurement.layout,
+        n_objectives=len(measurement.objectives), probe_steps=steps, blocks=measurement.layout,
         magnets=[magnets[k][0] if k in magnets else None for k in ev.knobs])

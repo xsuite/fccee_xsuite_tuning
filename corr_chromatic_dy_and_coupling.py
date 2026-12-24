@@ -13,7 +13,6 @@ from beam_measurements import IPOpticsMeasurement
 from constraints import Constraint
 from ip_acquisition import MultiMomentumMeasurement, MultiMomentumCorrection, check_inner_feedback
 from measurement import MultiMomentumAcquisition
-from correction_optimizer import CorrectionOptimizer
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings
 from ip_references import IPS, skew_response_spec
 from commissioning_radiation import ip_twiss, load_correction_line
@@ -169,7 +168,6 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
             self.clean_off = {d: clean[d] for d in self.base_off}
         self.measurement = ChromaticDyAndCouplingMeasurement(self, optics, entrance)
         self.measurement.declare_fit(vary)
-        self.n_objectives = len(self.measurement.objectives)
         self.spec = skew_response_spec(self)
         self.retain_entrance(initial)
         # The nominal skew derivative of beta is nearly zero. Check actual
@@ -224,20 +222,23 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
                       metrics=self.retained_metrics)
         return result
 
+    def predicted_objective(self, measured, dk, *, return_change=False):
+        return self.optimizer.predicted_objective(measured, dk,
+            knob_values=measured.acquisition.knob_values,
+            knob_regularization_weight=self.knob_regularization_weight,
+            knob_regularization_target=self.entrance.acquisition.knob_values,
+            return_change=return_change)
+
     def _scan_options(self, dk):
         """Compare the frozen model and measured coupling at each gain."""
-        scales = np.asarray(self.spec['scales'])
-        base = self.entrance.acquisition.knob_values
-        values = self.measured.value
+        measured = self.measured
         prediction = self.optimizer.response.matrix @ dk
         phase = {c.tag: c for c in self.optimizer.constraints if c.kind == 'callable'}
 
         def add_diagnostics(row, trial, candidate):
-            predicted = values + row['gain'] * prediction
-            residual = predicted[:self.n_objectives] / self.measurement.scales[:self.n_objectives]
-            residual -= self.target[:self.n_objectives]
-            total = (trial - base) / scales
-            row['predicted'] = float(residual @ residual + self.knob_regularization_weight**2 * (total @ total))
+            gain = row['gain']
+            predicted = measured.value + gain * prediction
+            row['predicted'] = self.predicted_objective(measured, gain * dk)
             row['predicted_c_minus'] = {
                 k: c.evaluate(predicted[c.indices]) for k, c in phase.items()}
             if candidate is not None:
@@ -281,11 +282,6 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
                 info.update(bpm_repair_fraction=fraction, standard_failure=failure)
                 return step, info
         return None, failure
-
-    def evaluate(self):
-        """Measure one nominal response probe in normalized units."""
-        self.retain(self.measure(ideal=self.nominal))
-        return self.measured.vector
 
     def _compute_metrics(self, measured):
         sync = measured[0.]
@@ -380,10 +376,6 @@ class ChromaticDyAndCouplingMeasurement(MultiMomentumMeasurement):
         return measured
 
 
-def compute_metrics(optimizer, measured):
-    return optimizer.correction.metrics(measured)
-
-
 def goal(optimizer, measured):
     """Include the final C- check, even when gain trials defer it."""
     return not optimizer.correction.acceptance(measured)
@@ -401,19 +393,8 @@ def build_chromatic_dy_and_coupling_correction(line, reference, feedback, settin
 
 def build_chromatic_dy_and_coupling_optimizer(ev, response):
     """Bind the fixed skew response once, at the incoming waist machine."""
-    if response['matrix'].shape != (len(ev.target), len(ev.knobs)):
-        raise ValueError('Incompatible joint response shape')
-    measurement = ev.measurement
-    opt = CorrectionOptimizer(
-        line=ev.line, reference_twiss=ev.last_twiss, settings=ev.fit,
-        name='Chromatic Dy and coupling', vary=measurement.vary,
-        targets=measurement.objectives, constraints=measurement.constraints,
-        action_results={measurement: ev.measured},
-        compute_metrics=compute_metrics, goal=goal)
-    opt.measurement = measurement
-    opt.correction = ev
-    ev.optimizer, ev.response = opt, response
-    measurement.bind_response(opt, response)
+    opt = ev.build_optimizer(response, name='Chromatic Dy and coupling',
+                             reference_twiss=ev.last_twiss, settings=ev.fit, goal=goal)
     # Keep the measured limits, then tighten only the optimizer's bound copies.
     ev.constraints = []
     for constraint in opt.constraints:
@@ -441,7 +422,7 @@ def propose(correction, measured):
     retry.update(first_attempt=info, search_bound=search_bound, step_limit=fit.step_limit)
     if endpoint is None:
         return None, retry
-    peak = float(np.max(np.abs(endpoint / correction.spec['scales'])))
+    peak = correction.optimizer.max_scaled_step(endpoint)
     fraction = fit.step_limit / peak if peak > fit.step_limit else 1.
     retry.update(endpoint_max=peak, step_fraction=fraction)
     return fraction * endpoint, retry
@@ -464,20 +445,12 @@ def _solve_endpoint(correction, measured, bound):
     if not info['success']:
         # SLSQP sometimes stops on a boundary with a line-search warning.
         # Retain a verified feasible descent direction as a trial only.
-        scales = np.asarray(correction.spec['scales'])
-        step = dk / scales
-        total = (measured.acquisition.knob_values - correction.entrance.acquisition.knob_values) / scales
-        prediction = optimizer.response.matrix @ dk
-        endpoint = measured.value + prediction
-        feasible = (np.all(np.isfinite(endpoint)) and max(abs(step)) <= bound
+        endpoint = measured.value + optimizer.response.matrix @ dk
+        feasible = (np.all(np.isfinite(endpoint)) and optimizer.max_scaled_step(dk) <= bound
                     and all(_distance(endpoint, g) <= g['radius'] * (1 + 1e-7)
                             for c in optimizer.constraints if c.kind != 'callable'
                             for g in c.groups()))
-        n = optimizer.n_objectives
-        residual = measured.vector[:n] - correction.target[:n]
-        delta = prediction[:n] / correction.measurement.scales[:n]
-        change = delta @ (2 * residual + delta) + ridge**2 * step @ (2 * total + step)
-        if feasible and change < 0:
+        if feasible and correction.predicted_objective(measured, dk, return_change=True) < 0:
             info['fallback'] = 'feasible descent'
             return dk, info
         info['rejected'] = 'No feasible descent step'
