@@ -18,7 +18,7 @@ from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correc
 from optics_scan import OpticsScan
 import ip_response_cache as ip_response
 from ip_acquisition import IPCorrectionBase, MultiMomentumCorrection, check_inner_feedback
-from ip_correction_steps import fit_waist
+from ip_correction_steps import fit_waist, trim_report
 from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_targets_met
 from correction_quality import require_finite, target_issues, warning_issues
 
@@ -513,11 +513,11 @@ class IPCorrection:
             event(stage,'correcting','IP correction trial evaluated',response_source=row['response_source'],**item)
         outcome = fit_waist(evaluation, values, scales, settings=settings,
                             measured=measured, fallback=fallback, report=report_iteration)
-        u = outcome.pop('u')
+        outcome.pop('u')
         row.update(outcome)
         row['elapsed_s'] = time.perf_counter()-stage_started
         line.to_json(output/f'after_{stage}.json.gz')
-        save_json(output/f'{stage}_trims.json',{k:dict(before=float(a),after=float(b)) for k,a,b in zip(knobs,values,values+u*scales)})
+        save_json(output/f'{stage}_trims.json', trim_report(line, knobs, values))
         save_json(output/'progress.json',progress)
         event(stage,'completed' if outcome['target_met'] else 'incomplete',f"IP stage finished: {outcome['stop_reason']}",
               response_source=row['response_source'],**outcome)

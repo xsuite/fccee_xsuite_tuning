@@ -22,6 +22,7 @@ import experiment_joint_ip_skew as skew
 from experiment_joint_ip_holdout import digest, read
 from corr_chromatic_dy_and_coupling import JointOrbitTuneFeedback
 from corr_chromatic_optics import ChromaticOpticsEvaluation, joint_failures, validation
+from ip_correction_steps import trim_report
 from radiation_tools import save_json
 
 ROOT = skew.ROOT / 'experiments'
@@ -69,7 +70,7 @@ def run(seed, source, folder, prepared, orbit):
             np.testing.assert_allclose(before[k], previous['after'][k], rtol=1e-6, atol=1e-12)
         save(before=before)
         fit = normal.fit_chromatic_optics(ev, response, SETTINGS, report)
-        u = fit.pop('u')
+        fit.pop('u')
         values = fit.pop('values')
         save(fit=fit, fitted=ev.metrics())
         if not fit['accepted_steps']:
@@ -77,8 +78,7 @@ def run(seed, source, folder, prepared, orbit):
             return
         candidate = folder / 'normal_candidate.json.gz'
         model.line.to_json(candidate)
-        save_json(folder / 'normal_trims.json', {k: dict(before=float(a), after=float(b))
-                  for k, a, b in zip(ev.knobs, values, values + ev.scales*u)})
+        save_json(folder / 'normal_trims.json', trim_report(model.line, ev.knobs, values))
         check = skew.load_model(candidate, clean)
         ev.model, ev.line = check, check.line
         ev.readback()

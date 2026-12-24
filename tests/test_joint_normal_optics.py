@@ -67,7 +67,7 @@ def test_reload_and_retention(tmp_path, monkeypatch, failure):
 
     def load(path, clean):
         loaded.append(path)
-        line = SimpleNamespace(to_json=lambda name: name.write_bytes(b'normal'))
+        line = SimpleNamespace(to_json=lambda name: name.write_bytes(b'normal'), get=lambda knobs: [.2])
         return SimpleNamespace(line=line, twiss=lambda: incoming if path == machine else final)
 
     ev = SimpleNamespace(knobs=['q'], scales=np.ones(1), fit=np.array([True]),
@@ -98,5 +98,7 @@ def test_reload_and_retention(tmp_path, monkeypatch, failure):
     candidate = out/'normal_candidate.json.gz'
     assert loaded == ([machine] if failure == 'no_step' else [machine, candidate])
     assert p['output'] == str(machine if failure else candidate)
+    if failure != 'no_step':
+        assert json.loads((out/'normal_trims.json').read_text()) == {'q': dict(before=0., after=.2)}
     if failure == 'IP':
         assert 'IP restoration needed' in p['failures']

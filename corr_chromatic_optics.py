@@ -25,7 +25,7 @@ from constraints import Constraint, response_targets
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from correction_optimizer import CorrectionOptimizer
 from ip_acquisition import ChromaticOpticsReading, IPCorrectionBase, MultiMomentumCorrection
-from ip_correction_steps import scan_gains
+from ip_correction_steps import scan_gains, trim_report
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import joint_limits, target_issues, regressions, require_finite, warning_issues
@@ -623,14 +623,15 @@ class _ArrayCorrection:
     def measure(self):
         ev = self.evaluation
         vector = ev.evaluate()
+        acquisition = SimpleNamespace(knob_values=np.array(ev.line.get(ev.knobs), float))
         return SimpleNamespace(vector=vector, metrics=ev.metrics(), failures=ev.failures(),
-                               acquisition=np.array(ev.line.get(ev.knobs), float))
+                               acquisition=acquisition)
 
     def retain(self, measured):
         self.measured = measured
 
     def restore(self, acquisition):
-        self.evaluation.set(acquisition)
+        self.evaluation.set(acquisition.knob_values)
         self.evaluation.evaluate()
 
     def metrics(self, measured):
@@ -646,12 +647,13 @@ class _ArrayCorrection:
     def correction_direction(self, measured, *, return_info=False):
         optimizer = self.evaluation.optimizer
         return _propose(optimizer, measured.vector * optimizer.measurement.scales,
-                        measured.acquisition, optimizer.response.reference_knobs, return_info=return_info)
+                        measured.acquisition.knob_values, optimizer.response.reference_knobs,
+                        return_info=return_info)
 
     def objective(self, measured):
         optimizer = self.evaluation.optimizer
         return optimizer.objective(measured.vector * optimizer.measurement.scales,
-            knob_values=measured.acquisition,
+            knob_values=measured.acquisition.knob_values,
             knob_regularization_weight=self.knob_regularization_weight,
             knob_regularization_target=optimizer.response.reference_knobs)
 
@@ -705,7 +707,6 @@ def _propose(optimizer, measured, knobs, initial, *, return_info):
 def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=None):
     """Use the cached model for proposals, and actual optics for acceptance."""
     values = np.array(evaluation.line.get(evaluation.knobs), float)
-    u = np.zeros(len(values))
     correction = evaluation if hasattr(evaluation, 'measurement') else _ArrayCorrection(evaluation)
     measured = correction.measure()
     correction.retain(measured)
@@ -716,17 +717,13 @@ def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=No
     stop = 'iteration_limit'
     for iteration in range(settings.max_iterations):
         dk, solver = correction.correction_direction(measured, return_info=True)
-        direction = dk / evaluation.scales
         if solver['success']:
-            updated, trials = scan_gains(
-                correction, direction, initial=values, scales=evaluation.scales, total=u,
-                current_cost=current)
+            accepted, trials = scan_gains(correction, dk, current_cost=current)
         else:
-            updated, trials = None, []
+            accepted, trials = False, []
             correction.restore(measured.acquisition)
-        accepted = updated is not None
         if accepted:
-            u, current = updated, trials[-1]['objective']
+            current = trials[-1]['objective']
             measured = correction.measured
             accepted_steps += 1
         report(dict(iteration=iteration, accepted=accepted, accepted_steps=accepted_steps,
@@ -735,6 +732,7 @@ def fit_chromatic_optics(evaluation, response, settings, report, *, optimizer=No
         if not accepted:
             stop = 'no_improving_trial' if solver['success'] else 'solver_failed'
             break
+    u = (measured.acquisition.knob_values - values) / evaluation.scales
     return dict(initial_objective=initial, objective=current, accepted_steps=accepted_steps,
         stop_reason=stop, u=u, values=values)
 
@@ -791,15 +789,16 @@ def run_chromatic_optics(input_file, output_dir, reference_dir, *, joint_fit, wa
             report['iterations'].append(row)
             publish('correcting','Chromatic optics trial evaluated',**row)
         fit = fit_chromatic_optics(evaluation, response, settings, iteration, optimizer=optimizer)
-        u=fit.pop('u');values=fit.pop('values');report.update(fit)
+        fit.pop('u')
+        values = fit.pop('values')
+        report.update(fit)
         require_finite(fit['objective'], 'chromatic optics objective')
         if not fit['accepted_steps']:
             publish('retained','Input retained — no admissible improvement',after=baseline)
             return source,report
         candidate = output/'normal_candidate.json.gz'
         line.to_json(candidate)
-        save_json(output/'normal_trims.json',{k:dict(before=float(a),after=float(b))
-            for k,a,b in zip(evaluation.knobs,values,values+u*evaluation.scales)})
+        save_json(output/'normal_trims.json', trim_report(line, evaluation.knobs, values))
         publish('validating','Reloading the chromatic optics candidate with its saved taper')
         check=xt.load(candidate,with_progress=False);check.build_tracker()
         check.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK=False;check.configure_radiation(model='mean')

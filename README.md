@@ -262,20 +262,20 @@ Chromatic Dy and coupling uses `fit.gains` (1, 0.5 and 0.25 by default). Each tr
 from the same retained settings, so a failed step never accumulates into the
 next one. The first accepted gain ends the scan.
 
-This example shows one half-gain trial while the line is at the current
-correction stage.
+The scan takes a physical increment `dk` in `correction.knobs` order. At
+the current correction stage, a single half-gain trial can be run as follows.
 
 ```python
-measured = correction.measured
-dk = correction.correction_direction(measured)
-gain = 0.5
-correction.set(measured.acquisition.knob_values + gain * dk)
-candidate = correction.measure()
-if correction.is_accepted(candidate, measured):
-    correction.retain(candidate)
-else:
-    correction.restore(measured.acquisition)
+from ip_correction_steps import scan_gains
+
+dk = correction.correction_direction(correction.measured)
+accepted, trials = scan_gains(correction, dk, gains=(0.5,))
 ```
+
+Each trial applies `measured.acquisition.knob_values + gain * dk` and runs
+feedback before measuring the candidate. On success the scan retains that
+reading. The fit result's `u` reports the total change since stage entrance
+in units of the knob weights. The trim JSON files record physical settings.
 
 `is_accepted()` returns a boolean and leaves both the retained reading and the line
 unchanged. Use `keep, info = correction.is_accepted(candidate, measured, return_info=True)`

@@ -9,6 +9,7 @@ import numpy as np
 from corr_ip import IPSettings, Model
 from commissioning_radiation import load_correction_line
 from correction_quality import require_finite
+from ip_correction_steps import trim_report
 from ip_response_cache import fingerprint
 from corr_chromatic_dy_and_coupling import (
     ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection,
@@ -61,12 +62,10 @@ def run_chromatic_dy_and_coupling(waist, output, clean, orbit, response, spec, s
     before = ev.metrics()
     values = np.array(model.line.get(ev.knobs), float)
     result = fit_chromatic_dy_and_coupling(ev, response, report)
-    u = result.pop('u')
+    result.pop('u')
     candidate = Path(output) / 'after_joint_skew.json.gz'
     model.line.to_json(candidate)
-    save_json(output/'joint_skew_trims.json', {
-        k: dict(before=float(a), after=float(b))
-        for k, a, b in zip(ev.knobs, values, values + u*np.asarray(spec['scales']))})
+    save_json(output/'joint_skew_trims.json', trim_report(model.line, ev.knobs, values))
     # The live evaluation and its optimizer stay bound to the commissioning line.
     ev = copy(ev)
     ev.readback(load_radiating_checkpoint(candidate, clean))

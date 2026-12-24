@@ -2,23 +2,30 @@
 import numpy as np
 
 
-def scan_gains(correction, step, *, initial, scales, total,
-               gains=(1., .5, .25, .125, .0625), diagnostics=None,
-               error_format=repr, **acceptance_options):
-    """Retain the first acceptable trial and return its total trim and the trial log.
+def trim_report(line, knobs, before):
+    """Record the exact physical settings of the line saved at stage exit."""
+    return {name: dict(before=float(start), after=float(end))
+            for name, start, end in zip(knobs, before, line.get(knobs), strict=True)}
 
-    Both total and step are in units of Vary.weight relative to the physical
-    settings at stage entrance. The optional diagnostics function fills in
-    each trial row, including failed trials where candidate is None.
-    If no gain works, restore the accepted trims and return (None, trials).
+
+def scan_gains(correction, dk, *, gains=(1., .5, .25, .125, .0625), diagnostics=None,
+               error_format=repr, **acceptance_options):
+    """Try physical knob increments from the retained reading. Return (accepted, trials).
+
+    Diagnostics receive the trial row, physical knob values and candidate
+    reading (None on error). Restore the accepted trims if no gain works.
     """
     measured = correction.measured
+    knobs = measured.acquisition.knob_values
+    dk = np.asarray(dk, dtype=float)
+    if dk.shape != knobs.shape or not np.all(np.isfinite(dk)):
+        raise ValueError('Expected one finite physical increment per knob')
     trials = []
     retained = False
     try:
         for gain in gains:
-            trial = total + gain * step
-            correction.set(initial + scales * trial)
+            trial = knobs + gain * dk
+            correction.set(trial)
             row = dict(gain=gain)
             try:
                 candidate = correction.measure()
@@ -35,19 +42,18 @@ def scan_gains(correction, step, *, initial, scales, total,
             if keep:
                 correction.retain(candidate)
                 retained = True
-                return trial, trials
+                return True, trials
     finally:
         if not retained:
             correction.restore(measured.acquisition)
             correction.retain(measured)
-    return None, trials
+    return False, trials
 
 
 def fit_waist(correction, values, scales, *, settings, measured, fallback, report, trial_guard=None):
     """Stop on physical waist tolerances, even if preservation residuals remain."""
     if settings.max_iterations < 1:
         raise ValueError('IP max_iterations must be positive')
-    u = np.zeros(len(values))
     optimizer = correction.optimizer
 
     def check_goal(reading):
@@ -65,16 +71,16 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
         if reached:
             stop_reason = 'targets_met'
             break
-        # Xdeps returns physical increments. The trial loop uses normalized trims.
-        step = correction.correction_direction(snapshot) / scales
-        step *= min(1., 20 / max(1e-20, max(abs(step))))
+        dk = correction.correction_direction(snapshot)
+        # Limit the largest change to 20 Vary weights, preserving the direction.
+        peak = np.max(np.abs(dk / scales))
+        if peak > 20.:
+            dk = dk * (20. / peak)
         before = cost
-        updated, trials = scan_gains(
-            correction, step, initial=values, scales=scales, total=u,
-            current_cost=cost, trial_guard=trial_guard, error_format=str)
-        accepted = updated is not None
+        accepted, trials = scan_gains(
+            correction, dk, current_cost=cost, trial_guard=trial_guard, error_format=str)
         if accepted:
-            u, cost = updated, trials[-1]['objective']
+            cost = trials[-1]['objective']
             snapshot = correction.measured
             snapshot['residual'] = trials[-1]['residual']
             metrics, reached = check_goal(snapshot)
@@ -97,7 +103,7 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
             if measured or not settings.allow_measured_fallback:
                 stop_reason = 'stalled'
                 break
-            response = fallback(values + u * scales,
+            response = fallback(snapshot.acquisition.knob_values.copy(),
                                 'Nominal response stalled before physical targets were met')
             optimizer.set_response(response['matrix'])
             measured = True
@@ -109,6 +115,7 @@ def fit_waist(correction, values, scales, *, settings, measured, fallback, repor
         if before - cost < settings.minimum_relative_improvement * max(before, 1.):
             stop_reason = 'small_improvement'
             break
+    u = (snapshot.acquisition.knob_values - values) / scales
     return dict(u=u, metrics=metrics, objective=cost,
                 stop_reason=stop_reason, target_met=bool(reached),
                 accepted_steps=accepted_steps, attempts=attempt, measured=measured)

@@ -200,7 +200,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     out=tmp_path/'normal'
     metrics=dict(max_ip_alpha=.01, max_ip_beta_relative_error=.001, max_ip_dy_m=1e-7,
                  c_minus=.0004, max_ip_f1001=.0001, max_ip_f1010=.0001)
-    line=SimpleNamespace(to_json=lambda p:p.write_bytes(b'trial'),build_tracker=lambda:None,
+    line=SimpleNamespace(to_json=lambda p:p.write_bytes(b'trial'),get=lambda knobs:[.125],build_tracker=lambda:None,
         tracker=SimpleNamespace(track_flags=SimpleNamespace()),configure_radiation=lambda **kw:None)
     model=SimpleNamespace(line=line,twiss=lambda:None)
     ev=SimpleNamespace(knobs=['q'],scales=np.ones(1),
@@ -239,6 +239,9 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     assert report['status']==('completed' if case=='pass' else 'retained')
     assert (out/'corrected_machine.json.gz').exists()==(case=='pass')
     assert result.read_bytes()==(b'trial' if case=='pass' else b'accepted skew')
+    if case != 'no_step':
+        import json
+        assert json.loads((out/'normal_trims.json').read_text()) == {'q': dict(before=0., after=.125)}
     if case in ('grid','guard','objective'):
         assert report['stop_reason']=='validation_failed'
 

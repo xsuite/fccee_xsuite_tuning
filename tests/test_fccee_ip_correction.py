@@ -58,6 +58,9 @@ def test_gain_scan_retries_from_the_same_point_and_keeps_first_improvement(monke
     total = np.array([.25, 0.])
     correction.set(initial + scales * total)
     correction.retain(correction.measure())
+    start = correction.measured.acquisition.knob_values.copy()
+    # An unrelated change on the live machine must not shift any trial.
+    correction.set(initial - scales)
     both = correction.feedback.both
 
     def feedback():
@@ -67,17 +70,43 @@ def test_gain_scan_retries_from_the_same_point_and_keeps_first_improvement(monke
         return result
 
     monkeypatch.setattr(correction.feedback, 'both', feedback)
-    updated, trials = scan_gains(
-        correction, np.array([1., 0.]), initial=initial, scales=scales, total=total,
+    dk = np.array([scales[0], 0.])
+    accepted, trials = scan_gains(
+        correction, dk,
         trial_guard=lambda tw: ['guard'] if len(readings) == 3 else [])
+    assert accepted is True
     assert [t['gain'] for t in trials] == [1., .5, .25]
     assert 'failed feedback' in trials[0]['error']
     assert trials[1]['guard_failures'] == ['guard']
     assert trials[2]['objective'] == correction.objective(correction.measured)
     np.testing.assert_allclose(np.array(readings)[:, 0], [.25, 1.25, .75, .5])
-    np.testing.assert_allclose(updated, [.5, 0.])
-    np.testing.assert_array_equal(correction.line.get(correction.knobs), initial + scales * updated)
+    np.testing.assert_array_equal(correction.line.get(correction.knobs), start + .25 * dk)
+    np.testing.assert_array_equal(correction.measured.acquisition.knob_values, start + .25 * dk)
     np.testing.assert_array_equal(correction.line.get(['orbit', 'tune']), [4., -4.])
+
+
+def test_gain_scan_rejects_invalid_directions_before_setting_knobs(monkeypatch):
+    opt, initial, _, readings = waist_problem(monkeypatch)
+    for dk in ([.001], [.001, np.nan], [.001, np.inf]):
+        with pytest.raises(ValueError, match='physical increment'):
+            scan_gains(opt.correction, dk)
+    assert not readings
+    np.testing.assert_array_equal(opt.correction.line.get(opt.correction.knobs), initial)
+
+
+def test_waist_limits_the_physical_direction_before_trying_gains(monkeypatch):
+    settings = IPSettings(max_iterations=1, waist_alpha_tolerance=1e-4)
+    opt, initial, scales, readings = waist_problem(monkeypatch, settings=settings)
+    dk = scales * np.array([40., -12.])
+    monkeypatch.setattr(opt.correction, 'correction_direction', lambda measured: dk)
+    result = fit_waist(opt.correction, initial, scales, settings=opt.settings, measured=False,
+                       fallback=None, report=lambda row: None)
+    gains = np.array([1., .5, .25, .125, .0625])
+    np.testing.assert_allclose(readings[1:], gains[:, None] * [20., -6.])
+    # Only the smallest gain lowers the objective, from 1 to about 0.627.
+    assert result['accepted_steps'] == 1
+    np.testing.assert_allclose(result['u'], [1.25, -.375])
+    np.testing.assert_array_equal(opt.correction.line.get(opt.correction.knobs), initial + dk / 32.)
 
 
 def test_gain_scan_restores_trims_on_interruption(monkeypatch):
@@ -88,11 +117,11 @@ def test_gain_scan_restores_trims_on_interruption(monkeypatch):
 
     def interrupt(row, trial, candidate):
         assert candidate is not None
+        np.testing.assert_array_equal(trial, initial + scales)
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        scan_gains(correction, np.array([1., 0.]), initial=initial,
-                   scales=scales, total=np.zeros(2), diagnostics=interrupt)
+        scan_gains(correction, scales, diagnostics=interrupt)
     assert correction.measured is measured
     assert len(readings) == 2
     np.testing.assert_array_equal(correction.line.get(correction.knobs), initial)

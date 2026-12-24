@@ -166,8 +166,8 @@ def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, m
     assert result['accepted_steps'] == len(proposals) == 2
     assert result['objective'] == correction.objective(correction.measured)
     assert proposals[0] == pytest.approx((1e-4, -1e-4), abs=1e-9)
-    assert proposals[1][0] == pytest.approx(proposals[0][0] + .5 * proposals[0][1])
-    assert line['skew'] == pytest.approx(proposals[1][0] + .5 * proposals[1][1])
+    assert proposals[1][0] == proposals[0][0] + .5 * proposals[0][1]
+    assert line['skew'] == proposals[1][0] + .5 * proposals[1][1]
     assert result['u'][0] == pytest.approx((line['skew'] - 1e-4) / correction.spec['scales'][0])
     for row in rows:
         assert row['trials'][0]['predicted'] == pytest.approx(row['objective'])

@@ -926,15 +926,13 @@ class _ArrayTrials(MultiMomentumCorrection):
 def fit_chromatic_dy_and_coupling(ev, response, report):
     """Fit a private model. Always restore the last accepted knobs and feedback."""
     fit = ev.fit
-    base = np.array(ev.model.line.get(ev.knobs), float)
     scales = np.asarray(ev.spec['scales'])
-    total = np.zeros(len(base))
     matrix = response['matrix']
-    if matrix.shape != (len(ev.target), len(base)):
+    if matrix.shape != (len(ev.target), len(ev.knobs)):
         raise ValueError('Incompatible joint response shape')
 
     stop = 'iteration_limit'
-    accepted = 0
+    accepted_steps = 0
     started = perf_counter()
     # The optional recalibrated BPM norm changes its row selection at each
     # iteration. The commissioning path has a fixed set of observable rows.
@@ -944,6 +942,7 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     correction = ev if hasattr(ev, 'measured') else _ArrayTrials(ev, response)
 
     measured = correction.measured
+    base = correction.entrance.acquisition.knob_values
     correction.validate(measured)
     cost = initial = correction.objective(measured)
     failures = correction.trial_failures(measured)
@@ -954,17 +953,16 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
         dk, info = correction.correction_direction(measured, return_info=True)
         if dk is None:
             stop = 'no_feasible_proposal'
-            report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted,
+            report(dict(iteration=i, solver=info, trials=[], accepted_steps=accepted_steps,
                         objective=cost, failures=failures, metrics=correction.metrics(measured),
                         elapsed_s=perf_counter() - started))
             break
-        step = dk / scales
-        prediction = matrix @ step
+        prediction = matrix @ (dk / scales)
         bpm_group = next((g for g in correction.constraints if g['name'] == 'bpm_coupling'), None)
 
         def add_diagnostics(row, trial, candidate):
             predicted = vector + row['gain'] * prediction
-            row['predicted'] = _model_objective(ev, predicted, trial)
+            row['predicted'] = _model_objective(ev, predicted, (trial - base) / scales)
             if phase:
                 values = predicted * optimizer.measurement.scales
                 row['predicted_c_minus'] = {
@@ -982,18 +980,17 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
 
         old_cost = cost
         was_feasible = not failures
-        updated, trials = scan_gains(
-            correction, step, initial=base, scales=scales, total=total,
-            gains=fit.gains, diagnostics=add_diagnostics,
+        accepted, trials = scan_gains(
+            correction, dk, gains=fit.gains, diagnostics=add_diagnostics,
             current_cost=cost, current_failures=failures)
-        if updated is not None:
+        if accepted:
             measured = correction.measured
-            total, cost = updated, trials[-1]['objective']
+            cost = trials[-1]['objective']
             failures = trials[-1]['failures']
-            accepted += 1
+            accepted_steps += 1
         else:
             stop = 'stalled'
-        report(dict(iteration=i, solver=info, trials=trials, accepted_steps=accepted,
+        report(dict(iteration=i, solver=info, trials=trials, accepted_steps=accepted_steps,
                     objective=cost, failures=failures, metrics=correction.metrics(measured),
                     elapsed_s=perf_counter() - started))
         if stop == 'stalled':
@@ -1004,7 +1001,8 @@ def fit_chromatic_dy_and_coupling(ev, response, report):
     # Verify the retained machine only after the last line search. A failed
     # C- check is reported without influencing any step or the fallback.
     verification = correction.acceptance(measured) if fit.bpm_rdt_limits else failures
-    return dict(accepted_steps=accepted, stop_reason=stop, initial_objective=initial,
+    total = (measured.acquisition.knob_values - base) / scales
+    return dict(accepted_steps=accepted_steps, stop_reason=stop, initial_objective=initial,
                 objective=cost, fit_failures=failures, verification_failures=verification,
                 failures=list(dict.fromkeys(failures + verification)), u=total,
                 metrics=correction.metrics(measured))
