@@ -68,6 +68,68 @@ def test_correction_acquires_current_orbit_with_callers_guess(cleanup_problem, m
         assert acquisitions[0][0] is co_guess
 
 
+def test_fixed_fit_replays_both_planes_from_orbit_readbacks(cleanup_problem, monkeypatch):
+    from correction import Correction
+
+    module, line, reference, measurement, _, _, settings = cleanup_problem
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, settings=settings)
+    correction = cleanup.correction
+    assert isinstance(correction, Correction)
+    line['trim_v1'] = 1e-6
+    orbit = measurement.run()
+    saved = np.array(line.get(cleanup.knob_names))
+    line.set(cleanup.knob_names, -saved)
+    result = correction.correct(orbit=orbit, corrector_strength_weight=.25, max_iterations=0)
+    assert result.orbit is orbit
+    measured = correction.measured
+    assert measured is cleanup.current_state and measured.orbit is orbit
+    np.testing.assert_array_equal(line.get(cleanup.knob_names), saved)
+    assert correction.knob_regularization_weight == .5
+    assert correction.knob_regularization_target == 0.
+
+    line.set(cleanup.knob_names, -saved)
+    monkeypatch.setattr(measurement, 'run', lambda **kw: pytest.fail('Unexpected orbit measurement'))
+    for opt in cleanup.optimizers:
+        for vary in opt.vary:
+            monkeypatch.setattr(vary, 'container', {})
+    dk = correction.correction_direction(measured)
+    cost, residual = correction.objective(measured, return_residual=True)
+    assert cost == pytest.approx(residual @ residual + .25 * np.sum((saved/settings.kick_scale)**2))
+    dx, dy = np.split(dk, [len(measured.strengths_x)])
+    response = np.concatenate([opt.response.matrix @ step
+                               for opt, step in zip(cleanup.optimizers, (dx, dy), strict=True)])
+    expected = (np.sum((residual + response/settings.bpm_scale)**2)
+                + .25 * np.sum(((saved + dk)/settings.kick_scale)**2))
+    assert correction.predicted_objective(measured, dk) == pytest.approx(expected)
+    assert correction.predicted_objective(measured, dk, return_change=True) == pytest.approx(expected - cost)
+    assert expected < cost
+    np.testing.assert_array_equal(line.get(cleanup.knob_names), -saved)
+
+
+def test_orbit_feedback_restores_weight_and_diagnostics(cleanup_problem):
+    from orbit_tune_feedback import GlobalOrbitTuneFeedback
+
+    module, line, reference, measurement, orbit, _, settings = cleanup_problem
+    cleanup = module.OrbitCleanup(line, reference, measurement=measurement, settings=settings)
+    correction = cleanup.correction
+    feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=correction,
+                                       orbit_corrector_strength_weight=1.)
+    correction.correct(orbit=orbit, corrector_strength_weight=1., max_iterations=1)
+    first, report = correction.measured, correction.report
+    state = feedback.snapshot()
+    correction.correct(orbit=orbit, corrector_strength_weight=10., max_iterations=0)
+    assert correction.measured is not first
+    before = line.get(cleanup.knob_names)
+    feedback.restore(state)
+    assert cleanup.current_state is first and correction.report is report
+    assert correction.corrector_strength_weight == 1.
+    assert correction.retained_metrics is first.metrics
+    assert correction.iterations_attempted == correction.accepted_steps == 1
+    np.testing.assert_array_equal(line.get(cleanup.knob_names), before)
+    correction.restore()
+    np.testing.assert_array_equal(line.get(cleanup.knob_names), first.strengths)
+
+
 @pytest.mark.parametrize('incoming_kick', [0., 2e-6])
 def test_spectral_solution_matches_augmented_system_across_weights(
         cleanup_problem, monkeypatch, incoming_kick):
@@ -312,12 +374,11 @@ def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypa
                                   settings=settings)
     baseline = module.OrbitState(orbit=orbit, optimizers=cleanup.optimizers,
                                  settings=settings, source={})
+    run = measurement.run
     def trial(**kwargs):
-        data = dict(name=orbit.name.copy(), bx=np.full(len(orbit),10e-6),
-                    by=np.full(len(orbit),30e-6), particle_on_co=orbit.particle_on_co,
-                    uncertainty=dict(bx=0., by=0.))
-        data.update({k:float(line[k]) for opt in opts for k in opt.knob_names})
-        return xt.Table(data,col_names=['name','bx','by'])
+        candidate = run(**kwargs)
+        candidate.bx[:], candidate.by[:] = 10e-6, 30e-6
+        return candidate
     monkeypatch.setattr(measurement,'run',trial)
     stage = cleanup.correct_orbit_at_fixed_weight(orbit=orbit, corrector_strength_weight=1., max_iterations=1).report
     trials = stage['trials']
@@ -334,7 +395,7 @@ def test_weight_bracket_uses_stage_endpoints(cleanup_problem, monkeypatch):
     seen = []
     def stage(orbit, corrector_strength_weight, **kwargs):
         seen.append(corrector_strength_weight)
-        cleanup.current_state = copy(cleanup.best_state)
+        cleanup.correction.retain(copy(cleanup.best_state))
         cleanup.current_state.target_met = corrector_strength_weight <= .1
         return SimpleNamespace(report=dict(
             corrector_strength_weight=corrector_strength_weight, iterations_attempted=1,
@@ -353,7 +414,7 @@ def test_search_budgets(cleanup_problem,monkeypatch,budget,reason,count):
     cleanup = module.OrbitCleanup(line, reference, measurement=measurement,
                                   settings=settings)
     def stage(orbit, corrector_strength_weight, **kwargs):
-        cleanup.current_state = copy(cleanup.best_state)
+        cleanup.correction.retain(copy(cleanup.best_state))
         cleanup.current_state.target_met = True
         return SimpleNamespace(report=dict(corrector_strength_weight=corrector_strength_weight,
                     iterations_attempted=kwargs['max_iterations'], trials=[]))

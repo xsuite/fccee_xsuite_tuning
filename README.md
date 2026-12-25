@@ -363,8 +363,8 @@ change in active knobs, each divided by its `Vary.weight` and multiplied by
 The score uses the supplied reading without running feedback or drawing new
 noise. Each stage checks its physical limits and goal separately.
 
-For chromatic Dy and coupling, `correction.predicted_objective(measured, dk)`
-scores a physical increment using the fixed response. It calls
+`correction.predicted_objective(measured, dk)` scores a physical increment
+using the fixed response. It calls
 `CorrectionOptimizer.predicted_objective` with the same knobs, target weights
 and regularization as the measured objective. Use `return_change=True` to
 compute the predicted change directly. A negative value indicates descent.
@@ -843,7 +843,28 @@ local to `101`. The same `OrbitCleanup` object is used for initial orbit cleanup
 and correction at the initial beta, so its matrices and SVDs are reused.
 Each new beta destination gets its own clean reference and prepared responses.
 
-`orbit_cleanup.OrbitCleanup` follows the prototype specification:
+[`OrbitCleanup`](orbit_cleanup.py) selects the strength weight and the best
+orbit across the search. Its `correction` is an `OrbitCorrection`, a subclass
+of [`Correction`](correction.py). It fits both planes at one weight. It uses
+two independent SVDs and a single gain scan, so a candidate must pass a
+joint check on the measured orbit and the corrector strengths.
+
+The following calls inspect a fixed-weight result.
+
+```python
+cleanup = workflow.combined_correction.orbit_cleanup
+correction = cleanup.correction
+state = correction.measured             # OrbitState, also cleanup.current_state
+orbit = state.orbit                     # one reading for both planes
+cost = correction.objective(state)
+dk = correction.correction_direction(state)
+prediction = correction.predicted_objective(state, dk)
+```
+
+The increments follow `correction.knobs` in horizontal then vertical order.
+After the adaptive search, `cleanup.best_state` gives the installed point.
+It can differ from the last fixed-weight endpoint in `cleanup.current_state`.
+The search uses the following rules.
 
 - Use shared BPM readings and total orbit trims. Keep errors and
   nonlinear strengths fixed. Initialize each orbit-only search from the last
@@ -885,7 +906,8 @@ corrector strength weights and trials. `workflow.initial_twiss_result` holds the
 subsequent full-Twiss check and optional tune-rescue result.
 
 `OrbitCleanup.correct_orbit_at_fixed_weight(orbit=..., corrector_strength_weight=...)`
-provides fixed-penalty orbit correction for subsequent commissioning stages.
+delegates to `OrbitCorrection.correct()`. Global feedback calls this same
+correction directly for each trial.
 Supply a retained orbit measurement, or omit it and pass `co_guess` for a fresh
 acquisition. The corrector strength weight is explicit. Reuse the same
 `OrbitCleanup` object to reuse its two response SVDs. Correction runs even below 50 um RMS, stopping at the
@@ -1131,7 +1153,7 @@ tune_correction = corr_tune.TuneCorrection(line=line, tune_optimizer=tunes)
 optics_correction = corr_optics.OpticsCorrection(line=line, optics_optimizer=optics)
 orbit_tune_feedback = GlobalOrbitTuneFeedback(
     measurement=optics_correction.measurement,
-    orbit_correction=orbit_cleanup,
+    orbit_correction=orbit_cleanup.correction,
     orbit_corrector_strength_weight=weight,
     tune_correction=tune_correction,
     tune_gains=settings.tunes.gains,
@@ -1165,9 +1187,33 @@ After a main correction and orbit cleanup, `GlobalOrbitTuneFeedback` calls
 the existing tune response, SVD and backtracking implementation. The parent
 checks its own objective and final BPM bounds only after that adjustment.
 A tune stall retains the post-orbit state for the combined acceptance test.
-Rejected trials restore main, orbit and tune trims together and retain the
-accepted measurement without rewinding its RNG. Interruption inside the tune
-helper propagates to the parent, which restores the accepted complete state.
+The shared [`Correction`](correction.py) saves the stage and feedback trims
+with the acquisition, indexed by the ordered knob names. The inner tune fit
+and the outer optics fit can therefore share one Twiss and retain different
+knob groups. `retain(measured)` selects a saved reading. `restore()` installs
+its trims and restores the inner tune reading and orbit cleanup state.
+A rejected or interrupted trial leaves its diagnostics in the outer report
+when available. Restoration needs no new Twiss and never rewinds the noise
+generators.
+
+The global tune, coupling, optics and chromaticity corrections share the
+following calls with the waist and both chromatic IP corrections.
+
+```python
+measured = correction.measured
+cost = correction.objective(measured)
+dk = correction.correction_direction(measured)
+prediction = correction.predicted_objective(measured, dk)
+```
+
+Each call uses the stage knobs saved with that reading. Orbit and tune
+feedback trims are restored alongside them but are excluded from the
+outer fit. The global stages above use `knob_regularization_weight = 0`.
+The IP fits use `0.03` and set `knob_regularization_target` to the knobs at
+stage entry, even when reusing a response measured on a clean machine.
+A fresh reading after feedback determines acceptance. Coupling can rescale
+the RDTs for the direction alone, keeping the original reading for scoring.
+
 Preparation, stage sequencing and saving stay in the script. The numerical
 `CorrectionOptimizer` remains separate from the correction controller.
 

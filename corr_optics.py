@@ -122,9 +122,9 @@ def phase_objective_variance(targets, measured, residual):
     return float(max(signal, 0.) + 2 * np.sum(quadratic**2))
 
 
-def phase_metrics(optimizer, measured):
+def phase_metrics(optimizer, measured, **fit_options):
     """Evaluate the fit and physical diagnostics without drawing new noise."""
-    cost, residual = optimizer.objective(measured, return_residual=True)
+    cost, residual = optimizer.objective(measured, return_residual=True, **fit_options)
     return dict(phase_diagnostics(optimizer, measured), objective=cost,
                 objective_variance=phase_objective_variance(optimizer.targets, measured, residual))
 
@@ -170,7 +170,7 @@ class OpticsCorrection(CorrectionWithOrbit):
 
     def _direction(self, measured):
         """Limit the largest physical trim change without rotating the step."""
-        direction = self.optimizer.correction_direction(measured)
+        direction = super()._direction(measured)
         largest = np.max(np.abs(direction))
         limit = self.optimizer.settings.max_trim_change
         if largest > limit:

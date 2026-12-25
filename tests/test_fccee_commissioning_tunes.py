@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from measurement_helpers import SyntheticMeasurement
+from measurement_helpers import SyntheticMeasurement, SyntheticOrbitCorrection
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
 import xtrack as xt
 
@@ -28,7 +28,7 @@ def problem(monkeypatch, temp_context_default_func):
     def errors(tw):
         return np.array([tw.qx-.31, tw.qy-.32])
 
-    def direction(tw):
+    def direction(tw, **fit_options):
         p.directions.append(tw)
         return -errors(tw)
 
@@ -42,8 +42,8 @@ def problem(monkeypatch, temp_context_default_func):
     monkeypatch.setattr(line, 'twiss4d', measure)
     p.optimizer = SimpleNamespace(measurement=module.TuneMeasurement(line), vary=[SimpleNamespace(name=key) for key in ('tune_x', 'tune_y')],
         goal=lambda tw, *, metrics=None: np.all(abs(errors(tw)) < 1e-5),
-        compute_metrics=lambda tw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)), correction_direction=direction)
-    p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
+        compute_metrics=lambda tw, **kw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)), correction_direction=direction)
+    p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
     p.correction = module.TuneCorrection(line, tune_optimizer=p.optimizer)
@@ -58,14 +58,14 @@ def problem(monkeypatch, temp_context_default_func):
 def test_tune_acceptance_is_after_orbit_cleanup(problem):
     p = problem
     p.orbit_tune_shift = 1.
-    original = p.cleanup.correct_orbit_at_fixed_weight
+    original = p.cleanup.correct
     def clean(**kwargs):
         result = original(**kwargs)
         if len(p.orbit_calls) == 2:
             p.line['orbit'] = 2.
             result.orbit = p.measure()
         return result
-    p.cleanup.correct_orbit_at_fixed_weight = clean
+    p.cleanup.correct = clean
     result = p.run()
     first, second = result.report['trials']
     assert not first['accepted'] and second['accepted']
@@ -93,13 +93,13 @@ def test_tune_trials_enforce_bpm_bounds(problem):
 @pytest.mark.parametrize('failure', [ValueError, KeyboardInterrupt, KeyError])
 def test_tune_failure_restores_family_and_orbit_trims(problem, failure):
     p = problem
-    original = p.cleanup.correct_orbit_at_fixed_weight
+    original = p.cleanup.correct
     def clean(**kwargs):
         if p.orbit_calls:
             p.line['orbit'] = 99.
             raise failure('Injected failure')
         return original(**kwargs)
-    p.cleanup.correct_orbit_at_fixed_weight = clean
+    p.cleanup.correct = clean
     if failure is KeyError:
         with pytest.raises(KeyError):
             p.run()

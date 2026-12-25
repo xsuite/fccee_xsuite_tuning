@@ -16,6 +16,7 @@ from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix
 from corr_orbit import build_orbit_corr_optimizer
 from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
+from correction import Correction
 from correction_progress import IP_STAGES, ip_event
 from ip_acquisition import (IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement,
                             ChromaticOpticsReading, check_inner_feedback)
@@ -74,9 +75,13 @@ FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPO
                     orbit_response_data, build_orbit_corr_optimizer,
                     build_tune_corr_optimizer, build_tune_preservation_targets)
 
+RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Correction.restore,
+                          Correction.retained_knobs.fget)
+
 IP_SOURCES = (IPReference, ip_twiss, correction_kwargs, reference_twiss,
               nominal_ip_line, nominal_feedback, *FEEDBACK_SOURCES,
-              IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement, ChromaticOpticsReading)
+              *RETAINED_STATE_SOURCES, IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement,
+              ChromaticOpticsReading)
 
 
 def reference_inputs(directory, settings):
@@ -98,7 +103,7 @@ def waist_implementation():
                                    IPOpticsMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
     from corr_orbit import OrbitMeasurement
     from measurement import Acquisition, Measurement
-    sources = (Acquisition, Measurement, IPCorrectionBase, check_inner_feedback,
+    sources = (Acquisition, Measurement, *RETAINED_STATE_SOURCES, IPCorrectionBase, check_inner_feedback,
                IPOpticsMeasurement, BetaMeasurement,
                CouplingMeasurement, DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, phase_advances,
                TuneMeasurement)

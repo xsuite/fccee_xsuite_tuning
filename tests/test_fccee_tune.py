@@ -217,6 +217,11 @@ def test_tune_scan_selects_closest_of_all_nine_points(tune_scan):
                               p.original + np.linalg.solve(p.jacobian, [.01,-.01]))
     assert p.line['orbit'] == 3.
     assert p.correction.twiss is result.twiss
+    saved = p.line.get(p.correction.knobs)
+    p.line.set(p.correction.knobs, p.original)
+    p.correction.restore()
+    np.testing.assert_array_equal(p.line.get(p.correction.knobs), saved)
+    assert len(p.calls) == 9
 
 
 def test_tune_scan_restores_input_when_no_point_is_stable(tune_scan, monkeypatch):

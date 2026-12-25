@@ -157,8 +157,21 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         if self.orbit_correction is not None:
             knobs.extend(self.orbit_correction.knob_names)
         if self.tune_correction is not None:
-            knobs.extend(self.tune_correction.correction_knobs)
+            knobs.extend(self.tune_correction.knobs)
         return knobs
+
+    def snapshot(self):
+        """Keep the inner endpoints belonging to one outer measurement."""
+        return tuple(correction.snapshot() if correction is not None else None
+                     for correction in (self.orbit_correction, self.tune_correction))
+
+    def restore(self, state):
+        """Restore inner endpoints only. The parent installs all trims together."""
+        if state is None:  # A standalone tune scan has no inner corrections.
+            return
+        for correction, snapshot in zip((self.orbit_correction, self.tune_correction), state):
+            if correction is not None:
+                correction.restore_snapshot(snapshot)
 
     def initial_reading(self, co_guess):
         return self.measurement.run(co_guess=co_guess)
@@ -185,17 +198,17 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         return result
 
     def _clean_orbit(self, measured):
-        cleanup = self.orbit_correction
-        orbit = measured.acquisition.get(cleanup.measurement)
+        correction = self.orbit_correction
+        orbit = measured.acquisition.get(correction.measurement)
         if self.orbit_only_if_needed:
-            state = OrbitState(orbit=orbit, optimizers=cleanup.optimizers,
-                               settings=cleanup.settings, source={})
+            state = OrbitState(orbit=orbit, optimizers=correction.optimizers,
+                               settings=correction.settings, source={})
             limit = self.settings.orbit_tolerance_m
             if state.target_met and (limit is None or max(self.errors(measured).values()) <= limit):
                 return measured, dict(ready=True, endpoint_target_met=True,
                     iterations_attempted=0, stop_reason='already_at_orbit_target',
                     metrics=state.metrics, trials=[])
-        result = cleanup.correct_orbit_at_fixed_weight(
+        result = correction.correct(
             orbit=orbit,
             corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
         measured = self.measurement.run(co_guess=result.orbit.particle_on_co)
@@ -221,12 +234,12 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         return measured, result.report
 
     def orbit_ready(self, measured):
-        cleanup = self.orbit_correction
-        orbit = measured.acquisition.get(cleanup.measurement)
+        correction = self.orbit_correction
+        orbit = measured.acquisition.get(correction.measurement)
         readings = np.array([orbit.bx, orbit.by])
         return bool(np.all(np.isfinite(readings))
-            and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= cleanup.settings.max_bpm_rms)
-            and np.max(np.abs(readings)) <= cleanup.settings.max_bpm_abs)
+            and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= correction.settings.max_bpm_rms)
+            and np.max(np.abs(readings)) <= correction.settings.max_bpm_abs)
 
 
 @dataclass(frozen=True)

@@ -11,9 +11,92 @@ class Correction:
     advances the starting point for the next direction.
     """
 
+    measured = retained_metrics = accepted_knob_values = None
+    orbit_tune_feedback = _feedback_state = None
+    knob_regularization_weight = 0.
+    knob_regularization_target = None
     trial_errors = (ValueError, RuntimeError)
     retry_set_errors = False
     error_format = staticmethod(repr)
+
+    # Keep the inner result with the outer reading, without retaining the response matrices.
+    _snapshot_fields = ('measured', 'retained_metrics', 'accepted_knob_values', 'report',
+                        'direction', 'iterations_attempted', 'accepted_steps')
+
+    def snapshot(self):
+        return {name: getattr(self, name) for name in self._snapshot_fields}
+
+    def restore_snapshot(self, state):
+        """Restore the inner result. The outer correction installs the trims."""
+        for name, value in state.items():
+            setattr(self, name, value)
+
+    def _capture_settings(self, acquisition, *, knob_values=None):
+        """One Twiss can supply several corrections, each with its own trims."""
+        if not hasattr(acquisition, '_correction_settings'):
+            acquisition._correction_settings = {}
+        snapshots = acquisition._correction_settings
+        names = tuple(self.knob_names)
+        if names not in snapshots:
+            if knob_values is None:
+                knob_values = self.line.get(self.knob_names)
+            values = np.array(knob_values, dtype=float)
+            feedback = self.orbit_tune_feedback
+            snapshots[names] = values, feedback.snapshot() if feedback is not None else None
+        return snapshots[names]
+
+    def retain(self, measured):
+        """Select a reading without installing it on the machine."""
+        self.accepted_knob_values, self._feedback_state = self._capture_settings(measured.acquisition)
+        if measured is not self.measured:
+            self.retained_metrics = None
+        self.measured = measured
+
+    @property
+    def retained_knobs(self):
+        """Return just the stage knobs, in the order used by its direction."""
+        return self.accepted_knob_values[:len(self.knobs)]
+
+    def restore(self, acquisition=None):
+        """Reinstall stage and feedback trims without another measurement."""
+        if acquisition is None:
+            values, state = self.accepted_knob_values, self._feedback_state
+        else:
+            values, state = acquisition._correction_settings[tuple(self.knob_names)]
+        self.line.set(self.knob_names, values)
+        if self.orbit_tune_feedback is not None:
+            self.orbit_tune_feedback.restore(state)
+
+    def _fit_options(self, measured):
+        """Use the same physical point and penalty for scoring and solving."""
+        values, _ = self._capture_settings(measured.acquisition)
+        return dict(knob_values=values[:len(self.knobs)],
+                    knob_regularization_weight=self.knob_regularization_weight,
+                    knob_regularization_target=self.knob_regularization_target)
+
+    def objective(self, measured, *, return_residual=False):
+        return self.optimizer.objective(measured, return_residual=return_residual,
+                                        **self._fit_options(measured))
+
+    def predicted_objective(self, measured, dk, *, return_change=False):
+        return self.optimizer.predicted_objective(measured, dk, return_change=return_change,
+                                                  **self._fit_options(measured))
+
+    def correction_direction(self, measured, *, return_info=False):
+        """Propose physical increments without installing them on the line."""
+        dk = self._direction(measured)
+        if not np.all(np.isfinite(dk)):
+            raise ValueError('Non-finite correction direction')
+        return (dk, None) if return_info else dk
+
+    def _direction(self, measured):
+        return self.optimizer.correction_direction(measured, **self._fit_options(measured))
+
+    def _constrained_step(self, measured, *, max_scaled_step, return_info):
+        return self.optimizer.compute_constrained_lstsq_step(
+            action_results={self.optimizer.measurement: measured},
+            max_scaled_step=max_scaled_step, return_info=return_info,
+            **self._fit_options(measured))
 
     def correct(self, *, max_iterations, min_iterations=0, gains=None,
                 on_step=None, prepare_scan=None, **scan_options):
@@ -100,7 +183,6 @@ class Correction:
         finally:
             if not retained:
                 self.restore()
-                self.retain(measured)
         return False, trials
 
     def _start_trial(self, gain):

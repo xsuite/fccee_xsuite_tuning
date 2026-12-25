@@ -36,7 +36,7 @@ def test_conditional_cleanup(only_if_needed, case, skip, monkeypatch):
         calls.append(kwargs)
         return SimpleNamespace(orbit=SimpleNamespace(particle_on_co=particle), report=dict(ready=True))
 
-    cleanup = SimpleNamespace(measurement=object(), correct_orbit_at_fixed_weight=clean,
+    cleanup = SimpleNamespace(measurement=object(), correct=clean,
         optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(10000), knob_names=['k'+p])
                     for p in 'xy'],
         settings=SimpleNamespace(bpm_scale=50e-6, kick_scale=100e-6,

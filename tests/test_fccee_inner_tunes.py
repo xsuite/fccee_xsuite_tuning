@@ -21,8 +21,8 @@ def inner(problem, monkeypatch):
         return np.array([tw.qx-.31, tw.qy-.32])
     p.tunes = SimpleNamespace(measurement=tune_module.TuneMeasurement(p.line), vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
         goal=lambda tw, *, metrics=None: np.all(abs(errors(tw)) < 1e-5),
-        compute_metrics=lambda tw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)),
-        correction_direction=lambda tw: -errors(tw))
+        compute_metrics=lambda tw, **kw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)),
+        correction_direction=lambda tw, **kw: -errors(tw))
     p.tune_correction = tune_module.TuneCorrection(p.line, tune_optimizer=p.tunes)
     p.combined = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
         orbit_corrector_strength_weight=100., tune_correction=p.tune_correction, tune_gains=(1., .5, .25))
@@ -66,10 +66,88 @@ def test_global_feedback_can_use_the_ip_stopping_rules(inner, orbit_limit, solve
     assert p.draws == result.measurement.draw == draws
 
 
+@pytest.fixture
+def tracked_inner(inner, monkeypatch):
+    p = inner
+    cleanup = p.cleanup.correct
+    p.starts = []
+    p.cleanup.measured = None
+
+    def clean(**kwargs):
+        p.starts.append((p.cleanup.measured, p.tune_correction.measured))
+        result = cleanup(**kwargs)
+        p.cleanup.measured = result
+        return result
+
+    monkeypatch.setattr(p.cleanup, 'correct', clean)
+    return p
+
+
+def test_rejected_trial_restores_inner_endpoints_before_retry(tracked_inner):
+    p = tracked_inner
+    starts = p.starts
+    result = p.run(max_iterations=1, orbit_tune_feedback=p.combined)
+    first, second = result.report['trials']
+    assert first['tunes']['trials'][0]['accepted'] and not first['accepted']
+    assert second['accepted']
+    assert starts[1][0] is not None and starts[2][0] is starts[1][0]
+    assert starts[2][1] is None
+    assert p.tune_correction.twiss is result.twiss
+    assert p.tune_correction.report is second['tunes']
+
+
+def test_restore_earlier_outer_reading_restores_inner_endpoints(tracked_inner):
+    p = tracked_inner
+    p.variance = 0.
+
+    def step():
+        return p.run(max_iterations=1, gains=(.25,), orbit_tune_feedback=p.combined).measurement
+
+    first = step()
+    tune = p.tune_correction
+    first_tune, first_orbit = tune.measured, p.cleanup.measured
+    assert first.acquisition is first_tune.acquisition
+    first_knobs = p.line.get(p.correction.knob_names)
+    second = step()
+    assert second is not first and tune.measured is not first_tune
+    second_knobs = p.line.get(p.correction.knob_names)
+    draws = p.draws
+
+    # Selecting a reading never samples or changes the machine.
+    p.correction.retain(first)
+    np.testing.assert_array_equal(p.line.get(p.correction.knob_names), second_knobs)
+    p.correction.restore()
+    assert tune.measured is first_tune and p.cleanup.measured is first_orbit
+    np.testing.assert_array_equal(p.line.get(p.correction.knob_names), first_knobs)
+    np.testing.assert_array_equal(tune.retained_knobs, first_knobs[-2:])
+    assert p.draws == draws
+
+
+def test_interruption_after_inner_success_restores_previous_readings(tracked_inner, monkeypatch):
+    p = tracked_inner
+    p.variance = 0.
+    p.run(max_iterations=1, gains=(.25,), orbit_tune_feedback=p.combined)
+    tune = p.tune_correction
+    earlier = tune.measured
+    earlier_report, earlier_trial = tune.report, tune.last_trial
+    previous = p.line.get(p.correction.knob_names)
+
+    def interrupt(*args, **kwargs):
+        assert tune.measured is not earlier
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(p.correction, 'is_accepted', interrupt)
+    result = p.run(max_iterations=1, gains=(.25,), orbit_tune_feedback=p.combined)
+    assert result.report['status'] == 'interrupted'
+    assert tune.measured is earlier and p.cleanup.measured is p.starts[-1][0]
+    assert tune.report is earlier_report and tune.last_trial is earlier_trial
+    np.testing.assert_array_equal(p.line.get(p.correction.knob_names), previous)
+
+
 def test_inner_tune_backtracking_reuses_tune_correction(inner):
     p = inner
     p.variance = 0.
-    p.tunes.correction_direction = lambda tw: -3*np.array([tw.qx-.31, tw.qy-.32])
+    p.tunes.correction_direction = lambda tw, **kw: -3*np.array([tw.qx-.31, tw.qy-.32])
     result = p.run(orbit_tune_feedback=p.combined, max_iterations=1, gains=(.25,))
     trial, = result.report['trials']
     first, second = trial['tunes']['trials']
@@ -83,7 +161,7 @@ def test_inner_tune_backtracking_reuses_tune_correction(inner):
 def test_stalled_tunes_keep_the_post_orbit_measurement(inner):
     p = inner
     p.variance = 0.
-    p.tunes.correction_direction = lambda tw: np.array([tw.qx-.31, tw.qy-.32])
+    p.tunes.correction_direction = lambda tw, **kw: np.array([tw.qx-.31, tw.qy-.32])
     result = p.run(orbit_tune_feedback=p.combined, max_iterations=1, gains=(.25,))
     trial, = result.report['trials']
     assert trial['tunes']['status'] == 'stalled' and trial['accepted']
@@ -102,6 +180,10 @@ def test_bpm_bounds_are_checked_after_inner_tunes(inner, monkeypatch):
     result = p.run(orbit_tune_feedback=p.combined, gains=(.25, .125))
     assert result.report['status'] == 'stalled'
     assert all(t['tunes']['target_met'] and not t['accepted'] for t in result.report['trials'])
+    assert p.tune_correction.measured is None
+    assert p.tune_correction.accepted_knob_values is None
+    assert p.tune_correction.report is p.tune_correction.last_trial is None
+    assert p.tune_correction.iterations_attempted == p.tune_correction.accepted_steps == 0
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11, 0., 0.])
 
 
@@ -125,10 +207,11 @@ def test_inner_tune_interruption_or_error_restores_all_trims(inner, monkeypatch,
 
 def test_failed_tune_direction_rejects_the_parent_trial(inner):
     p = inner
-    p.tunes.correction_direction = lambda tw: np.array([np.nan, 0.])
+    p.tunes.correction_direction = lambda tw, **kw: np.array([np.nan, 0.])
     result = p.run(orbit_tune_feedback=p.combined, gains=(.25,))
     assert result.report['status'] == 'stalled'
     assert 'Non-finite' in result.report['trials'][0]['error']
+    assert p.tune_correction.measured is None
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11, 0., 0.])
 
 
@@ -196,7 +279,7 @@ def test_coupling_can_use_the_same_inner_tune_correction(inner):
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                         coupling_rms=np.array([abs(tw.quad), 0.]), coupling_ip=0., dy_ip=0.),
         c_minus_tol=.003, dy_rms_tol=np.inf,
-        objective=lambda tw: tw.quad**2+tw.kick**2,
+        objective=lambda tw, **kw: tw.quad**2+tw.kick**2,
         correction_direction=lambda tw, **kw: np.array([-2*tw.quad]))
     optimizer.goal = partial(module.goal, optimizer)
     correction = module.CouplingCorrection(p.line, coupling_optimizer=optimizer)

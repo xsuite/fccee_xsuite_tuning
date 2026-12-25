@@ -181,17 +181,13 @@ class WaistCorrection(IPCorrectionBase):
         metrics = self.retained_metrics if measured is self.measured else None
         return self.optimizer.goal(measured, metrics=metrics)
 
-    def correction_direction(self, measured, *, return_info=False):
-        """Propose physical increments with the penalty anchored at stage entry."""
-        dk = self.optimizer.correction_direction(measured,
-            knob_values=measured.acquisition.knob_values,
-            knob_regularization_weight=self.knob_regularization_weight,
-            knob_regularization_target=self.entrance.acquisition.knob_values)
+    def _direction(self, measured):
+        dk = super()._direction(measured)
         # Limit the largest change to 20 Vary weights without rotating the step.
-        peak = np.max(np.abs(dk / [v.weight for v in self.optimizer.vary]))
+        peak = self.optimizer.max_scaled_step(dk)
         if peak > 20.:
             dk = dk * (20. / peak)
-        return (dk, None) if return_info else dk
+        return dk
 
     def is_accepted(self, candidate, measured, *, current_cost=None, return_info=False):
         """Keep a waist trial when it lowers the objective."""

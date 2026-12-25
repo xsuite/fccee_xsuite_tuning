@@ -80,12 +80,13 @@ def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
     return knobs
 
 
-def compute_metrics(optimizer, tw):
+def compute_metrics(optimizer, tw, **fit_options):
     if 'dqx' not in tw or 'dqy' not in tw:
         return dict(chromaticities=None, chromaticity_error=None, objective=None)
     values = np.array([tw.dqx, tw.dqy])
     error = values - optimizer.ideal_chromaticities
-    return dict(chromaticities=values, chromaticity_error=error, objective=optimizer.objective(tw))
+    return dict(chromaticities=values, chromaticity_error=error,
+                objective=optimizer.objective(tw, **fit_options))
 
 
 class ChromaticityCorrection(CorrectionWithOrbit):

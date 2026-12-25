@@ -21,7 +21,6 @@ def check_inner_feedback(iterations):
 class IPCorrectionBase(Correction):
     """Keep trial measurements separate from the retained state and the live line."""
 
-    measured = None
     knob_regularization_weight = .03
     default_gains = (1., .5, .25, .125, .0625)
 
@@ -66,21 +65,18 @@ class IPCorrectionBase(Correction):
         return {name: dict(before=float(start), after=float(end))
                 for name, start, end in zip(self.knobs, before, after, strict=True)}
 
-    def objective(self, measured, *, return_residual=False):
-        """Score the saved settings relative to the entrance of this stage."""
-        return self.optimizer.objective(measured,
-            knob_values=measured.acquisition.knob_values,
-            knob_regularization_weight=self.knob_regularization_weight,
-            knob_regularization_target=self.entrance.acquisition.knob_values,
-            return_residual=return_residual)
-
     def set(self, values):
         self.line.set(self.knobs, values)
 
+    @property
+    def knob_names(self):
+        return [*self.knobs, *self.feedback.names]
+
     def capture_settings(self, acquisition, *, iterations=()):
-        """Record the physical settings that produced the Twiss data."""
-        acquisition.knob_values = np.array(self.line.get(self.knobs), dtype=float)
-        acquisition.feedback_values = np.array(self.line.get(self.feedback.names), dtype=float)
+        """Expose the two groups separately for IP objectives and diagnostics."""
+        values, _ = self._capture_settings(acquisition)
+        acquisition.knob_values = values[:len(self.knobs)]
+        acquisition.feedback_values = values[len(self.knobs):]
         acquisition.iterations = iterations
         return acquisition
 
@@ -91,25 +87,12 @@ class IPCorrectionBase(Correction):
     def retain_entrance(self, acquisition):
         """Project the entrance acquisition once the fit rows have been declared."""
         self.entrance = self.measurement.from_acquisition(acquisition)
+        self.knob_regularization_target = acquisition.knob_values
         self.retain(self.entrance)
 
     def retain(self, measured):
-        """Keep a reading for inspection and the next step, without touching the line."""
-        if measured is not self.measured:
-            self.retained_metrics = None
-        self.measured = measured
+        super().retain(measured)
         self.last_twiss = measured.twiss
-
-    def restore(self, acquisition=None):
-        """Reinstall the exact trims without a feedback reset, solve or new reading."""
-        if acquisition is None:
-            acquisition = self.measured.acquisition
-        self.line.set(self.knobs, acquisition.knob_values)
-        self.line.set(self.feedback.names, acquisition.feedback_values)
-
-    @property
-    def retained_knobs(self):
-        return self.measured.acquisition.knob_values
 
 
 class ChromaticOpticsReading(dict):

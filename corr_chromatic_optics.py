@@ -223,8 +223,11 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
 
     def correction_direction(self, measured, *, return_info=False):
         """Return physical quadrupole increments for the supplied reading."""
-        return _propose(self.optimizer, measured, measured.acquisition.knob_values,
-                        self.entrance.acquisition.knob_values, return_info=return_info)
+        result = self._constrained_step(measured, max_scaled_step=20., return_info=return_info)
+        if return_info:
+            dk, solver = result
+            return (dk if solver['success'] else None), solver
+        return result
 
     def correct(self, *, report=None):
         """Refresh the optics with feedback before proposing quadrupole changes."""
@@ -455,18 +458,6 @@ def build_chromatic_optics_optimizer(correction, response):
     return correction.build_optimizer(response, name='Chromatic optics',
                                       reference_twiss=correction.base,
                                       settings=correction.settings, goal=goal)
-
-
-def _propose(optimizer, measured, knobs, initial, *, return_info):
-    result = optimizer.compute_constrained_lstsq_step(
-        action_results={optimizer.measurement: measured}, knob_values=knobs,
-        knob_regularization_weight=optimizer.correction.knob_regularization_weight,
-        knob_regularization_target=initial,
-        max_scaled_step=20., return_info=return_info)
-    if return_info:
-        dk, solver = result
-        return (dk if solver['success'] else None), solver
-    return result
 
 
 def validate_chromatic_optics_input(correction, report):

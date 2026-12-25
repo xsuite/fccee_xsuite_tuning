@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from measurement_helpers import SyntheticMeasurement
+from measurement_helpers import SyntheticMeasurement, SyntheticOrbitCorrection
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
 import xtrack as xt
 
@@ -40,7 +40,7 @@ def problem(monkeypatch, temp_context_default_func):
         line['orbit'] = .1 + .01 * abs(line['skew'])
         return SimpleNamespace(orbit=measure(), report=dict(ready=True))
 
-    def direction(twiss):
+    def direction(twiss, **fit_options):
         directions.append(twiss)
         return np.array([-2 * twiss.skew])
 
@@ -48,12 +48,12 @@ def problem(monkeypatch, temp_context_default_func):
     measurement = SyntheticMeasurement(line)
     coupling = SimpleNamespace(measurement=measurement, vary=[SimpleNamespace(name='skew')], response=SimpleNamespace(svd=object()),
         reference_measurement=measurement.from_twiss(measure(), ideal=True),
-        correction_direction=direction, objective=lambda tw: tw.objective,
+        correction_direction=direction, objective=lambda tw, **kw: tw.objective,
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                        coupling_rms=np.array([abs(tw.skew), 0.]), coupling_ip=0., dy_ip=0.),
         c_minus_tol=.003, dy_rms_tol=np.inf)
     coupling.goal = partial(importlib.import_module('corr_coupling').goal, coupling)
-    cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
+    cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
     feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=cleanup,
@@ -86,7 +86,7 @@ def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem,
         evaluated.append(measured)
         return compute(measured)
     monkeypatch.setattr(p.coupling, 'compute_metrics', count_metrics)
-    original = p.cleanup.correct_orbit_at_fixed_weight
+    original = p.cleanup.correct
     def clean(**kwargs):
         result = original(**kwargs)
         if len(p.calls) == 2:
@@ -94,7 +94,7 @@ def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem,
             p.line['orbit'] = 2.
             result.orbit = p.measure()
         return result
-    monkeypatch.setattr(p.cleanup, 'correct_orbit_at_fixed_weight', clean)
+    monkeypatch.setattr(p.cleanup, 'correct', clean)
     result = p.execute()
     assert result.report['status'] == 'converged'
     assert result.report['iterations_attempted'] == 1  # Even though entry C- passes.
@@ -121,7 +121,7 @@ def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem,
 def test_failed_trials_restore_last_accepted_combined_state(problem, monkeypatch, interrupt):
     p = problem
     p.coupling.c_minus_tol = 0.  # Continue after the first accepted step.
-    original = p.cleanup.correct_orbit_at_fixed_weight
+    original = p.cleanup.correct
     def clean(**kwargs):
         if len(p.calls) >= 2:
             p.line['orbit'] = 99.
@@ -129,7 +129,7 @@ def test_failed_trials_restore_last_accepted_combined_state(problem, monkeypatch
                 raise KeyboardInterrupt
             raise ValueError('Orbit search failed')
         return original(**kwargs)
-    monkeypatch.setattr(p.cleanup, 'correct_orbit_at_fixed_weight', clean)
+    monkeypatch.setattr(p.cleanup, 'correct', clean)
     result = p.execute()
     assert result.report['status'] == ('interrupted' if interrupt else 'stalled')
     assert result.report['ready_for_optics']
@@ -150,7 +150,7 @@ def test_failed_baseline_cleanup_restores_input(problem, monkeypatch, failure):
         if failure == 'not_ready' and kwargs['require_ready']:
             raise ValueError('Orbit correction endpoint is outside the BPM bounds')
         return SimpleNamespace(orbit=p.measure(), report=dict(ready=failure != 'not_ready'))
-    monkeypatch.setattr(p.cleanup, 'correct_orbit_at_fixed_weight', clean)
+    monkeypatch.setattr(p.cleanup, 'correct', clean)
     original = p.line.twiss4d
     def twiss(**kwargs):
         if p.line['orbit'] != 99.:
@@ -174,7 +174,7 @@ def test_bad_trials_are_rejected_without_losing_cleaned_baseline(problem, monkey
     p = problem
     p.coupling.c_minus_tol = 0.
     if failure == 'nonfinite_objective':
-        p.coupling.objective = lambda tw: tw.objective if tw.skew == 1. else np.nan
+        p.coupling.objective = lambda tw, **kw: tw.objective if tw.skew == 1. else np.nan
     else:
         original = p.line.twiss4d
         def twiss(**kwargs):
@@ -210,7 +210,7 @@ def test_repeated_call_resets_stage_state_and_uses_supplied_machine(problem, mon
     def fail(**kwargs):
         p.line['orbit'] = 99.
         raise ValueError('No orbit on the changed machine')
-    monkeypatch.setattr(p.cleanup, 'correct_orbit_at_fixed_weight', fail)
+    monkeypatch.setattr(p.cleanup, 'correct', fail)
     second = correction.correct(
         measured=p.coupling.measurement.from_twiss(current), max_iterations=2, gains=(.5, .25),
         rescale_tunes=True, orbit_tune_feedback=p.feedback)

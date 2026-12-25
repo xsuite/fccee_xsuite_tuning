@@ -222,13 +222,6 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
                       metrics=self.retained_metrics)
         return result
 
-    def predicted_objective(self, measured, dk, *, return_change=False):
-        return self.optimizer.predicted_objective(measured, dk,
-            knob_values=measured.acquisition.knob_values,
-            knob_regularization_weight=self.knob_regularization_weight,
-            knob_regularization_target=self.entrance.acquisition.knob_values,
-            return_change=return_change)
-
     def _scan_options(self, dk):
         """Compare the frozen model and measured coupling at each gain."""
         measured = self.measured
@@ -431,13 +424,7 @@ def propose(correction, measured):
 def _solve_endpoint(correction, measured, bound):
     """Solve at one bound, checking feasibility before accepting a warning."""
     optimizer = correction.optimizer
-    ridge = correction.knob_regularization_weight
-    dk, info = optimizer.compute_constrained_lstsq_step(
-        action_results={optimizer.measurement: measured},
-        knob_values=measured.acquisition.knob_values,
-        knob_regularization_weight=ridge,
-        knob_regularization_target=optimizer.response.reference_knobs,
-        max_scaled_step=bound, return_info=True)
+    dk, info = correction._constrained_step(measured, max_scaled_step=bound, return_info=True)
     info['active_offsets'] = info.pop('active_constraints')
     if info.get('rejected'):
         info['rejected'] = 'Nonlinear C- constraints'

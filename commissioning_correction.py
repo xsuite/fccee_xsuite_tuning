@@ -239,7 +239,7 @@ class CommissioningCorrection:
         # Share the correctors, but read each stage's own observables after a change.
         def make_feedback(measurement):
             return GlobalOrbitTuneFeedback(measurement, settings=settings.feedback,
-                orbit_correction=self.orbit_cleanup,
+                orbit_correction=self.orbit_cleanup.correction,
                 orbit_corrector_strength_weight=orbit_corrector_strength_weight,
                 orbit_only_if_needed=orbit_only_if_needed,
                 tune_correction=self.tune_correction if settings.alternate_tunes else None,

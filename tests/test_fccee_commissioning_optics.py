@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from measurement_helpers import SyntheticMeasurement
+from measurement_helpers import SyntheticMeasurement, SyntheticOrbitCorrection
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
 import xtrack as xt
 
@@ -29,13 +29,13 @@ def problem(monkeypatch, temp_context_default_func):
     def errors(twiss):
         return np.array([twiss.qx-.31, twiss.qy-.32])
 
-    def metrics(measured):
+    def metrics(measured, **fit_options):
         tw = measured.twiss
         return dict(phase_rms=np.full(2, abs(tw.quad)), phase_max=np.full(2, abs(tw.quad)),
             dx_rms=0., tune_error=errors(tw), objective=tw.quad**2+tw.kick**2+sum(errors(tw)**2),
             objective_variance=measured.variance)
 
-    def direction(measured):
+    def direction(measured, **fit_options):
         p.direction_inputs.append(measured)
         return np.array([-2*measured.twiss.quad])
 
@@ -55,7 +55,7 @@ def problem(monkeypatch, temp_context_default_func):
         settings=SimpleNamespace(max_trim_change=np.inf),
         correction_direction=direction, compute_metrics=metrics,
         goal=lambda measured, *, metrics=None: abs(measured.twiss.quad) < .1 and np.all(abs(errors(measured.twiss)) < 1e-5))
-    p.cleanup = SimpleNamespace(knob_names=['orbit'], correct_orbit_at_fixed_weight=clean,
+    p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
     p.correction = module.OpticsCorrection(line, optics_optimizer=p.optics)
@@ -75,9 +75,9 @@ def test_margin_uses_final_state_and_rejection_restores_all_groups(problem, monk
     p = problem
     readings = []
     metrics = p.optics.compute_metrics
-    def record(measured):
+    def record(measured, **fit_options):
         readings.append(measured)
-        return metrics(measured)
+        return metrics(measured, **fit_options)
     monkeypatch.setattr(p.optics, 'compute_metrics', record)
     result = p.run()
     first, second = result.report['trials']
@@ -149,13 +149,13 @@ def test_final_bpm_check_rejects_an_optics_improvement(problem):
 def test_failure_restores_last_accepted_endpoint(problem, failure):
     p = problem
     p.variance = 0.
-    original = p.cleanup.correct_orbit_at_fixed_weight
+    original = p.cleanup.correct
     def clean(**kwargs):
         if len(p.orbit_calls) >= 2:
             p.line['orbit'] = 99.
             raise failure('Injected failure')
         return original(**kwargs)
-    p.cleanup.correct_orbit_at_fixed_weight = clean
+    p.cleanup.correct = clean
     if failure is KeyError:
         with pytest.raises(KeyError):
             p.run(gains=(.25,))
@@ -200,7 +200,7 @@ def test_failed_baseline_cleanup_restores_input(problem):
     def fail(**kwargs):
         p.line['orbit'] = 99.
         raise ValueError('No closed orbit')
-    p.cleanup.correct_orbit_at_fixed_weight = fail
+    p.cleanup.correct = fail
     result = p.run()
     assert result.report['status'] == 'failed' and result.report['iterations_attempted'] == 0
     assert result.measurement is result.initial_measurement
@@ -255,12 +255,12 @@ def test_orbit_alternation_can_be_switched_between_calls(problem):
 def test_orbit_failure_limits_are_local_to_each_call(
         problem, total_limit, consecutive_limit, trials, status, reason):
     p = problem
-    original = p.cleanup.correct_orbit_at_fixed_weight
+    original = p.cleanup.correct
     def clean(**kwargs):
         if p.line['quad'] != 1.:
             raise ValueError('No trial orbit')
         return original(**kwargs)
-    p.cleanup.correct_orbit_at_fixed_weight = clean
+    p.cleanup.correct = clean
     gains = tuple(2.**-i for i in range(9))
     for _ in range(2):
         result = p.run(max_iterations=1, gains=gains,
@@ -274,12 +274,12 @@ def test_orbit_failure_limits_are_local_to_each_call(
 def test_successful_cleanup_resets_consecutive_failures_even_when_trial_is_rejected(problem):
     p = problem
     p.variance = 1e6  # Reject objective changes even after successful cleanup.
-    original = p.cleanup.correct_orbit_at_fixed_weight
+    original = p.cleanup.correct
     def clean(**kwargs):
         if float(p.line['quad']) not in (1., .5):
             raise ValueError('No trial orbit')
         return original(**kwargs)
-    p.cleanup.correct_orbit_at_fixed_weight = clean
+    p.cleanup.correct = clean
     result = p.run(max_iterations=1, gains=tuple(2.**-i for i in range(9)),
         max_orbit_failures=6, max_consecutive_orbit_failures=3)
     assert result.report['status'] == 'stalled'

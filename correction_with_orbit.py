@@ -29,11 +29,10 @@ class CorrectionWithOrbit(Correction):
         self.line = line
         self.optimizer = optimizer
         self.measurement = optimizer.measurement
-        self.orbit_tune_feedback = None
-        self.correction_knobs = [vary.name for vary in optimizer.vary]
-        self.knob_names = self.correction_knobs
-        self.measured = self.retained_metrics = self.accepted_knob_values = None
+        self.knobs = [vary.name for vary in optimizer.vary]
+        self.knob_names = self.knobs
         self.direction = self.last_trial = self.report = None
+        self.iterations_attempted = self.accepted_steps = 0
 
     @property
     def twiss(self):
@@ -52,7 +51,7 @@ class CorrectionWithOrbit(Correction):
             orbit_tune_feedback = GlobalOrbitTuneFeedback(self.measurement)
         orbit_tune_feedback.begin_correction(self, default_gains=gains)
         self.orbit_tune_feedback = orbit_tune_feedback
-        self.knob_names = list(dict.fromkeys(self.correction_knobs + orbit_tune_feedback.knob_names))
+        self.knob_names = list(dict.fromkeys(self.knobs + orbit_tune_feedback.knob_names))
         alternate_orbit = orbit_tune_feedback.orbit_correction is not None
         self.default_gains = gains
         self.max_orbit_failures = max_orbit_failures
@@ -107,34 +106,21 @@ class CorrectionWithOrbit(Correction):
         return SimpleNamespace(initial_measurement=initial_measurement,
             measurement=self.measured, twiss=self.twiss, report=report)
 
-    @property
-    def retained_knobs(self):
-        return self.accepted_knob_values[:len(self.correction_knobs)]
+    _snapshot_fields = Correction._snapshot_fields + (
+        'knob_names', 'orbit_tune_feedback', '_feedback_state', 'last_trial')
 
     def set(self, values):
         # Each candidate starts from the accepted orbit and tune trims too.
+        if self.orbit_tune_feedback is not None:
+            self.orbit_tune_feedback.restore(self._feedback_state)
         knobs = self.accepted_knob_values.copy()
-        knobs[:len(self.correction_knobs)] = values
+        knobs[:len(self.knobs)] = values
         self.line.set(self.knob_names, knobs)
 
     def measure(self):
         measured, _ = self.orbit_tune_feedback.correct(co_guess=self.twiss.particle_on_co)
+        self._capture_settings(measured.acquisition)
         return measured
-
-    def retain(self, measured):
-        self.accepted_knob_values = np.array(self.line.get(self.knob_names))
-        if measured is not self.measured:
-            self.retained_metrics = None
-        self.measured = measured
-
-    def restore(self):
-        self.line.set(self.knob_names, self.accepted_knob_values)
-
-    def correction_direction(self, measured, *, return_info=False):
-        dk = self._direction(measured)
-        if not np.all(np.isfinite(dk)):
-            raise ValueError('Non-finite correction direction')
-        return (dk, None) if return_info else dk
 
     def is_accepted(self, candidate, measured, *, return_info=False):
         before = (self.retained_metrics if measured is self.measured and self.retained_metrics is not None
@@ -187,11 +173,8 @@ class CorrectionWithOrbit(Correction):
         return super().scan_gains(dk, **kwargs)
 
     def _metrics(self, measured):
-        return {key: np.asarray(value).tolist()
-                for key, value in self.optimizer.compute_metrics(measured).items()}
-
-    def _direction(self, measured):
-        return self.optimizer.correction_direction(measured)
+        metrics = self.optimizer.compute_metrics(measured, **self._fit_options(measured))
+        return {key: np.asarray(value).tolist() for key, value in metrics.items()}
 
     def _goal(self, measured):
         metrics = self.retained_metrics if measured is self.measured else None

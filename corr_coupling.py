@@ -204,13 +204,13 @@ class CouplingCorrection(CorrectionWithOrbit):
     def _direction(self, measured):
         if self.rescale_tunes:
             measured = rescale_coupling_measurement(measured, self.optimizer.reference_measurement)
-        return self.optimizer.correction_direction(measured)
+        return super()._direction(measured)
 
     def _metrics(self, measured):
         metrics = self.coupling_optimizer.compute_metrics(measured)
         return dict(c_minus=metrics['c_minus'], dy_rms=metrics['dy_rms'],
             coupling_rms=metrics['coupling_rms'].tolist(),
-            qx=float(measured.qx), qy=float(measured.qy), objective=self.coupling_optimizer.objective(measured))
+            qx=float(measured.qx), qy=float(measured.qy), objective=self.objective(measured))
 
     def _validate(self, measured, metrics):
         super()._validate(measured, metrics)

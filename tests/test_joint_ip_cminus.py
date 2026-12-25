@@ -281,6 +281,18 @@ def test_skew_warning_requires_feasible_descent(skew_machine, monkeypatch):
     assert dk[0] == step and info['fallback'] == 'feasible descent'
 
 
+def test_skew_penalty_uses_entrance_even_with_a_nominal_response(skew_machine):
+    correction = skew_problem(skew_machine, initial=.0001)
+    measured = correction.entrance
+    correction.knob_regularization_weight = 10.
+    dk = correction.correction_direction(measured)
+    prediction = correction.predicted_objective(measured, dk)
+    # Reuse the response with its original clean-machine reference.
+    correction.optimizer.response.reference_knobs = (0.,)
+    np.testing.assert_array_equal(correction.correction_direction(measured), dk)
+    assert correction.predicted_objective(measured, dk) == prediction
+
+
 def test_wider_endpoint_is_scaled_and_next_proposal_remeasures(skew_machine):
     correction = skew_problem(skew_machine, initial=.003, step_limit=2.)
     dk, info = correction.correction_direction(correction.measured, return_info=True)

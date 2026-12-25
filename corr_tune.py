@@ -96,11 +96,11 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
     return knobs
 
 
-def compute_metrics(optimizer, tw):
+def compute_metrics(optimizer, tw, **fit_options):
     reference = optimizer.reference
     tunes = np.array([tw.qx, tw.qy])
     return dict(tunes=tunes, tune_error=tunes - np.array([reference.qx, reference.qy]),
-                objective=optimizer.objective(tw))
+                objective=optimizer.objective(tw, **fit_options))
 
 
 def tune_goal(tw, reference, *, tolerance, metrics=None):
@@ -172,7 +172,7 @@ class TuneCorrection(CorrectionWithOrbit):
         Interruption or an unexpected exception also restores the original state.
         """
         optimizer = self.optimizer
-        original = np.array(self.line.get(self.correction_knobs))
+        original = np.array(self.line.get(self.knobs))
         retained = original.copy()
         # Request physical tune offsets, preserving any other fitted readings.
         targets = [t for t in optimizer.targets if t.active]
@@ -180,14 +180,17 @@ class TuneCorrection(CorrectionWithOrbit):
         scales = np.array([v.weight for v in optimizer.vary])[inputs]
         best_twiss, best_distance = None, np.inf
         report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
-        self.report, self.measured = report, None
+        self.report, self.measured, self.retained_metrics = report, None, None
+        self.knob_names = self.knobs
+        self.orbit_tune_feedback = self._feedback_state = None
+        self.accepted_knob_values = original
         try:
             for offset in product((0., -tune_step, tune_step), repeat=2):
                 requested = dict(qx=offset[0], qy=offset[1])
                 rhs = np.array([t.weight * requested.get(t.tag, 0.) for t in targets])
                 delta = np.zeros(len(original))
                 delta[inputs] = scales * optimizer.response.svd.lstsq(rhs, rcond=optimizer.rcond)
-                self.line.set(self.correction_knobs, original + delta)
+                self.line.set(self.knobs, original + delta)
                 trial = dict(tune_offset=list(offset), trim_change=delta.tolist(), success=False)
                 try:
                     candidate_measurement = self.measurement.run(co_guess=co_guess)
@@ -206,11 +209,11 @@ class TuneCorrection(CorrectionWithOrbit):
                 logger.debug('Tune scan %s: %s', offset, trial.get('tunes', trial.get('error')))
             if best_twiss is not None:
                 retained = best_values
-                self.measured = best_measurement
                 report['status'] = 'selected'
             else:
                 report['status'] = 'no_stable_point'
         finally:
-            self.line.set(self.correction_knobs, retained)
-            self.accepted_knob_values = np.array(self.line.get(self.knob_names))
+            self.line.set(self.knobs, retained)
+        if best_twiss is not None:
+            self.retain(best_measurement)
         return SimpleNamespace(twiss=best_twiss, report=report)

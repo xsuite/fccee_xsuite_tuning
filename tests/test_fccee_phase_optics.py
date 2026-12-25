@@ -148,6 +148,42 @@ def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_pa
     assert not np.allclose(expanded.correction_direction(measured), step)
 
 
+def test_global_fit_replays_saved_knobs_for_solve_score_and_prediction(phase_problem, monkeypatch):
+    module, line, reference, measurement, settings = phase_problem
+    opt = build(phase_problem)
+    correction = module.OpticsCorrection(line, optics_optimizer=opt)
+    measured = measurement.from_twiss(reference, ideal=True)
+    measured.dmux[0] += 2e-4
+    knobs = correction.knobs
+    start = np.linspace(-.01, .01, len(knobs))
+    line.set(knobs, start)
+    correction.retain(measured)
+    assert correction.knob_regularization_weight == 0.
+    assert correction.objective(measured) == opt.compute_metrics(measured)['objective']
+
+    # Give the fit a nonzero penalty and move the live machine elsewhere.
+    correction.knob_regularization_weight = 3.
+    correction.knob_regularization_target = target = start / 2
+    options = dict(knob_values=start, knob_regularization_weight=3., knob_regularization_target=target)
+    expected = opt.correction_direction(measured, **options)
+    assert np.max(np.abs(expected)) < settings.max_trim_change
+    line.set(knobs, -start)
+    correction.retain(measurement.from_twiss(reference, ideal=True))
+    for vary in opt.vary:
+        monkeypatch.setattr(vary, 'container', {})
+
+    dk, info = correction.correction_direction(measured, return_info=True)
+    assert info is None
+    np.testing.assert_array_equal(dk, expected)
+    cost, residual = correction.objective(measured, return_residual=True)
+    assert cost == pytest.approx(residual @ residual + 9 * np.sum((start - target)**2))
+    assert correction._metrics(measured)['objective'] == cost
+    prediction = residual + [t.weight for t in opt.targets] * (opt.response.matrix @ dk)
+    assert correction.predicted_objective(measured, dk) == pytest.approx(
+        prediction @ prediction + 9 * np.sum((start + dk - target)**2))
+    np.testing.assert_array_equal(line.get(knobs), -start)
+
+
 def test_repeated_phase_target_shares_one_noise_draw(phase_problem, monkeypatch):
     module, _, reference, measurement, _ = phase_problem
     make_targets = module.build_phase_optics_targets

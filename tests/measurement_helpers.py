@@ -1,5 +1,7 @@
 """Small synthetic observables for correction-loop tests."""
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from measurement import Acquisition, Measurement
@@ -27,3 +29,13 @@ class SyntheticMeasurement(Measurement):
         acquisition = Acquisition(twiss)
         acquisition._readings[self] = dict(self._data(twiss), **readings), ['name']
         return acquisition.get(self)
+
+
+class SyntheticOrbitCorrection(SimpleNamespace):
+    measured = None
+
+    def snapshot(self):
+        return self.measured
+
+    def restore_snapshot(self, state):
+        self.measured = state
