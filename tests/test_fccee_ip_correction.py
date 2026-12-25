@@ -669,7 +669,7 @@ def test_joint_impossible_constraints_report_failure():
 
 
 def test_ip_reference_is_shared_by_independent_lines(tmp_path):
-    from commissioning_radiation import ip_twiss
+    from optics import ip_twiss
     from ip_references import IPReference
 
     names = np.array(['bpm1', 'ipj', 'ipd', 'ipa', 'bpm2', 'ipg'])

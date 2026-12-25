@@ -9,7 +9,7 @@ from correction import Correction
 from measurement import Acquisition
 from corr_orbit import (OrbitCorrection, OrbitMeasurement, OrbitState,
                         build_orbit_corr_optimizer, full_orbit_ready, rms)
-from commissioning_radiation import ip_twiss
+from optics import ip_twiss
 
 
 @dataclass(frozen=True)

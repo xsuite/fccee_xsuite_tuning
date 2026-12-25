@@ -21,11 +21,11 @@ from correction import Correction, MultiMomentumCorrection
 from correction_optimizer import CorrectionOptimizer
 from correction_progress import IP_STAGES, ip_event
 from measurement import ChromaticOpticsReading, IPOpticsMeasurement, MultiMomentumMeasurement
-from machine_preparation import prepare_nominal_machine
+from machine_preparation import apply_fixed_taper, prepare_nominal_machine
+from optics import (OpticsScan, RADIATION_METHOD, STEPS_R_MATRIX, correction_kwargs,
+                    ip_twiss, load_twiss, reference_twiss, save_twiss)
 from progress_log import save_json
-from reference_optics import OpticsScan, load_twiss, save_twiss
-from commissioning_radiation import (GLOBAL_RESPONSES, RADIATION_METHOD, STEPS_R_MATRIX, apply_fixed_taper,
-                                     correction_kwargs, ip_twiss, lattice_digest, reference_twiss)
+from response_cache import GLOBAL_RESPONSES, lattice_digest
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
 

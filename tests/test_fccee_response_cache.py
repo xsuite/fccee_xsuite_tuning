@@ -12,9 +12,8 @@ from test_fccee_orbit import orbit_problem
 def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
     import json
     from commissioning_settings import make_commissioning_settings
-    from commissioning_radiation import lattice_digest
-    from reference_optics import global_metadata, save_twiss
-    from response_cache import OpticsResponseCache, save_responses
+    from optics import global_metadata, save_twiss
+    from response_cache import OpticsResponseCache, lattice_digest, save_responses
 
     _, line, reference, _, _, optimizers, _ = cleanup_problem
     lattice = tmp_path/'lattice.json'
@@ -51,8 +50,7 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     from corr_chromatic_optics import ChromaticOpticsSettings
     from ip_references import (IPReference, ip_directory, load_ip_references, load_chromatic_optics_references,
                                chromatic_optics_directory, save_chromatic_optics_references)
-    from response_cache import fingerprint, save_ip_response
-    from commissioning_radiation import lattice_digest
+    from response_cache import fingerprint, lattice_digest, save_ip_response
 
     lattice = tmp_path/'optics/fccee_z_lcc_nominal.json'
     lattice.parent.mkdir()

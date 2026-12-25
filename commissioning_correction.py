@@ -14,7 +14,7 @@ import corr_orbit
 from orbit_cleanup import OrbitCleanup
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
 from measurement import DispersionMeasurement
-from commissioning_radiation import reference_twiss
+from optics import reference_twiss
 
 
 logger = logging.getLogger(__name__)

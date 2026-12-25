@@ -12,12 +12,11 @@ from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 
-from machine_preparation import prepare_nominal_machine
 from commissioning_correction import CommissioningCorrection
 from commissioning_settings import make_commissioning_settings
-from response_cache import save_responses
-from reference_optics import OpticsScan, global_metadata, save_twiss
-from commissioning_radiation import GLOBAL_RESPONSES, lattice_digest, prepare_fixed_taper
+from machine_preparation import prepare_fixed_taper, prepare_nominal_machine
+from optics import OpticsScan, global_metadata, save_twiss
+from response_cache import GLOBAL_RESPONSES, lattice_digest, save_responses
 
 
 HERE = Path(__file__).resolve().parent

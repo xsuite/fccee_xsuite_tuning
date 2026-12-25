@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 
 from commissioning_run import CommissioningRunConfig, run_commissioning
-from commissioning_radiation import GLOBAL_RESPONSES
+from response_cache import GLOBAL_RESPONSES
 from commissioning_settings import make_commissioning_settings, commissioning_ip_settings
 from corr_chromatic_optics import ChromaticOpticsSettings
 

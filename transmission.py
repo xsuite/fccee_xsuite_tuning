@@ -7,7 +7,8 @@ import numpy as np
 import xtrack as xt
 from scipy.optimize import brentq
 
-from commissioning_radiation import STEPS_R_MATRIX, prepare_radiating_line
+from machine_preparation import prepare_radiating_line
+from optics import STEPS_R_MATRIX
 from progress_log import save_json
 
 

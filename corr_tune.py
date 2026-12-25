@@ -12,7 +12,7 @@ from correction_optimizer import CorrectionOptimizer
 from correction import Correction
 from measurement import Measurement
 from correction_knobs import install_correction_knob, nominal_family_probes
-from commissioning_radiation import correction_twiss
+from optics import correction_twiss
 
 
 __all__ = ['install_tune_knobs', 'build_tune_correction', 'find_stable_twiss', 'scan_tunes']

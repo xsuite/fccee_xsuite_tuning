@@ -6,7 +6,7 @@ import xtrack as xt
 from correction_optimizer import CorrectionOptimizer
 from correction import Correction
 from measurement import Measurement
-from commissioning_radiation import correction_twiss
+from optics import correction_twiss
 from correction_knobs import install_correction_knob, nominal_family_probes
 
 

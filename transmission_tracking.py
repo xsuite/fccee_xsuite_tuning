@@ -13,7 +13,8 @@ import xobjects as xo
 import xtrack as xt
 import xfields as xf
 from matplotlib.backends.backend_pdf import PdfPages
-from commissioning_radiation import STEPS_R_MATRIX, prepare_radiating_line
+from machine_preparation import prepare_radiating_line
+from optics import STEPS_R_MATRIX
 from progress_log import save_json
 from transmission import COORDINATES, injection_optics, gaussian_launch_map, replace_horizontal_dispersion
 from transmission_plots import plot_ip_stats, plot_profile

@@ -48,7 +48,7 @@ Rebuild dependent stages when upstream optics or responses change. For example,
 changing the global orbit response affects the nominal feedback in both 100c
 and 100d. None of the preparation steps needs a machine-error seed.
 
-[reference_optics.py](reference_optics.py) prepares the nominal working point,
+[optics.py](optics.py) prepares the nominal working point,
 interpolates the squeeze strengths and stores Twiss tables.
 [response_cache.py](response_cache.py) reads and writes global and IP response
 matrices. The three IP fits use [parallel_response](ip_references.py) to
@@ -151,8 +151,10 @@ in `global_responses_5d/taper.json`. Every seed and squeeze point uses these
 settings. Mean radiation is on from threading. At each point a clean 6D
 Twiss supplies the local `delta0`. Periodic correction uses `method='5d'`
 with `radiation_method='kick_as_co'`, closing the transverse orbit and
-momentum while allowing a one-turn change in zeta. See
-[commissioning_radiation.py](commissioning_radiation.py).
+momentum while allowing a one-turn change in zeta.
+[machine_preparation.py](machine_preparation.py) configures radiation and
+applies the fixed taper. [optics.py](optics.py) defines the reference and
+correction Twiss calculations.
 
 [CommissioningCorrection](commissioning_correction.py) coordinates one optics
 point. Its `_stages` method lists the active corrections in order.

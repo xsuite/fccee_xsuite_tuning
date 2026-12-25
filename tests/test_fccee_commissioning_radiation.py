@@ -4,8 +4,10 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, configure_radiating_line,
-                                     correction_twiss, load_correction_line, prepare_fixed_taper)
+from machine_preparation import (apply_fixed_taper, configure_radiating_line,
+                                 load_correction_line, prepare_fixed_taper)
+from optics import correction_twiss
+from response_cache import GLOBAL_RESPONSES
 
 
 def test_taper_transfers_by_name_and_survives_reload(tmp_path, monkeypatch):

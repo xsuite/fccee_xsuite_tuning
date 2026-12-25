@@ -1,4 +1,4 @@
-"""Numerical reference optics shared by the preparation scripts and commissioning."""
+"""Nominal optics, synchronous 6D references and 5D correction Twiss calculations."""
 
 import hashlib
 import json
@@ -8,10 +8,11 @@ from pathlib import Path
 import numpy as np
 import xtrack as xt
 
-from commissioning_radiation import RADIATION_METHOD, STEPS_R_MATRIX, lattice_digest, prepare_radiating_line
 from progress_log import save_json
 
 
+RADIATION_METHOD = 'kick_as_co'
+STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9, dzeta=1e-7, ddelta=1e-8)
 TUNE_KNOBS = ['kqf2.p', 'kqd1.p']
 TWISS_COLUMNS = 's x px y py zeta delta betx bety alfx alfy mux muy dx dpx dy dpy f1001 f1010'.split()
 
@@ -33,6 +34,39 @@ class OpticsScan:
             raise ValueError('Requested beta* scale lies outside the saved optics scan')
         return {name: float(np.interp(beta_star_scale, self.beta_star_scales, self.values[:, j]))
                 for j, name in enumerate(self.knob_names)}
+
+
+def reference_twiss(line, *, chrom=False, **kwargs):
+    """Synchronous nominal optics on the fixed taper."""
+    return line.twiss(method='6d', radiation_method=RADIATION_METHOD,
+                      coupling_edw_teng=True, steps_R_matrix=STEPS_R_MATRIX,
+                      chrom=chrom, **kwargs)
+
+
+def correction_kwargs(delta0):
+    return dict(method='5d', delta0=float(delta0), radiation_method=RADIATION_METHOD,
+                coupling_edw_teng=True, steps_R_matrix=STEPS_R_MATRIX)
+
+
+def correction_twiss(line, *, reference=None, **kwargs):
+    """Use the nominal local momentum, leaving the revolution period free."""
+    if getattr(line, '_radiation_model', None) != 'mean':
+        return line.twiss4d(**kwargs)
+    if reference is None:
+        raise ValueError('Radiating measurements require a synchronous reference')
+    options = correction_kwargs(reference.delta[0])
+    # Global fits use f1001/f1010, which Xtrack already returns. Skip the
+    # separate Edwards-Teng matrix calculation at every element.
+    options.pop('coupling_edw_teng')
+    return line.twiss(**options, **kwargs)
+
+
+def ip_twiss(line, reference):
+    """Use the local synchronous momentum and preserve the IP response row order."""
+    tw = line.twiss(**reference.twiss_kwargs)
+    if not np.array_equal(tw.name, reference.twiss.name):
+        raise ValueError('Observation ordering differs from nominal IP response')
+    return tw
 
 
 def save_twiss(path, twiss, *, metadata, chromaticity=None):
@@ -81,6 +115,10 @@ def global_metadata(digest, start, strengths, settings, *, taper_digest=None):
 
 
 def prepare_reference(source_dir, output_dir, *, qx_over_qs=2.2):
+    """Prepare the nominal working point and verify it on the reloaded line."""
+    from machine_preparation import prepare_radiating_line
+    from response_cache import lattice_digest
+
     SOURCE = Path(source_dir)
     OUT = Path(output_dir)
     OPTICS = OUT / 'optics'

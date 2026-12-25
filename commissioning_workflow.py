@@ -29,7 +29,8 @@ from correction_quality import (ip_metrics, record_joint_quality, reloaded_feedb
                                 final_issues, needs_coupling_recovery, recovery_improves,
                                 require_finite, warning_issues)
 from progress_log import report_json, save_json
-from commissioning_radiation import correction_twiss, ip_twiss, enable_mean_radiation, load_correction_line
+from machine_preparation import enable_mean_radiation, load_correction_line
+from optics import correction_twiss, ip_twiss
 
 
 logger = logging.getLogger(__name__)

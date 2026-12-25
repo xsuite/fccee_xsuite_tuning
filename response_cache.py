@@ -11,10 +11,11 @@ from pathlib import Path
 
 import numpy as np
 from xdeps import ResponseMismatchError as CacheMismatchError
-from commissioning_radiation import lattice_digest
-from reference_optics import global_metadata, load_twiss
+
+from optics import global_metadata, load_twiss
 
 
+GLOBAL_RESPONSES = 'global_responses_5d'
 REFERENCE_COLUMNS = ('s', 'betx', 'bety', 'alfx', 'alfy', 'mux', 'muy', 'dx', 'dpx', 'dy', 'dpy')
 
 
@@ -120,6 +121,10 @@ class OpticsResponseCache:
                       and abs(beta / target - 1) <= relative_tolerance]
         selected = min(candidates, key=lambda beta: abs(beta / target - 1)) if candidates else target
         return selected, self.at(selected)
+
+
+def lattice_digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def fingerprint(metadata):

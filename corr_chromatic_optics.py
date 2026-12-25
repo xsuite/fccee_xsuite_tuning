@@ -13,7 +13,8 @@ import re
 import numpy as np
 import xtrack as xt
 from commissioning_settings import commissioning_ip_settings
-from commissioning_radiation import enable_mean_radiation, ip_twiss, reference_twiss
+from machine_preparation import enable_mean_radiation
+from optics import ip_twiss, reference_twiss
 from ip_references import (IPReference, chromatic_probe_fingerprint, nominal_ip_line,
                            nominal_feedback, parallel_response)
 from progress_log import save_json

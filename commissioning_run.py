@@ -7,12 +7,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from machine_preparation import prepare_machine
-from commissioning_radiation import GLOBAL_RESPONSES, apply_fixed_taper, lattice_digest
-from reference_optics import OpticsScan
+from machine_preparation import apply_fixed_taper, prepare_machine
+from optics import OpticsScan
 from commissioning_settings import (make_commissioning_settings, make_measurement_rngs,
                                     commissioning_ip_settings, commissioning_joint_fit)
-from response_cache import OpticsResponseCache
+from response_cache import GLOBAL_RESPONSES, OpticsResponseCache, lattice_digest
 from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete
 from correction_quality import final_issues, warning_issues
 from progress_log import report_json, save_json, start_progress_log

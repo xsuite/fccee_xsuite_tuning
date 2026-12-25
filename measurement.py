@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 import numpy as np
 import xtrack as xt
-from commissioning_radiation import correction_twiss
+from optics import correction_twiss
 from constraints import response_targets
 
 

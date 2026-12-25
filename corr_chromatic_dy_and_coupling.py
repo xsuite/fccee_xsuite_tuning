@@ -15,7 +15,8 @@ from corr_orbit import rms
 from measurement import IPOpticsMeasurement, MultiMomentumAcquisition, MultiMomentumMeasurement
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings, check_inner_feedback
 from ip_references import IPS, skew_response_spec
-from commissioning_radiation import ip_twiss, load_correction_line
+from machine_preparation import load_correction_line
+from optics import ip_twiss
 from correction_quality import ip_metrics, require_finite
 
 
