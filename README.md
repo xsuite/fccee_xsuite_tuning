@@ -225,7 +225,13 @@ their own search policies.
 orbit and tune loop for global and IP trials. It returns the final reading
 and one history row per pass. `GlobalOrbitTuneFeedback` and
 [`IPOrbitTuneFeedback`](orbit_tune_feedback.py) supply the measurements and correction
-steps. Both use the same orbit and tune optimizer builders.
+steps. Both use [`OrbitCorrection`](orbit_cleanup.py) and
+[`TuneCorrection`](corr_tune.py). Global feedback lets each controller
+backtrack its own correction. IP feedback calls
+[`apply_step(measured)`](correction.py) to install one full direction
+from the saved trims. The feedback loop chooses when to remeasure and
+checks the orbit and tunes together. The outer stage still decides whether
+to keep the trial.
 
 | | Global coupling and optics | IP stages |
 |---|---|---|
@@ -261,10 +267,12 @@ from dataclasses import replace
 joint_fit = replace(joint_fit, feedback=replace(joint_fit.feedback, max_tune_steps=6))
 ```
 
-In IPython, inspect `correction.orbit_tune_feedback` for a global stage
-or `correction.feedback` for an IP stage. The object's `settings` and
-`history` describe the most recent trial, which may have been rejected.
+In IPython, inspect `correction.orbit_tune_feedback` for either kind of stage.
+Its `history` describes the most recent trial, which may have been rejected.
 For the retained IP point use `correction.measured.acquisition.iterations`.
+The orbit and tune controllers retain the same synchronous Twiss, even
+when the last tune adjustment needed no further orbit solve. Rejection
+restores both inner readings and all trims without recomputing Twiss.
 
 IP feedback binds the global responses at nominal beta star. Only the target
 values change at stage entry, so both planes reuse their prepared SVDs.
@@ -349,8 +357,12 @@ measured.acquisition.knob_values      # order follows correction.knobs
 measured.acquisition.feedback_values  # order follows correction.feedback.names
 measured.acquisition.iterations       # inner feedback history
 correction.last_twiss                 # retained synchronous Twiss
-correction.feedback.orbit_optimizers['x']
-correction.feedback.tune_optimizer
+feedback = correction.orbit_tune_feedback
+orbit = feedback.orbit_correction
+tunes = feedback.tune_correction
+orbit.optimizers                      # horizontal and vertical responses
+tunes.optimizer
+orbit.measured.orbit.twiss is tunes.twiss
 correction.objective(measured)        # weighted fit including the knob penalty
 correction.correction_direction(measured)
 ```

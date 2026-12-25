@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from measurement_helpers import SyntheticIPFeedback
 
 from joint_ip_cminus import coupling_and_gradient
 from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
@@ -41,7 +42,7 @@ def skew_machine(tmp_path, monkeypatch):
     monkeypatch.setattr(line, 'twiss', twiss)
     reference = IPReference(twiss(), tmp_path, {.003: twiss(delta0=.003)})
     history = [dict(orbit=dict(after=dict(x=0., y=0.)), tune_error=[0., 0.])]
-    feedback = SimpleNamespace(settings=SimpleNamespace(joint=False), names=['feedback'], base=twiss(), reset=lambda: None,
+    feedback = SyntheticIPFeedback(settings=SimpleNamespace(joint=False), names=['feedback'], base=twiss(), reset=lambda: None,
                                correct=lambda: (twiss(), history))
     return line, reference, feedback, settings, machine, history
 

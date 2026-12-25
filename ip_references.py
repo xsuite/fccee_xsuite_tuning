@@ -17,6 +17,8 @@ from corr_orbit import build_orbit_corr_optimizer
 from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
 from correction import Correction
+from correction_optimizer import CorrectionOptimizer
+from orbit_cleanup import OrbitCorrection, OrbitState
 from correction_progress import IP_STAGES, ip_event
 from ip_acquisition import (IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement,
                             ChromaticOpticsReading, check_inner_feedback)
@@ -72,6 +74,10 @@ def orbit_response_data(reference_dir):
 
 # These declarations also affect every nominal IP response probe.
 FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback,
+                    Correction.apply_step, Correction.correction_direction, Correction._fit_options,
+                    Correction._direction, CorrectionOptimizer.correction_direction,
+                    OrbitState, OrbitCorrection.__init__, OrbitCorrection.state_from_orbit,
+                    OrbitCorrection._planes, OrbitCorrection._direction,
                     orbit_response_data, build_orbit_corr_optimizer,
                     build_tune_corr_optimizer, build_tune_preservation_targets)
 

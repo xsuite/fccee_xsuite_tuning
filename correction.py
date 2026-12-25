@@ -89,6 +89,13 @@ class Correction:
             raise ValueError('Non-finite correction direction')
         return (dk, None) if return_info else dk
 
+    def apply_step(self, measured):
+        """Apply one full direction. The feedback loop owns readback and acceptance."""
+        dk = self.correction_direction(measured)
+        values = self._fit_options(measured)['knob_values']
+        self.line.set(self.knobs, values + dk)
+        return dk
+
     def _direction(self, measured):
         return self.optimizer.correction_direction(measured, **self._fit_options(measured))
 

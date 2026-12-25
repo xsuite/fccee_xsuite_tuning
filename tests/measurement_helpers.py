@@ -39,3 +39,13 @@ class SyntheticOrbitCorrection(SimpleNamespace):
 
     def restore_snapshot(self, state):
         self.measured = state
+
+
+class SyntheticIPFeedback(SimpleNamespace):
+    measured = None
+
+    def snapshot(self):
+        return self.measured
+
+    def restore(self, state):
+        self.measured = state

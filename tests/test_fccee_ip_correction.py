@@ -2,9 +2,10 @@
 from types import SimpleNamespace
 import numpy as np
 import pytest
+from measurement_helpers import SyntheticIPFeedback
 import xtrack as xt
 
-from orbit_tune_feedback import IPOrbitTuneFeedback
+from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings, IPOrbitTuneFeedback
 from commissioning_settings import IPSettings
 import corr_waist
 from corr_waist import build_waist_corr_optimizer
@@ -46,7 +47,7 @@ def waist_problem(monkeypatch, *, settings=None):
         bpm_norm=np.sqrt(3), twiss_kwargs=dict(delta0=0., radiation_method='kick_as_co'), reference_dir=None)
     monkeypatch.setattr(corr_waist, 'ip_metrics', lambda tw, ref: dict(
         max_ip_alpha=abs(tw.alfx[-1]), max_ip_beta_relative_error=0.))
-    feedback = SimpleNamespace(base=base, names=['orbit', 'tune'],
+    feedback = SyntheticIPFeedback(base=base, names=['orbit', 'tune'],
                                reset=lambda: line.set(['orbit', 'tune'], [0., 0.]), correct=evaluate)
     settings = settings or IPSettings(waist_alpha_tolerance=1e-4, response_workers=1)
     opt = build_waist_corr_optimizer(line, reference, feedback, base, settings=settings)
@@ -468,7 +469,7 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
     np.testing.assert_array_equal(state,values)
 
 
-def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch):
+def feedback_problem(monkeypatch, settings):
     from corr_orbit import build_orbit_corr_optimizer
     from corr_tune import build_tune_corr_optimizer
 
@@ -478,7 +479,9 @@ def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch):
         tunes=dict(knobs=['tx', 'ty']),
         orbit={p: dict(monitors=['bpm'], knobs=[k]) for p, k in zip('xy', ['h', 'v'])})
 
+    calls = []
     def twiss(**kw):
+        calls.append('orbit' if kw.get('only_orbit') else 'full')
         k = line['skew']
         x, y = line['h'] + 2*k, line['v'] - k
         return xt.Table(dict(name=np.array(['bpm']), x=np.array([x+1e-4]), y=np.array([y-2e-4]),
@@ -494,17 +497,76 @@ def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch):
     responses['tunes'] = build_tune_corr_optimizer(
         line, baseline, response=np.eye(2)).response.to_dict(include_svd=True)
     monkeypatch.setattr(np.linalg, 'svd', lambda *a, **kw: pytest.fail('Unexpected SVD'))
-    feedback = IPOrbitTuneFeedback(line, reference, baseline, responses)
+    feedback = IPOrbitTuneFeedback(line, reference, baseline, responses, settings=settings)
+    calls.clear()
+    return line, feedback, calls
+
+
+@pytest.mark.parametrize('settings', [IPFeedbackSettings(), CHROMATIC_FEEDBACK])
+def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch, settings):
+    from orbit_cleanup import OrbitCorrection
+    from corr_tune import TuneCorrection
+
+    line, feedback, calls = feedback_problem(monkeypatch, settings)
+    baseline = feedback.base
+    orbit, tunes = feedback.orbit_correction, feedback.tune_correction
+    assert isinstance(orbit, OrbitCorrection) and isinstance(tunes, TuneCorrection)
+    assert orbit.knob_regularization_weight == 0.
+    assert orbit.objective(orbit.measured) == 0.  # Nonzero incoming orbit.
     line['skew'] = .001
     raw = line.twiss()
+    calls.clear()
     corrected, rows = feedback.correct()
+    assert calls == ['orbit', 'orbit', 'full'] + (['full'] if settings.joint else ['orbit', 'full'])
+    assert rows[0]['orbit']['iterations'] == 1 and len(rows) == 2
+    assert rows[1]['orbit'].get('skipped', False) == settings.joint
+    assert orbit.measured.acquisition is tunes.measured.acquisition
+    assert orbit.measured.orbit.twiss is tunes.twiss is corrected
+    np.testing.assert_array_equal(orbit.retained_knobs, line.get(orbit.knobs))
+    np.testing.assert_array_equal(tunes.retained_knobs, line.get(tunes.knobs))
     assert raw.dy[0] == pytest.approx(-.001)
     assert corrected.dy[0] == pytest.approx(.003)
     np.testing.assert_allclose([corrected.x, corrected.y], [baseline.x, baseline.y], atol=1e-14)
     np.testing.assert_allclose([corrected.qx, corrected.qy], [baseline.qx, baseline.qy], atol=1e-12)
     assert line['skew'] == .001
     feedback.reset()
-    np.testing.assert_array_equal(line.get(feedback.names),np.zeros(4))
+    np.testing.assert_array_equal(line.get(feedback.names), np.zeros(4))
+    assert orbit.measured.orbit.twiss is tunes.twiss is baseline
+
+
+def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
+    from ip_acquisition import IPCorrectionBase
+    from measurement import Acquisition
+
+    line, feedback, calls = feedback_problem(monkeypatch, CHROMATIC_FEEDBACK)
+
+    class Trial(IPCorrectionBase):
+        def measure(self):
+            feedback.reset()
+            tw, history = feedback.correct()
+            acquisition = self.capture_settings(Acquisition(tw), iterations=history)
+            return SimpleNamespace(twiss=tw, acquisition=acquisition)
+
+        def is_accepted(self, candidate, measured, *, return_info):
+            assert feedback.tune_correction.twiss is candidate.twiss
+            assert feedback.orbit_correction.measured.orbit.twiss is candidate.twiss
+            return False, {}
+
+    trial = Trial()
+    trial.line, trial.feedback, trial.knobs = line, feedback, ['skew']
+    line['skew'] = .001
+    trial.retain(trial.measure())
+    start = line.get(trial.knob_names)
+    orbit = feedback.orbit_correction.measured
+    tunes = feedback.tune_correction.measured
+    calls.clear()
+    accepted, _ = trial.scan_gains([.002], gains=(1.,))
+    assert not accepted and calls == ['orbit', 'orbit', 'full', 'full']
+    np.testing.assert_array_equal(line.get(trial.knob_names), start)
+    assert feedback.orbit_correction.measured is orbit
+    assert feedback.tune_correction.measured is tunes
+    assert orbit.orbit.twiss is tunes.twiss is trial.measured.twiss
+
 
 def test_waist_targets_stop_without_calibrating_residual_floor(monkeypatch):
     settings = IPSettings(waist_alpha_tolerance=1e-4)

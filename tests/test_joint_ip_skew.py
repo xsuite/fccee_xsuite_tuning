@@ -98,10 +98,6 @@ def feedback_example(drift):
     fb = object.__new__(IPOrbitTuneFeedback)
     fb.settings = CHROMATIC_FEEDBACK
     fb.base = SimpleNamespace(qx=170., qy=138.)
-    fb.tune_optimizer = SimpleNamespace(
-        measurement=SimpleNamespace(from_twiss=lambda tw, ideal: tw),
-        correction_direction=lambda tw, knob_values: -knob_values)
-    fb.tune_knobs = ['x', 'y']
     fb.values = np.array([6e-6, 2e-5])
     fb.orbit_calls = 0
     fb.drift = 0.
@@ -121,6 +117,12 @@ def feedback_example(drift):
     fb.reference = SimpleNamespace(twiss_kwargs={}, twiss=SimpleNamespace(name=['bpm']))
     fb.line.twiss = lambda: SimpleNamespace(name=['bpm'],
         qx=fb.base.qx + fb.values[0], qy=fb.base.qy + fb.values[1], drift=fb.drift)
+    from corr_tune import TuneCorrection, TuneMeasurement
+    tunes = SimpleNamespace(measurement=TuneMeasurement(fb.line),
+        vary=[SimpleNamespace(name=name) for name in ('x', 'y')],
+        correction_direction=lambda tw, knob_values, **kw: -knob_values)
+    fb.tune_correction = TuneCorrection(fb.line, tune_optimizer=tunes)
+    fb._retain = lambda tw: None
     fb.orbit = orbit
     fb.errors = lambda tw: dict(x=tw.drift, y=0.)
     return fb
@@ -172,7 +174,7 @@ def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, 
 
 def test_joint_feedback_rejects_unconverged_tunes_after_five_adjustments():
     fb = feedback_example(0.)
-    fb.tune_optimizer.correction_direction = lambda tw, knob_values: -.1 * knob_values
+    fb.tune_correction.optimizer.correction_direction = lambda tw, knob_values, **kw: -.1 * knob_values
     with pytest.raises(RuntimeError, match='Inner correction failed'):
         fb.correct()
     np.testing.assert_allclose(fb.values, np.array([6e-6, 2e-5]) * .9**5, atol=1e-12)

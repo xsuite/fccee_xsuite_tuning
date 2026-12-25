@@ -52,7 +52,7 @@ class OrbitState:
         Stage, weight and iteration that produced the state.
     """
 
-    def __init__(self, *, orbit, optimizers, settings, source):
+    def __init__(self, *, orbit, optimizers, settings, source, targets=None):
         """Evaluate the supplied measurement without tracking or changing the machine.
 
         Parameters
@@ -70,6 +70,8 @@ class OrbitState:
         scaled_bpm_sum_squared = scaled_trim_sum_squared = 0.
         for opt in optimizers:
             readings = orbit['b' + opt.plane][opt.monitor_indices]
+            if targets is not None:
+                readings = readings - targets[opt.plane]
             theta = np.array([orbit[name] for name in opt.knob_names])
             strengths[opt.plane] = theta
             scaled_bpm_sum_squared += np.sum((readings / settings.bpm_scale)**2)
@@ -129,15 +131,22 @@ class OrbitState:
 
 
 class OrbitCorrection(Correction):
-    """Fit both planes at one strength weight with one gain per measured orbit."""
+    """Fit both planes with one gain per orbit, relative to the declared BPM targets.
+
+    Global cleanup uses correct() with a fixed strength weight and BPM bounds.
+    IP feedback applies full unregularized steps and checks its own tolerances.
+    """
 
     knob_regularization_target = 0.
     trial_errors = (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError)
     error_format = staticmethod(str)
 
-    def __init__(self, line, *, optimizers, measurement, settings):
-        self.line, self.settings = line, settings
+    def __init__(self, line, *, optimizers, measurement, settings=None):
+        self.line = line
+        self.settings = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS) if settings is None else settings
         self.optimizers, self.measurement = optimizers, measurement
+        self.targets = {opt.plane: np.array([t.value for t in opt.targets[:len(opt.monitor_indices)]])
+                        for opt in optimizers}
         self.knobs = self.knob_names = [name for opt in optimizers for name in opt.knob_names]
         if len(set(self.knobs)) != len(self.knobs):
             raise ValueError('The two planes must have disjoint correction knobs')
@@ -159,8 +168,10 @@ class OrbitCorrection(Correction):
         # Xdeps squares its weight. The cleanup schedule weights the squared kick.
         return np.sqrt(self.corrector_strength_weight)
 
-    def _state(self, orbit, source):
-        state = OrbitState(orbit=orbit, optimizers=self.optimizers, settings=self.settings, source=source)
+    def state_from_orbit(self, orbit, source=None):
+        """Project one BPM readout onto the two declared orbit targets."""
+        state = OrbitState(orbit=orbit, optimizers=self.optimizers, settings=self.settings,
+                           source=source, targets=self.targets)
         # The orbit already contains the trim readbacks, even for an earlier point.
         self._capture_settings(orbit.acquisition, knob_values=state.strengths)
         return state
@@ -171,7 +182,7 @@ class OrbitCorrection(Correction):
 
     def measure(self):
         orbit = self.measurement.run(co_guess=self.measured.orbit.particle_on_co)
-        return self._state(orbit, dict(stage=self.stage_index,
+        return self.state_from_orbit(orbit, dict(stage=self.stage_index,
             corrector_strength_weight=self.corrector_strength_weight, iteration=self.iterations_attempted))
 
     def set(self, values):
@@ -244,7 +255,7 @@ class OrbitCorrection(Correction):
         self.small_change = False
         self.stage_index = stage_index
         self.corrector_strength_weight = float(corrector_strength_weight)
-        self.retain(self._state(orbit, dict(stage='input', corrector_strength_weight=None, iteration=None)))
+        self.retain(self.state_from_orbit(orbit, dict(stage='input', corrector_strength_weight=None, iteration=None)))
         self.restore()
         self.report = report = dict(corrector_strength_weight=self.corrector_strength_weight, trials=[])
 
@@ -322,7 +333,7 @@ class OrbitCleanup:
         settings = self.settings
         if orbit is None:
             orbit = self.measurement.run(co_guess=co_guess)
-        self.initial_state = self.correction._state(orbit,
+        self.initial_state = self.correction.state_from_orbit(orbit,
             dict(stage='input', corrector_strength_weight=None, iteration=None))
         self.best_state = self.initial_state
         logger.info('Initial orbit readings.', extra={'event': 'orbit_progress',

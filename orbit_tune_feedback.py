@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 import xtrack as xt
 
-from orbit_cleanup import OrbitState
+from measurement import Acquisition
+from orbit_cleanup import OrbitCorrection, OrbitState
 from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer
 from commissioning_radiation import ip_twiss
 
@@ -48,6 +49,29 @@ class OrbitTuneFeedback:
     def __init__(self, settings):
         self.settings = settings
         self.history = []
+
+    @property
+    def knob_names(self):
+        """Return the trims the outer correction must retain and restore."""
+        knobs = []
+        if self.orbit_correction is not None:
+            knobs.extend(self.orbit_correction.knob_names)
+        if self.tune_correction is not None:
+            knobs.extend(self.tune_correction.knobs)
+        return knobs
+
+    def snapshot(self):
+        """Keep the inner endpoints belonging to one outer measurement."""
+        return tuple(correction.snapshot() if correction is not None else None
+                     for correction in (self.orbit_correction, self.tune_correction))
+
+    def restore(self, state):
+        """Restore inner endpoints only. The parent installs all trims together."""
+        if state is None:  # A standalone tune scan has no inner corrections.
+            return
+        for correction, snapshot in zip((self.orbit_correction, self.tune_correction), state):
+            if correction is not None:
+                correction.restore_snapshot(snapshot)
 
     def correct(self, *, co_guess=None):
         self.history = []
@@ -150,29 +174,6 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         self.orbit_failures = self.consecutive_orbit_failures = 0
         self._tune_gains = default_gains if self.tune_gains is None else self.tune_gains
 
-    @property
-    def knob_names(self):
-        """Return the trims the outer correction must retain and restore."""
-        knobs = []
-        if self.orbit_correction is not None:
-            knobs.extend(self.orbit_correction.knob_names)
-        if self.tune_correction is not None:
-            knobs.extend(self.tune_correction.knobs)
-        return knobs
-
-    def snapshot(self):
-        """Keep the inner endpoints belonging to one outer measurement."""
-        return tuple(correction.snapshot() if correction is not None else None
-                     for correction in (self.orbit_correction, self.tune_correction))
-
-    def restore(self, state):
-        """Restore inner endpoints only. The parent installs all trims together."""
-        if state is None:  # A standalone tune scan has no inner corrections.
-            return
-        for correction, snapshot in zip((self.orbit_correction, self.tune_correction), state):
-            if correction is not None:
-                correction.restore_snapshot(snapshot)
-
     def initial_reading(self, co_guess):
         return self.measurement.run(co_guess=co_guess)
 
@@ -269,28 +270,41 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
     """Restore the incoming lattice-frame orbit and tunes using the nominal responses."""
 
     def __init__(self, line, reference, baseline, responses, *, settings=IPFeedbackSettings()):
-        from corr_tune import build_tune_corr_optimizer
+        from corr_tune import TuneCorrection, build_tune_corr_optimizer
         super().__init__(settings)
         self.line, self.reference, self.base = line, reference, baseline
-        self.orbit_measurement = OrbitMeasurement(self.line, apply_alignment=False)
-        entrance = self.orbit_measurement.from_twiss(baseline, ideal=True)
-        self.orbit_optimizers = {}
+        measurement = OrbitMeasurement(line, apply_alignment=False)
+        entrance = measurement.from_twiss(baseline, ideal=True)
+        optimizers = []
         self.indices = {}
         for plane in 'xy':
             response = responses['orbit_' + plane]
             layout = response['layout']
             opt = build_orbit_corr_optimizer(
-                self.line, baseline, plane=plane, measurement=self.orbit_measurement,
+                self.line, baseline, plane=plane, measurement=measurement,
                 orbit=entrance, target_orbit=entrance, response=response,
                 bpm_weight=layout['target_weights'][0], kick_weight=layout['knob_weights'][0])
             opt.rcond = settings.orbit_rcond
-            self.orbit_optimizers[plane] = opt
+            optimizers.append(opt)
             self.indices[plane] = baseline.rows.indices[opt.monitor_names]
-        self.tune_optimizer = build_tune_corr_optimizer(
-            self.line, baseline, response=responses['tunes'], tunes_only=True)
-        self.tune_knobs = [v.name for v in self.tune_optimizer.vary]
-        self.names = [k for opt in self.orbit_optimizers.values() for k in opt.knob_names] + self.tune_knobs
-        self.original = np.array(self.line.get(self.names), float)
+        self.orbit_correction = OrbitCorrection(line, optimizers=optimizers, measurement=measurement)
+        tunes = build_tune_corr_optimizer(line, baseline, response=responses['tunes'], tunes_only=True)
+        self.tune_correction = TuneCorrection(line, tune_optimizer=tunes)
+        self.names = self.knob_names
+        self.original = np.array(line.get(self.names), float)
+        self._retain(entrance.acquisition)
+        self._initial_state = self.snapshot()
+
+    def _retain(self, acquisition):
+        """Keep both corrections at the same synchronous point, even after a skipped solve."""
+        orbit, tunes = self.orbit_correction, self.tune_correction
+        orbit.retain(orbit.state_from_orbit(acquisition.get(orbit.measurement)))
+        tunes.retain(acquisition.get(tunes.measurement))
+
+    def correct(self, *, co_guess=None):
+        tw, history = super().correct(co_guess=co_guess)
+        self._retain(Acquisition(tw, ideal=True))
+        return tw, history
 
     def initial_reading(self, co_guess):
         # clean_orbit starts with an orbit-only Twiss at the current trims.
@@ -304,18 +318,18 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
         return np.array([tw.qx - self.base.qx, tw.qy - self.base.qy])
 
     def correct_tunes(self, tw):
-        measured = self.tune_optimizer.measurement.from_twiss(tw, ideal=True)
-        values = np.asarray(self.line.get(self.tune_knobs))
-        dk = self.tune_optimizer.correction_direction(measured, knob_values=values)
-        self.line.set(self.tune_knobs, values + dk)
+        tunes = self.tune_correction
+        tunes.apply_step(tunes.measurement.from_twiss(tw, ideal=True))
         # A strict pass starts with a fresh orbit-only solve instead.
         return (ip_twiss(self.line, self.reference) if self.settings.joint else None), None
 
     def reset(self):
         self.line.set(self.names, self.original)
+        self.restore(self._initial_state)
 
     def errors(self, tw):
-        return {p: float(np.sqrt(np.mean((tw[p][idx] - self.base[p][idx])**2)))
+        targets = self.orbit_correction.targets
+        return {p: float(np.sqrt(np.mean((tw[p][idx] - targets[p])**2)))
                 for p, idx in self.indices.items()}
 
     def orbit(self):
@@ -335,11 +349,9 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
             if iteration == self.settings.max_orbit_steps or all(errors[p] <= threshold[p] for p in errors):
                 break
             iteration += 1
-            measured = self.orbit_measurement.from_twiss(tw, ideal=True)
-            for opt in self.orbit_optimizers.values():
-                values = np.asarray(self.line.get(opt.knob_names))
-                dk = opt.correction_direction(measured, knob_values=values)
-                self.line.set(opt.knob_names, values + dk)
+            correction = self.orbit_correction
+            orbit = correction.measurement.from_twiss(tw, ideal=True)
+            correction.apply_step(correction.state_from_orbit(orbit))
             tw = self.line.twiss(co_guess=tw.particle_on_co, **kw)
             errors = self.errors(tw)
         return dict(iterations=iteration, before=first, after=errors, threshold=threshold)

@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 import numpy as np
 import pytest
+from measurement_helpers import SyntheticIPFeedback
 import xtrack as xt
 import corr_chromatic_optics as normal
 from commissioning_settings import IPSettings
@@ -94,7 +95,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
 
     monkeypatch.setattr(line, 'twiss', twiss)
     reference = IPReference(twiss(), tmp_path, {.003: twiss(delta0=.003)})
-    feedback = SimpleNamespace(names=['feedback'], base=twiss(), reset=lambda: None,
+    feedback = SyntheticIPFeedback(names=['feedback'], base=twiss(), reset=lambda: None,
                                correct=lambda: (twiss(), []))
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
     off = {.003: twiss(delta0=.003)}
@@ -207,7 +208,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,), max_iterations=1)
     ip = IPSettings()
     line['feedback'] = 0.
-    feedback = SimpleNamespace(base=twiss(), names=['feedback'], reset=lambda: None,
+    feedback = SyntheticIPFeedback(base=twiss(), names=['feedback'], reset=lambda: None,
                                correct=lambda: (twiss(), []))
     monkeypatch.setattr(normal, 'IPOpticsMeasurement', lambda *a, **kw: SimpleNamespace(
         reference_twiss=reference.twiss, from_acquisition=lambda acq: {d: s.twiss for d, s in acq.items()}))

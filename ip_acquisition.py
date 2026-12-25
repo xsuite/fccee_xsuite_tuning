@@ -69,6 +69,10 @@ class IPCorrectionBase(Correction):
         self.line.set(self.knobs, values)
 
     @property
+    def orbit_tune_feedback(self):
+        return self.feedback
+
+    @property
     def knob_names(self):
         return [*self.knobs, *self.feedback.names]
 
