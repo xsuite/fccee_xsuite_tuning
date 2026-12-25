@@ -4,7 +4,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
-from correction_with_orbit import CorrectionWithOrbit
+from correction import Correction
 from beam_measurements import PhaseOpticsMeasurement as PhaseOpticsMeasurement
 from response_builders import normal_quadrupole_response
 
@@ -161,7 +161,7 @@ def install_optics_knobs(line):
     return knobs
 
 
-class OpticsCorrection(CorrectionWithOrbit):
+class OpticsCorrection(Correction):
     """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
 
     def __init__(self, line, *, optics_optimizer):

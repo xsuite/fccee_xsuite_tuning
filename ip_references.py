@@ -20,7 +20,7 @@ from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from orbit_cleanup import OrbitCorrection, OrbitState
 from correction_progress import IP_STAGES, ip_event
-from ip_acquisition import (IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement,
+from ip_acquisition import (MultiMomentumCorrection, MultiMomentumMeasurement,
                             ChromaticOpticsReading, check_inner_feedback)
 from machine_preparation import prepare_nominal_machine
 from optics_scan import OpticsScan
@@ -82,11 +82,13 @@ FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPO
                     build_tune_corr_optimizer, build_tune_preservation_targets)
 
 RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Correction.restore,
-                          Correction.retained_knobs.fget)
+                          Correction.retained_knobs.fget, Correction.knob_names.fget,
+                          Correction.feedback.fget, Correction.capture_settings,
+                          Correction.retain_entrance)
 
 IP_SOURCES = (IPReference, ip_twiss, correction_kwargs, reference_twiss,
               nominal_ip_line, nominal_feedback, *FEEDBACK_SOURCES,
-              *RETAINED_STATE_SOURCES, IPCorrectionBase, MultiMomentumCorrection, MultiMomentumMeasurement,
+              *RETAINED_STATE_SOURCES, MultiMomentumCorrection, MultiMomentumMeasurement,
               ChromaticOpticsReading)
 
 
@@ -109,7 +111,7 @@ def waist_implementation():
                                    IPOpticsMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
     from corr_orbit import OrbitMeasurement
     from measurement import Acquisition, Measurement
-    sources = (Acquisition, Measurement, *RETAINED_STATE_SOURCES, IPCorrectionBase, check_inner_feedback,
+    sources = (Acquisition, Measurement, *RETAINED_STATE_SOURCES, check_inner_feedback,
                IPOpticsMeasurement, BetaMeasurement,
                CouplingMeasurement, DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, phase_advances,
                TuneMeasurement)

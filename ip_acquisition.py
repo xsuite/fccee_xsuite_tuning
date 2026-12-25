@@ -18,85 +18,41 @@ def check_inner_feedback(iterations):
     return final
 
 
-class IPCorrectionBase(Correction):
-    """Keep trial measurements separate from the retained state and the live line."""
+IP_GAINS = (1., .5, .25, .125, .0625)
+IP_KNOB_REGULARIZATION_WEIGHT = .03
 
-    knob_regularization_weight = .03
-    default_gains = (1., .5, .25, .125, .0625)
 
-    def _run_iterations(self, initial_objective, report):
-        """Track the retained objective and report one row per attempted direction."""
-        self.history = []
-        self.result = None
-        cost = initial_objective
-        self.retained_metrics = self.optimizer.compute_metrics(self.measured)
+def run_ip_iterations(correction, initial_objective, report, *, scan_options=None):
+    """Track the retained objective and report one row per attempted direction."""
+    correction.history = []
+    correction.result = None
+    cost = initial_objective
+    correction.retained_metrics = correction.optimizer.compute_metrics(correction.measured)
 
-        def prepare_scan(dk):
-            return dict(current_cost=cost, **self._scan_options(dk))
+    def prepare_scan(dk):
+        options = scan_options(dk) if scan_options else {}
+        return dict(current_cost=cost, **options)
 
-        def finish_step(index, accepted, trials, solver):
-            nonlocal cost
-            previous = cost
-            if accepted:
-                cost = trials[-1]['objective']
-                self.retained_metrics = self.optimizer.compute_metrics(self.measured)
-            row = dict(iteration=index, accepted=accepted, accepted_steps=self.accepted_steps,
-                       objective=cost, metrics=self.retained_metrics)
-            reason = self._finish_step(row, trials, solver, previous)
-            self.history.append(row)
-            if report is not None:
-                report(row)
-            return reason
+    def finish_step(index, accepted, trials, solver):
+        nonlocal cost
+        previous = cost
+        if accepted:
+            cost = trials[-1]['objective']
+            correction.retained_metrics = correction.optimizer.compute_metrics(correction.measured)
+        row = dict(iteration=index, accepted=accepted, accepted_steps=correction.accepted_steps,
+                   objective=cost, metrics=correction.retained_metrics)
+        reason = correction._finish_step(row, trials, solver, previous)
+        correction.history.append(row)
+        if report is not None:
+            report(row)
+        return reason
 
-        stop = super().correct(max_iterations=self.optimizer.settings.max_iterations,
+    stop = correction._iterate(max_iterations=correction.optimizer.settings.max_iterations,
                                prepare_scan=prepare_scan, on_step=finish_step)
-        self.result = dict(initial_objective=initial_objective, objective=cost,
-                           attempts=self.iterations_attempted, accepted_steps=self.accepted_steps,
-                           stop_reason=stop)
-        return self.result
-
-    def _scan_options(self, dk):
-        return {}
-
-    def trim_report(self):
-        """Record the physical settings at stage entry and on the line being saved."""
-        before = self.entrance.acquisition.knob_values
-        after = self.line.get(self.knobs)
-        return {name: dict(before=float(start), after=float(end))
-                for name, start, end in zip(self.knobs, before, after, strict=True)}
-
-    def set(self, values):
-        self.line.set(self.knobs, values)
-
-    @property
-    def orbit_tune_feedback(self):
-        return self.feedback
-
-    @property
-    def knob_names(self):
-        return [*self.knobs, *self.feedback.names]
-
-    def capture_settings(self, acquisition, *, iterations=()):
-        """Expose the two groups separately for IP objectives and diagnostics."""
-        values, _ = self._capture_settings(acquisition)
-        acquisition.knob_values = values[:len(self.knobs)]
-        acquisition.feedback_values = values[len(self.knobs):]
-        acquisition.iterations = iterations
-        return acquisition
-
-    def measure(self, *, ideal=False):
-        """Read one trial without replacing the accepted reading."""
-        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
-
-    def retain_entrance(self, acquisition):
-        """Project the entrance acquisition once the fit rows have been declared."""
-        self.entrance = self.measurement.from_acquisition(acquisition)
-        self.knob_regularization_target = acquisition.knob_values
-        self.retain(self.entrance)
-
-    def retain(self, measured):
-        super().retain(measured)
-        self.last_twiss = measured.twiss
+    correction.result = dict(initial_objective=initial_objective, objective=cost,
+                             attempts=correction.iterations_attempted, accepted_steps=correction.accepted_steps,
+                             stop_reason=stop)
+    return correction.result
 
 
 class ChromaticOpticsReading(dict):
@@ -117,8 +73,18 @@ class ChromaticOpticsReading(dict):
         return super().__getitem__(key)
 
 
-class MultiMomentumCorrection(IPCorrectionBase):
+class MultiMomentumCorrection(Correction):
     """Acquire the full scan with feedback applied only on momentum."""
+
+    default_gains = IP_GAINS
+    knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
+    trial_errors = (ValueError, RuntimeError)
+    retry_set_errors = False
+    error_format = staticmethod(repr)
+
+    def _goal(self, measured):
+        # The chromatic fits check the physical limits only after minimization.
+        return False
 
     def build_optimizer(self, response, *, name, reference_twiss, settings, goal):
         """Bind the declared rows and nominal response to the retained reading."""
@@ -162,13 +128,16 @@ class MultiMomentumCorrection(IPCorrectionBase):
         acquisition = MultiMomentumAcquisition({0.: sync, **off}, ideal=ideal)
         return self.capture_settings(acquisition, iterations=iterations)
 
+    def measure(self, *, ideal=False):
+        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
+
     def acquire(self, *, ideal=False):
         sync, iterations = self.feedback.correct()
         return self.scan(sync, iterations=iterations, ideal=ideal)
 
     def set(self, values):
         self.feedback.reset()
-        super().set(values)
+        self.line.set(self.knobs, values)
 
     def retain(self, measured):
         super().retain(measured)

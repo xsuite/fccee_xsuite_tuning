@@ -7,7 +7,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
-from correction_with_orbit import CorrectionWithOrbit
+from correction import Correction
 from beam_measurements import ChromaticityMeasurement
 from correction_knobs import install_correction_knob
 
@@ -89,7 +89,7 @@ def compute_metrics(optimizer, tw, **fit_options):
                 objective=optimizer.objective(tw, **fit_options))
 
 
-class ChromaticityCorrection(CorrectionWithOrbit):
+class ChromaticityCorrection(Correction):
     """Backtrack direct sextupole trials; the caller rechecks other observables."""
 
     def __init__(self, line, *, chromaticity_optimizer):

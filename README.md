@@ -333,9 +333,10 @@ its own `history` and `result` even when you call `correction.correct()`
 without a reporting callback.
 
 The builders bind the nominal response and the targets for the incoming machine.
-All three controllers use [`IPCorrectionBase`](ip_acquisition.py) to keep the
-objective and counters for [`Correction.correct`](correction.py). Waist and
-chromatic optics run feedback before the first proposal. Chromatic Dy and
+All three controllers use [`Correction._iterate`](correction.py) for the same
+direction and gain loop as the global stages. [`run_ip_iterations`](ip_acquisition.py)
+records the retained objective and metrics once per attempted direction.
+Waist and chromatic optics run feedback before the first proposal. Chromatic Dy and
 coupling starts from its retained entrance scan. The workflow writes checkpoints,
 checks the reloaded candidates and selects the final machine. A successful
 step in the fit can still be rejected during these checks.
@@ -413,7 +414,7 @@ The scan records failed measurements and tries the next gain. If all gains
 fail or the scan is interrupted, it restores the retained knobs and feedback
 trims. The stage loop decides whether to stop or try another iteration.
 
-The chromatic controllers extend the base with `MultiMomentumCorrection`.
+Both chromatic controllers inherit from `MultiMomentumCorrection`, which extends `Correction`.
 They apply feedback at the synchronous momentum and reuse its closed orbit
 as the starting guess for each offset. `correction.last_off[.003]` gives the
 retained Twiss at +0.3% with the default momentum grid.
@@ -441,7 +442,7 @@ the trims at the start of the waist stage. Both chromatic fits also penalize
 total trim changes from their own starting points. They solve the constrained
 problem with SLSQP, so their caches store the matrices without SVDs.
 
-To inspect a waist step, pause in [`Correction.correct`](correction.py)
+To inspect a waist step, pause in [`Correction._iterate`](correction.py)
 before the call to `self.correction_direction`. The following commands reuse
 the retained measurement and leave the machine unchanged.
 
@@ -1006,7 +1007,7 @@ last accepted point; `workflow.combined_correction` describes the
 last attempted destination.
 
 `corr_coupling.CouplingCorrection` remains independently usable with optional
-orbit and tune correction. It inherits trial handling from `CorrectionWithOrbit`.
+orbit and tune correction. It inherits trial handling from [`Correction`](correction.py).
 It computes one tune-rescaled skew direction per iteration and tries gains from
 1/2 through 1/512. Acceptance requires full Twiss, finite BPM readings, RMS
 <=100 um per plane, peak <=2 mm, and a strictly lower unscaled RDT/Dy objective
@@ -1192,8 +1193,12 @@ In `101`, coupling and optics use orbit cleanup. The workflow sets
 controls inner tune correction for both stages. Reports retain
 `alternate_orbit` and `alternate_tunes` so each run records what was enabled.
 
-[`CorrectionWithOrbit`](correction_with_orbit.py) prepares the baseline,
-runs the shared correction loop and records the trial history.
+[`Correction.correct`](correction.py) prepares the global baseline, runs
+`_iterate` and records each trial. Only failures during orbit cleanup or
+its readback count toward the orbit failure limits. Orbit, waist and both
+chromatic IP fits use the same `_iterate` loop. Each stage controls when
+it measures and how it judges a candidate.
+
 After a main correction and orbit cleanup, `GlobalOrbitTuneFeedback` calls
 `TuneCorrection.correct(max_iterations=1, ...)` without nested feedback. This reuses
 the existing tune response, SVD and backtracking implementation. The parent
@@ -1657,8 +1662,8 @@ default targets and the settings above, this is the BPM mean of
 `abs(delta_f1001)**2 + abs(delta_f1010)**2 + (10 * delta_dy)**2`.
 The combined workflow requires both `abs(c_minus) < 0.003` and
 BPM vertical-dispersion residual RMS below 3 mm from the first iteration. There
-are no separate RDT or IP completion gates. `CouplingCorrection.correct()` and
-its `CorrectionWithOrbit` parent own trial gains, orbit cleanup, acceptance and
+are no separate RDT or IP completion gates. `CouplingCorrection` supplies the
+direction and acceptance checks. `Correction` manages gain trials, feedback and
 rollback. `CommissioningCorrection` owns the alternating stage sequence and
 passes `min_iterations=0` so an already-satisfied stage can be skipped.
 
@@ -1734,8 +1739,7 @@ requires an OpenMP-capable compiler, e.g. `export CC="$CONDA_PREFIX/bin/clang"`.
 | [`correction_knobs.py`](correction_knobs.py) | Family offsets that survive optics loading, and the nonlinear-strength switch. |
 | [`correction.py`](correction.py) | Common iteration, gain selection and rollback for the global and IP controllers. |
 | [`orbit_tune_feedback.py`](orbit_tune_feedback.py) | Global and IP orbit and tune feedback and convergence settings. |
-| [`correction_with_orbit.py`](correction_with_orbit.py) | Global baseline, optional feedback, trial reporting and failure budgets. |
-| [`ip_acquisition.py`](ip_acquisition.py) | IP measurements, retained trims and off-momentum scans. |
+| [`ip_acquisition.py`](ip_acquisition.py) | IP iteration reports, measurements and off-momentum scans. |
 | [`commissioning_correction.py`](commissioning_correction.py) | Clean-model preparation and coupling/optics correction at one nominal optics setting. |
 | [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |

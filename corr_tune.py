@@ -9,7 +9,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
-from correction_with_orbit import CorrectionWithOrbit
+from correction import Correction
 from beam_measurements import TuneMeasurement
 from correction_knobs import install_correction_knob
 from commissioning_radiation import correction_twiss
@@ -120,7 +120,7 @@ def print_metrics(optimizer, tw, *, log=print):
     log('Tunes:', m['tunes'], 'error', m['tune_error'])
 
 
-class TuneCorrection(CorrectionWithOrbit):
+class TuneCorrection(Correction):
     """Correct the two tune families, optionally alternating with orbit cleanup."""
 
     def __init__(self, line, *, tune_optimizer):
@@ -181,7 +181,6 @@ class TuneCorrection(CorrectionWithOrbit):
         best_twiss, best_distance = None, np.inf
         report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
         self.report, self.measured, self.retained_metrics = report, None, None
-        self.knob_names = self.knobs
         self.orbit_tune_feedback = self._feedback_state = None
         self.accepted_knob_values = original
         try:

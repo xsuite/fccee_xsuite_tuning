@@ -6,7 +6,6 @@ from copy import copy
 from types import SimpleNamespace
 
 import numpy as np
-import xtrack as xt
 
 from correction import Correction
 from corr_orbit import (DEFAULT_ORBIT_CORR_SETTINGS, OrbitMeasurement,
@@ -138,8 +137,7 @@ class OrbitCorrection(Correction):
     """
 
     knob_regularization_target = 0.
-    trial_errors = (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError)
-    error_format = staticmethod(str)
+    retry_set_errors = False
 
     def __init__(self, line, *, optimizers, measurement, settings=None):
         self.line = line
@@ -147,12 +145,10 @@ class OrbitCorrection(Correction):
         self.optimizers, self.measurement = optimizers, measurement
         self.targets = {opt.plane: np.array([t.value for t in opt.targets[:len(opt.monitor_indices)]])
                         for opt in optimizers}
-        self.knobs = self.knob_names = [name for opt in optimizers for name in opt.knob_names]
+        self.knobs = [name for opt in optimizers for name in opt.knob_names]
         if len(set(self.knobs)) != len(self.knobs):
             raise ValueError('The two planes must have disjoint correction knobs')
         self.corrector_strength_weight = 0.
-        self.direction = self.report = None
-        self.iterations_attempted = self.accepted_steps = 0
         self.stage_index = 'orbit_correction'
         self.small_change = False
 
@@ -184,9 +180,6 @@ class OrbitCorrection(Correction):
         orbit = self.measurement.run(co_guess=self.measured.orbit.particle_on_co)
         return self.state_from_orbit(orbit, dict(stage=self.stage_index,
             corrector_strength_weight=self.corrector_strength_weight, iteration=self.iterations_attempted))
-
-    def set(self, values):
-        self.line.set(self.knobs, values)
 
     def _planes(self, measured):
         options = self._fit_options(measured)
@@ -229,7 +222,11 @@ class OrbitCorrection(Correction):
         return accepted, dict(objective_after=after, within_bounds=candidate.ready,
                               metrics=candidate.metrics, small_change=small)
 
-    def _start_trial(self, gain):
+    def _goal(self, measured):
+        # Keep minimizing at this weight even inside the preferred BPM bounds.
+        return False
+
+    def _start_trial(self, gain, *, first):
         return dict(iteration=self.iterations_attempted, gain=gain,
                     objective_before=self.objective(self.measured), accepted=False)
 
@@ -269,7 +266,7 @@ class OrbitCorrection(Correction):
 
         if max_iterations is None:
             max_iterations = self.settings.max_iterations
-        stop = super().correct(max_iterations=max_iterations, on_step=finish_step)
+        stop = self._iterate(max_iterations=max_iterations, on_step=finish_step)
         endpoint = self.measured
         report.update(iterations_attempted=self.iterations_attempted, stop_reason=stop,
                       endpoint_target_met=endpoint.target_met, ready=endpoint.ready, metrics=endpoint.metrics)

@@ -20,7 +20,7 @@ from correction_progress import optics_event
 from corr_chromatic_dy_and_coupling import rms
 from constraints import Constraint
 from beam_measurements import IPOpticsMeasurement, phase_advances
-from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement
+from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, run_ip_iterations
 from measurement import Measurement, MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import ip_metrics, target_issues, regressions, require_finite, warning_issues
@@ -157,7 +157,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
     def __init__(self, line, reference, feedback, settings, ip_settings, spec=None, *,
                  initial_off=None, nominal=False):
         self.settings, self.ip_settings = settings, ip_settings
-        self.line, self.reference, self.feedback = line, reference, feedback
+        self.line, self.reference, self.orbit_tune_feedback = line, reference, feedback
         self.vary = build_chromatic_optics_vary(line, reference.twiss)
         self.knobs = [v.name for v in self.vary]
         optics = IPOpticsMeasurement(line, reference.twiss,
@@ -232,7 +232,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
     def correct(self, *, report=None):
         """Refresh the optics with feedback before proposing quadrupole changes."""
         self.retain(self.measure())
-        return self._run_iterations(self.objective(self.measured), report)
+        return run_ip_iterations(self, self.objective(self.measured), report)
 
     def _finish_step(self, row, trials, solver, previous):
         if not row['accepted'] and not solver['success']:

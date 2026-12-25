@@ -7,9 +7,11 @@ import numpy as np
 import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
+from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from correction_quality import ip_metrics
-from ip_acquisition import IPCorrectionBase, check_inner_feedback
+from ip_acquisition import (IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT, check_inner_feedback,
+                            run_ip_iterations)
 from measurement import Acquisition, Measurement
 
 
@@ -131,16 +133,20 @@ class WaistMeasurement(Measurement):
         return self.optimizer.correction.measure(ideal=self._probe_kwargs is not None)
 
 
-class WaistCorrection(IPCorrectionBase):
+class WaistCorrection(Correction):
     """Own the feedback and acquire one machine state for each trial."""
 
     stage = 'waist'
+    default_gains = IP_GAINS
+    knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
+    trial_errors = (ValueError, RuntimeError)
+    retry_set_errors = False
 
     def __init__(self, measurement):
         self.measurement = measurement
         self.reference = measurement.reference
         self.line = measurement.line
-        self.feedback = measurement.feedback
+        self.orbit_tune_feedback = measurement.feedback
         self.knobs = measurement.knobs
 
     def acquire(self, *, ideal=False):
@@ -150,7 +156,11 @@ class WaistCorrection(IPCorrectionBase):
         check_inner_feedback(iterations)
         return self.capture_settings(Acquisition(tw, ideal=ideal), iterations=iterations)
 
-    error_format = staticmethod(str)
+    def set(self, values):
+        self.line.set(self.knobs, values)
+
+    def measure(self, *, ideal=False):
+        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
 
     def correct(self, *, report=None):
         """Fit the waist until the physical tolerances are met or improvement stalls."""
@@ -160,7 +170,7 @@ class WaistCorrection(IPCorrectionBase):
         snapshot = self.measure()
         cost, snapshot['residual'] = self.objective(snapshot, return_residual=True)
         self.retain(snapshot)
-        result = self._run_iterations(cost, report)
+        result = run_ip_iterations(self, cost, report)
         result.update(metrics=self.retained_metrics,
                       target_met=result['stop_reason'] == 'targets_met')
         return result
@@ -176,10 +186,6 @@ class WaistCorrection(IPCorrectionBase):
         threshold = self.optimizer.settings.minimum_relative_improvement * max(previous, 1.)
         if row['accepted'] and previous - row['objective'] < threshold:
             return 'small_improvement'
-
-    def _goal(self, measured):
-        metrics = self.retained_metrics if measured is self.measured else None
-        return self.optimizer.goal(measured, metrics=metrics)
 
     def _direction(self, measured):
         dk = super()._direction(measured)

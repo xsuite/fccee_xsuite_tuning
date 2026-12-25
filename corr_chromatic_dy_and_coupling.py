@@ -11,7 +11,8 @@ import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
 from constraints import Constraint
-from ip_acquisition import MultiMomentumMeasurement, MultiMomentumCorrection, check_inner_feedback
+from ip_acquisition import (MultiMomentumCorrection, MultiMomentumMeasurement,
+                            check_inner_feedback, run_ip_iterations)
 from measurement import MultiMomentumAcquisition
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings
 from ip_references import IPS, skew_response_spec
@@ -150,7 +151,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         return self.fit.gains
 
     def __init__(self, line, reference, feedback, settings, fit, *, nominal=False):
-        self.line, self.reference, self.feedback = line, reference, feedback
+        self.line, self.reference, self.orbit_tune_feedback = line, reference, feedback
         self.settings, self.fit, self.nominal = settings, fit, nominal
         obs = reference.bpm_indices
         optics = IPOpticsMeasurement(line, reference.twiss, observation_names=reference.twiss.name[obs])
@@ -215,7 +216,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         self.validate(self.measured)
         cost = self.objective(self.measured)
         self.fit_failures = self.trial_failures(self.measured)
-        result = self._run_iterations(cost, report)
+        result = run_ip_iterations(self, cost, report, scan_options=self._scan_options)
         verification = self.acceptance(self.measured)
         result.update(fit_failures=self.fit_failures, verification_failures=verification,
                       failures=list(dict.fromkeys(self.fit_failures + verification)),

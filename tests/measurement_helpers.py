@@ -44,6 +44,10 @@ class SyntheticOrbitCorrection(SimpleNamespace):
 class SyntheticIPFeedback(SimpleNamespace):
     measured = None
 
+    @property
+    def knob_names(self):
+        return self.names
+
     def snapshot(self):
         return self.measured
 

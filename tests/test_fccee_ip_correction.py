@@ -230,7 +230,7 @@ def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
     assert measured.uncertainty['value'][measurement.names.index('ip_log_betx@ip')] == .02
     np.testing.assert_allclose(opt.correction_direction(measured), 0.)
     measured.twiss.alfx[-1] = 99.
-    opt.correction.last_twiss = None
+    opt.correction.measured = None
     assert opt.compute_metrics(measured)['max_ip_alpha'] == 0.
     assert opt.goal(measured)
     assert len(calls) == len(readings) == 1
@@ -535,12 +535,12 @@ def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch, settings):
 
 
 def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
-    from ip_acquisition import IPCorrectionBase
+    from corr_waist import WaistCorrection
     from measurement import Acquisition
 
     line, feedback, calls = feedback_problem(monkeypatch, CHROMATIC_FEEDBACK)
 
-    class Trial(IPCorrectionBase):
+    class Trial(WaistCorrection):
         def measure(self):
             feedback.reset()
             tw, history = feedback.correct()
@@ -552,8 +552,7 @@ def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
             assert feedback.orbit_correction.measured.orbit.twiss is candidate.twiss
             return False, {}
 
-    trial = Trial()
-    trial.line, trial.feedback, trial.knobs = line, feedback, ['skew']
+    trial = Trial(SimpleNamespace(line=line, reference=None, feedback=feedback, knobs=['skew']))
     line['skew'] = .001
     trial.retain(trial.measure())
     start = line.get(trial.knob_names)

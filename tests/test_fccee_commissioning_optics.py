@@ -127,6 +127,23 @@ def test_gain_scan_retries_from_retained_trims_after_failed_set(problem, monkeyp
     np.testing.assert_allclose(p.line.get(['quad', 'orbit']), [0., .1])
 
 
+def test_direct_gain_scan_updates_retained_metrics_and_feedback_report(problem):
+    p = problem
+    result = p.run(max_iterations=0)
+    start = p.correction.measured
+    p.correction.retain(p.snapshot())
+    assert p.correction.retained_metrics is None
+    p.feedback.consecutive_orbit_failures = 2
+    accepted, trials = p.correction.scan_gains(np.array([-1.]), gains=(1.,))
+    assert accepted and p.correction.measured.twiss.quad == 0.
+    assert p.feedback.consecutive_orbit_failures == 0
+    trial, = trials
+    assert trial is result.report['trials'][-1] is p.correction.last_trial
+    assert trial['objective_before'] == p.optics.compute_metrics(start)['objective']
+    assert trial['after'] is p.correction.retained_metrics
+    assert trial['orbit']['ready']
+
+
 def test_final_bpm_check_rejects_an_optics_improvement(problem):
     p = problem
     original = p.measurement.run

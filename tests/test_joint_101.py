@@ -518,7 +518,7 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
     ev.ip_settings,ev.joint_fit,ev.waist=ip,fit,joint_metrics(ip)
     ev.metrics=lambda measured:metrics
     ev.clean_off,ev.measured={},{0.:None}
-    ev.feedback=SimpleNamespace(settings=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9),
+    ev.orbit_tune_feedback=SimpleNamespace(settings=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9),
                                 errors=lambda tw:dict(x=0.,y=0.))
     ev.incoming_issues=ev.issues(metrics)
     extra=[]

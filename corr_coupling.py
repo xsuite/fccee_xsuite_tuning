@@ -6,7 +6,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
-from correction_with_orbit import CorrectionWithOrbit
+from correction import Correction
 from beam_measurements import CouplingMeasurement
 from machine_layout import sextupole_groups
 from response_builders import skew_quadrupole_derivatives, skew_quadrupole_optics
@@ -177,7 +177,7 @@ def rescale_coupling_measurement(measured, reference):
     return xt.Table(scaled, col_names=measured.cols.names)
 
 
-class CouplingCorrection(CorrectionWithOrbit):
+class CouplingCorrection(Correction):
     """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
 
     def __init__(self, line, *, coupling_optimizer):
