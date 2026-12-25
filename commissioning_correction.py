@@ -11,7 +11,7 @@ import corr_chromaticity
 import corr_optics
 import corr_tune
 import orbit_cleanup as orbit_module
-from corr_orbit import OrbitMeasurement
+from corr_orbit import OrbitMeasurement, full_orbit_ready, plane_values, plane_metrics
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
 from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
 from commissioning_radiation import reference_twiss
@@ -169,8 +169,6 @@ class CommissioningCorrection:
         # Read coupling and tunes from the same acquisition as the phase optics.
         acquisition = measured_optics.acquisition
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
-        orbit_settings = self.orbit_cleanup.settings
-        orbit_measurement = self.orbit_cleanup.measurement
         measured_coupling = acquisition.get(coupling.measurement)
         measured_tunes = acquisition.get(tunes.measurement)
 
@@ -180,19 +178,13 @@ class CommissioningCorrection:
                                 coupling_rms=coupling_metrics['coupling_rms'].tolist())
         optics_metrics = optics.compute_metrics(measured_optics)
 
-        # Require finite orbit readings within both RMS and peak BPM bounds.
-        orbit = acquisition.get(orbit_measurement)
-        readings = np.array([orbit.bx, orbit.by])
-        orbit_ready = bool(np.all(np.isfinite(readings))
-            and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= orbit_settings.max_bpm_rms)
-            and np.max(np.abs(readings)) <= orbit_settings.max_bpm_abs)
+        # Check the full orbit, then report the monitors selected for each plane.
+        orbit = acquisition.get(self.orbit_cleanup.measurement)
+        orbit_ready = full_orbit_ready(orbit, self.orbit_cleanup.settings)
         orbit_metrics = {}
-        for optimizer in self.orbit_cleanup.optimizers:
-            bpm = orbit['b' + optimizer.plane][optimizer.monitor_indices]
-            kicks = np.array([orbit[name] for name in optimizer.knob_names])
-            orbit_metrics[optimizer.plane] = dict(
-                bpm_rms=float(np.sqrt(np.mean(bpm**2))), bpm_max=float(np.max(np.abs(bpm))),
-                kick_rms=float(np.sqrt(np.mean(kicks**2))), kick_max=float(np.max(np.abs(kicks))))
+        for opt in self.orbit_cleanup.optimizers:
+            readings, kicks = plane_values(opt, orbit)
+            orbit_metrics[opt.plane] = plane_metrics(readings, kicks)
 
         # Check each optimizer's goals on this retained machine state.
         coupling_target_met = coupling.goal(measured_coupling, metrics=coupling_metrics)

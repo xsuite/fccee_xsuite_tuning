@@ -77,6 +77,28 @@ def test_readout_is_shared_live_and_snapshot_based(orbit_problem, monkeypatch):
     np.testing.assert_array_equal(ideal.by, tw.y[idx])
 
 
+def test_relative_orbit_and_absolute_readiness_use_the_same_reading(orbit_problem):
+    from orbit_cleanup import OrbitCorrection
+
+    module, line, reference, measurement = orbit_problem
+    line.vars.update(dx=3e-4, dy=-2e-4, trim_v1=2e-6)
+    entrance = measurement.from_twiss(reference)
+    settings = copy(module.DEFAULT_ORBIT_CORR_SETTINGS)
+    settings.corrector_weight = 3.
+    opts = [module.build_orbit_corr_optimizer(line, reference, plane=p, settings=settings,
+            measurement=measurement, orbit=entrance, target_orbit=entrance.rows[::-1]) for p in 'xy']
+    correction = OrbitCorrection(line, optimizers=opts, measurement=measurement)
+    state = correction.state_from_orbit(entrance)
+    assert state.target_met and state.scaled_bpm_sum_squared == 0.
+    assert not module.full_orbit_ready(entrance, correction.settings)
+    for opt in opts:
+        plane = opt.plane
+        metrics = opt.compute_metrics(entrance)
+        assert metrics[f'orbit_{plane}_rms'] == state.metrics[plane]['bpm_rms'] == 0.
+        assert metrics[f'orbit_{plane}_corrector_rms'] == state.metrics[plane]['kick_rms']
+    assert state.metrics['y']['kick_max'] == 2e-6
+
+
 def test_orbit_target_uses_monitor_names_for_direction_and_goal(orbit_problem):
     module, line, reference, measurement = orbit_problem
     line['dx'] = 1e-4

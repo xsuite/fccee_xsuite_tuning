@@ -249,34 +249,54 @@ def install_orbit_knobs(line):
     return orbit_knobs
 
 
-def compute_metrics(optimizer, orbit):
-    """Compute BPM RMS, corrector RMS/max and the weighted objective.
+def rms(values):
+    return float(np.sqrt(np.mean(values**2)))
 
-    Parameters
-    ----------
-    optimizer : CorrectionOptimizer
-        Optimizer defining the BPM selection, knobs and penalty weight.
-    orbit : xtrack.Table
-        Already acquired BPM readings and trim readbacks. No tracking or live
-        machine access is performed here.
 
-    Returns
-    -------
-    metrics : dict
-        Plane-prefixed BPM RMS in metres, corrector RMS/max in radians and
-        objective in metres squared. Non-finite readings fail the RMS goal.
-    """
-    plane = optimizer.plane
-    readings = orbit['b' + plane][optimizer.monitor_indices]
-    readings = readings - [t.value for t in optimizer.targets[:len(readings)]]
+def bpm_targets(optimizer):
+    """Read the BPM rows, excluding any trailing corrector strength targets."""
+    return np.array([t.value for t in optimizer.targets[:len(optimizer.monitor_indices)]])
+
+
+def plane_values(optimizer, orbit, *, target=None):
+    """Select BPMs and trim readbacks in optimizer order. A target is in the same BPM order."""
+    readings = orbit['b' + optimizer.plane][optimizer.monitor_indices]
+    if target is not None:
+        readings = readings - target
     strengths = np.array([orbit[name] for name in optimizer.knob_names])
+    return readings, strengths
+
+
+def plane_metrics(readings, strengths):
+    """Report one plane's BPM errors in metres and installed kicks in radians."""
+    return dict(bpm_rms=rms(readings), bpm_max=float(np.max(np.abs(readings))),
+                kick_rms=rms(strengths), kick_max=float(np.max(np.abs(strengths))))
+
+
+def within_bpm_bounds(rms, peak, settings):
+    """Both limits are inclusive. The preferred cleanup target can be tighter."""
+    return bool(np.isfinite(rms) and np.isfinite(peak)
+                and rms <= settings.max_bpm_rms and peak <= settings.max_bpm_abs)
+
+
+def full_orbit_ready(orbit, settings):
+    """Global optics requires both coordinates at every BPM, including unselected monitors."""
+    return all(within_bpm_bounds(rms(values), np.max(np.abs(values)), settings)
+               for values in (orbit.bx, orbit.by))
+
+
+def compute_metrics(optimizer, orbit):
+    """Score the declared BPM targets and the total trim penalty for one plane."""
+    plane = optimizer.plane
+    readings, strengths = plane_values(optimizer, orbit, target=bpm_targets(optimizer))
+    metrics = plane_metrics(readings, strengths)
     valid = np.all(np.isfinite(orbit.bx)) and np.all(np.isfinite(orbit.by))
-    rms = float(np.sqrt(np.mean(readings**2))) if valid else np.inf
-    strength_rms = float(np.sqrt(np.mean(strengths**2)))
-    return {f'orbit_{plane}_rms': rms,
+    bpm_rms = metrics['bpm_rms'] if valid else np.inf
+    strength_rms = metrics['kick_rms']
+    return {f'orbit_{plane}_rms': bpm_rms,
             f'orbit_{plane}_corrector_rms': strength_rms,
-            f'orbit_{plane}_corrector_max': float(np.max(np.abs(strengths))),
-            f'orbit_{plane}_objective': rms**2 + (optimizer.corrector_weight * strength_rms)**2}
+            f'orbit_{plane}_corrector_max': metrics['kick_max'],
+            f'orbit_{plane}_objective': bpm_rms**2 + (optimizer.corrector_weight * strength_rms)**2}
 
 
 def goal(optimizer, orbit):

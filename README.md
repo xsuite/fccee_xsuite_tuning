@@ -932,6 +932,13 @@ prediction = correction.predicted_objective(state, dk)
 ```
 
 The increments follow `correction.knobs` in horizontal then vertical order.
+`state.metrics['x']` and `state.metrics['y']` give the RMS and peak BPM errors
+and corrector kicks. Each plane uses its optimizer's BPM selection. Global
+cleanup targets zero. IP feedback measures the displacement from the incoming
+orbit. The global readiness check in [corr_orbit.py](corr_orbit.py) tests
+both coordinates at every measured BPM, even if a plane uses a subset for
+its fit.
+
 After the adaptive search, `cleanup.best_state` gives the installed point.
 It can differ from the last fixed-weight endpoint in `cleanup.current_state`.
 The search uses the following rules.

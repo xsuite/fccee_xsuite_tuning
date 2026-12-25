@@ -9,7 +9,8 @@ import numpy as np
 
 from correction import Correction
 from corr_orbit import (DEFAULT_ORBIT_CORR_SETTINGS, OrbitMeasurement,
-                        build_orbit_corr_optimizer)
+                        build_orbit_corr_optimizer, bpm_targets, plane_values, plane_metrics,
+                        within_bpm_bounds)
 
 
 logger = logging.getLogger(__name__)
@@ -26,76 +27,40 @@ DEFAULT_ORBIT_CLEANUP_SETTINGS = SimpleNamespace(
 
 
 class OrbitState:
-    """A measured machine state, kept independently of subsequent trials.
+    """Retain one orbit, its trim readbacks and the quantities used to rank endpoints.
 
-    Attributes
-    ----------
-    orbit : xtrack.Table
-        BPM readings, trim readbacks and the closed-orbit particle.
-    strengths : numpy.ndarray
-        All trim readbacks in horizontal then vertical order.
-    strengths_x, strengths_y : numpy.ndarray
-        Horizontal and vertical trims in each optimizer's knob order, in radians.
-    metrics : dict
-        BPM and kick RMS/peak values for each plane.
-    ready, target_met : bool
-        Outer-bound and preferred-target checks, respectively.
-    bpm_bound_ratio : float
-        Largest RMS/limit or peak/limit ratio; values above one violate a bound.
-    worst_bpm_rms, total_trim_squared : float
-        Quantities used to select the best usable state.
-    scaled_bpm_sum_squared, scaled_trim_sum_squared : float
-        Sums of squared readings and trims normalized by the cleanup scales.
-        Their weighted sum gives the objective at any corrector strength weight.
-    source : dict
-        Stage, weight and iteration that produced the state.
+    The global fit measures displacement from zero. IP fits supply the incoming
+    orbit as their target. Keep the two scaled sums separate so changing the
+    strength weight needs no new reading or residual calculation.
     """
 
     def __init__(self, *, orbit, optimizers, settings, source, targets=None):
-        """Evaluate the supplied measurement without tracking or changing the machine.
-
-        Parameters
-        ----------
-        orbit : xtrack.Table
-            BPM readings, corrector readbacks and the closed-orbit particle.
-        optimizers : sequence of CorrectionOptimizer
-            BPM selections and corrector knob names for each plane.
-        settings : types.SimpleNamespace
-            BPM and kick normalization scales, bounds and preferred RMS target.
-        source : dict
-            Stage, corrector strength weight and iteration for the report.
-        """
-        metrics, strengths = {}, {}
-        scaled_bpm_sum_squared = scaled_trim_sum_squared = 0.
-        for opt in optimizers:
-            readings = orbit['b' + opt.plane][opt.monitor_indices]
-            if targets is not None:
-                readings = readings - targets[opt.plane]
-            theta = np.array([orbit[name] for name in opt.knob_names])
-            strengths[opt.plane] = theta
-            scaled_bpm_sum_squared += np.sum((readings / settings.bpm_scale)**2)
-            scaled_trim_sum_squared += np.sum((theta / settings.kick_scale)**2)
-            metrics[opt.plane] = dict(
-                bpm_rms=float(np.sqrt(np.mean(readings**2))), bpm_max=float(np.max(np.abs(readings))),
-                kick_rms=float(np.sqrt(np.mean(theta**2))), kick_max=float(np.max(np.abs(theta))))
-        finite = all(np.isfinite(value) for plane in metrics.values() for value in plane.values())
-        worst_rms = max(plane['bpm_rms'] for plane in metrics.values()) if finite else np.inf
-        peak = max(plane['bpm_max'] for plane in metrics.values()) if finite else np.inf
-        ready = bool(finite and worst_rms <= settings.max_bpm_rms and peak <= settings.max_bpm_abs)
-        all_strengths = np.concatenate([strengths['x'], strengths['y']])
         self.orbit = orbit
-        self.strengths = all_strengths
-        self.strengths_x, self.strengths_y = np.split(all_strengths, [len(strengths['x'])])
-        self.metrics = metrics
-        self.ready = ready
-        self.bpm_bound_ratio = max(worst_rms / settings.max_bpm_rms,
-                                   peak / settings.max_bpm_abs)
-        self.target_met = bool(ready and worst_rms <= settings.target_bpm_rms)
-        self.worst_bpm_rms = worst_rms
-        self.total_trim_squared = float(np.sum(all_strengths**2))
         self.source = source
-        self.scaled_bpm_sum_squared = float(scaled_bpm_sum_squared)
-        self.scaled_trim_sum_squared = float(scaled_trim_sum_squared)
+        self.metrics = {}
+        strengths = {}
+        self.scaled_bpm_sum_squared = self.scaled_trim_sum_squared = 0.
+        for opt in optimizers:
+            plane = opt.plane
+            target = None if targets is None else targets[plane]
+            readings, kicks = plane_values(opt, orbit, target=target)
+            self.metrics[plane] = plane_metrics(readings, kicks)
+            strengths[plane] = kicks
+            self.scaled_bpm_sum_squared += float(np.sum((readings / settings.bpm_scale)**2))
+            self.scaled_trim_sum_squared += float(np.sum((kicks / settings.kick_scale)**2))
+
+        self.strengths = np.concatenate([strengths['x'], strengths['y']])
+        self.strengths_x, self.strengths_y = np.split(self.strengths, [len(strengths['x'])])
+        self.total_trim_squared = float(np.sum(self.strengths**2))
+        if all(np.isfinite(value) for metrics in self.metrics.values() for value in metrics.values()):
+            self.worst_bpm_rms = max(m['bpm_rms'] for m in self.metrics.values())
+            peak = max(m['bpm_max'] for m in self.metrics.values())
+        else:
+            self.worst_bpm_rms = peak = np.inf
+        self.ready = within_bpm_bounds(self.worst_bpm_rms, peak, settings)
+        self.target_met = bool(self.ready and self.worst_bpm_rms <= settings.target_bpm_rms)
+        self.bpm_bound_ratio = max(self.worst_bpm_rms / settings.max_bpm_rms,
+                                   peak / settings.max_bpm_abs)
 
     @property
     def twiss(self):
@@ -106,20 +71,7 @@ class OrbitState:
         return self.orbit.acquisition
 
     def better_than(self, other):
-        """Compare states using the specification's priority order.
-
-        Parameters
-        ----------
-        other : OrbitState
-            Best state retained so far.
-
-        Returns
-        -------
-        better : bool
-            Target states: minimize trim norm, then RMS. Other usable states:
-            minimize worst-plane RMS, then trim norm. Never select an unusable
-            state; exact ties retain the earlier state.
-        """
+        """Prefer usable states, then target states. Exact ties retain the earlier state."""
         if not self.ready:
             return False
         if not other.ready:
@@ -147,8 +99,7 @@ class OrbitCorrection(Correction):
         self.line = line
         self.settings = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS) if settings is None else settings
         self.optimizers, self.measurement = optimizers, measurement
-        self.targets = {opt.plane: np.array([t.value for t in opt.targets[:len(opt.monitor_indices)]])
-                        for opt in optimizers}
+        self.targets = {opt.plane: bpm_targets(opt) for opt in optimizers}
         self.knobs = [name for opt in optimizers for name in opt.knob_names]
         if len(set(self.knobs)) != len(self.knobs):
             raise ValueError('The two planes must have disjoint correction knobs')

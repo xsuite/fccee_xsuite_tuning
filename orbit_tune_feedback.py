@@ -7,7 +7,7 @@ import xtrack as xt
 
 from measurement import Acquisition
 from orbit_cleanup import OrbitCorrection, OrbitState
-from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer
+from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer, full_orbit_ready, rms
 from commissioning_radiation import ip_twiss
 
 
@@ -183,7 +183,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
 
     def errors(self, measured):
         orbit = measured.acquisition.get(self.orbit_correction.measurement)
-        return {p: float(np.sqrt(np.mean(values**2))) for p, values in zip('xy', (orbit.bx, orbit.by))}
+        return {p: rms(values) for p, values in zip('xy', (orbit.bx, orbit.by))}
 
     def clean_orbit(self, measured):
         """Also used for the baseline, before the first gain scan."""
@@ -237,10 +237,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
     def orbit_ready(self, measured):
         correction = self.orbit_correction
         orbit = measured.acquisition.get(correction.measurement)
-        readings = np.array([orbit.bx, orbit.by])
-        return bool(np.all(np.isfinite(readings))
-            and np.all(np.sqrt(np.mean(readings**2, axis=1)) <= correction.settings.max_bpm_rms)
-            and np.max(np.abs(readings)) <= correction.settings.max_bpm_abs)
+        return full_orbit_ready(orbit, correction.settings)
 
 
 @dataclass(frozen=True)
@@ -329,7 +326,7 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
 
     def errors(self, tw):
         targets = self.orbit_correction.targets
-        return {p: float(np.sqrt(np.mean((tw[p][idx] - targets[p])**2)))
+        return {p: rms(tw[p][idx] - targets[p])
                 for p, idx in self.indices.items()}
 
     def orbit(self):

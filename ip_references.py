@@ -13,7 +13,8 @@ import xtrack as xt
 import ip_response_cache as cache
 from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
 from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix
-from corr_orbit import build_orbit_corr_optimizer
+from corr_orbit import (build_orbit_corr_optimizer, bpm_targets, rms, plane_values,
+                        plane_metrics, within_bpm_bounds)
 from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
 from correction import Correction
@@ -76,6 +77,7 @@ def orbit_response_data(reference_dir):
 FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback,
                     Correction.apply_step, Correction.correction_direction, Correction._fit_options,
                     Correction._direction, CorrectionOptimizer.correction_direction,
+                    bpm_targets, rms, plane_values, plane_metrics, within_bpm_bounds,
                     OrbitState, OrbitCorrection.__init__, OrbitCorrection.state_from_orbit,
                     OrbitCorrection._planes, OrbitCorrection._direction,
                     orbit_response_data, build_orbit_corr_optimizer,

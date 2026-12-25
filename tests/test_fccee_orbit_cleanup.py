@@ -376,6 +376,21 @@ def test_small_orbit_change_stops_gain_scan_without_report(cleanup_problem, monk
     assert trial['metrics'] == correction.retained_metrics
 
 
+def test_global_readiness_includes_bpms_outside_a_plane_fit(cleanup_problem):
+    from orbit_tune_feedback import GlobalOrbitTuneFeedback
+
+    module, line, _, measurement, orbit, opts, settings = cleanup_problem
+    correction = module.OrbitCorrection(line, optimizers=opts, measurement=measurement, settings=settings)
+    feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=correction,
+                                       orbit_corrector_strength_weight=1.)
+    # The vertical optimizer uses only even-numbered BPMs.
+    orbit.by[orbit.rows.indices['bpm1']] = 3e-3
+    state = correction.state_from_orbit(orbit)
+    assert state.ready and state.target_met
+    assert state.metrics['y']['bpm_max'] < settings.target_bpm_rms
+    assert not feedback.orbit_ready(orbit)
+
+
 def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem):
     module, _, _, _, _, _, settings = cleanup_problem
     opts = [SimpleNamespace(plane=p, monitor_indices=np.arange(1000), knob_names=[p+'trim']) for p in 'xy']
