@@ -403,10 +403,11 @@ class CommissioningWorkflow(GlobalWorkflow):
                 retained = False
         finally:
             if retained:
-                # Restore the orbit and tune feedback trims as well as the quadrupoles.
+                # Restore the full machine, even if construction failed before the first reading.
                 self.line.set(self.machine_knob_names, self.accepted_knob_values)
                 if correction is not None:
                     correction.retain(correction.entrance)
+                    correction.restore()  # Include the orbit and tune correction snapshots.
 
     def retry_chromatic_dy_and_coupling(self, waist, output):
         """Retry from the saved waist on a separate machine before refitting the IP."""

@@ -222,3 +222,53 @@ def test_orbit_noise_follows_alignment_and_is_cached(orbit_problem):
     np.testing.assert_array_equal(acquisition.get(measurement).bx, measured.bx)
     assert rng.bit_generator.state == state
     np.testing.assert_array_equal(twiss.x[twiss.rows.indices[measurement.bpm_names]], ideal.bx)
+
+def test_orbit_fit_follows_target_and_vary_order(orbit_problem, monkeypatch):
+    from xdeps import ResponseMismatchError
+
+    module, line, reference, measurement = orbit_problem
+    line.vars.update(dx=3e-4, trim_h0=2e-5, trim_h3=-3e-5)
+    orbit = measurement.run()
+    settings = copy(module.DEFAULT_ORBIT_CORR_SETTINGS)
+    settings.corrector_weight = 2.
+
+    def build(**kwargs):
+        return module.build_orbit_corr_optimizer(line, reference, plane='x', settings=settings,
+            measurement=measurement, orbit=orbit, **kwargs)
+
+    original = build().response.to_dict(include_svd=True)
+    targets, vary = module.build_orbit_targets, module.build_orbit_vary
+
+    def select_vary(*args):
+        knobs = vary(*args)
+        knobs[4].weight = 3.
+        return [knobs[4], knobs[0]]
+
+    def select_targets(*args):
+        rows = targets(*args)
+        rows[2].weight = 5.
+        rows[2].value = 1e-4
+        return [rows[-1], rows[2], rows[-2], rows[0]]
+
+    monkeypatch.setattr(module, 'build_orbit_vary', select_vary)
+    monkeypatch.setattr(module, 'build_orbit_targets', select_targets)
+    opt = build()
+    assert opt.knob_names == ['trim_h3', 'trim_h0']
+    assert opt.monitor_names == ['bpm5', 'bpm7']
+    np.testing.assert_array_equal(module.bpm_targets(opt), [1e-4, 0.])
+    matrix = original['matrix'][np.ix_([8, 2, 12, 0], [4, 0])]
+    np.testing.assert_array_equal(opt.response.matrix, matrix)
+    readings = orbit.bx[opt.monitor_indices] - [1e-4, 0.]
+    residual = np.array([orbit.trim_h0, readings[0], orbit.trim_h3, readings[1]])
+    weights = np.array([np.sqrt(2.), 5., np.sqrt(2.), 1/np.sqrt(8)])
+    step = np.linalg.lstsq(weights[:, None] * matrix, -weights * residual, rcond=None)[0]
+    np.testing.assert_allclose(opt.correction_direction(orbit), step, atol=1e-15)
+    assert opt.compute_metrics(orbit)['orbit_x_objective'] == pytest.approx(np.sum((weights*residual)**2))
+    with pytest.raises(ValueError, match='Response shape'):
+        build(response=original)
+    cached = opt.response.to_dict(include_svd=True)
+    stale = dict(cached, layout=dict(cached['layout'], columns=opt.knob_names[::-1]))
+    with pytest.raises(ResponseMismatchError, match='columns'):
+        build(response=stale)
+    restored = build(response=cached, use_response_weights=True)
+    np.testing.assert_allclose(restored.correction_direction(orbit), step, atol=1e-15)

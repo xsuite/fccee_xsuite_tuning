@@ -180,3 +180,35 @@ def test_every_fifth_scan_grid_has_no_misses_on_accepted_only_paths():
         actual_step = np.log(beta/selected)
         # Cover both <=4 and >4 iterations at every successful destination.
         pending.extend([(selected, min(1.5*actual_step, np.log(2))), (selected, actual_step)])
+
+def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
+    import corr_waist as waist
+    import corr_chromatic_optics as optics
+    import corr_chromatic_dy_and_coupling as skew
+    import ip_references as refs
+
+    def keys():
+        return (refs.waist_implementation(), refs.skew_implementation(),
+                optics.chromatic_optics_implementation())
+
+    def changed(*args):
+        raise AssertionError("Fingerprinting must not run a probe")
+
+    baseline = keys()
+    monkeypatch.setattr(waist.WaistCorrection, '_finish_step', changed)
+    monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, 'is_accepted', changed)
+    monkeypatch.setattr(optics.ChromaticOpticsCorrection, '_compute_metrics', changed)
+    monkeypatch.setattr(refs.MultiMomentumCorrection, 'metrics', changed)
+    assert keys() == baseline
+
+    for i, (module, name) in enumerate([
+            (waist, 'build_waist_targets'),
+            (skew, 'build_chromatic_dy_and_coupling_vary'),
+            (optics, 'probe_chromatic_optics_column')]):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, name, changed)
+            assert [j for j, key in enumerate(keys()) if key != baseline[j]] == [i]
+
+    monkeypatch.setattr(refs.MultiMomentumCorrection, 'off', changed)
+    after = keys()
+    assert after[0] == baseline[0] and all(after[i] != baseline[i] for i in (1, 2))

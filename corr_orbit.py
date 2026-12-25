@@ -89,55 +89,58 @@ class OrbitMeasurement(Measurement):
             raise ValueError('Non-finite closed-orbit BPM reading or correction trim')
 
 
+def build_orbit_vary(circuits, kick_weight):
+    return [xt.Vary(name, step=1e-7, weight=kick_weight) for name in circuits['knobs']]
+
+
+def build_orbit_targets(measurement, plane, monitors, vary, settings, target_orbit, bpm_weight):
+    """Match the incoming BPM readings or zero, optionally penalizing total kicks."""
+    key = 'b' + plane
+    if bpm_weight is None:
+        bpm_weight = 1 / np.sqrt(len(monitors))
+    desired = (np.zeros(len(monitors)) if target_orbit is None else
+               target_orbit[key][target_orbit.rows.indices[monitors]])
+    targets = [measurement.target(key, at=name, value=value, tol=settings.orbit_tol,
+                                  weight=bpm_weight, tag=f'{key}@{name}')
+               for name, value in zip(monitors, desired, strict=True)]
+    if settings.corrector_weight > 0:
+        targets += [measurement.target(v.name, value=0., tol=1e-15,
+                    weight=settings.corrector_weight / np.sqrt(len(vary)),
+                    tag=f'strength@{v.name}') for v in vary]
+    return targets
+
+
+def orbit_fit_response(optimizer):
+    """Select physical kicks by Vary name and place BPM and trim rows in Target order."""
+    circuits = optimizer.measurement.line.metadata['correction_knobs']['orbit'][optimizer.plane]
+    magnets = dict(zip(circuits['knobs'], circuits['correctors'], strict=True))
+    correctors = [magnets[name] for name in optimizer.knob_names]
+    bpm = orbit_response(optimizer.reference, optimizer.monitor_names, correctors, optimizer.plane)
+    if len(bpm) == len(optimizer.targets):
+        return bpm
+    matrix = np.zeros((len(optimizer.targets), len(correctors)))
+    matrix[optimizer.bpm_rows] = bpm
+    columns = {name: i for i, name in enumerate(optimizer.knob_names)}
+    for i, target in enumerate(optimizer.targets):
+        if isinstance(target.tar, str):
+            matrix[i, columns[target.tar]] = 1.
+    return matrix
+
+
 def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
                                measurement=None, orbit=None, target_orbit=None, response=None,
-                               bpm_weight=None, kick_weight=1., **twiss_kwargs):
+                               bpm_weight=None, kick_weight=1., use_response_weights=False, **twiss_kwargs):
     """Build a fixed-response BPM correction with optional strength penalty.
 
-    response accepts a raw matrix or exported Xdeps response data, including
-    SVD. It covers all targets, including strength rows when enabled.
-    bpm_weight and kick_weight set the solve weights before response installation;
-    defaults retain RMS BPM normalization and unit kick scaling.
+    A raw matrix or exported Xdeps response covers all rows, including any
+    strength targets. IP feedback uses the cached weights for each row and
+    column with its own incoming orbit as the target. Global correction
+    checks the cached weights against the current declarations.
 
-    Parameters
-    ----------
-    line : xtrack.Line
-        Machine with installed orbit knobs.
-    reference : xtrack.TwissTable
-        Clean periodic optics used only to build the analytical response.
-    plane : {'x', 'y'}
-        Correction plane.
-    settings : types.SimpleNamespace, optional
-        ``orbit_tol`` in metres RMS, SVD ``rcond`` and ``corrector_weight``
-        in metres/radian. A zero weight disables the strength penalty.
-    measurement : OrbitMeasurement, optional
-        Shared action for both planes. Constructed here if omitted.
-    orbit : xtrack.Table, optional
-        Initial measurement result. If omitted, convert ``reference`` using
-        current BPM alignment and trims for optimizer initialization only.
-        Construction does not track or change the machine.
-    target_orbit : xtrack.Table, optional
-        Desired BPM readings (bx, by), matched by monitor name. Default is zero.
-    **twiss_kwargs
-        Passed to a newly created measurement. Supply measurement-specific
-        options when creating a shared action instead.
-
-    Returns
-    -------
-    optimizer : CorrectionOptimizer
-        Ordinary optimizer with ``measurement``, diagnostics and cached SVD.
-        Use ``run_lstsq(action_results={measurement: orbit})`` to apply a
-        direction without tracking; the workflow evaluates and accepts trials.
-
-    Notes
-    -----
-    With default solve weights, the objective is
-    mean((b - target)**2) + corrector_weight**2 * mean(theta**2),
-    where theta denotes the total installed correction trims, including any
-    threading corrections. Strength targets have an identity response block.
-    All target weights are outside the raw response; its BPM block contains
-    no installed alignment information or cross-plane terms. The RMS goal
-    remains a BPM-only criterion, independent of the strength penalty.
+    By default the cost is mean((b - target)**2) + corrector_weight**2
+    * mean(theta**2), where theta includes any existing threading trims.
+    The RMS goal uses only BPMs. Both planes can share a measurement.
+    Supply measurement options when constructing the shared action.
     """
     if plane not in ('x', 'y'):
         raise ValueError('Orbit plane must be x or y')
@@ -155,39 +158,46 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
     if orbit is None:
         orbit = measurement.from_twiss(reference)
     circuits = line.metadata['correction_knobs']['orbit'][plane]
-    monitors, knobs = circuits['monitors'], circuits['knobs']
-    if not monitors or not knobs:
+    vary = build_orbit_vary(circuits, kick_weight)
+    if not circuits['monitors'] or not vary:
         raise ValueError('Orbit correction needs BPMs and correctors')
-    if bpm_weight is None:
-        bpm_weight = 1 / np.sqrt(len(monitors))
-    desired = (np.zeros(len(monitors)) if target_orbit is None else
-               target_orbit['b' + plane][target_orbit.rows.indices[monitors]])
-    targets = [measurement.target('b' + plane, at=name, value=value,
-               tol=settings.orbit_tol, weight=bpm_weight,
-               tag=f'b{plane}@{name}') for name, value in zip(monitors, desired, strict=True)]
-    if settings.corrector_weight > 0:
-        targets += [measurement.target(knob, value=0., tol=1e-15,
-                    weight=settings.corrector_weight / np.sqrt(len(knobs)),
-                    tag=f'strength@{knob}') for knob in knobs]
-    if response is None:
-        response = orbit_response(reference, monitors, circuits['correctors'], plane)
-        if settings.corrector_weight > 0:
-            response = np.vstack([response, np.eye(len(knobs))])
+    targets = build_orbit_targets(measurement, plane, circuits['monitors'], vary,
+                                  settings, target_orbit, bpm_weight)
+    if use_response_weights:
+        layout = response['layout']
+        for t, weight in zip(targets, layout['target_weights'], strict=True):
+            t.weight = weight
+        for v, weight in zip(vary, layout['knob_weights'], strict=True):
+            v.weight = weight
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: orbit},
         compute_metrics=compute_metrics, goal=goal, print_metrics=print_metrics,
         name=f'orbit {plane}',
-        vary=[xt.Vary(knob, step=1e-7, weight=kick_weight) for knob in knobs], targets=targets)
+        vary=vary, targets=targets)
     optimizer.plane = plane
     optimizer.measurement = measurement
-    optimizer.monitor_names = list(monitors)
-    optimizer.monitor_indices = orbit.rows.indices[monitors]
-    optimizer.knob_names = list(knobs)
+    optimizer.knob_names = [v.name for v in optimizer.vary]
+    optimizer.bpm_rows = []
+    for i, target in enumerate(optimizer.targets):
+        key = target.tar
+        if target.optimize_log:
+            raise ValueError(f'Analytical orbit response requires a linear target: {key}')
+        if isinstance(key, tuple) and key[0] == 'b' + plane:
+            optimizer.bpm_rows.append(i)
+        elif not isinstance(key, str) or key not in optimizer.knob_names:
+            raise ValueError(f'Unsupported analytical orbit target: {key}')
+    if not optimizer.bpm_rows:
+        raise ValueError('Orbit correction needs at least one BPM target')
+    bpms = [optimizer.targets[i] for i in optimizer.bpm_rows]
+    optimizer.monitor_names = [t.tar[1] for t in bpms]
+    optimizer.monitor_indices = orbit.rows.indices[optimizer.monitor_names]
+    optimizer.bpm_weights = np.array([t.weight for t in bpms])
+    optimizer.kick_scales = np.array([v.weight for v in optimizer.vary])
     optimizer.rcond = settings.rcond
     optimizer.corrector_weight = settings.corrector_weight
     optimizer.orbit_tol = settings.orbit_tol
-    optimizer.set_response(response)
+    optimizer.set_response(orbit_fit_response(optimizer) if response is None else response)
     return optimizer
 
 
@@ -254,8 +264,8 @@ def rms(values):
 
 
 def bpm_targets(optimizer):
-    """Read the BPM rows, excluding any trailing corrector strength targets."""
-    return np.array([t.value for t in optimizer.targets[:len(optimizer.monitor_indices)]])
+    """Select only BPM rows, wherever the strength targets appear."""
+    return np.array([optimizer.targets[i].value for i in optimizer.bpm_rows])
 
 
 def plane_values(optimizer, orbit, *, target=None):
@@ -292,11 +302,11 @@ def compute_metrics(optimizer, orbit):
     metrics = plane_metrics(readings, strengths)
     valid = np.all(np.isfinite(orbit.bx)) and np.all(np.isfinite(orbit.by))
     bpm_rms = metrics['bpm_rms'] if valid else np.inf
-    strength_rms = metrics['kick_rms']
+    objective = optimizer.objective(orbit, knob_values=strengths) if valid else np.inf
     return {f'orbit_{plane}_rms': bpm_rms,
-            f'orbit_{plane}_corrector_rms': strength_rms,
+            f'orbit_{plane}_corrector_rms': metrics['kick_rms'],
             f'orbit_{plane}_corrector_max': metrics['kick_max'],
-            f'orbit_{plane}_objective': bpm_rms**2 + (optimizer.corrector_weight * strength_rms)**2}
+            f'orbit_{plane}_objective': objective}
 
 
 def goal(optimizer, orbit):

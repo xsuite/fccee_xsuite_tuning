@@ -206,7 +206,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
             return dict(objective=.5, accepted_steps=int(case != 'retained'))
         correction = SimpleNamespace(line=current, correct=correct, trim_report=lambda: {}, last_off={},
                                issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
-                               entrance=object(), retain=lambda reading: None)
+                               entrance=object(), retain=lambda reading: None, restore=lambda: None)
         return correction
 
     cls = workflow.CommissioningWorkflow
@@ -281,7 +281,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     assert final.read_bytes()==(b'skew' if case=='retained' else b'normal')
 
 
-@pytest.mark.parametrize('case', ['pass', 'grid', 'no_step', 'guard', 'objective', 'exception', 'invalid_input'])
+@pytest.mark.parametrize('case', ['pass', 'grid', 'no_step', 'guard', 'objective', 'exception', 'invalid_input', 'interrupt'])
 def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, case, caplog):
     caplog.set_level('INFO', logger=normal.__name__)
     ip = commissioning_ip_settings()
@@ -296,7 +296,8 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     line.twiss = lambda: pytest.fail('Unexpected live Twiss')
     retained = []
     line.set = lambda *args: None
-    ev=SimpleNamespace(line=line, ip_settings=ip, retain=retained.append, knobs=['q'],scales=np.ones(1),
+    ev=SimpleNamespace(line=line, ip_settings=ip, retain=retained.append,
+        restore=lambda: retained.append('restored'), knobs=['q'],scales=np.ones(1),
         last_twiss=object(),last_off={},off=lambda tw:{},metrics=lambda:metrics,
         entrance=1., measured=2. if case=='objective' else .1,
         objective=lambda reading: reading**2, readback=lambda: None)
@@ -325,6 +326,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         saved = json.loads((out/'progress.json').read_text())
         assert saved['iterations'][0]['trials'][0]['predicted'] == [.5, None]
         if case=='exception':raise RuntimeError('unstable')
+        if case=='interrupt':raise KeyboardInterrupt
         ev.result = dict(initial_objective=1., objective=.5, accepted_steps=int(case!='no_step'),
                          stop_reason='test')
         return ev.result
@@ -332,11 +334,13 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev.trim_report = lambda: dict(q=dict(before=0., after=.125))
     validations=iter([case=='invalid_input',case=='grid'])
     monkeypatch.setattr(normal,'validation',lambda ev:{'+0.0090':dict(error='mode') if next(validations) else dict(qx=170.13)})
-    if case in ('exception','invalid_input'):
-        with pytest.raises((RuntimeError,ValueError), match='unstable|Invalid input optics'):
+    if case in ('exception','invalid_input','interrupt'):
+        error = KeyboardInterrupt if case == 'interrupt' else (RuntimeError, ValueError)
+        with pytest.raises(error, match=None if case == 'interrupt' else 'unstable|Invalid input optics'):
             run.correct_chromatic_optics()
-        assert retained == [ev.entrance]
-        assert json.loads((out/'progress.json').read_text())['status']=='failed'
+        assert retained == [ev.entrance, 'restored']
+        status = 'interrupted' if case == 'interrupt' else 'failed'
+        assert json.loads((out/'progress.json').read_text())['status'] == status
         assert not (out/'corrected_machine.json.gz').exists()
         return
     run.correct_chromatic_optics()
@@ -345,7 +349,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     assert [update['iteration'] for update in updates if 'iteration' in update] == [0]
     assert all('iterations' not in update for update in updates)
     assert len(report['iterations']) == 1
-    assert retained == ([] if case == 'pass' else [ev.entrance])
+    assert retained == ([] if case == 'pass' else [ev.entrance, 'restored'])
     assert source.read_bytes()==b'accepted skew'
     assert report['retained_input']==(case!='pass')
     assert report['status']==('completed' if case=='pass' else 'retained')

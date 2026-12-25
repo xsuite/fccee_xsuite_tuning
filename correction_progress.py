@@ -185,6 +185,9 @@ def chromatic_optics_progress(source, output, settings, ip_settings):
     progress._publish_optics('preparing', 'Preparing chromatic optics')
     try:
         yield progress
+    except KeyboardInterrupt:
+        progress._publish_optics('interrupted', 'Chromatic optics interrupted')
+        raise
     except FileNotFoundError:
         progress._publish_optics('failed', 'Required input or cache missing, run preparation first')
         raise

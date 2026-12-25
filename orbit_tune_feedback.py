@@ -276,11 +276,10 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
         self.indices = {}
         for plane in 'xy':
             response = responses['orbit_' + plane]
-            layout = response['layout']
             opt = build_orbit_corr_optimizer(
                 self.line, baseline, plane=plane, measurement=measurement,
                 orbit=entrance, target_orbit=entrance, response=response,
-                bpm_weight=layout['target_weights'][0], kick_weight=layout['knob_weights'][0])
+                use_response_weights=True)
             opt.rcond = settings.orbit_rcond
             optimizers.append(opt)
             self.indices[plane] = baseline.rows.indices[opt.monitor_names]

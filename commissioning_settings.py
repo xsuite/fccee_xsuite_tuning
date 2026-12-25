@@ -1,4 +1,4 @@
-"""Shared configuration for response preparation (100b) and correction (101)."""
+"""Shared settings for response preparation, commissioning and the error ramp."""
 
 from copy import copy
 from dataclasses import dataclass
@@ -9,6 +9,14 @@ import numpy as np
 import corr_coupling
 from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
 from orbit_tune_feedback import FeedbackSettings, IPFeedbackSettings
+
+
+def make_measurement_rngs(settings):
+    """Keep independent readout streams across all stages and optics points."""
+    return SimpleNamespace(
+        orbit=np.random.default_rng(settings.orbit.noise_seed),
+        coupling=np.random.default_rng(settings.coupling.rdt_noise_seed),
+        phase=np.random.default_rng(settings.optics.phase_noise_seed))
 
 
 def make_commissioning_settings():

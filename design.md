@@ -2,7 +2,7 @@
 
 This document records the retired `001`–`004` workflow and earlier experiments.
 Its APIs and execution instructions are historical. See [README.md](README.md)
-for the supported `100b`/`101`/`101b` workflows and `110`/`111` analysis.
+for the supported preparation, commissioning and transmission scripts.
 The removed implementation remains in Git history.
 
 ## Integrated second-order chromaticity correction

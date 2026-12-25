@@ -13,7 +13,8 @@ import xtrack as xt
 import ip_response_cache as cache
 from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
 from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix
-from corr_orbit import (build_orbit_corr_optimizer, bpm_targets, rms, plane_values,
+from corr_orbit import (build_orbit_corr_optimizer, build_orbit_targets, build_orbit_vary,
+                        OrbitMeasurement, bpm_targets, rms, plane_values,
                         plane_metrics, within_bpm_bounds)
 from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
@@ -78,9 +79,9 @@ FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPO
                     Correction.apply_step, Correction.correction_direction, Correction._fit_options,
                     Correction._direction, CorrectionOptimizer.correction_direction,
                     bpm_targets, rms, plane_values, plane_metrics, within_bpm_bounds,
-                    OrbitState, OrbitCorrection.__init__, OrbitCorrection.state_from_orbit,
+                    OrbitState.__init__, OrbitCorrection.__init__, OrbitCorrection.state_from_orbit,
                     OrbitCorrection._planes, OrbitCorrection._direction,
-                    orbit_response_data, build_orbit_corr_optimizer,
+                    orbit_response_data, build_orbit_corr_optimizer, build_orbit_targets, build_orbit_vary,
                     build_tune_corr_optimizer, build_tune_preservation_targets)
 
 RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Correction.restore,
@@ -88,10 +89,24 @@ RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Corre
                           Correction.feedback.fget, Correction.capture_settings,
                           Correction.retain_entrance)
 
-IP_SOURCES = (IPReference, ip_twiss, correction_kwargs, reference_twiss,
-              nominal_ip_line, nominal_feedback, *FEEDBACK_SOURCES,
-              *RETAINED_STATE_SOURCES, MultiMomentumCorrection, MultiMomentumMeasurement,
-              ChromaticOpticsReading)
+def probe_fingerprint(*sources):
+    """Hash the physical readout and nominal probes. Live fits and reports are independent."""
+    from beam_measurements import (BetaMeasurement, CouplingMeasurement, DispersionMeasurement,
+                                   IPOpticsMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
+    from measurement import Acquisition, Measurement
+    common = (IPReference, ip_twiss, correction_kwargs, reference_twiss, nominal_ip_line,
+              nominal_feedback, *FEEDBACK_SOURCES, *RETAINED_STATE_SOURCES,
+              Acquisition, Measurement, IPOpticsMeasurement, BetaMeasurement, CouplingMeasurement,
+              DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
+    return cache.fingerprint([inspect.getsource(f) for f in (*common, *sources)])
+
+
+def chromatic_probe_fingerprint(*sources):
+    from measurement import MultiMomentumAcquisition
+    correction = MultiMomentumCorrection
+    return probe_fingerprint(MultiMomentumAcquisition, ChromaticOpticsReading, MultiMomentumMeasurement,
+                             correction.off, correction.scan, correction.set, correction.acquire,
+                             correction.measure, correction.evaluate, correction.retain, *sources)
 
 
 def reference_inputs(directory, settings):
@@ -108,26 +123,31 @@ def reference_inputs(directory, settings):
 
 
 def waist_implementation():
-    """Include the physical readouts used in nominal waist probes."""
-    from beam_measurements import (BetaMeasurement, CouplingMeasurement, DispersionMeasurement,
-                                   IPOpticsMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
-    from corr_orbit import OrbitMeasurement
-    from measurement import Acquisition, Measurement
-    sources = (Acquisition, Measurement, *RETAINED_STATE_SOURCES, check_inner_feedback,
-               IPOpticsMeasurement, BetaMeasurement,
-               CouplingMeasurement, DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, phase_advances,
-               TuneMeasurement)
-    return cache.fingerprint([lattice_digest(Path(__file__).with_name('corr_waist.py')),
-                              *(inspect.getsource(source) for source in sources)])
+    from corr_waist import (WaistCorrection, WaistMeasurement, build_waist_targets, build_waist_vary,
+                            measure_waist_response, _nominal_columns)
+    return probe_fingerprint(WaistMeasurement, WaistCorrection.__init__, WaistCorrection.acquire,
+                             WaistCorrection.measure, WaistCorrection.set, check_inner_feedback,
+                             build_waist_targets, build_waist_vary, build_waist_corr_optimizer,
+                             measure_waist_response, _nominal_columns, prepare_waist_matrix)
+
+
+def skew_implementation():
+    from corr_chromatic_dy_and_coupling import (
+        ChromaticDyAndCouplingCorrection, ChromaticDyAndCouplingMeasurement,
+        build_chromatic_dy_and_coupling_targets, build_chromatic_dy_and_coupling_vary,
+        build_chromatic_dy_and_coupling_constraints)
+    return chromatic_probe_fingerprint(
+        ChromaticDyAndCouplingCorrection.__init__, ChromaticDyAndCouplingCorrection.acquire,
+        ChromaticDyAndCouplingMeasurement, build_chromatic_dy_and_coupling_targets,
+        build_chromatic_dy_and_coupling_vary, build_chromatic_dy_and_coupling_constraints,
+        check_inner_feedback, cache.measure, nominal_chromatic_evaluation,
+        measure_chromatic_columns, _chromatic_columns)
 
 
 def ip_directory(directory, settings):
     inputs = reference_inputs(directory, settings)
-    sources = (*IP_SOURCES, cache.measure, *skew_sources(), nominal_chromatic_evaluation,
-               measure_chromatic_columns, _chromatic_columns)
     inputs.update(ips=IPS, vertical_reference_emittance=settings.vertical_reference_emittance,
-                  waist=waist_implementation(),
-                  implementation=cache.fingerprint([inspect.getsource(f) for f in sources]))
+                  waist=waist_implementation(), implementation=skew_implementation())
     return directory/'ip_responses'/cache.fingerprint(inputs), inputs
 
 
@@ -167,16 +187,6 @@ def prepare_waist_response(optimizer, *, settings, allow_build, event):
         response = optimizer.response.to_dict(include_svd=True)
         event('waist', 'cached', 'Prepared nominal IP waist response', completed=len(steps), total=len(steps))
     return response, waist_spec(response)
-
-
-def skew_sources():
-    from corr_chromatic_dy_and_coupling import (
-        ChromaticDyAndCouplingCorrection, ChromaticDyAndCouplingMeasurement,
-        build_chromatic_dy_and_coupling_targets, build_chromatic_dy_and_coupling_vary,
-        build_chromatic_dy_and_coupling_constraints)
-    return (ChromaticDyAndCouplingCorrection, ChromaticDyAndCouplingMeasurement,
-            build_chromatic_dy_and_coupling_targets, build_chromatic_dy_and_coupling_vary,
-            build_chromatic_dy_and_coupling_constraints)
 
 
 def nominal_chromatic_evaluation(line, reference, feedback, settings):
@@ -297,6 +307,8 @@ def load_ip_references(reference_dir, settings):
             if spec != waist_spec(responses[stage]):
                 raise ValueError('Inconsistent waist response. Run 100c_prepare_ip_responses.py.')
         else:
+            if spec['implementation_sha256'] != inputs['implementation']:
+                raise ValueError('Inconsistent skew response. Run 100c_prepare_ip_responses.py.')
             responses[stage] = cache.load(directory/f'{stage}.npz', spec)
     return clean, responses, definitions
 
@@ -374,15 +386,13 @@ def skew_response_spec(ev):
     kw, tw = ref.twiss_kwargs, ref.twiss
     return dict(version=3, inner_feedback='restore baseline BPM orbit and tunes',
         stage='chromatic_dy_and_coupling', reference_sha256=reference['reference_sha256'],
-        implementation_sha256=cache.fingerprint([inspect.getsource(item) for item in
-            (*IP_SOURCES, cache.measure, check_inner_feedback)]),
-        joint_implementation_sha256=cache.fingerprint([inspect.getsource(f) for f in skew_sources()]),
+        implementation_sha256=skew_implementation(),
         xtrack_version=xt.__version__, radiation='mean', method='5d',
         radiation_method=kw['radiation_method'], delta0=kw['delta0'],
         taper=ev.line.metadata['commissioning']['fixed_taper_sha256'],
         reference_tunes=[float(tw.qx), float(tw.qy), float(tw.qs)],
         ips=IPS, bpm_names=list(tw.name[ref.bpm_indices]), steps_R_matrix=kw['steps_R_matrix'],
-        ridge=ev.knob_regularization_weight, delta='local synchronous momentum plus fixed offsets',
+        delta='local synchronous momentum plus fixed offsets',
         offsets=list(settings.momentum_offsets), vertical_reference_emittance=settings.vertical_reference_emittance,
         knobs=ev.knobs, scales=scales, projection_sha256=cache.fingerprint(layout),
         n_objectives=len(measurement.objectives), probe_steps=steps, blocks=measurement.layout,

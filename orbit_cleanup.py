@@ -46,8 +46,8 @@ class OrbitState:
             readings, kicks = plane_values(opt, orbit, target=target)
             self.metrics[plane] = plane_metrics(readings, kicks)
             strengths[plane] = kicks
-            self.scaled_bpm_sum_squared += float(np.sum((readings / settings.bpm_scale)**2))
-            self.scaled_trim_sum_squared += float(np.sum((kicks / settings.kick_scale)**2))
+            self.scaled_bpm_sum_squared += float(np.sum((readings * opt.bpm_weights)**2))
+            self.scaled_trim_sum_squared += float(np.sum((kicks / opt.kick_scales)**2))
 
         self.strengths = np.concatenate([strengths['x'], strengths['y']])
         self.strengths_x, self.strengths_y = np.split(self.strengths, [len(strengths['x'])])

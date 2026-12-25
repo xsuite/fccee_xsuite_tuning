@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 class ErrorRampWorkflow(GlobalWorkflow):
     """Use the commissioning correction engine along an adaptive error ramp.
 
-    The caller installs nominal optics and supplies a machine prepared by 100.
+    The caller installs nominal optics on the seeded machine.
     Responses are built once at full nominal nonlinear strength. Trials ramp
     errors and nonlinear strengths together; Q' is enabled only for polishing.
     """

@@ -6,8 +6,6 @@ BPM orbit and tunes and must pass independently evaluated optics guards.
 from copy import copy
 from dataclasses import dataclass, asdict
 from pathlib import Path
-import hashlib
-import inspect
 import json
 import re
 
@@ -15,13 +13,13 @@ import numpy as np
 import xtrack as xt
 from commissioning_settings import commissioning_ip_settings
 from commissioning_radiation import ip_twiss
-from ip_references import IP_SOURCES, nominal_ip_line, nominal_feedback
+from ip_references import chromatic_probe_fingerprint, nominal_ip_line, nominal_feedback
 from correction_progress import optics_event
 from corr_chromatic_dy_and_coupling import rms
 from constraints import Constraint
 from beam_measurements import IPOpticsMeasurement, phase_advances
 from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement
-from measurement import Measurement, MultiMomentumAcquisition
+from measurement import MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import ip_metrics, target_issues, regressions, require_finite, warning_issues
 
@@ -393,19 +391,10 @@ def probe_chromatic_optics_column(evaluation, values, index):
 
 
 def chromatic_optics_implementation():
-    """Check declarations before starting a seed, then check the actual layout at binding."""
-    from beam_measurements import (BetaMeasurement, CouplingMeasurement, DispersionMeasurement,
-                                   PhaseMeasurement, TuneMeasurement)
-    from corr_orbit import OrbitMeasurement
-    from measurement import Acquisition
-    sources = (Acquisition, MultiMomentumAcquisition, Measurement, *IP_SOURCES,
-               IPOpticsMeasurement, BetaMeasurement, CouplingMeasurement,
-               DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances,
-               ChromaticOpticsCorrection, ChromaticOpticsMeasurement,
-               probe_chromatic_optics_column,
-               build_chromatic_optics_targets, build_chromatic_optics_vary,
-               build_chromatic_optics_constraints, phase)
-    return hashlib.sha256(''.join(inspect.getsource(f) for f in sources).encode()).hexdigest()
+    """Check probe definitions before starting a seed and the actual layout at binding."""
+    return chromatic_probe_fingerprint(
+        ChromaticOpticsCorrection.__init__, ChromaticOpticsMeasurement, probe_chromatic_optics_column,
+        build_chromatic_optics_targets, build_chromatic_optics_vary, build_chromatic_optics_constraints, phase)
 
 
 def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_settings=None, allow_build=True):

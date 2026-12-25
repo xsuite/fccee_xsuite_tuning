@@ -393,7 +393,8 @@ def test_global_readiness_includes_bpms_outside_a_plane_fit(cleanup_problem):
 
 def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem):
     module, _, _, _, _, _, settings = cleanup_problem
-    opts = [SimpleNamespace(plane=p, monitor_indices=np.arange(1000), knob_names=[p+'trim']) for p in 'xy']
+    opts = [SimpleNamespace(plane=p, monitor_indices=np.arange(1000), knob_names=[p+'trim'],
+                            bpm_weights=1/settings.bpm_scale, kick_scales=settings.kick_scale) for p in 'xy']
     orbit = xt.Table(dict(name=np.array([f'b{i}' for i in range(1000)]),
         bx=np.r_[2.1e-3,np.zeros(999)], by=np.zeros(1000), xtrim=0., ytrim=0., uncertainty=dict(bx=0., by=0.)),
         col_names=['name','bx','by'])

@@ -10,7 +10,8 @@ import numpy as np
 from machine_preparation import prepare_machine
 from commissioning_radiation import GLOBAL_RESPONSES, apply_fixed_taper
 from reference_optics import lattice_digest
-from commissioning_settings import make_commissioning_settings, commissioning_ip_settings, commissioning_joint_fit
+from commissioning_settings import (make_commissioning_settings, make_measurement_rngs,
+                                    commissioning_ip_settings, commissioning_joint_fit)
 from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete
 from radiation_tools import save_json, report_json
@@ -62,11 +63,7 @@ def run_commissioning(config, *, settings=None, ip_settings=None,
     RESPONSE_DIR = Path(config.response_dir) if config.response_dir is not None else REFERENCE_DIR / GLOBAL_RESPONSES
     SEED, START, OUTPUT_DIR = config.seed, config.start, Path(config.output_dir)
 
-    # Keep independent measurement streams across threading and all optics points.
-    measurement_rngs = SimpleNamespace(
-        orbit=np.random.default_rng(settings.orbit.noise_seed),
-        coupling=np.random.default_rng(settings.coupling.rdt_noise_seed),
-        phase=np.random.default_rng(settings.optics.phase_noise_seed))
+    measurement_rngs = make_measurement_rngs(settings)
 
     # Publish progress for the local viewer, without retaining extra machine snapshots.
     print(f'Output folder (paste into the viewer):\n{OUTPUT_DIR.resolve()}\n', flush=True)
