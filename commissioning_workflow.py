@@ -13,6 +13,7 @@ import numpy as np
 import xtrack as xt
 
 from commissioning_correction import CommissioningCorrection
+from global_workflow import GlobalWorkflow
 from corr_threading import thread_trajectory, close_trajectory
 from orbit_tune_feedback import IPOrbitTuneFeedback
 from ip_references import orbit_response_data
@@ -37,7 +38,7 @@ class SqueezeIncomplete(RuntimeError):
     """The minimum squeeze step was reached before nominal beta star."""
 
 
-class CommissioningWorkflow:
+class CommissioningWorkflow(GlobalWorkflow):
     """Correct each optics point, including Q' at the end of squeeze steps.
 
     Choose beta steps from correction performance, optionally snapping each
@@ -47,26 +48,18 @@ class CommissioningWorkflow:
     def __init__(self, line, *, optics_scan, measurement_rngs, settings, response_cache=None,
                  config=None, ip_settings=None, joint_fit=None, chromatic_optics_settings=None,
                  ip_prepared=None, chromatic_optics_prepared=None):
+        super().__init__(line, measurement_rngs=measurement_rngs, settings=settings)
         self.config = config
         self.ip_settings = ip_settings
         self.joint_fit = joint_fit
         self.chromatic_optics_settings = chromatic_optics_settings
         self.ip_prepared = ip_prepared
         self.chromatic_optics_prepared = chromatic_optics_prepared
-        self.line = line
         self.optics_scan = optics_scan
-        self.measurement_rngs = measurement_rngs
-        self.settings = settings
         self.response_cache = response_cache
-        self.orbit_corrector_strength_weight = settings.orbit.corrector_strength_weight
         self.initial_log_beta_step, self.max_log_beta_step, self.min_log_beta_step = -np.log1p(-np.array(
             [settings.initial_reduction, settings.max_reduction, settings.min_reduction]))
         self.combined_correction = None
-        correction_knobs = line.metadata['correction_knobs']
-        self.correction_knob_names = list(dict.fromkeys(
-            correction_knobs['orbit']['x']['knobs'] + correction_knobs['orbit']['y']['knobs']
-            + [name for group in ('coupling', 'optics', 'tunes', 'chromaticity')
-               for name in correction_knobs[group]['knobs']]))
         self.machine_knob_names = optics_scan.knob_names + self.correction_knob_names
 
     def run(self, *, beta_star_scale, co_guess):
@@ -156,173 +149,90 @@ class CommissioningWorkflow:
             rcond=cfg.boundary_rcond, enable_apertures=True,
             noise_std=self.settings.orbit.noise_std, rng=self.measurement_rngs.orbit)
 
-    def initial_correction(self, co_guess):
-        logger.info('Starting global correction at beta scale %g.', self.beta_star_scale,
-                    extra={'event': 'workflow_started', 'progress': {'value': self.beta_star_scale}})
-
-        # Release previous response cycles before allocating new models.
+    def _build_correction(self, responses, *, chromaticity):
+        """Release the previous response matrices before preparing the current optics."""
         self.combined_correction = None
         gc.collect()
-
-        # Allocate the combined correction model for the current line and settings.
-        responses = None if self.response_cache is None else self.response_cache.at(self.beta_star_scale)
         self.combined_correction = CommissioningCorrection(self.line,
-            measurement_rngs=self.measurement_rngs, settings=self.settings,
-            responses=responses)
+            measurement_rngs=self.measurement_rngs, settings=self.settings, responses=responses)
+        self.combined_correction.enabled.chromaticity = chromaticity
 
-        # Clean the initial orbit and choose the fixed weight for later corrections.
-        self.orbit_cleanup_result = self.combined_correction.orbit_cleanup.run(
-            co_guess=co_guess, require_ready=True)
-
-        # Choose the orbit corrector strength weight based on the cleanup result.
-        selected_orbit_weight = self.orbit_cleanup_result.corrector_strength_weight
-        if selected_orbit_weight is not None:
-            self.orbit_corrector_strength_weight = selected_orbit_weight
-
-        # Find full optics, using the tune scan if necessary.
+    def initial_correction(self, co_guess):
+        """Find stable optics and meet the on-momentum goals before squeezing."""
+        logger.info('Starting global correction at beta scale %g.', self.beta_star_scale,
+                    extra={'event': 'workflow_started', 'progress': {'value': self.beta_star_scale}})
+        responses = None if self.response_cache is None else self.response_cache.at(self.beta_star_scale)
+        self._build_correction(responses, chromaticity=False)
+        co_guess = self._clean_initial_orbit(co_guess)
         self.initial_twiss_result = self.combined_correction.tune_correction.find_stable_twiss(
-            co_guess=self.orbit_cleanup_result.orbit.particle_on_co,
-            tune_step=self.settings.tunes.scan_step, require_stable=True)
-
-        # Combined correction at the starting point
-        self.initial_correction_result = self.combined_correction.correct(
-            twiss=self.initial_twiss_result.twiss,
-            max_iterations=self.settings.initial_max_iterations, settings=self.settings,
+            co_guess=co_guess, tune_step=self.settings.tunes.scan_step, require_stable=True)
+        result = self.initial_correction_result = self.combined_correction.correct(
+            twiss=self.initial_twiss_result.twiss, settings=self.settings,
+            max_iterations=self.settings.initial_max_iterations,
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
-
-        # Store the initial correction results in the report
-        self.report['initial']['twiss'] = self.initial_twiss_result.report
-        self.report['initial']['correction'] = self.initial_correction_result.report
-
-        # Check the status of the initial correction and raise appropriate exceptions if needed.
-        if self.initial_correction_result.report['status'] == 'interrupted':
+        self.report['initial'].update(twiss=self.initial_twiss_result.report, correction=result.report)
+        if result.report['status'] == 'interrupted':
             raise KeyboardInterrupt
-        elif (not self.initial_correction_result.report['on_momentum_ready']
-                or self.initial_correction_result.report['status'] in ('failed', 'not_ready')):
+        if not result.report['on_momentum_ready'] or result.report['status'] in ('failed', 'not_ready'):
             raise ValueError('Initial correction did not meet the on-momentum goals')
-        else:
-            # Accept the initial correction results as the starting point for the squeeze procedure.
-            self.accepted_twiss = self.initial_correction_result.twiss
-            self.accepted_metrics = self.initial_correction_result.metrics
-            self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+        self._retain_machine(result.twiss, result.metrics)
+
+    def _destination_twiss(self, co_guess):
+        return correction_twiss(self.line, reference=self.combined_correction.reference_twiss,
+                                chrom=False, co_guess=co_guess)
+
+    def _propose_squeeze_step(self, attempted):
+        """Snap to an untried cached point when available, then use the actual log step."""
+        log_beta = np.log(self.beta_star_scale)
+        log_step = min(self.next_log_beta_step, log_beta)
+        target = np.exp(log_beta - log_step)
+        responses = None
+        if self.response_cache is not None:
+            target, responses = self.response_cache.snap(
+                target, current_beta_star_scale=self.beta_star_scale, exclude=attempted)
+            log_step = log_beta - np.log(target)
+        return float(target), float(log_step), responses
 
     def squeeze(self):
-        """Adapt the step after each attempt, restoring the last accepted knobs."""
-        attempted_beta_star_scales = set()
+        """Try smaller beta stars, retrying failed steps from the retained machine."""
+        attempted = set()
         while self.beta_star_scale > 1.:
-            log_beta = np.log(self.beta_star_scale)
-            log_beta_step = min(self.next_log_beta_step, log_beta)
-            target_log_beta = log_beta - log_beta_step
-            target_beta_star_scale = np.exp(target_log_beta)
-            responses = None
-            if self.response_cache is not None:
-                target_beta_star_scale, responses = self.response_cache.snap(target_beta_star_scale,
-                    current_beta_star_scale=self.beta_star_scale, exclude=attempted_beta_star_scales)
-                log_beta_step = log_beta - np.log(target_beta_star_scale)
-            attempted_beta_star_scales.add(target_beta_star_scale)
-            squeeze_step_started = perf_counter()
-            step_report = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
-                to_factor=float(target_beta_star_scale), log_step=float(log_beta_step), accepted=False)
-            self.squeeze_history.append(step_report)
-            logger.info(f'SQUEEZE {step_report["index"]}: {self.beta_star_scale:.8f} -> {target_beta_star_scale:.8f}',
-                        extra={'event': 'trial_started', 'progress': step_report})
-            try:
-                # Configure the proposed machine optics, then build its models.
-                self.line.set(self.optics_scan.strengths(target_beta_star_scale))
-                # Release previous response cycles before allocating new models.
-                self.combined_correction = None
-                gc.collect()
-                self.combined_correction = CommissioningCorrection(self.line,
-                    measurement_rngs=self.measurement_rngs, settings=self.settings,
-                    responses=responses)
-                self.combined_correction.enabled.chromaticity = True
-
-                # Correct the orbit at the weight selected during initial cleanup.
-                orbit_correction_result = self.combined_correction.orbit_cleanup.correct_orbit_at_fixed_weight(
-                    co_guess=self.accepted_twiss.particle_on_co,
-                    corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
-
-                # Compute full optics to initialize coupling and optics correction.
-                orbit_cleaned_twiss = correction_twiss(
-                    self.line, reference=self.combined_correction.reference_twiss,
-                    chrom=False, co_guess=orbit_correction_result.orbit.particle_on_co)
-
-                # Correct coupling and optics with inner orbit and tune correction.
-                correction_result = self.combined_correction.correct(twiss=orbit_cleaned_twiss,
-                    max_iterations=self.settings.max_iterations, settings=self.settings,
-                    orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
-                    max_orbit_failures=self.settings.max_orbit_failures,
-                    max_consecutive_orbit_failures=self.settings.max_consecutive_orbit_failures)
-                step_report['correction'] = correction_result.report
-                if correction_result.report['status'] == 'interrupted':
-                    raise KeyboardInterrupt
-
-                # Accept the complete change only when on-momentum and Q' goals pass together.
-                step_report['accepted'] = bool(correction_result.report['all_targets_met']
-                    and correction_result.report['status'] not in ('failed', 'not_ready'))
-                if step_report['accepted']:
-                    self.beta_star_scale = float(target_beta_star_scale)
-                    self.accepted_twiss = correction_result.twiss
-                    self.accepted_metrics = correction_result.metrics
-                    self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
-            except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-                step_report['error'] = str(error)
-                logger.info('Destination failed: %s', error)
-            finally:
-                self.line.set(self.machine_knob_names, self.accepted_knob_values)
-                step_report['seconds'] = perf_counter()-squeeze_step_started
-                # Release trial snapshots before the next model build.
-                orbit_correction_result = orbit_cleaned_twiss = correction_result = None
-            logger.info(f'  {"ACCEPTED" if step_report["accepted"] else "REJECTED"} in {step_report["seconds"]:.1f} s',
-                        extra={'event': 'trial_finished', 'progress': step_report})
-
-            # Choose the next step from this attempt's outcome.
-            if step_report['accepted']:
-                attempted_beta_star_scales.clear()
-                if step_report['correction']['iterations_attempted'] <= 4:
-                    # we can attempt to go faster on the next step
-                    self.next_log_beta_step = min(1.5 * log_beta_step, self.max_log_beta_step)
-                else:
-                    # we keep the same pace on the next step
-                    self.next_log_beta_step = log_beta_step
-            elif log_beta_step / 2 < self.min_log_beta_step:
-                self.status = 'failed'
-                logger.error('Minimum beta step reached.', extra={'event': 'run_failed'})
-                message = f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
-                if 'error' in step_report:
-                    raise RuntimeError(message + step_report['error'])
-                if step_report['correction']['status'] in ('failed', 'not_ready'):
-                    raise RuntimeError(message + 'destination correction failed')
-                raise SqueezeIncomplete(message + 'the next step would be below the minimum allowed')
-            else:
-                # we attempt a smaller step on the next iteration
-                self.next_log_beta_step = log_beta_step / 2
+            target, log_step, responses = self._propose_squeeze_step(attempted)
+            attempted.add(target)
+            step = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
+                        to_factor=target, log_step=log_step, accepted=False)
+            self.squeeze_history.append(step)
+            logger.info('SQUEEZE %d: %.8f -> %.8f', step['index'], self.beta_star_scale, target,
+                        extra={'event': 'trial_started', 'progress': step})
+            with self._destination_trial(step):
+                self.line.set(self.optics_scan.strengths(target))
+                self._build_correction(responses, chromaticity=True)
+                if self._correct_destination(step):
+                    self.beta_star_scale = target
+                    attempted.clear()
+            self._adapt_squeeze_step(step)
         self.status = 'completed'
 
+    def _adapt_squeeze_step(self, step):
+        log_step = step['log_step']
+        if step['accepted']:
+            self.next_log_beta_step = log_step
+            if step['correction']['iterations_attempted'] <= 4:
+                self.next_log_beta_step = min(1.5 * log_step, self.max_log_beta_step)
+        elif log_step / 2 >= self.min_log_beta_step:
+            self.next_log_beta_step = log_step / 2
+        else:
+            self.status = 'failed'
+            logger.error('Minimum beta step reached.', extra={'event': 'run_failed'})
+            message = f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
+            if 'error' in step:
+                raise RuntimeError(message + step['error'])
+            if step['correction']['status'] in ('failed', 'not_ready'):
+                raise RuntimeError(message + 'destination correction failed')
+            raise SqueezeIncomplete(message + 'the next step would be below the minimum allowed')
+
     def polish(self):
-        """Tighten the coupling and chromaticity targets at nominal beta star."""
-        logger.info('Polishing coupling with Q-prime correction.', extra={'event': 'polishing_started'})
-        self.combined_correction.enabled.chromaticity = True
-        self.combined_correction.coupling_optimizer.c_minus_tol = self.settings.polishing.c_minus_tol
-        self.polishing_result = self.combined_correction.correct(
-            twiss=self.accepted_twiss, settings=self.settings,
-            max_iterations=self.settings.polishing.max_iterations,
-            orbit_only_if_needed=True,
-            orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
-
-        # Store the polishing result in the report.
-        self.report['polishing'] = self.polishing_result.report
-        self.accepted_twiss = self.polishing_result.twiss
-        self.accepted_metrics = self.polishing_result.metrics
-        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
-
-        # If polishing was interrupted, we stop the workflow immediately.
-        if self.polishing_result.report['status'] == 'interrupted':
-            raise KeyboardInterrupt
-        if self.polishing_result.report['status'] != 'converged':
-            self.status = 'polishing_incomplete'
-
-        # Update the overall report with the final status and metrics.
+        super().polish()
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,
             total_seconds=perf_counter()-self.run_started,
@@ -436,9 +346,9 @@ class CommissioningWorkflow:
 
     def _accept_ip_checkpoint(self, path, metrics, correction):
         """Keep the live scan together with the quality metrics from the reload."""
-        self.output, self.accepted_metrics = path, metrics
-        self.accepted_twiss, self.accepted_off = correction.last_twiss, correction.last_off
-        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+        self._retain_machine(correction.last_twiss, metrics)
+        self.output = path
+        self.accepted_off = correction.last_off
 
     def correct_chromatic_optics(self):
         """Keep the accepted IP machine unless the serialized candidate passes validation."""

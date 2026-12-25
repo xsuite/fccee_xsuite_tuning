@@ -213,6 +213,18 @@ def test_model_failure_after_changing_optics_restores_accepted_machine(problem, 
     assert all(not trial['accepted'] for trial in p.squeeze.squeeze_history)
 
 
+def test_destination_twiss_uses_current_reference_and_cleaned_orbit(problem):
+    p = problem
+    p.line._radiation_model = 'mean'
+    p.line.twiss = lambda **kwargs: kwargs
+    guess = object()
+    for delta in (.001, -.002):
+        p.squeeze.combined_correction = SimpleNamespace(reference_twiss=SimpleNamespace(delta=[delta]))
+        options = p.squeeze._destination_twiss(guess)
+        assert options['method'] == '5d' and options['delta0'] == delta
+        assert options['co_guess'] is guess and not options['chrom']
+
+
 def test_failed_destination_baseline_rejects_before_combined_correction(problem):
     p = problem
     p.mode = 'bad_baseline'

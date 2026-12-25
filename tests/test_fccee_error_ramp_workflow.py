@@ -158,6 +158,17 @@ def test_interruption_and_unexpected_errors_restore_before_propagating(problem, 
     assert len(p.workflow.ramp_history) == 1
 
 
+def test_polishing_interruption_retains_endpoint_before_propagating(problem):
+    workflow = problem.workflow
+    problem.polishing_status = 'interrupted'
+    with pytest.raises(KeyboardInterrupt):
+        workflow.run(initial_increment=.5, max_increment=.5)
+    assert workflow.accepted_twiss is workflow.polishing_result.twiss
+    assert workflow.accepted_metrics is workflow.polishing_result.metrics
+    assert workflow.report['polishing']['status'] == 'interrupted'
+    np.testing.assert_array_equal(problem.line.get(workflow.machine_knob_names), workflow.accepted_knob_values)
+
+
 def test_incomplete_polishing_keeps_endpoint_and_reports_failure(problem):
     p = problem
     p.polishing_status = 'stalled'
@@ -196,6 +207,8 @@ def test_failure_after_progress_keeps_last_accepted_twiss_and_strengths(problem)
     with pytest.raises(RuntimeError, match='minimum allowed'):
         p.workflow.run(initial_increment=.2, min_increment=.1, max_increment=.4)
     assert p.workflow.error_fraction == .2
+    assert p.workflow.accepted_metrics['all_targets_met']
+    assert not p.workflow.ramp_history[-1]['correction']['all_targets_met']
     assert p.line.values == p.workflow.accepted_twiss.values
     assert p.line.values['on_errors'] == p.line.values['on_nonlinear'] == .2
     assert p.line.values['skew'] == pytest.approx(.6)

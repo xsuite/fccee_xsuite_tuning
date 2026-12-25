@@ -5,15 +5,15 @@ from time import perf_counter
 from types import SimpleNamespace
 
 import numpy as np
-import xtrack as xt
 
 from commissioning_correction import CommissioningCorrection
+from global_workflow import GlobalWorkflow
 
 
 logger = logging.getLogger(__name__)
 
 
-class ErrorRampWorkflow:
+class ErrorRampWorkflow(GlobalWorkflow):
     """Use the commissioning correction engine along an adaptive error ramp.
 
     The caller installs nominal optics and supplies a machine prepared by 100.
@@ -22,19 +22,15 @@ class ErrorRampWorkflow:
     """
 
     def __init__(self, line, *, measurement_rngs, settings):
-        self.line = line
-        self.measurement_rngs = measurement_rngs
-        self.settings = settings
-        self.orbit_corrector_strength_weight = settings.orbit.corrector_strength_weight
+        super().__init__(line, measurement_rngs=measurement_rngs, settings=settings)
         circuits = line.metadata['correction_knobs']
-        self.correction_knob_names = list(dict.fromkeys(
-            circuits['orbit']['x']['knobs'] + circuits['orbit']['y']['knobs']
-            + [name for group in ('coupling', 'optics', 'tunes', 'chromaticity')
-               for name in circuits[group]['knobs']]))
         # Q' family trims already scale through on_nonlinear.
         self.extrapolated_knob_names = [name for name in self.correction_knob_names
                                        if name not in circuits['chromaticity']['knobs']]
         self.machine_knob_names = self.correction_knob_names + ['on_errors', 'on_nonlinear']
+
+    def _destination_twiss(self, co_guess):
+        return self.line.twiss4d(chrom=False, co_guess=co_guess)
 
     def run(self, *, initial_increment=.0125, min_increment=1e-5, max_increment=.10):
         """Ramp from zero to full strength, rolling back unsuccessful trials.
@@ -65,22 +61,14 @@ class ErrorRampWorkflow:
             measurement_rngs=self.measurement_rngs, settings=settings)
         line.set({'on_errors': 0., 'on_nonlinear': 0.})
 
-        # Clean the starting orbit and select a fixed weight for the ramp.
-        self.orbit_cleanup_result = self.combined_correction.orbit_cleanup.run(
-            co_guess=self.combined_correction.reference_twiss.particle_on_co, require_ready=True)
-        selected_weight = self.orbit_cleanup_result.corrector_strength_weight
-        if selected_weight is not None:
-            self.orbit_corrector_strength_weight = selected_weight
-        self.accepted_twiss = line.twiss4d(
-            chrom=False, co_guess=self.orbit_cleanup_result.orbit.particle_on_co)
-        self.accepted_knob_values = np.array(line.get(self.machine_knob_names))
+        co_guess = self._clean_initial_orbit(self.combined_correction.reference_twiss.particle_on_co)
+        self._retain_machine(self._destination_twiss(co_guess))
         self.report['initial']['orbit_cleanup'] = self.orbit_cleanup_result.report
 
         # Increase the error fraction, correcting and accepting one point at a time.
         while self.error_fraction < 1.:
             target_error_fraction = min(self.error_fraction + self.next_increment, 1.)
             increment = target_error_fraction - self.error_fraction
-            step_started = perf_counter()
             step_report = dict(index=len(self.ramp_history)+1,
                 from_fraction=self.error_fraction, to_fraction=target_error_fraction,
                 increment=increment, accepted=False)
@@ -88,7 +76,7 @@ class ErrorRampWorkflow:
             logger.info('ERROR RAMP %d: %.8f -> %.8f', step_report['index'],
                         self.error_fraction, target_error_fraction,
                         extra={'event': 'trial_started', 'progress': step_report})
-            try:
+            with self._destination_trial(step_report):
                 # Extrapolate accepted trims and set the proposed machine strengths.
                 if self.error_fraction > 0.:
                     line.set(self.extrapolated_knob_names,
@@ -97,39 +85,8 @@ class ErrorRampWorkflow:
                 line.set({'on_errors': target_error_fraction,
                           'on_nonlinear': target_error_fraction})
 
-                # Clean the orbit before asking for full periodic optics.
-                orbit_correction_result = self.combined_correction.orbit_cleanup.correct_orbit_at_fixed_weight(
-                    co_guess=self.accepted_twiss.particle_on_co,
-                    corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
-                orbit_cleaned_twiss = line.twiss4d(
-                    chrom=False, co_guess=orbit_correction_result.orbit.particle_on_co)
-
-                # Use the same on-momentum correction and goals as the beta squeeze.
-                correction_result = self.combined_correction.correct(
-                    twiss=orbit_cleaned_twiss, settings=settings,
-                    max_iterations=settings.max_iterations,
-                    orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
-                    max_orbit_failures=settings.max_orbit_failures,
-                    max_consecutive_orbit_failures=settings.max_consecutive_orbit_failures)
-                step_report['correction'] = correction_result.report
-                if correction_result.report['status'] == 'interrupted':
-                    raise KeyboardInterrupt
-                step_report['accepted'] = bool(correction_result.metrics['all_targets_met']
-                    and correction_result.report['status'] not in ('failed', 'not_ready'))
-                if step_report['accepted']:
+                if self._correct_destination(step_report):
                     self.error_fraction = target_error_fraction
-                    self.accepted_twiss = correction_result.twiss
-                    self.accepted_metrics = correction_result.metrics
-                    self.accepted_knob_values = np.array(line.get(self.machine_knob_names))
-            except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-                step_report['error'] = str(error)
-                logger.info('Error-ramp point failed: %s', error)
-            finally:
-                line.set(self.machine_knob_names, self.accepted_knob_values)
-                step_report['seconds'] = perf_counter()-step_started
-            logger.info('  %s in %.1f s', 'ACCEPTED' if step_report['accepted'] else 'REJECTED',
-                        step_report['seconds'],
-                        extra={'event': 'trial_finished', 'progress': step_report})
 
             # Keep the existing error-ramp adaptation: grow easy steps, halve failures.
             if step_report['accepted']:
@@ -144,23 +101,7 @@ class ErrorRampWorkflow:
             else:
                 self.next_increment = increment / 2
 
-        # Polish coupling and Q', leaving an orbit already at its target untouched.
-        logger.info('Polishing coupling with Q-prime correction.', extra={'event': 'polishing_started'})
-        self.combined_correction.enabled.chromaticity = True
-        self.combined_correction.coupling_optimizer.c_minus_tol = settings.polishing.c_minus_tol
-        self.polishing_result = self.combined_correction.correct(
-            twiss=self.accepted_twiss, settings=settings,
-            max_iterations=settings.polishing.max_iterations,
-            orbit_only_if_needed=True,
-            orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
-        self.report['polishing'] = self.polishing_result.report
-        self.accepted_twiss = self.polishing_result.twiss
-        self.accepted_metrics = self.polishing_result.metrics
-        self.accepted_knob_values = np.array(line.get(self.machine_knob_names))
-        if self.polishing_result.report['status'] == 'interrupted':
-            raise KeyboardInterrupt
-        self.status = ('completed' if self.polishing_result.report['status'] == 'converged'
-                       else 'polishing_incomplete')
+        self.polish()
 
         # Report the final retained endpoint, with the same metrics as commissioning.
         self.report.update(status=self.status, error_fraction=self.error_fraction,

@@ -1497,6 +1497,19 @@ as later points, with a larger iteration budget and optional startup tune rescue
 Q' is corrected at each squeeze destination, after the on-momentum goals pass.
 Q' correction remains enabled during polishing.
 
+The squeeze and error ramp share [`GlobalWorkflow`](global_workflow.py).
+Each workflow proposes and installs its own destination inside
+`_destination_trial()`. Then `_correct_destination()` cleans the orbit at
+the selected weight, computes periodic optics and runs the combined correction.
+The squeeze uses the new point's nominal momentum for 5D Twiss with radiation.
+The ramp uses 4D Twiss and enables Q' only for polishing.
+
+On acceptance, `_retain_machine()` saves `accepted_twiss`, `accepted_metrics`
+and `accepted_knob_values` together. On rejection or interruption, the trial
+restores the last accepted settings. The squeeze includes nominal strengths
+in those settings. The ramp includes the error and nonlinear strength switches.
+Both keep the measurement RNGs advancing through retries.
+
 `beta_star_scale` is the nominal multiplier of both horizontal and vertical
 beta* at all four IPs. Scale 1 corresponds to approximately 9 cm / 0.8 mm;
 scale 5 corresponds to 45 cm / 4 mm. It selects/interpolates nominal strengths;
@@ -1550,7 +1563,7 @@ the last accepted nominal strengths and **all** correction trims after failure
 and halves the failed logarithmic step. The minimum retry reduction is 1%.
 Three consecutive failed orbit corrections stop a direction's backtracking;
 six failures over a destination reject it. Ordinary objective rejections do not
-count as orbit failures. These budgets apply only to squeeze trials. Phase-noise
+count as orbit failures. Both squeeze and error-ramp trials use these budgets. Phase-noise
 RNG progress is never rolled back. If the next retry would fall below the
 minimum step, the squeeze raises `RuntimeError` with the last accepted machine
 restored; polishing does not start. Startup failures propagate. During a squeeze attempt, unexpected
@@ -1576,7 +1589,7 @@ for at most 40 iterations, configured in `settings.polishing`. Both `correct()`
 and `evaluate()` use the coupling optimizer's current goal. All other tolerances, the
 selected orbit weight and the endpoint responses/SVDs are reused. The tighter
 coupling tolerance remains on the object afterward. As in initial correction,
-the squeeze-specific orbit-failure limits are omitted. The combined correction
+polishing omits the destination orbit-failure limits. The combined correction
 handles an endpoint already meeting the target through its ordinary stage goals.
 
 Both commissioning workflows pass `orbit_only_if_needed=True` during final
@@ -1808,7 +1821,8 @@ requires an OpenMP-capable compiler, e.g. `export CC="$CONDA_PREFIX/bin/clang"`.
 | [`orbit_tune_feedback.py`](orbit_tune_feedback.py) | Global and IP orbit and tune feedback and convergence settings. |
 | [`ip_acquisition.py`](ip_acquisition.py) | IP iteration reports, measurements and off-momentum scans. |
 | [`commissioning_correction.py`](commissioning_correction.py) | Clean-model preparation and coupling/optics correction at one nominal optics setting. |
-| [`commissioning_workflow.py`](commissioning_workflow.py) | Initial orbit cleanup and correction, adaptive squeeze, acceptance and rollback between optics points. |
+| [`global_workflow.py`](global_workflow.py) | Orbit cleanup, correction at a proposed destination, rollback and polishing shared by both workflows. |
+| [`commissioning_workflow.py`](commissioning_workflow.py) | Threading, initial correction, adaptive beta squeeze, IP stages, recovery and export. |
 | [`optics_scan.py`](optics_scan.py) | Interpolation of nominal strengths along the saved beta scan. |
 | [`100b_prepare_responses.py`](100b_prepare_responses.py), [`response_cache.py`](response_cache.py) | Precompute, validate and load matrices/SVDs at selected optics points. |
 | [`ip_references.py`](ip_references.py), [`ip_response_cache.py`](ip_response_cache.py) | Nominal IP optics and reusable responses. |
