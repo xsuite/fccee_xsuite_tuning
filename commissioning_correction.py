@@ -29,16 +29,12 @@ class CommissioningCorrection:
     """
 
     def __init__(self, line, reference, *, settings, measurement_rngs, responses=None):
+        started = perf_counter()
         self.line = line
         self.reference_twiss = reference
-        self.enabled = SimpleNamespace(coupling=True, optics=True,
-                                       chromaticity=False)
-        self.build_optimizers(settings=settings, measurement_rngs=measurement_rngs, responses=responses)
+        self.enabled = SimpleNamespace(coupling=True, optics=True, chromaticity=False)
 
-    def build_optimizers(self, *, settings, measurement_rngs, responses=None):
-        """Build the stages at the supplied reference, reusing saved matrices and SVDs if given."""
-        started = perf_counter()
-        line, reference = self.line, self.reference_twiss
+        # Check the nominal optics before building or loading any responses.
         if not hasattr(reference, 'dqx') or not hasattr(reference, 'dqy'):
             raise ValueError('The nominal reference must include both chromaticities')
         if responses is None:
@@ -51,6 +47,7 @@ class CommissioningCorrection:
         def response(name):
             return None if responses is None else responses[name]
 
+        # Orbit cleanup and feedback share both orbit optimizers.
         self.orbit_correction = corr_orbit.build_orbit_correction(
             line, reference, settings=settings.orbit, rng=measurement_rngs.orbit,
             responses=None if responses is None else {p: response('orbit_' + p) for p in 'xy'})
@@ -63,6 +60,8 @@ class CommissioningCorrection:
         shared = dict(observation_names=self.orbit_measurement.bpm_names,
                       dispersion_measurement=self.dispersion_measurement,
                       tune_measurement=self.tune_measurement)
+
+        # Build the remaining corrections at the same nominal optics.
         self.coupling_correction = corr_coupling.build_coupling_correction(
             line, reference, settings=settings.coupling, rng=measurement_rngs.coupling,
             response=response('coupling'), **shared)
@@ -95,7 +94,127 @@ class CommissioningCorrection:
             + self.optics_correction.knob_names + self.chromaticity_correction.knob_names))
         logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
-    def evaluate(self, measured_optics):
+    def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight,
+                orbit_only_if_needed=False, max_orbit_failures=None, max_consecutive_orbit_failures=None):
+        """Alternate stages, sharing a total allowance through their reported counts.
+
+        Orbit-failure limits default to None for initial commissioning. Squeeze
+        callers supply a total per destination and a consecutive limit per direction.
+        Each optimizer owns the tolerances used by its stage and the combined goal.
+        orbit_only_if_needed avoids moving an orbit already at its preferred
+        RMS target and within its peak bound during coupling/optics trials.
+        """
+        started = perf_counter()
+        line = self.line
+
+        # Give each outer measurement its own orbit and tune feedback.
+        def make_feedback(measurement):
+            return GlobalOrbitTuneFeedback(measurement, settings=settings.feedback,
+                orbit_correction=self.orbit_correction,
+                orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+                orbit_only_if_needed=orbit_only_if_needed,
+                tune_correction=self.tune_correction if settings.alternate_tunes else None,
+                tune_gains=settings.tunes.gains if settings.alternate_tunes else None)
+
+        # Run enabled stages in this order on every iteration.
+        stages = {}
+        if self.enabled.coupling:
+            coupling = self.coupling_correction
+            stages['coupling'] = coupling, dict(
+                gains=settings.coupling.gains, min_iterations=0,
+                orbit_tune_feedback=make_feedback(coupling.measurement))
+        if self.enabled.optics:
+            optics = self.optics_correction
+            stages['optics'] = optics, dict(
+                gains=settings.optics.gains, noise_margin_sigma=settings.optics.noise_margin_sigma,
+                orbit_tune_feedback=make_feedback(optics.measurement))
+        if self.enabled.chromaticity:
+            stages['chromaticity'] = self.chromaticity_correction, dict(gains=settings.chromaticity.gains)
+
+        # Start from a single acquisition shared by all stages.
+        phase_measurement = self.optics_correction.measurement
+        initial_measurement = measured_optics = phase_measurement.from_twiss(twiss)
+
+        # Alternate the stages with a shared orbit failure budget.
+        orbit_failures = 0
+        history = []
+        stage_seconds = dict.fromkeys(stages, 0.)
+        status = 'iteration_limit'
+        stop_reason = None
+        self.coupling_result = self.optics_result = self.chromaticity_result = None
+        for iteration in range(1, max_iterations + 1):
+            previous_values = np.array(line.get(self.knob_names))
+            iteration_report = dict(iteration=iteration, stages={})
+            history.append(iteration_report)
+            checked_optics = None
+            for stage, (correction, options) in stages.items():
+                if stage == 'chromaticity':
+                    # Apply Q' only to a machine that meets all on-momentum goals.
+                    checked_optics = measured_optics
+                    metrics = self.check_goals(checked_optics)
+                    if not metrics['on_momentum_ready']:
+                        continue
+                    limits = {}
+                else:
+                    remaining = None if max_orbit_failures is None else max_orbit_failures - orbit_failures
+                    limits = dict(max_orbit_failures=remaining,
+                                  max_consecutive_orbit_failures=max_consecutive_orbit_failures)
+
+                logger.info('Correction stage: %s (iteration %d).', stage, iteration,
+                            extra={'event': 'stage_started', 'progress': {'stage': stage, 'iteration': iteration}})
+                stage_started = perf_counter()
+                measured = (measured_optics if stage == 'optics' else
+                            correction.measurement.read(measured_optics.acquisition))
+                stage_result = correction.correct(measured=measured, max_iterations=1, **options, **limits)
+                setattr(self, f'{stage}_result', stage_result)
+                stage_seconds[stage] += perf_counter() - stage_started
+                stage_report = iteration_report['stages'][stage] = stage_result.report
+                logger.info('%s correction: %s.', stage, stage_report['status'],
+                            extra={'event': 'stage_finished', 'stage_name': stage, 'progress': stage_report})
+
+                orbit_failures += stage_report['orbit_failures']
+                if max_orbit_failures is not None and orbit_failures >= max_orbit_failures:
+                    # Reject before acquiring more observables or starting another stage.
+                    status, stop_reason = 'failed', 'orbit_failure_limit'
+                    break
+                twiss = stage_result.twiss
+                if stage == 'optics':
+                    measured_optics = stage_result.measurement
+                elif measured_optics.twiss is not twiss:
+                    measured_optics = phase_measurement.read(stage_result.measurement.acquisition)
+                if stage_report['status'] in ('failed', 'not_ready', 'interrupted'):
+                    status = stage_report['status']
+                    break
+
+            # Check convergence, reusing the goal checks if the reading is unchanged.
+            if measured_optics is not checked_optics:
+                metrics = self.check_goals(measured_optics)
+            iteration_report.update(metrics)
+            self._log_iteration(iteration, metrics)
+            if status in ('failed', 'not_ready', 'interrupted'):
+                break
+            if metrics['all_targets_met']:
+                status = 'converged'
+                break
+            if np.array_equal(line.get(self.knob_names), previous_values):
+                status = 'stalled'
+                break
+
+        # Report the final machine state and the history of all iterations.
+        report = dict(status=status, stop_reason=stop_reason, orbit_failures=orbit_failures,
+            orbit_only_if_needed=orbit_only_if_needed,
+            c_minus_tol=self.coupling_optimizer.c_minus_tol,
+            history=history, iterations_attempted=len(history),
+            orbit_corrector_strength_weight=orbit_corrector_strength_weight,
+            correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
+        logger.info('Combined correction %s after %d iterations in %.1f s.',
+                    status, len(history), report['correction_seconds'],
+                    extra={'event': 'correction_finished', 'progress': report})
+        self.result = SimpleNamespace(initial_measurement=initial_measurement,
+                                      measurement=measured_optics, twiss=twiss, metrics=metrics, report=report)
+        return self.result
+
+    def check_goals(self, measured_optics):
         """Return correction metrics and readiness for one measured machine state.
 
         measured_optics is a PhaseOpticsMeasurement result containing BPM phase
@@ -155,122 +274,6 @@ class CommissioningCorrection:
             optics_target_met=optics_target_met, tune_target_met=tune_target_met,
             on_momentum_ready=on_momentum_ready, all_targets_met=bool(all_targets_met),
             chromaticity=chromaticity_metrics, chromaticity_target_met=chromaticity_target_met)
-
-    def correct(self, *, twiss, settings, max_iterations, orbit_corrector_strength_weight,
-                orbit_only_if_needed=False, max_orbit_failures=None, max_consecutive_orbit_failures=None):
-        """Alternate stages, sharing a total allowance through their reported counts.
-
-        Orbit-failure limits default to None for initial commissioning. Squeeze
-        callers supply a total per destination and a consecutive limit per direction.
-        Each optimizer owns the tolerances used by its stage and the combined goal.
-        orbit_only_if_needed avoids moving an orbit already at its preferred
-        RMS target and within its peak bound during coupling/optics trials.
-        """
-        started = perf_counter()
-        line = self.line
-        phase_measurement = self.optics_correction.measurement
-        initial_measurement = measured_optics = phase_measurement.from_twiss(twiss)
-        stages = self._stages(settings, orbit_corrector_strength_weight, orbit_only_if_needed)
-        orbit_failures = 0
-        history = []
-        stage_seconds = dict.fromkeys(stages, 0.)
-        status = 'iteration_limit'
-        stop_reason = None
-        self.coupling_result = self.optics_result = self.chromaticity_result = None
-        for iteration in range(1, max_iterations + 1):
-            previous_values = np.array(line.get(self.knob_names))
-            iteration_report = dict(iteration=iteration, stages={})
-            history.append(iteration_report)
-            checked_optics = None
-            for stage, (correction, options) in stages.items():
-                if stage == 'chromaticity':
-                    # Apply Q' only to a machine that meets all on-momentum goals.
-                    checked_optics = measured_optics
-                    metrics = self.evaluate(checked_optics)
-                    if not metrics['on_momentum_ready']:
-                        continue
-                    limits = {}
-                else:
-                    remaining = None if max_orbit_failures is None else max_orbit_failures - orbit_failures
-                    limits = dict(max_orbit_failures=remaining,
-                                  max_consecutive_orbit_failures=max_consecutive_orbit_failures)
-
-                logger.info('Correction stage: %s (iteration %d).', stage, iteration,
-                            extra={'event': 'stage_started', 'progress': {'stage': stage, 'iteration': iteration}})
-                stage_started = perf_counter()
-                measured = (measured_optics if stage == 'optics' else
-                            correction.measurement.read(measured_optics.acquisition))
-                stage_result = correction.correct(measured=measured, max_iterations=1, **options, **limits)
-                setattr(self, f'{stage}_result', stage_result)
-                stage_seconds[stage] += perf_counter() - stage_started
-                stage_report = iteration_report['stages'][stage] = stage_result.report
-                logger.info('%s correction: %s.', stage, stage_report['status'],
-                            extra={'event': 'stage_finished', 'stage_name': stage, 'progress': stage_report})
-
-                orbit_failures += stage_report['orbit_failures']
-                if max_orbit_failures is not None and orbit_failures >= max_orbit_failures:
-                    # Reject before acquiring more observables or starting another stage.
-                    status, stop_reason = 'failed', 'orbit_failure_limit'
-                    break
-                twiss = stage_result.twiss
-                if stage == 'optics':
-                    measured_optics = stage_result.measurement
-                elif measured_optics.twiss is not twiss:
-                    measured_optics = phase_measurement.read(stage_result.measurement.acquisition)
-                if stage_report['status'] in ('failed', 'not_ready', 'interrupted'):
-                    status = stage_report['status']
-                    break
-
-            # A skipped or unchanged chromaticity step leaves the same reading.
-            if measured_optics is not checked_optics:
-                metrics = self.evaluate(measured_optics)
-            iteration_report.update(metrics)
-            self._log_iteration(iteration, metrics)
-            if status in ('failed', 'not_ready', 'interrupted'):
-                break
-            if metrics['all_targets_met']:
-                status = 'converged'
-                break
-            if np.array_equal(line.get(self.knob_names), previous_values):
-                status = 'stalled'
-                break
-        report = dict(status=status, stop_reason=stop_reason, orbit_failures=orbit_failures,
-            orbit_only_if_needed=orbit_only_if_needed,
-            c_minus_tol=self.coupling_optimizer.c_minus_tol,
-            history=history, iterations_attempted=len(history),
-            orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-            correction_seconds=perf_counter()-started, stage_seconds=stage_seconds, **metrics)
-        logger.info('Combined correction %s after %d iterations in %.1f s.',
-                    status, len(history), report['correction_seconds'],
-                    extra={'event': 'correction_finished', 'progress': report})
-        self.result = SimpleNamespace(initial_measurement=initial_measurement,
-                                      measurement=measured_optics, twiss=twiss, metrics=metrics, report=report)
-        return self.result
-
-    def _stages(self, settings, orbit_corrector_strength_weight, orbit_only_if_needed):
-        """Select corrections in execution order and bind the settings shared by all iterations."""
-        def make_feedback(measurement):
-            return GlobalOrbitTuneFeedback(measurement, settings=settings.feedback,
-                orbit_correction=self.orbit_correction,
-                orbit_corrector_strength_weight=orbit_corrector_strength_weight,
-                orbit_only_if_needed=orbit_only_if_needed,
-                tune_correction=self.tune_correction if settings.alternate_tunes else None,
-                tune_gains=settings.tunes.gains if settings.alternate_tunes else None)
-
-        stages = {}
-        if self.enabled.coupling:
-            coupling = self.coupling_correction
-            stages['coupling'] = coupling, dict(
-                gains=settings.coupling.gains, min_iterations=0,
-                orbit_tune_feedback=make_feedback(coupling.measurement))
-        if self.enabled.optics:
-            optics = self.optics_correction
-            stages['optics'] = optics, dict(
-                gains=settings.optics.gains, noise_margin_sigma=settings.optics.noise_margin_sigma,
-                orbit_tune_feedback=make_feedback(optics.measurement))
-        if self.enabled.chromaticity:
-            stages['chromaticity'] = self.chromaticity_correction, dict(gains=settings.chromaticity.gains)
-        return stages
 
     def _log_iteration(self, iteration, metrics):
         logger.info(f'Outer iteration {iteration}: C-={metrics["coupling"]["c_minus"]:.3g}, '

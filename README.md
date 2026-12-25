@@ -164,7 +164,8 @@ inside the same [nominal_reference](machine_preparation.py) block that
 computes the Twiss table. This keeps errors and correction trims disabled
 throughout preparation and restores the switches on exit.
 
-The `_stages` method lists the active corrections in order.
+`CommissioningCorrection.correct()` runs coupling and optics correction in order,
+then applies chromaticity correction when enabled and the on-momentum goals pass.
 The defaults in [commissioning_settings.py](commissioning_settings.py) use
 the following global criteria.
 

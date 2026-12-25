@@ -185,7 +185,7 @@ def test_goal_checks_use_retained_readings_instead_of_truth():
         optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002))
     for _ in range(3):
-        report = correction.evaluate(measured)
+        report = correction.check_goals(measured)
         assert not report['coupling_target_met']
         assert not report['tune_target_met']
         assert not report['orbit_ready']
