@@ -13,26 +13,27 @@ def phase_problem(optics_problem):
     module, line, reference = optics_problem
     module.install_optics_knobs(line)
     settings = SimpleNamespace(
+        phase_noise_std=1e-4, interaction_points=['qf0', 'bendd7'],
         phase_scale=1e-4, dispersion_weight=3e3, tune_tol=1e-5,
         ir_phase_weight=5., ir_half_length=.2, rcond=1e-5, max_trim_change=.5,
         phase_rms_tol=3e-4, phase_max_tol=1e-2, horizontal_dispersion_rms_tol=1e-3)
-    measurement = module.PhaseOpticsMeasurement(
-        line, reference, observation_names=['qd5', 'qf0', 'qf3', 'driftf1'],
-        noise_std=1e-4, rng=np.random.default_rng(12346))
-    return module, line, reference, measurement, settings
+    return module, line, reference, np.random.default_rng(12346), settings
 
 
 def build(problem, response=None):
-    module, line, reference, measurement, settings = problem
-    return module.build_phase_optics_corr_optimizer(
-        line, reference, measurement=measurement,
-        interaction_points=['qf0', 'bendd7'], settings=settings, response=response)
+    module, line, reference, rng, settings = problem
+    return module.build_optics_correction(
+        line, reference, settings=settings, observation_names=['qd5', 'qf0', 'qf3', 'driftf1'],
+        rng=rng, dispersion_measurement=None, tune_measurement=None, response=response)
 
 
 def test_phase_noise_is_per_pair_and_snapshot(phase_problem, monkeypatch):
-    _, line, reference, measurement, _ = phase_problem
-    state = deepcopy(measurement.rng.bit_generator.state)
-    optimizer = build(phase_problem)
+    _, line, reference, rng, _ = phase_problem
+    state = deepcopy(rng.bit_generator.state)
+    correction = build(phase_problem)
+    optimizer, measurement = correction.optimizer, correction.measurement
+    assert optimizer.actions == [measurement]
+    assert not hasattr(optimizer, 'measurement')
     assert measurement.rng.bit_generator.state == state
     assert measurement.bpm_names == ['qf0', 'driftf1', 'qf3', 'qd5']
     clean = measurement.from_twiss(reference, ideal=True)
@@ -66,7 +67,7 @@ def test_phase_noise_is_per_pair_and_snapshot(phase_problem, monkeypatch):
 
 
 def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypatch):
-    _, line, reference, measurement, _ = phase_problem
+    _, line, reference, _, _ = phase_problem
     original_twiss = line.twiss4d
     def unexpected(*args, **kwargs):
         pytest.fail('Model preparation must not track or probe knobs')
@@ -75,7 +76,8 @@ def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypa
         context.setattr(line, 'twiss4d', unexpected)
         context.setattr(line, 'set', unexpected)
         line['on_corr_optics'] = 0.
-        optimizer = build(phase_problem)
+        correction = build(phase_problem)
+        optimizer, measurement = correction.optimizer, correction.measurement
     line['on_corr_optics'] = 1.
     matrix = optimizer.response.matrix
     np.testing.assert_allclose(matrix[:4].sum(axis=0), matrix[-2], atol=1e-13)
@@ -99,8 +101,8 @@ def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypa
 
 def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_path):
     from response_cache import CachedResponses, save_optimizer_responses
-    module, _, reference, measurement, settings = phase_problem
-    full = build(phase_problem)
+    module, _, reference, _, settings = phase_problem
+    full = build(phase_problem).optimizer
     make_targets = module.build_phase_optics_targets
     make_vary = module.build_phase_optics_vary
     # Leave out both neighbors of the closing phase pair. Its end BPM must
@@ -118,12 +120,13 @@ def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_pa
 
     monkeypatch.setattr(module, 'build_phase_optics_targets', targets)
     monkeypatch.setattr(module, 'build_phase_optics_vary', varies)
-    opt = build(phase_problem)
+    opt = build(phase_problem).optimizer
     expected = full.response.matrix[np.ix_(rows, columns)]
     np.testing.assert_array_equal(opt.response.matrix, expected)
     save_optimizer_responses(tmp_path, {'optics': opt})
     cached = CachedResponses(tmp_path)['optics']
-    opt = build(phase_problem, response=cached)
+    correction = build(phase_problem, response=cached)
+    opt, measurement = correction.optimizer, correction.measurement
     measured = measurement.from_twiss(reference, ideal=True)
     measured['qy'] += 1e-5
     measured.dmux[-1] += 3e-4
@@ -141,7 +144,7 @@ def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_pa
     np.testing.assert_allclose(opt.correction_direction(measured), step, atol=1e-12)
     # Adding a single target changes the response, while preserving existing rows.
     rows.insert(1, 10)
-    expanded = build(phase_problem)
+    expanded = build(phase_problem).optimizer
     np.testing.assert_array_equal(expanded.response.matrix, full.response.matrix[np.ix_(rows, columns)])
     with pytest.raises(ValueError, match='Response shape'):
         build(phase_problem, response=cached)
@@ -149,9 +152,9 @@ def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_pa
 
 
 def test_global_fit_replays_saved_knobs_for_solve_score_and_prediction(phase_problem, monkeypatch):
-    module, line, reference, measurement, settings = phase_problem
-    opt = build(phase_problem)
-    correction = module.OpticsCorrection(line, optimizer=opt)
+    _, line, reference, _, settings = phase_problem
+    correction = build(phase_problem)
+    opt, measurement = correction.optimizer, correction.measurement
     measured = measurement.from_twiss(reference, ideal=True)
     measured.dmux[0] += 2e-4
     knobs = correction.knobs
@@ -185,7 +188,7 @@ def test_global_fit_replays_saved_knobs_for_solve_score_and_prediction(phase_pro
 
 
 def test_repeated_phase_target_shares_one_noise_draw(phase_problem, monkeypatch):
-    module, _, reference, measurement, _ = phase_problem
+    module, _, reference, _, _ = phase_problem
     make_targets = module.build_phase_optics_targets
     def targets(*args):
         first = make_targets(*args)[0]
@@ -193,8 +196,9 @@ def test_repeated_phase_target_shares_one_noise_draw(phase_problem, monkeypatch)
         second.tag = 'same reading'
         return [first, second]
     monkeypatch.setattr(module, 'build_phase_optics_targets', targets)
-    opt = build(phase_problem)
-    measured = measurement.from_twiss(reference, ideal=True)
+    correction = build(phase_problem)
+    opt = correction.optimizer
+    measured = correction.measurement.from_twiss(reference, ideal=True)
     measured.uncertainty['dmux'] = 1e-4
     measured.dmux[0] += 2e-4
     both = opt.compute_metrics(measured)
@@ -208,9 +212,10 @@ def test_repeated_phase_target_shares_one_noise_draw(phase_problem, monkeypatch)
 
 
 def test_phase_objective_weights_variance_and_goal(phase_problem):
-    _, _, reference, measurement, settings = phase_problem
-    optimizer = build(phase_problem)
-    measured = measurement.from_twiss(reference, ideal=True)
+    _, _, reference, _, settings = phase_problem
+    correction = build(phase_problem)
+    optimizer = correction.optimizer
+    measured = correction.measurement.from_twiss(reference, ideal=True)
     weights = np.array([target.weight for target in optimizer.targets])
     a = np.array([5., 1., 1., 5.])
     np.testing.assert_allclose(weights[:8], np.tile(a/1e-4/2, 2))
@@ -245,9 +250,10 @@ def test_phase_objective_weights_variance_and_goal(phase_problem):
 ])
 def test_phase_tolerance_changes_goal_without_changing_objective_or_svd(
         phase_problem, quantity, tolerance, error, limit):
-    _, _, reference, measurement, settings = phase_problem
-    optimizer = build(phase_problem)
-    measured = measurement.from_twiss(reference, ideal=True)
+    _, _, reference, _, settings = phase_problem
+    correction = build(phase_problem)
+    optimizer = correction.optimizer
+    measured = correction.measurement.from_twiss(reference, ideal=True)
     measured[quantity] += error
     weights = [target.weight for target in optimizer.targets]
     objective = optimizer.compute_metrics(measured)['objective']
@@ -262,9 +268,9 @@ def test_phase_tolerance_changes_goal_without_changing_objective_or_svd(
 
 
 def test_phase_direction_reuses_svd_and_scales_whole_step(phase_problem, monkeypatch):
-    module, line, reference, measurement, settings = phase_problem
-    optimizer = build(phase_problem)
-    correction = module.OpticsCorrection(line, optimizer=optimizer)
+    _, line, reference, _, settings = phase_problem
+    correction = build(phase_problem)
+    optimizer, measurement = correction.optimizer, correction.measurement
     measured = measurement.from_twiss(reference, ideal=True)
     measured.dmux[:] += np.array([.1, -.2, .15, -.05])
     measured.dx[:] += .01

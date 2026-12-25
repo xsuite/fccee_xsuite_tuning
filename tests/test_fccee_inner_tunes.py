@@ -19,11 +19,11 @@ def inner(problem, monkeypatch):
     tune_module = importlib.import_module('corr_tune')
     def errors(tw):
         return np.array([tw.qx-.31, tw.qy-.32])
-    p.tunes = SimpleNamespace(measurement=tune_module.TuneMeasurement(p.line), vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
+    p.tunes = SimpleNamespace(vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
         goal=lambda tw, *, metrics=None: np.all(abs(errors(tw)) < 1e-5),
         compute_metrics=lambda tw, **kw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)),
         correction_direction=lambda tw, **kw: -errors(tw))
-    p.tune_correction = tune_module.TuneCorrection(p.line, optimizer=p.tunes)
+    p.tune_correction = tune_module.TuneCorrection(p.line, measurement=tune_module.TuneMeasurement(p.line), optimizer=p.tunes)
     p.combined = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
         orbit_corrector_strength_weight=100., tune_correction=p.tune_correction, tune_gains=(1., .5, .25))
     monkeypatch.setattr(p.line, 'twiss4d', lambda **kw: p.snapshot().twiss)
@@ -249,11 +249,11 @@ def test_reused_feedback_inherits_gains_per_call(inner):
 
 def test_miswired_feedback_fails_before_any_readout(inner):
     p = inner
-    feedback = GlobalOrbitTuneFeedback(p.tunes.measurement, tune_correction=p.tune_correction)
+    feedback = GlobalOrbitTuneFeedback(p.tune_correction.measurement, tune_correction=p.tune_correction)
     with pytest.raises(ValueError, match='correction measurement'):
         p.run(orbit_tune_feedback=feedback)
     with pytest.raises(ValueError, match='own feedback'):
-        p.tune_correction.correct(measured=p.tunes.measurement.from_twiss(p.snapshot().twiss),
+        p.tune_correction.correct(measured=p.tune_correction.measurement.from_twiss(p.snapshot().twiss),
             gains=(1.,), max_iterations=1, orbit_tune_feedback=feedback)
     assert not p.orbit_calls and p.draws == 0
     assert p.line['quad'] == 1. and p.line['tune_x'] == 0.
@@ -277,7 +277,7 @@ def test_coupling_can_use_the_same_inner_tune_correction(inner):
     p = inner
     module = importlib.import_module('corr_coupling')
     measurement = SyntheticMeasurement(p.line, readout=lambda tw: dict(f1001=tw.quad+0j, f1010=0j))
-    optimizer = SimpleNamespace(measurement=measurement, vary=p.optics.vary,
+    optimizer = SimpleNamespace(vary=p.optics.vary,
         reference_measurement=measurement.from_twiss(p.snapshot().twiss, ideal=True),
         compute_metrics=lambda tw: dict(c_minus=tw.c_minus, dy_rms=.1,
                                         coupling_rms=np.array([abs(tw.quad), 0.]), coupling_ip=0., dy_ip=0.),
@@ -285,10 +285,10 @@ def test_coupling_can_use_the_same_inner_tune_correction(inner):
         objective=lambda tw, **kw: tw.quad**2+tw.kick**2,
         correction_direction=lambda tw, **kw: np.array([-2*tw.quad]))
     optimizer.goal = partial(module.goal, optimizer)
-    correction = module.CouplingCorrection(p.line, optimizer=optimizer)
+    correction = module.CouplingCorrection(p.line, measurement=measurement, optimizer=optimizer)
     feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=p.cleanup,
         orbit_corrector_strength_weight=100., tune_correction=p.tune_correction, tune_gains=(1., .5))
-    result = correction.correct(measured=optimizer.measurement.from_twiss(p.snapshot().twiss),
+    result = correction.correct(measured=measurement.from_twiss(p.snapshot().twiss),
         max_iterations=1, gains=(.25,), rescale_tunes=True, orbit_tune_feedback=feedback)
     trial, = result.report['trials']
     assert trial['accepted'] and trial['tunes']['target_met']

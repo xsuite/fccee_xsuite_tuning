@@ -38,7 +38,7 @@ def problem(monkeypatch, tmp_path):
 
         def twiss4d(self, **kwargs):
             return SimpleNamespace(factor=self.values['nominal'], particle_on_co=object(),
-                                   c_minus=p.c_minus, original_ready=True)
+                                   c_minus=p.c_minus, original_ready=True, dqx=1., dqy=2.)
 
     line = Line()
     line.set(scan.strengths(5.))
@@ -269,17 +269,23 @@ def test_family_builder_restores_failed_probe_and_never_switches_for_cache(probl
     monkeypatch.setattr(type(line), '__setitem__', lambda obj, k, v: obj.values.update({k: v}), raising=False)
     cached = object()
 
-    def optimizer(*, response, **kwargs):
-        if response is None:
-            assert line[knob] == 0. and line['enabled'] == 1.
-            line[knob] = 123.
-            raise RuntimeError('probe failed')
-        assert response is cached
-        return SimpleNamespace(measurement=object(), vary=[SimpleNamespace(name=knob)])
+    reference = SimpleNamespace(qx=.31, qy=.32, dqx=1., dqy=2.)
 
-    monkeypatch.setattr(module, 'build_' + stage + '_corr_optimizer', optimizer)
+    def fail_probe():
+        assert line[knob] == 0. and line['enabled'] == 1.
+        line[knob] = 123.
+        raise RuntimeError('probe failed')
+
+    def set_response(response):
+        assert response is cached
+
+    def optimizer(*, vary, action_results, **kwargs):
+        return SimpleNamespace(actions=list(action_results), vary=vary,
+                               build_response=fail_probe, set_response=set_response)
+
+    monkeypatch.setattr(module, 'CorrectionOptimizer', optimizer)
     with pytest.raises(RuntimeError, match='probe failed'):
-        build(line, object(), settings=settings)
+        build(line, reference, settings=settings)
     assert line.values == expected
 
     def unexpected(*args, **kwargs):
@@ -287,8 +293,8 @@ def test_family_builder_restores_failed_probe_and_never_switches_for_cache(probl
 
     monkeypatch.setattr(line, 'set', unexpected)
     monkeypatch.setattr(type(line), '__setitem__', unexpected)
-    correction = build(line, object(), settings=settings, response=cached)
-    assert correction.measurement is correction.optimizer.measurement
+    correction = build(line, reference, settings=settings, response=cached)
+    assert correction.optimizer.actions == [correction.measurement]
     assert correction.knobs == [knob]
 
 
@@ -332,7 +338,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
             return object()
 
     def optimizer(name, measurement):
-        return SimpleNamespace(measurement=measurement, vary=[SimpleNamespace(name=name)],
+        return SimpleNamespace(actions=[measurement], vary=[SimpleNamespace(name=name)],
                                response=Response(name), settings=SimpleNamespace(c_minus_tol=.003),
                                c_minus_tol=.003, dy_rms_tol=.003)
 
@@ -352,23 +358,29 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         line['tune'] = 123.  # Stand in for a probe that changed the installed trim.
         return optimizer('tune', kwargs['measurement'])
 
-    monkeypatch.setattr(module.corr_orbit, 'build_orbit_corr_optimizer', orbit_optimizer)
-    monkeypatch.setattr(module.corr_coupling, 'build_coupling_corr_optimizer',
-                        lambda **kw: optimizer('skew', kw['measurement']))
-    monkeypatch.setattr(module.corr_optics, 'PhaseOpticsMeasurement', lambda **kw: SimpleNamespace(**kw))
-    monkeypatch.setattr(module.corr_optics, 'build_phase_optics_corr_optimizer',
-                        lambda **kw: optimizer('quad', kw['measurement']))
-    monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
-    def chromaticity(**kwargs):
+    def stage(cls, name):
+        def build(line, reference, **kwargs):
+            measurement = SimpleNamespace(**kwargs)
+            return cls(line, measurement=measurement, optimizer=optimizer(name, measurement))
+        return build
+
+    def chromaticity(*, action_results, **kwargs):
         assert line['chrom'] == 0. and line['on_chromaticity'] == 1.
         assert line['on_errors'] == line['on_tunes'] == 0.
-        return optimizer('chrom', SimpleNamespace())
-    monkeypatch.setattr(module.corr_chromaticity, 'build_chromaticity_corr_optimizer', chromaticity)
+        opt = optimizer('chrom', next(iter(action_results)))
+        opt.build_response = lambda: opt.response
+        opt.set_response = lambda response: None
+        return opt
+
+    monkeypatch.setattr(module.corr_orbit, 'build_orbit_corr_optimizer', orbit_optimizer)
+    monkeypatch.setattr(module.corr_coupling, 'build_coupling_correction',
+                        stage(module.corr_coupling.CouplingCorrection, 'skew'))
+    monkeypatch.setattr(module.corr_optics, 'build_optics_correction',
+                        stage(module.corr_optics.OpticsCorrection, 'quad'))
+    monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
+    monkeypatch.setattr(module.corr_chromaticity, 'CorrectionOptimizer', chromaticity)
     from commissioning_settings import make_commissioning_settings
-    settings = SimpleNamespace(orbit=make_commissioning_settings().orbit,
-        coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003, rdt_noise_std=1.25e-3), tunes=None,
-        optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()),
-        chromaticity=SimpleNamespace(delta_chrom=2e-4))
+    settings = make_commissioning_settings()
     options = dict(settings=settings, measurement_rngs=problem.rng)
     if fail_svd:
         with pytest.raises(RuntimeError, match='SVD failed'):
@@ -378,7 +390,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.orbit_cleanup.correction is correction.orbit_correction
         assert correction.orbit_measurement is orbit_measurements[0]
         assert correction.orbit_correction.measurement is correction.orbit_measurement
-        assert all(opt.measurement is correction.orbit_measurement for opt in correction.orbit_correction.optimizers)
+        assert all(opt.actions == [correction.orbit_measurement] for opt in correction.orbit_correction.optimizers)
         assert correction.reference_twiss.factor == 5.
         assert correction.coupling_optimizer.c_minus_tol == .003
         assert correction.coupling_optimizer.dy_rms_tol == .003

@@ -212,9 +212,11 @@ the individual readings at each momentum.
   five global `install_*_knobs` functions once per line. IP stages reuse
   installed trims.
 - **Construction.** Call `build_<stage>_correction(line, reference, ...)`
-  to get a configured correction. The module owns the stage measurement,
-  optimizer and fit definition. [CommissioningCorrection](commissioning_correction.py)
-  supplies shared instruments, random streams and cached responses. For a
+  to get a configured correction. The correction holds its measurement
+  and optimizer separately. The targets register the measurement as an
+  Xdeps action, so the optimizer can use a reading supplied by the correction.
+  [CommissioningCorrection](commissioning_correction.py) supplies shared
+  instruments, random streams and cached responses. For a
   clean reference, 100b uses the same builders without cached responses.
   The IP builders require the prepared response and its specification.
 - **Execution.** The workflow supplies stage-specific inputs and feedback.

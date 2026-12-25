@@ -46,7 +46,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             calls.append(self.name)
             assert kwargs['max_iterations'] == 1
             feedback = kwargs['orbit_tune_feedback']
-            assert feedback.measurement is (optics if self.name == 'optics' else coupling).measurement
+            assert feedback.measurement is self.measurement
             assert feedback.orbit_correction is orbit_correction
             assert feedback.tune_correction is correction.tune_correction
             assert feedback.tune_gains == (1.,)
@@ -76,19 +76,17 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
             report = dict(status='interrupted' if mode == 'interrupt' else 'converged',
                           iterations_attempted=int(changed), orbit_failures=0, trials=[])
             result = SimpleNamespace(twiss=current, report=report)
-            measurement = optics.measurement if self.name == 'optics' else coupling.measurement
-            result.measurement = measurement.from_twiss(current) if changed else kwargs['measured']
+            result.measurement = self.measurement.from_twiss(current) if changed else kwargs['measured']
             return result
 
     current = twiss()
     line = SimpleNamespace(get=lambda names: [state[name] for name in names])
-    coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), compute_metrics=coupling_metrics,
+    coupling = SimpleNamespace(compute_metrics=coupling_metrics,
         settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
         c_minus_tol=.003, dy_rms_tol=.003)
     coupling.goal = partial(module.corr_coupling.goal, coupling)
     optics = SimpleNamespace(compute_metrics=optics_metrics,
-        goal=lambda m, *, metrics=None: m.twiss.phase < .0003 and abs(m.twiss.tune) < 1e-5,
-        measurement=SyntheticMeasurement(line, readout=measured))
+        goal=lambda m, *, metrics=None: m.twiss.phase < .0003 and abs(m.twiss.tune) < 1e-5)
     orbit_correction = SimpleNamespace(measurement=SyntheticMeasurement(line),
         optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002))
@@ -96,11 +94,10 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         self.orbit_correction = orbit_correction
         self.coupling_optimizer = coupling
         self.optics_optimizer = optics
-        self.tune_optimizer = SimpleNamespace(measurement=SyntheticMeasurement(line),
-            goal=lambda tw: abs(tw.tune) < 1e-5)
-        self.tune_correction = Stage('tunes')
-        self.coupling_correction = Stage('coupling', self.coupling_optimizer.measurement)
-        self.optics_correction = Stage('optics', self.optics_optimizer.measurement)
+        self.tune_optimizer = SimpleNamespace(goal=lambda tw: abs(tw.tune) < 1e-5)
+        self.tune_correction = Stage('tunes', SyntheticMeasurement(line))
+        self.coupling_correction = Stage('coupling', SyntheticMeasurement(line))
+        self.optics_correction = Stage('optics', SyntheticMeasurement(line, readout=measured))
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
     correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
@@ -108,7 +105,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
         tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True, feedback=FeedbackSettings())
     if mode == 'polish':
-        measured = optics.measurement.from_twiss(current)
+        measured = correction.optics_correction.measurement.from_twiss(current)
         assert correction.evaluate(measured)['coupling_target_met']
         correction.coupling_optimizer.c_minus_tol = 3e-4
         assert not correction.evaluate(measured)['coupling_target_met']
@@ -169,12 +166,12 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
                                          gains=(.5,), rescale_tunes=True)
     def prepare(self, **kwargs):
         self.orbit_correction = SimpleNamespace(measurement=measurement)
-        self.coupling_optimizer = SimpleNamespace(measurement=measurement, settings=coupling_settings, c_minus_tol=.003)
-        self.optics_optimizer = SimpleNamespace(measurement=measurement)
+        self.coupling_optimizer = SimpleNamespace(settings=coupling_settings, c_minus_tol=.003)
+        self.optics_optimizer = SimpleNamespace()
         self.tune_optimizer = None
         self.tune_correction = Stage('tunes')
-        self.coupling_correction = Stage('coupling', self.coupling_optimizer.measurement)
-        self.optics_correction = Stage('optics', self.optics_optimizer.measurement)
+        self.coupling_correction = Stage('coupling', measurement)
+        self.optics_correction = Stage('optics', measurement)
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
     correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
@@ -206,10 +203,10 @@ def test_disabled_stage_goal_does_not_block_enabled_goals(monkeypatch, disabled_
     calls = []
     twiss = SimpleNamespace(**state, particle_on_co=object(), bx=np.zeros(2), by=np.zeros(2), kick=2e-6)
     phase = SyntheticMeasurement(line)
-    coupling = SimpleNamespace(measurement=SyntheticMeasurement(line), c_minus_tol=.0003,
+    coupling = SimpleNamespace(c_minus_tol=.0003,
         compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)),
         goal=lambda m, *, metrics=None: m.c_minus < .0003)
-    optics = SimpleNamespace(measurement=phase, goal=lambda m, *, metrics=None: disabled_stage != 'optics',
+    optics = SimpleNamespace(goal=lambda m, *, metrics=None: disabled_stage != 'optics',
         compute_metrics=lambda m: dict(phase_rms=np.zeros(2), dx_rms=0., tune_error=np.zeros(2)))
 
     class Stage(SyntheticStage):
@@ -220,12 +217,12 @@ def test_disabled_stage_goal_does_not_block_enabled_goals(monkeypatch, disabled_
 
     def prepare(self, **kwargs):
         self.coupling_optimizer, self.optics_optimizer = coupling, optics
-        self.tune_optimizer = SimpleNamespace(measurement=phase, goal=lambda m: True)
+        self.tune_optimizer = SimpleNamespace(goal=lambda m: True)
         self.orbit_correction = SimpleNamespace(measurement=phase,
             optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
             settings=SimpleNamespace(max_bpm_rms=1e-4, max_bpm_abs=.002))
-        self.tune_correction = Stage('tunes')
-        self.coupling_correction = Stage('coupling', coupling.measurement)
+        self.tune_correction = Stage('tunes', phase)
+        self.coupling_correction = Stage('coupling', SyntheticMeasurement(line))
         self.optics_correction = Stage('optics', phase)
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
@@ -253,13 +250,13 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
     def twiss():
         return SimpleNamespace(**state, particle_on_co=object(), bx=np.zeros(2), by=np.zeros(2), kick=2e-6)
     phase = SyntheticMeasurement(line)
-    coupling = SimpleNamespace(measurement=phase, c_minus_tol=.003,
+    coupling = SimpleNamespace(c_minus_tol=.003,
         compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)),
         goal=lambda m, *, metrics=None: m.c_minus < .003)
-    optics = SimpleNamespace(measurement=phase, goal=lambda m, *, metrics=None: True,
+    optics = SimpleNamespace(goal=lambda m, *, metrics=None: True,
         compute_metrics=lambda m: dict(phase_rms=np.zeros(2), dx_rms=0., tune_error=np.zeros(2)))
     qprime = SyntheticMeasurement(line, readout=lambda tw: reads.append(tw.c_minus) or {})
-    chromaticity = SimpleNamespace(measurement=qprime, goal=lambda m, *, metrics=None: abs(m.dqx) < .1,
+    chromaticity = SimpleNamespace(goal=lambda m, *, metrics=None: abs(m.dqx) < .1,
         compute_metrics=lambda m: dict(chromaticity_error=[m.dqx, 0.], objective=m.dqx**2))
     class Stage(SyntheticStage):
         def correct(self, *, measured, **kwargs):
@@ -279,12 +276,12 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
                 report=dict(status='converged', orbit_failures=0))
     def prepare(self, **kwargs):
         self.coupling_optimizer, self.optics_optimizer = coupling, optics
-        self.tune_optimizer = SimpleNamespace(measurement=phase, goal=lambda m: True)
+        self.tune_optimizer = SimpleNamespace(goal=lambda m: True)
         self.orbit_correction = SimpleNamespace(measurement=phase,
             optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
             settings=SimpleNamespace(max_bpm_rms=1e-4, max_bpm_abs=.002))
-        self.tune_correction = Stage('tunes')
-        self.coupling_correction = Stage('coupling', coupling.measurement)
+        self.tune_correction = Stage('tunes', phase)
+        self.coupling_correction = Stage('coupling', phase)
         self.optics_correction = Stage('optics', phase)
         self.chromaticity_optimizer, self.chromaticity_correction = chromaticity, Stage('chromaticity', qprime)
         self.knob_names = ['revision']

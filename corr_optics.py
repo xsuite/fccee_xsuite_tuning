@@ -37,10 +37,28 @@ def build_optics_correction(line, reference, *, settings, observation_names, rng
         line=line, reference=reference, observation_names=observation_names,
         noise_std=settings.phase_noise_std, rng=rng,
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
-    optimizer = build_phase_optics_corr_optimizer(
-        line=line, reference=reference, measurement=measurement, settings=settings,
-        interaction_points=settings.interaction_points, response=response)
-    return OpticsCorrection(line, optimizer=optimizer)
+    target_values = measurement.from_twiss(reference, ideal=True)
+    targets = build_phase_optics_targets(
+        measurement, target_values, settings.interaction_points, settings)
+    vary = build_phase_optics_vary(line)
+
+    optimizer = CorrectionOptimizer(
+        line=line, reference_twiss=reference, settings=settings,
+        action_results={measurement: target_values},
+        compute_metrics=phase_metrics, goal=phase_goal, print_metrics=print_phase_metrics,
+        name='phase advances, horizontal dispersion and tunes',
+        vary=vary, targets=targets)
+    optimizer.reference_measurement = target_values
+    optimizer.rcond = settings.rcond
+    optimizer.phase_rms_tol = settings.phase_rms_tol
+    optimizer.phase_max_tol = settings.phase_max_tol
+    optimizer.horizontal_dispersion_rms_tol = settings.horizontal_dispersion_rms_tol
+    optimizer.tune_tol = settings.tune_tol
+
+    if response is None:
+        response = phase_optics_response(optimizer, measurement.bpm_names)
+    optimizer.set_response(response)
+    return OpticsCorrection(line, measurement=measurement, optimizer=optimizer)
 
 
 class OpticsCorrection(Correction):
@@ -174,42 +192,16 @@ def build_phase_optics_vary(line):
     return [xt.Vary(knob, step=1e-7, weight=1.) for knob in knobs]
 
 
-def phase_optics_response(optimizer):
+def phase_optics_response(optimizer, bpm_names):
     """Calculate the physical derivatives in the optimizer's row and column order."""
-    measurement = optimizer.measurement
-    line = measurement.line
+    line = optimizer.line
     circuits = line.metadata['correction_knobs']['optics']
     magnets = dict(zip(circuits['knobs'], circuits['quadrupoles'], strict=True))
     quadrupoles = [magnets[v.name] for v in optimizer.vary]
     matrix, _ = normal_quadrupole_response(
-        line, optimizer.reference, quadrupoles, phase_at=measurement.bpm_names,
+        line, optimizer.reference, quadrupoles, phase_at=bpm_names,
         targets=optimizer.targets)
     return matrix
-
-
-def build_phase_optics_corr_optimizer(line, reference, *, measurement,
-                                      interaction_points, settings, response=None):
-    """Use a prepared response or integrate the clean thick-quadrupole model."""
-    measurement.reference_twiss = reference
-    target_values = measurement.from_twiss(reference, ideal=True)
-    targets = build_phase_optics_targets(measurement, target_values, interaction_points, settings)
-    optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference, settings=settings,
-        action_results={measurement: target_values},
-        compute_metrics=phase_metrics, goal=phase_goal, print_metrics=print_phase_metrics,
-        name='phase advances, horizontal dispersion and tunes',
-        vary=build_phase_optics_vary(line), targets=targets)
-    optimizer.measurement = measurement
-    optimizer.reference_measurement = target_values
-    if response is None:
-        response = phase_optics_response(optimizer)
-    optimizer.rcond = settings.rcond
-    optimizer.phase_rms_tol = settings.phase_rms_tol
-    optimizer.phase_max_tol = settings.phase_max_tol
-    optimizer.horizontal_dispersion_rms_tol = settings.horizontal_dispersion_rms_tol
-    optimizer.tune_tol = settings.tune_tol
-    optimizer.set_response(response)
-    return optimizer
 
 
 def phase_diagnostics(optimizer, measured):

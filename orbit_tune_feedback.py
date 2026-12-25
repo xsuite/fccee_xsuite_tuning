@@ -267,7 +267,7 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
     """Restore the incoming lattice-frame orbit and tunes using the nominal responses."""
 
     def __init__(self, line, reference, baseline, responses, *, settings=IPFeedbackSettings()):
-        from corr_tune import TuneCorrection, build_tune_corr_optimizer
+        from corr_tune import TuneCorrection, TuneMeasurement, build_tune_corr_optimizer
         super().__init__(settings)
         self.line, self.reference, self.base = line, reference, baseline
         measurement = OrbitMeasurement(line, apply_alignment=False)
@@ -284,8 +284,10 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
             optimizers.append(opt)
             self.indices[plane] = baseline.rows.indices[opt.monitor_names]
         self.orbit_correction = OrbitCorrection(line, optimizers=optimizers, measurement=measurement)
-        tunes = build_tune_corr_optimizer(line, baseline, response=responses['tunes'], tunes_only=True)
-        self.tune_correction = TuneCorrection(line, optimizer=tunes)
+        tune_measurement = TuneMeasurement(line, reference=baseline)
+        tunes = build_tune_corr_optimizer(line, baseline, measurement=tune_measurement,
+                                          response=responses['tunes'], tunes_only=True)
+        self.tune_correction = TuneCorrection(line, measurement=tune_measurement, optimizer=tunes)
         self.names = self.knob_names
         self.original = np.array(line.get(self.names), float)
         self._retain(entrance.acquisition)

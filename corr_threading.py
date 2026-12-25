@@ -506,7 +506,6 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
         compute_metrics=compute_metrics, goal=goal, print_metrics=print_metrics,
         name=f'trajectory {plane}', vary=vary, targets=targets)
     optimizer.plane = plane
-    optimizer.measurement = measurement
     optimizer.mask_correctable = mask_correctable
     optimizer.rcond = rcond
     optimizer.set_response(response[mask_correctable])

@@ -145,11 +145,11 @@ def waist_spec(response):
 
 def prepare_waist_response(optimizer, *, settings, allow_build, event):
     """Prepare the actual Xdeps response, including the factors used during correction."""
-    reference = optimizer.measurement.reference
+    reference = optimizer.correction.reference
     directory, inputs = ip_directory(reference.reference_dir, settings)
     steps = [v.step for v in optimizer.vary]
     metadata = dict(steps=steps, reference_sha256=inputs['reference_sha256'],
-                    taper=optimizer.measurement.line.metadata['commissioning']['fixed_taper_sha256'],
+                    taper=optimizer.line.metadata['commissioning']['fixed_taper_sha256'],
                     radiation_method=reference.twiss_kwargs['radiation_method'], delta0=reference.twiss_kwargs['delta0'],
                     reference_tunes=[reference.twiss.qx, reference.twiss.qy, reference.twiss.qs])
     if (directory/'responses.json').is_file():

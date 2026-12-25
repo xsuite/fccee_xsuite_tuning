@@ -75,7 +75,6 @@ class MultiMomentumCorrection(Correction):
             vary=measurement.vary, targets=measurement.objectives, constraints=measurement.constraints,
             action_results={measurement: self.measured}, goal=goal,
             compute_metrics=lambda opt, measured: opt.correction.metrics(measured))
-        optimizer.measurement = measurement
         optimizer.correction = self
         measurement.bind_response(optimizer, response)
         self.optimizer = optimizer

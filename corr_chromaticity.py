@@ -1,8 +1,5 @@
 """Chromaticity correction using four sextupole family offsets."""
 
-from copy import copy
-from types import SimpleNamespace
-
 import numpy as np
 import xtrack as xt
 
@@ -15,12 +12,6 @@ from correction_knobs import install_correction_knob, nominal_family_probes
 
 __all__ = ['install_chromaticity_knobs', 'build_chromaticity_correction', 'ChromaticityCorrection']
 
-
-DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
-    chromaticity_tol=0.1,
-    response_step=1e-4,
-    rcond=1e-8,
-)
 
 SEXTUPOLE_FAMILY_KNOBS = ('ksf1', 'ksf2', 'ksd1', 'ksd2')
 
@@ -45,11 +36,28 @@ def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
 
 def build_chromaticity_correction(line, reference, *, settings, response=None):
     """Build the Q-prime fit using the same momentum step for probes and readout."""
+    measurement = ChromaticityMeasurement(line, delta_chrom=settings.delta_chrom)
+    knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
+    measurement.reference_twiss = reference
     with nominal_family_probes(line, 'chromaticity', response):
-        optimizer = build_chromaticity_corr_optimizer(
-            line=line, reference=reference, settings=settings, response=response,
-            delta_chrom=settings.delta_chrom)
-    return ChromaticityCorrection(line, optimizer=optimizer)
+        target_values = measurement.from_twiss(reference, ideal=True)
+        targets = build_chromaticity_targets(measurement, target_values, settings)
+        vary = [xt.Vary(knob, step=settings.response_step) for knob in knobs]
+        optimizer = CorrectionOptimizer(
+            line=line, reference_twiss=reference, settings=settings,
+            action_results={measurement: target_values},
+            compute_metrics=compute_metrics, goal=goal, print_metrics=print_metrics,
+            name='chromaticity',
+            vary=vary, targets=targets)
+        optimizer.reference_measurement = target_values
+        optimizer.ideal_chromaticities = np.array([target_values.dqx, target_values.dqy])
+        optimizer.chromaticity_tol = settings.chromaticity_tol
+        optimizer.rcond = settings.rcond
+        if response is None:
+            with measurement.ideal_probes():
+                response = optimizer.build_response()
+        optimizer.set_response(response)
+    return ChromaticityCorrection(line, measurement=measurement, optimizer=optimizer)
 
 
 class ChromaticityCorrection(Correction):
@@ -84,42 +92,6 @@ class ChromaticityMeasurement(Measurement):
 def build_chromaticity_targets(measurement, reference, settings):
     return [measurement.target(key, value=reference[key], tol=settings.chromaticity_tol, tag=key)
             for key in ('dqx', 'dqy')]
-
-
-def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measurement=None,
-                                      response=None, knobs=None, **twiss_kwargs):
-    """Build a fixed family response and target the aligned machine's chromaticities.
-
-    The shared reference includes chromaticities at nominal nonlinear strength.
-    The caller chooses when to apply the correction. response accepts a raw
-    matrix or exported Xdeps response data, including SVD, bypassing knob probes.
-    """
-    if settings is None:
-        settings = copy(DEFAULT_CHROMATICITY_CORR_SETTINGS)
-    if knobs is None:
-        knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
-    measurement = measurement or ChromaticityMeasurement(
-        line, delta_chrom=twiss_kwargs.get('delta_chrom', 2e-4))
-    measurement.reference_twiss = reference
-    target_values = measurement.from_twiss(reference, ideal=True)
-    targets = build_chromaticity_targets(measurement, target_values, settings)
-    vary = [xt.Vary(knob, step=settings.response_step) for knob in knobs]
-    optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference, settings=settings,
-        action_results={measurement: target_values},
-        compute_metrics=compute_metrics, goal=goal, print_metrics=print_metrics,
-        name='chromaticity',
-        vary=vary, targets=targets)
-    optimizer.measurement = measurement
-    optimizer.reference_measurement = target_values
-    optimizer.ideal_chromaticities = np.array([target_values.dqx, target_values.dqy])
-    optimizer.chromaticity_tol = settings.chromaticity_tol
-    optimizer.rcond = settings.rcond
-    if response is None:
-        with measurement.ideal_probes(**twiss_kwargs):
-            response = optimizer.build_response()
-    optimizer.set_response(response)
-    return optimizer
 
 
 def compute_metrics(optimizer, tw, **fit_options):

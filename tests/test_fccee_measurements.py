@@ -174,13 +174,14 @@ def test_goal_checks_use_retained_readings_instead_of_truth():
     measured = measurement.from_twiss(truth)
     correction = CommissioningCorrection.__new__(CommissioningCorrection)
     correction.enabled = SimpleNamespace(coupling=True, optics=True, chromaticity=False)
-    correction.coupling_optimizer = SimpleNamespace(measurement=measurement,
+    correction.coupling_correction = SimpleNamespace(measurement=measurement)
+    correction.coupling_optimizer = SimpleNamespace(
         settings=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003),
         goal=lambda m, *, metrics=None: abs(m.c_minus) < .003,
         compute_metrics=lambda m: dict(c_minus=m.c_minus, dy_rms=0., coupling_rms=np.zeros(2)))
     correction.optics_optimizer = SimpleNamespace(compute_metrics=lambda m: {}, goal=lambda m, *, metrics=None: True)
-    correction.tune_optimizer = SimpleNamespace(measurement=measurement,
-        goal=lambda m: abs(m.tune_error) < 1e-5)
+    correction.tune_correction = SimpleNamespace(measurement=measurement)
+    correction.tune_optimizer = SimpleNamespace(goal=lambda m: abs(m.tune_error) < 1e-5)
     correction.orbit_correction = SimpleNamespace(measurement=measurement,
         optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002))

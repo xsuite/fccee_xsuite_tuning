@@ -38,7 +38,8 @@ def build_chromatic_optics_correction(line, reference, feedback, settings, ip_se
     """Bind the nominal response and the guards from the preceding IP stages."""
     correction = ChromaticOpticsEvaluation(line, reference, feedback, settings, ip_settings,
                                            spec, waist=waist, joint_fit=joint_fit, initial_off=initial_off)
-    build_chromatic_optics_optimizer(correction, response)
+    correction.build_optimizer(response, name='Chromatic optics', reference_twiss=correction.base,
+                               settings=settings, goal=goal)
     return correction
 
 
@@ -493,10 +494,3 @@ class ChromaticOpticsMeasurement(MultiMomentumMeasurement):
 def goal(optimizer, measured):
     """The reading passes the independent optics guards. Cost is checked separately."""
     return not optimizer.correction.failures(measured)
-
-
-def build_chromatic_optics_optimizer(correction, response):
-    """Bind the nominal cache without reevaluating the machine or changing its layout."""
-    return correction.build_optimizer(response, name='Chromatic optics',
-                                      reference_twiss=correction.base,
-                                      settings=correction.settings, goal=goal)

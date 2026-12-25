@@ -143,8 +143,8 @@ class CommissioningCorrection:
         # Read coupling and tunes from the same acquisition as the phase optics.
         acquisition = measured_optics.acquisition
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
-        measured_coupling = coupling.measurement.read(acquisition)
-        measured_tunes = tunes.measurement.read(acquisition)
+        measured_coupling = self.coupling_correction.measurement.read(acquisition)
+        measured_tunes = self.tune_correction.measurement.read(acquisition)
 
         # Collect coupling and phase-optics metrics for the report.
         coupling_metrics = coupling.compute_metrics(measured_coupling)
@@ -170,7 +170,7 @@ class CommissioningCorrection:
         chromaticity_metrics = None
         chromaticity_target_met = None
         if self.enabled.chromaticity and on_momentum_ready:
-            measured_chromaticity = self.chromaticity_optimizer.measurement.read(acquisition)
+            measured_chromaticity = self.chromaticity_correction.measurement.read(acquisition)
             chromaticity_metrics = {key: np.asarray(value).tolist() for key, value in
                 self.chromaticity_optimizer.compute_metrics(measured_chromaticity).items()}
             chromaticity_target_met = self.chromaticity_optimizer.goal(

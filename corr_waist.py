@@ -161,7 +161,7 @@ def waist_goal(optimizer, measured, *, metrics=None):
 
 
 def waist_metrics(optimizer, measured):
-    measurement = optimizer.measurement
+    measurement = optimizer.correction.measurement
     optics = measurement.optics.read(measured.acquisition)
     metrics = ip_metrics(optics, measurement.reference)
     obs = measurement.reference.bpm_indices
@@ -229,7 +229,7 @@ class WaistMeasurement(Measurement):
 
     def run(self, allow_failure=False):
         """Xdeps action entry point, including ideal finite-difference probes."""
-        return self.optimizer.correction.measure(ideal=self._probe_kwargs is not None)
+        return self.correction.measure(ideal=self._probe_kwargs is not None)
 
 
 def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, columns=slice(None),
@@ -248,10 +248,9 @@ def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, 
         line=line, reference_twiss=reference.twiss, settings=settings, name='IP waist',
         vary=vary, targets=targets, action_results={measurement: target_values},
         compute_metrics=waist_metrics, goal=waist_goal)
-    optimizer.measurement = measurement
     optimizer.reference_measurement = target_values
     optimizer.rcond = 0.
-    measurement.optimizer = optimizer
+    measurement.correction = correction
     optimizer.correction = correction
     correction.optimizer = optimizer
     correction.retain_entrance(entrance)
@@ -261,10 +260,10 @@ def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, 
 def measure_waist_response(optimizer):
     """Xdeps uses Target order and physical Vary.step for centered differences."""
     try:
-        with optimizer.measurement.ideal_probes():
+        with optimizer.correction.measurement.ideal_probes():
             return optimizer.build_response().matrix
     finally:
-        optimizer.measurement.feedback.reset()
+        optimizer.correction.feedback.reset()
 
 
 def _nominal_columns(reference_dir, settings, columns):
@@ -282,7 +281,7 @@ def prepare_waist_matrix(optimizer, settings, report):
     count = min(settings.response_workers, len(optimizer.vary))
     if count == 1:
         return measure_waist_response(optimizer)
-    reference = optimizer.measurement.reference
+    reference = optimizer.correction.reference
     rows = tuple(t.tag for t in optimizer.targets)
     probes = [(v.name, v.step) for v in optimizer.vary]
     matrix = np.empty((len(rows), len(probes)))

@@ -35,7 +35,17 @@ def build_chromatic_dy_and_coupling_correction(line, reference, feedback, settin
     if correction.spec != spec:
         keys = sorted(k for k in set(spec) | set(correction.spec) if correction.spec.get(k) != spec.get(k))
         raise ValueError(f'Chromatic Dy and coupling response metadata mismatch: {keys}')
-    build_chromatic_dy_and_coupling_optimizer(correction, response)
+    optimizer = correction.build_optimizer(
+        response, name='Chromatic Dy and coupling', reference_twiss=correction.last_twiss,
+        settings=fit, goal=goal)
+    # Keep the measured limits, then tighten only the optimizer's bound copies.
+    correction.constraints = []
+    for constraint in optimizer.constraints:
+        if constraint.kind == 'callable':
+            continue
+        correction.constraints.extend(dict(name=constraint.tag, **g) for g in constraint.groups())
+        if constraint.tag in ('ip_dy', 'f1001', 'f1010'):
+            constraint.limit = constraint.limit * (1 - fit.skew_margin)
     return correction
 
 
@@ -435,21 +445,6 @@ def skew_probe_sources():
 def goal(optimizer, measured):
     """Include the final C- check, even when gain trials defer it."""
     return not optimizer.correction.acceptance(measured)
-
-
-def build_chromatic_dy_and_coupling_optimizer(ev, response):
-    """Bind the fixed skew response once, at the incoming waist machine."""
-    opt = ev.build_optimizer(response, name='Chromatic Dy and coupling',
-                             reference_twiss=ev.last_twiss, settings=ev.fit, goal=goal)
-    # Keep the measured limits, then tighten only the optimizer's bound copies.
-    ev.constraints = []
-    for constraint in opt.constraints:
-        if constraint.kind == 'callable':
-            continue
-        ev.constraints.extend(dict(name=constraint.tag, **g) for g in constraint.groups())
-        if constraint.tag in ('ip_dy', 'f1001', 'f1010'):
-            constraint.limit = constraint.limit * (1 - ev.fit.skew_margin)
-    return opt
 
 
 def propose(correction, measured):

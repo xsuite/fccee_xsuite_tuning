@@ -49,7 +49,7 @@ def skew_machine(tmp_path, monkeypatch):
 
 def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     from corr_chromatic_dy_and_coupling import (
-        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_optimizer)
+        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_correction)
     from ip_references import measure_chromatic_columns
 
     line, reference, feedback, settings, machine, history = skew_machine
@@ -65,10 +65,9 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     monkeypatch.setattr(nominal.measurement.optics.coupling_measurement, '_apply_noise', perturb)
     matrix = measure_chromatic_columns(nominal, slice(None), lambda msg: None)
     assert not calls
-    correction = ChromaticDyAndCouplingCorrection(
-        line, reference, feedback, settings, fit)
-    assert correction.spec == nominal.spec
-    opt = build_chromatic_dy_and_coupling_optimizer(correction, dict(matrix=matrix))
+    correction = build_chromatic_dy_and_coupling_correction(
+        line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
+    opt = correction.optimizer
     # The phase constraints use the BPM real and imaginary parts. C- itself
     # stays out of the response and of the regularized least-squares fit.
     assert not any('cminus' in tag for tag in opt.response.rows)
@@ -182,16 +181,21 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
 
     line, reference, feedback, settings, _, _ = skew_machine
     fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
-    correction = skew.ChromaticDyAndCouplingCorrection(
-        line, reference, feedback, settings, fit)
-    response = dict(matrix=np.zeros((len(correction.measurement.readings), 1)))
+    nominal = skew.ChromaticDyAndCouplingCorrection(
+        line, reference, feedback, settings, fit, nominal=True)
+    matrix = np.zeros((len(nominal.measurement.readings), 1))
+
+    def build(matrix):
+        return skew.build_chromatic_dy_and_coupling_correction(
+            line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
+
+    with pytest.raises(ValueError, match='response shape'):
+        build(matrix[:-1])
+    correction = build(matrix)
     failure = dict(success=False, rejected='Nonlinear C- constraints')
     monkeypatch.setattr(skew, 'propose', lambda *args, **kwargs: (None, failure))
     monkeypatch.setattr(correction, 'measure', lambda: pytest.fail('Unexpected trial'))
     rows = []
-    with pytest.raises(ValueError, match='response shape'):
-        skew.build_chromatic_dy_and_coupling_optimizer(correction, dict(matrix=response['matrix'][:-1]))
-    skew.build_chromatic_dy_and_coupling_optimizer(correction, response)
     result = correction.correct(report=rows.append)
     assert result['attempts'] == len(correction.history) == 1
     assert not rows[0]['accepted']
@@ -237,7 +241,7 @@ def test_bpm_coupling_observable_gradient_and_tune_refresh():
 
 def skew_problem(machine, *, initial, **options):
     from corr_chromatic_dy_and_coupling import (
-        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_optimizer)
+        ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_correction)
     from ip_references import measure_chromatic_columns
 
     line, reference, feedback, settings, _, _ = machine
@@ -248,10 +252,8 @@ def skew_problem(machine, *, initial, **options):
     matrix = measure_chromatic_columns(nominal, slice(None), lambda _: None)
     line.set('skew', initial)
     feedback.base = line.twiss()
-    correction = ChromaticDyAndCouplingCorrection(line, reference, feedback, settings, fit)
-    assert correction.spec == nominal.spec
-    build_chromatic_dy_and_coupling_optimizer(correction, dict(matrix=matrix))
-    return correction
+    return build_chromatic_dy_and_coupling_correction(
+        line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
 
 
 def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):

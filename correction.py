@@ -30,10 +30,10 @@ class Correction:
     retry_set_errors = True
     error_format = staticmethod(str)
 
-    def __init__(self, line, *, optimizer):
+    def __init__(self, line, *, measurement, optimizer):
         self.line = line
         self.optimizer = optimizer
-        self.measurement = optimizer.measurement
+        self.measurement = measurement
         self.knobs = [vary.name for vary in optimizer.vary]
 
     @property
@@ -162,7 +162,7 @@ class Correction:
 
     def _constrained_step(self, measured, *, max_scaled_step, return_info):
         return self.optimizer.compute_constrained_lstsq_step(
-            action_results={self.optimizer.measurement: measured},
+            action_results=[measured],
             max_scaled_step=max_scaled_step, return_info=return_info,
             **self._fit_options(measured))
 

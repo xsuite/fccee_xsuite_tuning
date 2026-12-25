@@ -123,12 +123,20 @@ def coupling_response_problem(coupling_problem, monkeypatch):
     return module, line, knobs, matrix, reference, evaluate
 
 
+def build_correction(module, line, reference, *, settings=None, response=None):
+    settings = copy(settings or module.DEFAULT_COUPLING_CORR_SETTINGS)
+    settings.rdt_noise_std = 0.
+    return module.build_coupling_correction(
+        line, reference, observation_names=['sd', 'sf.0'], settings=settings,
+        rng=None, dispersion_measurement=None, tune_measurement=None, response=response)
+
+
 def test_coupling_targets_match_response_in_observation_order(coupling_response_problem):
     module, line, knobs, matrix, reference, evaluate = coupling_response_problem
-    opt = module.build_coupling_corr_optimizer(
-        line, reference, observation_names=['sd', 'sf.0'])
-    assert opt.actions == [opt.measurement] and opt.action_twiss is None
-    assert all(target.action is opt.measurement for target in opt.targets)
+    correction = build_correction(module, line, reference)
+    opt = correction.optimizer
+    assert opt.actions == [correction.measurement] and opt.action_twiss is None
+    assert all(target.action is correction.measurement for target in opt.targets)
     expected = matrix[[0, 2, 4, 6, 8, 1, 3, 5, 7, 9]]
     np.testing.assert_array_equal(opt.response.matrix, expected)
     settings = opt.settings
@@ -157,15 +165,15 @@ def test_coupling_targets_and_varies_drive_response_cache_and_step(
         return [by_key[key] for key in selected]
 
     def build(response=None):
-        return module.build_coupling_corr_optimizer(
-            line, reference, observation_names=['sd', 'sf.0'], response=response)
+        return build_correction(module, line, reference, response=response)
 
     monkeypatch.setattr(module, 'build_coupling_targets', targets)
     monkeypatch.setattr(module, 'build_coupling_vary', lambda *args: original_vary(*args)[::-1])
-    opt = build()
+    correction = build()
+    opt = correction.optimizer
     np.testing.assert_array_equal(opt.response.matrix, blocks[[9, 2, 4], ::-1])
     np.testing.assert_allclose([v.weight for v in opt.vary], [2., .5])
-    measured = opt.measurement.from_twiss(evaluate())
+    measured = correction.measurement.from_twiss(evaluate())
     measured.f1010[0] += .01j
     assert opt.objective(measured) == 0.
     np.testing.assert_array_equal(opt.correction_direction(measured), [0., 0.])
@@ -173,7 +181,7 @@ def test_coupling_targets_and_varies_drive_response_cache_and_step(
 
     # Adding one row to the definition also changes the objective and step.
     selected.insert(1, ('f1010.imag', 'sf.0'))
-    expanded = build()
+    expanded = build().optimizer
     expected = blocks[[9, 7, 2, 4], ::-1]
     np.testing.assert_array_equal(expanded.response.matrix, expected)
     with pytest.raises(ValueError, match='Response shape'):
@@ -183,7 +191,7 @@ def test_coupling_targets_and_varies_drive_response_cache_and_step(
         pytest.fail('Cache reuse must skip analytical derivatives and SVD factorization')
     monkeypatch.setattr(module, 'skew_quadrupole_derivatives', unexpected)
     monkeypatch.setattr(np.linalg, 'svd', unexpected)
-    restored = build(CachedResponses(tmp_path)['coupling'])
+    restored = build(CachedResponses(tmp_path)['coupling']).optimizer
     assert restored.objective(measured) == pytest.approx(.01**2 / 2)
     step = np.linalg.lstsq(expected, [0., -.01, 0., 0.], rcond=None)[0]
     np.testing.assert_allclose(restored.correction_direction(measured), step, atol=1e-14)
@@ -192,14 +200,13 @@ def test_coupling_targets_and_varies_drive_response_cache_and_step(
 def test_coupling_acceptance_uses_active_weights_and_original_reading(
         coupling_response_problem, commissioning_settings):
     module, line, _, _, reference, evaluate = coupling_response_problem
-    opt = module.build_coupling_corr_optimizer(
-        line, reference, observation_names=['sd', 'sf.0'], settings=commissioning_settings)
-    correction = module.CouplingCorrection(line, optimizer=opt)
+    correction = build_correction(module, line, reference, settings=commissioning_settings)
+    opt = correction.optimizer
     correction.rescale_tunes = True
-    before = opt.measurement.from_twiss(evaluate())
+    before = correction.measurement.from_twiss(evaluate())
     before['qx'] += .05
     before.f1001[2] += .01
-    after = opt.measurement.from_twiss(evaluate())
+    after = correction.measurement.from_twiss(evaluate())
     after.dy[0] += .002
     correction._direction(before)
     assert correction._metrics(before)['objective'] == pytest.approx(.01**2/2)
@@ -233,11 +240,9 @@ def commissioning_settings(coupling_response_problem):
 def test_commissioning_direction_rescales_residuals_and_reuses_svd(
         coupling_response_problem, commissioning_settings, monkeypatch):
     module, line, knobs, matrix, reference, evaluate = coupling_response_problem
-    opt = module.build_coupling_corr_optimizer(
-        line=line, reference=reference, observation_names=['sd', 'sf.0'],
-        settings=commissioning_settings)
+    correction = build_correction(module, line, reference, settings=commissioning_settings)
+    opt = correction.optimizer
     assert opt.rcond == 1e-6
-    correction = module.CouplingCorrection(line, optimizer=opt)
     weights = np.tile([1., 1., 1., 1., 10.], 2) / np.sqrt(2)
     scales = np.array([.5, 2.])
     response = matrix[[0, 2, 4, 6, 8, 1, 3, 5, 7, 9]]
@@ -250,7 +255,7 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
     monkeypatch.setattr(np.linalg, 'svd', unexpected)
     line.set(knobs, [.002, -.001])
     before = np.array(line.get(knobs))
-    tw = opt.measurement.from_twiss(evaluate())
+    tw = correction.measurement.from_twiss(evaluate())
     original = {key: tw[key].copy() for key in ('f1001', 'f1010', 'dy')}
     subset = tw.rows[['sd', 'sf.0']]
     for key in ('f1001', 'f1010'):
@@ -294,15 +299,14 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
 
 def test_coupling_tolerance_changes_goal_without_changing_objective_or_svd(coupling_response_problem):
     module, line, _, _, reference, evaluate = coupling_response_problem
-    optimizer = module.build_coupling_corr_optimizer(
-        line=line, reference=reference, observation_names=['sd', 'sf.0'])
+    correction = build_correction(module, line, reference)
+    optimizer = correction.optimizer
     optimizer.c_minus_tol = .003
     twiss = evaluate()
-    measured = optimizer.measurement.from_twiss(twiss)
+    measured = correction.measurement.from_twiss(twiss)
     weights = [target.weight for target in optimizer.targets]
     objective = optimizer.objective(measured)
     svd = optimizer.response.svd
-    correction = module.CouplingCorrection(line, optimizer=optimizer)
     assert optimizer.goal(measured) and correction._goal(measured)
     optimizer.c_minus_tol = 3e-4
     assert not optimizer.goal(measured) and not correction._goal(measured)
@@ -321,6 +325,5 @@ def test_builder_does_not_probe_or_change_trims(coupling_response_problem, monke
     monkeypatch.setattr(line, 'twiss4d', unexpected)
     monkeypatch.setattr(line, 'twiss', unexpected)
     monkeypatch.setattr(line, 'set', unexpected)
-    module.build_coupling_corr_optimizer(
-        line=line, reference=reference, observation_names=['sd', 'sf.0'])
+    build_correction(module, line, reference)
     np.testing.assert_array_equal(line.get(knobs), saved)

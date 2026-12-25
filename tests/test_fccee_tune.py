@@ -94,15 +94,16 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
 
     reference = evaluate()
     monkeypatch.setattr(line, 'twiss', evaluate)
-    optimizer = tune_module.build_tune_corr_optimizer(line, reference)
-    assert optimizer.actions == [optimizer.measurement] and optimizer.action_twiss is None
-    assert all(target.action is optimizer.measurement for target in optimizer.targets)
+    measurement = tune_module.TuneMeasurement(line)
+    optimizer = tune_module.build_tune_corr_optimizer(line, reference, measurement=measurement)
+    assert optimizer.actions == [measurement] and optimizer.action_twiss is None
+    assert all(target.action is measurement for target in optimizer.targets)
     np.testing.assert_allclose(optimizer.response.matrix, [[1., 0.], [0., 2.]], atol=1e-8)
     np.testing.assert_array_equal(line.get(knobs), [0., 0.])
     assert calls == [None, orbit, orbit, orbit, orbit]  # Reference and +/- for each trim.
     assert optimizer.goal(reference)
     line.set(knobs, [.03, -.02])
-    current = optimizer.measurement.from_twiss(evaluate())
+    current = measurement.from_twiss(evaluate())
     cached = optimizer.response.svd
     def unexpected(*args, **kwargs):
         pytest.fail('A tune direction must not track or refactorize')
@@ -138,9 +139,10 @@ def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkey
         return [qy, extra, qx]
 
     monkeypatch.setattr(tune_module, 'build_tune_targets', targets)
+    measurement = tune_module.TuneMeasurement(line)
     def build(response=None):
         return tune_module.build_tune_corr_optimizer(
-            line, reference, tune_knobs=knobs[::-1], response=response)
+            line, reference, measurement=measurement, tune_knobs=knobs[::-1], response=response)
 
     opt = build()
     assert len(calls) == 5
@@ -149,13 +151,13 @@ def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkey
     save_optimizer_responses(tmp_path, {'tunes': opt})
     np.testing.assert_allclose(np.load(tmp_path/'tunes_matrix.npy'), matrix, atol=1e-9)
     preserved = tune_module.build_tune_corr_optimizer(
-        line, reference, response=CachedResponses(tmp_path)['tunes'], tunes_only=True)
+        line, reference, measurement=measurement, response=CachedResponses(tmp_path)['tunes'], tunes_only=True)
     np.testing.assert_allclose(preserved.response.matrix, np.diag([1., 2.]))
     assert [t.tag for t in preserved.targets] == ['qx', 'qy']
     np.testing.assert_allclose(preserved.correction_direction(
-        preserved.measurement.from_twiss(reference)), 0.)
+        measurement.from_twiss(reference)), 0.)
     cached = build(CachedResponses(tmp_path)['tunes'])
-    measured = cached.measurement.from_twiss(reference)
+    measured = measurement.from_twiss(reference)
     assert cached.compute_metrics(measured)['objective'] == pytest.approx(.05**2)
     assert cached.goal(measured)  # Physical tune criteria are independent of the extra row.
     weighted = np.array([10., 5., 10.])[:, None] * matrix
@@ -163,7 +165,7 @@ def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkey
     np.testing.assert_allclose(cached.correction_direction(measured), expected)
     assert len(calls) == 5
 
-    correction = tune_module.TuneCorrection(line, optimizer=cached)
+    correction = tune_module.TuneCorrection(line, measurement=measurement, optimizer=cached)
     result = correction.scan(co_guess=reference.particle_on_co, tune_step=.01)
     for trial in result.report['trials']:
         x, y = trial['tune_offset']
@@ -181,14 +183,13 @@ def tune_scan(tune_module, monkeypatch):
     jacobian = np.array([[100., 30.], [-20., 80.]])
     weights, scales = np.array([2., 3.]), np.array([.1, .2])
     optimizer = SimpleNamespace(
-        measurement=tune_module.TuneMeasurement(line),
         vary=[SimpleNamespace(name=name, weight=weight, active=True)
               for name, weight in zip(('tune_x', 'tune_y'), scales)],
         targets=[SimpleNamespace(tag=key, weight=w, active=True)
                  for key, w in zip(('qx', 'qy'), weights)], rcond=0.,
         response=SimpleNamespace(svd=SVD(weights[:, None]*jacobian*scales)),
         compute_metrics=lambda tw: dict(tune_error=np.array([tw.qx-.31, tw.qy-.32])))
-    correction = tune_module.TuneCorrection(line, optimizer=optimizer)
+    correction = tune_module.TuneCorrection(line, measurement=tune_module.TuneMeasurement(line), optimizer=optimizer)
     guess, calls = object(), []
 
     def measure(*, chrom, co_guess):

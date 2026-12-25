@@ -122,7 +122,8 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     # The two probes and the final set() each reset before installing the trims.
     assert len(resets) == 3
     assert not calls
-    opt = normal.build_chromatic_optics_optimizer(correction, dict(matrix=column[:, None]))
+    opt = correction.build_optimizer(dict(matrix=column[:, None]), name='Chromatic optics',
+                                     reference_twiss=correction.base, settings=settings, goal=normal.goal)
     # Binding keeps each physical limit intact, including vector bounds and norms.
     for declared, bound in zip(measurement.constraints, opt.constraints, strict=True):
         assert (bound.tag, bound.kind) == (declared.tag, declared.kind)
@@ -217,7 +218,8 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     monkeypatch.setattr(normal, 'nominal_feedback', lambda *args: feedback)
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'off', lambda *a, **kw: {.003: None})
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'metrics', lambda ev, measured=None: {})
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'failures', lambda ev, measured=None: [])
+    monkeypatch.setattr(normal.ChromaticOpticsEvaluation, 'issues', lambda ev, metrics: [])
+    monkeypatch.setattr(normal.ChromaticOpticsEvaluation, 'failures', lambda ev, measured=None: [])
 
     def measure(ev, *args, **kwargs):
         start = np.array(line.get(ev.knobs))
@@ -236,8 +238,9 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
             tmp_path, settings=settings, ip_settings=ip, allow_build=build)[1:3]
 
     def correct(spec, response):
-        ev = normal.ChromaticOpticsCorrection(line, reference, feedback, settings, ip, spec)
-        normal.build_chromatic_optics_optimizer(ev, response)
+        ev = normal.build_chromatic_optics_correction(
+            line, reference, feedback, settings, ip, response=response, spec=spec,
+            waist=None, joint_fit=None)
         result = ev.correct()
         assert result is ev.result
         assert result['attempts'] == ev.iterations_attempted == len(ev.history)
@@ -263,7 +266,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
             return twiss(), [len(acquisitions)]
 
         patch.setattr(feedback, 'correct', run_feedback)
-        patch.setattr(normal.ChromaticOpticsCorrection, 'failures',
+        patch.setattr(normal.ChromaticOpticsEvaluation, 'failures',
                       lambda ev, measured: ['guard'] if measured[0.]['error'] != -2. else [])
         ev, rejected = correct(original, response)
         assert rejected['accepted_steps'] == 0 and len(acquisitions) == 6

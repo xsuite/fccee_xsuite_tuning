@@ -84,10 +84,11 @@ def test_turn_boundary_corrects_only_final_window_and_uses_distinct_visits(bound
     for plane, prefix, opt in zip('xy', ('h', 'v'), result.optimizers):
         assert [vary.name for vary in opt.vary] == [f'trim_{prefix}6', f'trim_{prefix}7',
                                                    f'trim_{prefix}_end']
-        assert all(target.action is opt.measurement and target.value == 0.
+        measurement, = opt.actions
+        assert all(target.action is measurement and target.value == 0.
                    and target.weight == 1. for target in opt.targets)
         assert opt.rcond == 1e-10
-        target_values = [target.eval({opt.measurement: result.trajectory}) for target in opt.targets]
+        target_values = [target.eval({measurement: result.trajectory}) for target in opt.targets]
         np.testing.assert_array_equal(target_values, result.trajectory['b' + plane][opt.mask_correctable])
         assert ('b' + plane, ('bpm0', 1)) in [target.tar for target in opt.targets]
         assert ('b' + plane, ('bpm0', 0)) not in [target.tar for target in opt.targets]

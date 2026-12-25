@@ -358,7 +358,7 @@ def build_orbit_targets(measurement, plane, monitors, vary, settings, target_orb
 
 def orbit_fit_response(optimizer):
     """Select physical kicks by Vary name and place BPM and trim rows in Target order."""
-    circuits = optimizer.measurement.line.metadata['correction_knobs']['orbit'][optimizer.plane]
+    circuits = optimizer.line.metadata['correction_knobs']['orbit'][optimizer.plane]
     magnets = dict(zip(circuits['knobs'], circuits['correctors'], strict=True))
     correctors = [magnets[name] for name in optimizer.knob_names]
     bpm = orbit_response(optimizer.reference, optimizer.monitor_names, correctors, optimizer.plane)
@@ -422,7 +422,6 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
         name=f'orbit {plane}',
         vary=vary, targets=targets)
     optimizer.plane = plane
-    optimizer.measurement = measurement
     optimizer.knob_names = [v.name for v in optimizer.vary]
     optimizer.bpm_rows = []
     for i, target in enumerate(optimizer.targets):

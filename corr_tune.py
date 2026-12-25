@@ -47,10 +47,12 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
 
 def build_tune_correction(line, reference, *, settings, measurement=None, response=None):
     """Build the tune fit from a prepared response or probe the nominal families."""
+    if measurement is None:
+        measurement = TuneMeasurement(line, reference=reference)
     with nominal_family_probes(line, 'tunes', response):
         optimizer = build_tune_corr_optimizer(
             line=line, reference=reference, settings=settings, measurement=measurement, response=response)
-    return TuneCorrection(line, optimizer=optimizer)
+    return TuneCorrection(line, measurement=measurement, optimizer=optimizer)
 
 
 class TuneCorrection(Correction):
@@ -156,14 +158,13 @@ def build_tune_preservation_targets(measurement, reference, settings):
             for key in ('qx', 'qy')]
 
 
-def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None,
+def build_tune_corr_optimizer(line, reference, *, measurement, settings=None,
                               response=None, tune_knobs=None, tunes_only=False, **twiss_kwargs):
     """Build tune correction; response accepts a raw matrix or exported Xdeps data."""
     if settings is None:
         settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
     if tune_knobs is None:
         tune_knobs = line.metadata['correction_knobs']['tunes']['knobs']
-    measurement = measurement or TuneMeasurement(line)
     measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
     builder = build_tune_preservation_targets if tunes_only else build_tune_targets
@@ -176,7 +177,6 @@ def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=Non
         print_metrics=print_metrics,
         name='tunes',
         vary=vary, targets=targets)
-    optimizer.measurement = measurement
     optimizer.reference_measurement = target_values
     optimizer.rcond = 0.
     if response is None:

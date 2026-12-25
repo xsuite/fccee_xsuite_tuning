@@ -40,17 +40,18 @@ def problem(monkeypatch, temp_context_default_func):
         return SimpleNamespace(orbit=measure(), report=dict(ready=True))
 
     monkeypatch.setattr(line, 'twiss4d', measure)
-    p.optimizer = SimpleNamespace(measurement=module.TuneMeasurement(line), vary=[SimpleNamespace(name=key) for key in ('tune_x', 'tune_y')],
+    p.measurement = module.TuneMeasurement(line)
+    p.optimizer = SimpleNamespace(vary=[SimpleNamespace(name=key) for key in ('tune_x', 'tune_y')],
         goal=lambda tw, *, metrics=None: np.all(abs(errors(tw)) < 1e-5),
         compute_metrics=lambda tw, **kw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)), correction_direction=direction)
     p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.TuneCorrection(line, optimizer=p.optimizer)
-    p.feedback = GlobalOrbitTuneFeedback(p.optimizer.measurement, orbit_correction=p.cleanup,
+    p.correction = module.TuneCorrection(line, measurement=p.measurement, optimizer=p.optimizer)
+    p.feedback = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
                                          orbit_corrector_strength_weight=100.)
     p.measure = measure
-    p.run = lambda: p.correction.correct(measured=p.optimizer.measurement.from_twiss(measure()),
+    p.run = lambda: p.correction.correct(measured=p.measurement.from_twiss(measure()),
         max_iterations=1, gains=(1., .5, .25), orbit_tune_feedback=p.feedback)
     return p
 
@@ -120,8 +121,8 @@ def test_tunes_skip_a_satisfied_goal(problem):
 def test_tune_correction_without_orbit(problem):
     p = problem
     module = importlib.import_module('corr_tune')
-    correction = module.TuneCorrection(p.line, optimizer=p.optimizer)
-    result = correction.correct(measured=p.optimizer.measurement.from_twiss(p.measure()), max_iterations=1, gains=(1.,))
+    correction = module.TuneCorrection(p.line, measurement=p.measurement, optimizer=p.optimizer)
+    result = correction.correct(measured=p.measurement.from_twiss(p.measure()), max_iterations=1, gains=(1.,))
     assert result.report['target_met'] and result.report['orbit_ready'] is None
     assert not p.orbit_calls
     np.testing.assert_allclose(p.line.get(['tune_x', 'tune_y', 'orbit']), [0., 0., 0.], atol=1e-15)

@@ -1,6 +1,5 @@
 """Coupling and vertical dispersion: setup, metrics, goals and reporting."""
 
-from copy import copy
 from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
@@ -58,10 +57,29 @@ def build_coupling_correction(line, reference, *, settings, observation_names, r
     measurement = CouplingMeasurement(
         line, rdt_noise_std=settings.rdt_noise_std, rng=rng,
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
-    optimizer = build_coupling_corr_optimizer(
-        line=line, reference=reference, measurement=measurement, settings=settings,
-        observation_names=observation_names, response=response)
-    return CouplingCorrection(line, optimizer=optimizer)
+    measurement.reference_twiss = reference
+    target_values = measurement.from_twiss(reference, ideal=True)
+    targets = build_coupling_targets(measurement, target_values, observation_names, settings)
+
+    circuits = line.metadata['correction_knobs']['coupling']
+    optics = skew_quadrupole_optics(line, reference, circuits['magnet_groups'])
+    vary = build_coupling_vary(circuits['knobs'], optics['scale'])
+    optimizer = CorrectionOptimizer(
+        line=line, reference_twiss=reference, settings=settings,
+        action_results={measurement: target_values},
+        compute_metrics=compute_metrics, goal=goal,
+        print_metrics=print_metrics,
+        name='coupling and vertical dispersion', vary=vary, targets=targets)
+    optimizer.reference_measurement = target_values
+    optimizer.coupling_indices = reference.rows.indices[observation_names]
+    optimizer.rcond = settings.rcond
+    optimizer.c_minus_tol = settings.c_minus_tol
+    optimizer.dy_rms_tol = settings.dispersion_rms_tol
+
+    if response is None:
+        response = coupling_response(optimizer, optics)
+    optimizer.set_response(response)
+    return CouplingCorrection(line, measurement=measurement, optimizer=optimizer)
 
 
 class CouplingCorrection(Correction):
@@ -168,7 +186,7 @@ def build_coupling_vary(knobs, scales):
 
 def coupling_response(optimizer, optics):
     """Select analytical rows and magnet columns in the declared fit order."""
-    knobs = optimizer.measurement.line.metadata['correction_knobs']['coupling']['knobs']
+    knobs = optimizer.line.metadata['correction_knobs']['coupling']['knobs']
     magnet_index = {name: i for i, name in enumerate(knobs)}
     columns = [magnet_index[v.name] for v in optimizer.vary]
     sources = {key: values[columns] for key, values in optics.items()}
@@ -186,48 +204,6 @@ def coupling_response(optimizer, optics):
         return np.vstack([rows[t.tar] for t in optimizer.targets])
     except KeyError as exc:
         raise ValueError(f'No analytical skew quadrupole response for {exc}') from exc
-
-
-def build_coupling_corr_optimizer(line, reference, *, observation_names,
-                                 settings=None, measurement=None, response=None, **twiss_kwargs):
-    """Build on the clean machine, using explicit reference optics.
-
-    response accepts a raw matrix or exported Xdeps response data, including SVD.
-    Knob scales are still derived from the supplied reference.
-
-    The global coordinator supplies clean optics and BPM names.
-    CouplingCorrection owns the gain trials and rollback.
-    """
-    if settings is None:
-        settings = copy(DEFAULT_COUPLING_CORR_SETTINGS)
-    if measurement is None:
-        measurement = CouplingMeasurement(line)
-        measurement.twiss_kwargs.update(twiss_kwargs)
-    measurement.reference_twiss = reference
-    target_values = measurement.from_twiss(reference, ideal=True)
-    targets = build_coupling_targets(measurement, target_values, observation_names, settings)
-
-    circuits = line.metadata['correction_knobs']['coupling']
-    optics = skew_quadrupole_optics(line, reference, circuits['magnet_groups'])
-    vary = build_coupling_vary(circuits['knobs'], optics['scale'])
-    optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference, settings=settings,
-        action_results={measurement: target_values},
-        compute_metrics=compute_metrics, goal=goal,
-        print_metrics=print_metrics,
-        name='coupling and vertical dispersion', vary=vary, targets=targets)
-    optimizer.measurement = measurement
-    optimizer.reference_measurement = target_values
-    optimizer.coupling_indices = reference.rows.indices[observation_names]
-    optimizer.rcond = settings.rcond
-    if response is None:
-        response = coupling_response(optimizer, optics)
-    optimizer.set_response(response)
-
-    optimizer.c_minus_tol = settings.c_minus_tol
-    optimizer.dy_rms_tol = settings.dispersion_rms_tol
-
-    return optimizer
 
 
 def compute_metrics(optimizer, tw):

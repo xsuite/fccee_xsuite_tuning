@@ -51,14 +51,14 @@ def problem(monkeypatch, temp_context_default_func):
         return dict(draw=p.draws, variance=p.variance)
     p.measurement = SyntheticMeasurement(line, readout=readout)
     monkeypatch.setattr(line, 'twiss4d', lambda **kw: snapshot().twiss)
-    p.optics = SimpleNamespace(vary=[SimpleNamespace(name='quad')], measurement=p.measurement,
+    p.optics = SimpleNamespace(vary=[SimpleNamespace(name='quad')],
         settings=SimpleNamespace(max_trim_change=np.inf),
         correction_direction=direction, compute_metrics=metrics,
         goal=lambda measured, *, metrics=None: abs(measured.twiss.quad) < .1 and np.all(abs(errors(measured.twiss)) < 1e-5))
     p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.OpticsCorrection(line, optimizer=p.optics)
+    p.correction = module.OpticsCorrection(line, measurement=p.measurement, optimizer=p.optics)
     p.feedback = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
                                          orbit_corrector_strength_weight=100.)
     p.snapshot = snapshot
@@ -327,7 +327,7 @@ def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem):
 def test_optics_can_run_without_orbit_or_tune_correction(problem):
     p = problem
     module = importlib.import_module('corr_optics')
-    correction = module.OpticsCorrection(line=p.line, optimizer=p.optics)
+    correction = module.OpticsCorrection(line=p.line, measurement=p.measurement, optimizer=p.optics)
     result = correction.correct(measured=p.snapshot(), max_iterations=3, gains=(.5,),
                                 noise_margin_sigma=3.)
     trial, = result.report['trials']

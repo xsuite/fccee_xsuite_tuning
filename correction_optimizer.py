@@ -67,7 +67,7 @@ class CorrectionOptimizer(OptimizeLine):
                              knob_regularization_target=None, knob_values=None):
         """Propose physical increments at the supplied or current knob values."""
         return self.compute_lstsq_step(
-            action_results={self.measurement: measured},
+            action_results=[measured],
             knob_values=knob_values,
             knob_regularization_weight=knob_regularization_weight,
             knob_regularization_target=knob_regularization_target)
