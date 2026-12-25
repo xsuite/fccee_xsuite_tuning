@@ -229,22 +229,23 @@ class OrbitCorrection(Correction):
         # Keep minimizing at this weight even inside the preferred BPM bounds.
         return False
 
-    def _begin_scan(self):
+    def _scan_options(self, dk, current_cost):
         self.retained_objective = self.objective(self.measured)
+        return {}
 
-    def _trial_stop_reason(self, info, accepted):
-        if info.get('small_change'):
+    def _trial_stop_reason(self, trial):
+        if trial.get('small_change'):
             return 'small_objective_change'
 
-    def _record_trial(self, row):
-        if 'objective' in row:
-            row['objective_after'] = row.pop('objective')
+    def _format_trial(self, row):
+        objective = row.pop('objective')
+        if objective is None:
+            del row['metrics']
+        else:
+            row['objective_after'] = objective
         row.pop('small_change', None)
-        self.report['trials'].append(row)
-        logger.debug('Orbit iteration %d, gain %g: %s', row['iteration'], row['gain'], row)
 
-    def _finish_step(self, row, trials, solver, previous):
-        row['trials'] = trials
+    def _finish_step(self, row, solver, previous):
         if self.scan_stop_reason:
             return self.scan_stop_reason
         if not row['accepted']:

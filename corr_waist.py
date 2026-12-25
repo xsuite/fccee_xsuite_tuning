@@ -138,7 +138,6 @@ class WaistCorrection(Correction):
     stage = 'waist'
     default_gains = IP_GAINS
     knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
-    _begin_scan = None
     trial_errors = (ValueError, RuntimeError)
     retry_set_errors = False
 
@@ -177,15 +176,14 @@ class WaistCorrection(Correction):
                       target_met=result['stop_reason'] == 'targets_met')
         return result
 
-    def _scan_options(self, dk):
-        return dict(current_cost=self.retained_objective)
+    def _scan_options(self, dk, current_cost):
+        return {} if current_cost is None else dict(current_cost=current_cost)
 
-    def _finish_step(self, row, trials, solver, previous):
+    def _finish_step(self, row, solver, previous):
         if row['accepted']:
-            self.measured['residual'] = trials[-1]['residual']
+            self.measured['residual'] = row['trials'][-1]['residual']
         reached = self.optimizer.goal(self.measured, metrics=row['metrics'])
-        row.update(target_met=bool(reached), inner_feedback=self.last_feedback,
-                   trial_errors=[trial for trial in trials if 'error' in trial])
+        row.update(target_met=bool(reached), inner_feedback=self.last_feedback)
         if reached:
             return 'targets_met'
         threshold = self.optimizer.settings.minimum_relative_improvement * max(previous, 1.)

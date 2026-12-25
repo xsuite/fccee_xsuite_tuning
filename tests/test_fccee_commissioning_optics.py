@@ -92,7 +92,8 @@ def test_margin_uses_final_state_and_rejection_restores_all_groups(problem, monk
     assert readings[-1] is result.measurement
     assert result.report['status'] == 'converged'
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [0., .1], atol=1e-15)
-    assert p.correction.last_trial is second
+    assert p.correction.last_trial is p.correction.history[-1]['trials'][-1]
+    assert p.correction.last_trial['metrics'] is second['after']
     assert second['after'] is p.correction.retained_metrics
     assert 'metrics' not in second and 'objective' not in second
 
@@ -160,10 +161,27 @@ def test_direct_gain_scan_updates_retained_metrics_and_feedback_report(problem):
     assert accepted and p.correction.measured.twiss.quad == 0.
     assert p.feedback.consecutive_orbit_failures == 0
     trial, = trials
-    assert trial is result.report['trials'][-1] is p.correction.last_trial
-    assert trial['objective_before'] == p.optics.compute_metrics(start)['objective']
-    assert trial['after'] is p.correction.retained_metrics
-    assert trial['orbit']['ready']
+    saved = result.report['trials'][-1]
+    assert trial is p.correction.last_trial
+    assert saved['objective_before'] == p.optics.compute_metrics(start)['objective']
+    assert trial['metrics'] is saved['after'] is p.correction.retained_metrics
+    assert trial['accepted'] and trial['error'] is None
+    assert trial['objective'] == p.correction.retained_objective
+    assert trial['orbit'] is saved['orbit'] and saved['orbit']['ready']
+
+
+def test_feedback_diagnostics_without_report_or_extra_readouts(problem):
+    p = problem
+    p.run(max_iterations=0)
+    p.correction.report = None
+    seen = []
+    accepted, trials = p.correction.scan_gains(np.array([-1.]), gains=(1.,),
+        diagnostics=lambda trial, values, candidate: seen.append((trial['orbit'], candidate)))
+    assert accepted and len(seen) == 1
+    assert seen[0][0] is trials[0]['orbit']
+    assert seen[0][1] is p.correction.measured
+    assert trials[0]['metrics'] is p.correction.retained_metrics
+    assert len(p.orbit_calls) == 2  # Baseline and one gain.
 
 
 @pytest.mark.parametrize('total,consecutive,reason', [
@@ -181,6 +199,9 @@ def test_gain_scan_enforces_orbit_limits_without_trial_report(problem, total, co
     p.cleanup.correct = fail
     accepted, trials = correction.scan_gains(np.array([-1.]), gains=(1., .5, .25))
     assert not accepted and len(trials) == 2
+    for trial in trials:
+        assert not trial['accepted'] and trial['error'] == 'No trial orbit'
+        assert trial['objective'] is trial['metrics'] is None
     assert correction.scan_stop_reason == reason
     assert correction.measured is start
     np.testing.assert_array_equal(p.line.get(correction.knob_names), correction.accepted_knob_values)
@@ -191,7 +212,12 @@ def test_shared_history_and_result_are_per_direction(problem):
     result = p.run()
     correction = p.correction
     step, = correction.history
-    assert step['trials'] == result.report['trials'] and len(step['trials']) == 2
+    assert len(step['trials']) == len(result.report['trials']) == 2
+    for trial, saved in zip(step['trials'], result.report['trials'], strict=True):
+        assert trial['metrics'] is saved['after']
+        assert trial['objective'] == saved['after']['objective']
+        assert trial['accepted'] == saved['accepted']
+        assert trial['error'] is None and 'error' not in saved
     assert step['metrics'] is correction.retained_metrics is result.report['after']
     assert step['objective'] == correction.retained_objective == correction.result['objective']
     assert correction.result['initial_objective'] == result.report['baseline']['objective']

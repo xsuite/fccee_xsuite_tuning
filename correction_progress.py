@@ -35,6 +35,13 @@ def plan_chromatic_optics():
         'event': 'chromatic_optics_planned', 'progress': {}})
 
 
+def _ip_trial(trial):
+    """Save per-gain diagnostics without repeating the direction's metrics."""
+    return {key: value for key, value in trial.items()
+            if key not in ('metrics', 'accepted')
+            and not (key in ('objective', 'error') and value is None)}
+
+
 class CorrectionProgress:
     """Record one correction in the joint IP report or its own progress file."""
 
@@ -60,6 +67,13 @@ class CorrectionProgress:
 
     def record_iteration(self, item):
         """Callback for correction.correct. Publish only the new trial to the viewer."""
+        if 'trials' in item:
+            item = item.copy()
+            trials = item.pop('trials')
+            if self.stage == 'waist':
+                item['trial_errors'] = [_ip_trial(t) for t in trials if t['error'] is not None]
+            else:
+                item['trials'] = [_ip_trial(t) for t in trials]
         if self.stage in ('chromatic_dy_and_coupling', 'retry'):
             item = report_json(item)
         self.row['iterations'].append(item)

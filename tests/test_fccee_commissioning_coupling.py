@@ -113,7 +113,8 @@ def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem,
     assert result.report['after']['dy_rms'] == .1  # Startup has no Dy gate.
     np.testing.assert_allclose(p.line.get(['skew', 'orbit']), [.5, .105])
     np.testing.assert_array_equal(correction.direction, [-2.])
-    assert correction.last_trial is second
+    assert correction.last_trial is correction.history[-1]['trials'][-1]
+    assert correction.last_trial['metrics'] is second['after']
     assert p.line['on_errors'] == p.line['on_nonlinear'] == 1.
 
 

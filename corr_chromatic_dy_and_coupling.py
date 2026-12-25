@@ -224,8 +224,10 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
                       metrics=self.retained_metrics)
         return result
 
-    def _scan_options(self, dk):
+    def _scan_options(self, dk, current_cost):
         """Compare the frozen model and measured coupling at each gain."""
+        if current_cost is None:
+            return {}
         measured = self.measured
         prediction = self.optimizer.response.matrix @ dk
         phase = {c.tag: c for c in self.optimizer.constraints if c.kind == 'callable'}
@@ -240,13 +242,13 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
                 row['feedback'] = candidate.feedback
                 row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
 
-        return dict(**super()._scan_options(dk), diagnostics=add_diagnostics, current_failures=self.fit_failures)
+        return dict(current_cost=current_cost, diagnostics=add_diagnostics, current_failures=self.fit_failures)
 
-    def _finish_step(self, row, trials, solver, previous):
+    def _finish_step(self, row, solver, previous):
         was_feasible = not self.fit_failures
         if row['accepted']:
-            self.fit_failures = trials[-1]['failures']
-        row.update(solver=solver, trials=trials, failures=self.fit_failures,
+            self.fit_failures = row['trials'][-1]['failures']
+        row.update(solver=solver, failures=self.fit_failures,
                    elapsed_s=perf_counter() - self._started)
         if self.direction is None:
             return 'no_feasible_proposal'

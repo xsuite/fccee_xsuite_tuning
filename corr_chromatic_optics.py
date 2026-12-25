@@ -236,11 +236,11 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         return self._iterate(max_iterations=self.optimizer.settings.max_iterations,
                              initial_objective=self.objective(self.measured), report=report)
 
-    def _finish_step(self, row, trials, solver, previous):
+    def _finish_step(self, row, solver, previous):
         if not row['accepted'] and not solver['success']:
             self.restore()
-        failures = trials[-1]['failures'] if row['accepted'] else self.failures(self.measured)
-        row.update(solver=solver, trials=trials, acceptance_failures=failures)
+        failures = row['trials'][-1]['failures'] if row['accepted'] else self.failures(self.measured)
+        row.update(solver=solver, acceptance_failures=failures)
         if not row['accepted']:
             return 'no_improving_trial' if solver['success'] else 'solver_failed'
 

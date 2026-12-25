@@ -106,7 +106,14 @@ def test_gain_scan_retries_from_the_same_point_and_keeps_first_improvement(monke
     accepted, trials = correction.scan_gains(dk)
     assert accepted is True
     assert [t['gain'] for t in trials] == [1., .5, .25]
+    for trial in trials:
+        assert {'gain', 'accepted', 'objective', 'metrics', 'error'} <= trial.keys()
+    assert [t['accepted'] for t in trials] == [False, False, True]
     assert 'failed feedback' in trials[0]['error']
+    assert trials[0]['objective'] is trials[0]['metrics'] is None
+    assert trials[-1] is correction.last_trial
+    assert trials[-1]['metrics'] is correction.retained_metrics
+    assert trials[-1]['error'] is None
     assert trials[2]['objective'] == correction.objective(correction.measured)
     np.testing.assert_allclose(np.array(readings)[:, 0], [.25, 1.25, .75, .5])
     np.testing.assert_array_equal(correction.line.get(correction.knobs), start + .25 * dk)
@@ -592,6 +599,8 @@ def test_waist_targets_stop_without_calibrating_residual_floor(monkeypatch):
     result = opt.correction.correct(report=rows.append)
     assert len(evaluated) == 2  # Initial reading and one accepted step.
     assert result['metrics'] is rows[0]['metrics']
+    assert rows[0]['trials'][-1] is opt.correction.last_trial
+    assert opt.correction.last_trial['metrics'] is result['metrics']
     assert not opt.correction._goal(evaluated[0])
     assert result['stop_reason'] == 'targets_met'
     assert result['accepted_steps'] == 1

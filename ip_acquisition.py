@@ -45,13 +45,12 @@ class MultiMomentumCorrection(Correction):
 
     default_gains = IP_GAINS
     knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
-    _begin_scan = None
     trial_errors = (ValueError, RuntimeError)
     retry_set_errors = False
     error_format = staticmethod(repr)
 
-    def _scan_options(self, dk):
-        return dict(current_cost=self.retained_objective)
+    def _scan_options(self, dk, current_cost):
+        return {} if current_cost is None else dict(current_cost=current_cost)
 
     def _goal(self, measured):
         # The chromatic fits check the physical limits only after minimization.

@@ -29,6 +29,27 @@ def ip_workflow(line, directory, ip, fit):
         ip_settings=ip, joint_fit=fit, chromatic_optics_settings=normal.ChromaticOpticsSettings())
 
 
+def test_ip_progress_formats_trials_without_changing_history(tmp_path):
+    from correction_progress import CorrectionProgress
+
+    good = dict(gain=.5, accepted=True, objective=1., metrics={'x': 2.}, error=None)
+    failed = dict(gain=1., accepted=False, objective=None, metrics=None, error='closed orbit')
+    step = dict(iteration=0, trials=[failed, good], accepted_steps=1)
+    waist = CorrectionProgress('waist', tmp_path, dict(history=[]))
+    waist.record_iteration(step)
+    saved = waist.row['iterations'][0]
+    assert 'trials' not in saved
+    assert saved['trial_errors'] == [dict(gain=1., error='closed orbit')]
+
+    skew = CorrectionProgress('chromatic_dy_and_coupling', tmp_path, dict(history=[]))
+    skew.record_iteration(step)
+    assert skew.row['iterations'][0]['trials'] == [
+        dict(gain=1., error='closed orbit'), dict(gain=.5, objective=1.)]
+    assert step['trials'][1]['metrics'] == {'x': 2.}
+    assert step['trials'][0]['objective'] is None
+    assert 'trial_errors' not in step
+
+
 def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_path, monkeypatch):
     import ip_references
     ref = object()

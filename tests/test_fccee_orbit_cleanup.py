@@ -370,6 +370,10 @@ def test_small_orbit_change_stops_gain_scan_without_report(cleanup_problem, monk
     accepted, trials = correction.scan_gains(np.zeros(len(correction.knobs)), gains=(1., .5))
     assert not accepted and len(trials) == 1
     assert correction.scan_stop_reason == 'small_objective_change'
+    trial, = trials
+    assert not trial['accepted'] and trial['small_change'] and trial['error'] is None
+    assert trial['objective'] == correction.retained_objective
+    assert trial['metrics'] == correction.retained_metrics
 
 
 def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem):

@@ -252,10 +252,29 @@ correction.result               # summary of the last fit
 ```
 
 Each history row has `iteration` (starting at zero), `accepted`, `accepted_steps`,
-`objective` and `metrics`. For example, two rejected gains followed by one
+`objective`, `metrics` and `trials`. For example, two rejected gains followed by one
 accepted gain produce one row and increment `accepted_steps` once. A declined
 direction produces one rejected row. A fit that already meets its goal can
 finish with an empty history.
+
+Inspect an individual gain with `correction.history[-1]['trials'][-1]` when
+the direction produced trials. Each entry has the same fields as
+`correction.last_trial` and the trials returned by `scan_gains()`.
+
+```python
+for step in correction.history:
+    for trial in step['trials']:
+        print(trial['gain'], trial['accepted'], trial['objective'],
+              trial['metrics'], trial['error'])
+```
+
+A failed measurement leaves the objective and metrics at `None`. A rejected
+gain can still have a measured objective and diagnostics. The error is
+`None` for ordinary rejections and successes. Stage-specific fields include
+the waist residual and the predicted and measured C− values for skew trials.
+Saved reports use separate dictionaries. Global reports put metrics under
+`after`, orbit reports use `objective_after`, and waist progress saves only
+the gain errors under `trial_errors`.
 
 `result` contains `initial_objective`, `objective`, `attempts`, `accepted_steps`
 and `stop_reason`. The initial objective is evaluated after baseline cleanup.
