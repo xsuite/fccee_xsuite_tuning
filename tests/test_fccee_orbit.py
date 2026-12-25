@@ -47,6 +47,20 @@ def orbit_problem(monkeypatch, temp_context_default_func):
     return module, line, reference, measurement
 
 
+def test_nominal_reference_includes_chromaticity_and_preserves_4d_optics(orbit_problem):
+    from machine_preparation import nominal_reference
+    from optics import TWISS_COLUMNS
+
+    _, line, on_momentum, _ = orbit_problem
+    line.metadata['correction_knobs']['switches'] = dict(errors='on_errors', nonlinear='on_nonlinear')
+    with nominal_reference(line, delta_chrom=2e-4) as reference:
+        assert line['on_errors'] == 0. and line['on_nonlinear'] == 1.
+        for key in (*TWISS_COLUMNS, 'qx', 'qy'):
+            np.testing.assert_allclose(reference[key], on_momentum[key], rtol=1e-12, atol=1e-14)
+        assert np.isfinite([reference.dqx, reference.dqy]).all()
+    assert line['on_errors'] == 1.
+
+
 def test_readout_is_shared_live_and_snapshot_based(orbit_problem, monkeypatch):
     module, line, reference, measurement = orbit_problem
     line.vars.update(dict(dx=1e-4, dy=-2e-4, roll=.1, trim_h0=1e-5, trim_v1=-2e-5))

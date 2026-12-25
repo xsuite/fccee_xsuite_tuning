@@ -102,11 +102,11 @@ class OpticsResponseCache:
         self.references = references
 
     def at(self, beta_star_scale):
-        """Return saved responses at this exact beta*, or None if it is not cached."""
+        """After load_references(), return this exact point or None for an off-grid beta*."""
         for point in self.points:
             if beta_star_scale == point['beta_star_scale']:
                 return CachedResponses(self.directory / point['directory'],
-                                       reference=self.references.get(beta_star_scale))
+                                       reference=self.references[beta_star_scale])
         return None
 
     def snap(self, target, *, current_beta_star_scale, exclude=(), relative_tolerance=.1):

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from commissioning_correction import CommissioningCorrection
 from commissioning_settings import make_commissioning_settings
-from machine_preparation import prepare_fixed_taper, prepare_nominal_machine
+from machine_preparation import nominal_reference, prepare_fixed_taper, prepare_nominal_machine
 from optics import OpticsScan, global_metadata, save_twiss
 from response_cache import GLOBAL_RESPONSES, lattice_digest, save_responses
 
@@ -53,12 +53,11 @@ for index in reversed(OPTICS_INDICES):
     logger.info('Preparing beta* scale %.8f (%s).', beta_star_scale, directory)
     strengths = optics_scan.strengths(beta_star_scale)
     line.set(strengths)
-    combined_correction = CommissioningCorrection(line, settings=settings,
-        measurement_rngs=measurement_rngs)
+    with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference:
+        combined_correction = CommissioningCorrection(
+            line, reference, settings=settings, measurement_rngs=measurement_rngs)
     save_responses(OUTPUT_DIR / directory, combined_correction)
-    reference = combined_correction.reference_twiss
-    chromaticity = combined_correction.chromaticity_optimizer.reference
-    save_twiss(OUTPUT_DIR / directory / 'optics.npz', reference, chromaticity=chromaticity,
+    save_twiss(OUTPUT_DIR / directory / 'optics.npz', reference,
                metadata=global_metadata(digest, START, strengths, settings, taper_digest=taper_digest))
     points.insert(0, dict(beta_star_scale=beta_star_scale, directory=directory))
     logger.info('Saved %s in %.1f s.', OUTPUT_DIR / directory, perf_counter()-point_started)

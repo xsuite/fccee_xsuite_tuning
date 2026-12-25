@@ -100,7 +100,7 @@ def test_sequence_rechecks_goals_after_tunes(tmp_path, mode, monkeypatch):
         self.optics_correction = Stage('optics', SyntheticMeasurement(line, readout=measured))
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
-    correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
+    correction = module.CommissioningCorrection(line, current, settings=None, measurement_rngs=None)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(.5,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
         tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True, feedback=FeedbackSettings())
@@ -174,7 +174,7 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
         self.optics_correction = Stage('optics', measurement)
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
-    correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
+    correction = module.CommissioningCorrection(line, twiss, settings=None, measurement_rngs=None)
     monkeypatch.setattr(correction, 'evaluate', lambda measured: dict(
         coupling=dict(c_minus=.01, dy_rms=.01),
         phase_optics=dict(phase_rms=[.01, .01], dx_rms=.01, tune_error=[.01, .01]),
@@ -226,7 +226,7 @@ def test_disabled_stage_goal_does_not_block_enabled_goals(monkeypatch, disabled_
         self.optics_correction = Stage('optics', phase)
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
-    correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
+    correction = module.CommissioningCorrection(line, twiss, settings=None, measurement_rngs=None)
     if disabled_stage is not None:
         setattr(correction.enabled, disabled_stage, False)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(1.,), rescale_tunes=True),
@@ -286,7 +286,7 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
         self.chromaticity_optimizer, self.chromaticity_correction = chromaticity, Stage('chromaticity', qprime)
         self.knob_names = ['revision']
     monkeypatch.setattr(module.CommissioningCorrection, 'build_optimizers', prepare)
-    correction = module.CommissioningCorrection(line, settings=None, measurement_rngs=None)
+    correction = module.CommissioningCorrection(line, twiss(), settings=None, measurement_rngs=None)
     correction.enabled.chromaticity = enabled
     evaluated = []
     evaluate = correction.evaluate

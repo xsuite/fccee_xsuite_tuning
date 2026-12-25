@@ -15,25 +15,25 @@ def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
     from optics import global_metadata, save_twiss
     from response_cache import OpticsResponseCache, lattice_digest, save_responses
 
-    _, line, reference, _, _, optimizers, _ = cleanup_problem
+    _, line, _, _, _, optimizers, _ = cleanup_problem
     lattice = tmp_path/'lattice.json'
     lattice.write_text('{}')
     settings = make_commissioning_settings()
     scan = SimpleNamespace(strengths=lambda beta: {'k1': beta})
     (tmp_path/'points.json').write_text(json.dumps([dict(beta_star_scale=1., directory='nominal')]))
     point = tmp_path/'nominal'
+    reference = line.twiss4d(chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
     save_responses(point, SimpleNamespace(reference_twiss=reference, optimizers={'orbit_x': optimizers[0]}))
     grid = OpticsResponseCache(tmp_path)
     with pytest.raises(FileNotFoundError, match='100b'):
         grid.load_references(lattice, 'start', scan, settings)
     metadata = global_metadata(lattice_digest(lattice), 'start', scan.strengths(1.), settings)
-    save_twiss(point/'optics.npz', reference, metadata=metadata,
-               chromaticity=SimpleNamespace(dqx=1., dqy=2.))
+    save_twiss(point/'optics.npz', reference, metadata=metadata)
     monkeypatch.setattr(line, 'twiss4d', lambda **kw: pytest.fail('Unexpected reference Twiss'))
     grid.load_references(lattice, 'start', scan, settings)
     restored = grid.at(1.).reference
     assert restored is grid.references[1.]
-    assert (restored.dqx, restored.dqy) == (1., 2.)
+    assert (restored.dqx, restored.dqy) == (reference.dqx, reference.dqy)
     np.testing.assert_array_equal(restored.f1001, reference.f1001)
     assert restored['betx', reference.name[0]] == reference.betx[0]
     with pytest.raises(ValueError, match='Incompatible'):

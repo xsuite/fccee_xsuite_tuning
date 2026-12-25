@@ -8,6 +8,7 @@ import numpy as np
 
 from commissioning_correction import CommissioningCorrection
 from global_workflow import GlobalWorkflow
+from machine_preparation import nominal_reference
 
 
 logger = logging.getLogger(__name__)
@@ -57,11 +58,12 @@ class ErrorRampWorkflow(GlobalWorkflow):
         # Build clean responses at full nonlinear strength, then start at zero.
         line.set(self.correction_knob_names, np.zeros(len(self.correction_knob_names)))
         line.set({'on_errors': 0., 'on_nonlinear': 1.})
-        self.combined_correction = CommissioningCorrection(line,
-            measurement_rngs=self.measurement_rngs, settings=settings)
+        with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference:
+            self.combined_correction = CommissioningCorrection(
+                line, reference, measurement_rngs=self.measurement_rngs, settings=settings)
         line.set({'on_errors': 0., 'on_nonlinear': 0.})
 
-        co_guess = self._clean_initial_orbit(self.combined_correction.reference_twiss.particle_on_co)
+        co_guess = self._clean_initial_orbit(reference.particle_on_co)
         self._retain_machine(self._destination_twiss(co_guess))
         self.report['initial']['orbit_cleanup'] = self.orbit_cleanup_result.report
 

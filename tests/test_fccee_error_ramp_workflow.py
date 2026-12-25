@@ -22,9 +22,13 @@ def problem(monkeypatch):
             self.values = dict.fromkeys(knobs, 0.)
             self.values.update(on_errors=1., on_nonlinear=1., nominal=7.)
             self.metadata = dict(correction_knobs=dict(
+                switches=dict(errors='on_errors', nonlinear='on_nonlinear'),
                 orbit=dict(x=dict(knobs=['orbit_x']), y=dict(knobs=['orbit_y'])),
                 coupling=dict(knobs=['skew']), optics=dict(knobs=['quad']),
                 tunes=dict(knobs=['tune']), chromaticity=dict(knobs=['chrom'])))
+
+        def __getitem__(self, name):
+            return self.values[name]
 
         def set(self, names, values=None):
             self.values.update(names if isinstance(names, dict) else dict(zip(names, values)))
@@ -33,21 +37,24 @@ def problem(monkeypatch):
             return [self.values[name] for name in names]
 
         def twiss4d(self, **kwargs):
-            assert kwargs['chrom'] is False
+            if kwargs['chrom']:
+                assert kwargs['delta_chrom'] == settings.chromaticity.delta_chrom
+                assert self.values['on_errors'] == 0. and self.values['on_nonlinear'] == 1.
             return SimpleNamespace(particle_on_co=object(), values=self.values.copy())
 
     p.line = Line()
     settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=.001),
+        chromaticity=SimpleNamespace(delta_chrom=2e-4),
         max_iterations=10, max_orbit_failures=6, max_consecutive_orbit_failures=3,
         polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40))
     p.workflow = module.ErrorRampWorkflow(p.line, measurement_rngs=p.rng, settings=settings)
 
-    def prepare(line, **kwargs):
+    def prepare(line, reference, **kwargs):
         assert kwargs['measurement_rngs'] is p.rng
         p.builds.append(line.values.copy())
         correction = SimpleNamespace(enabled=SimpleNamespace(chromaticity=False),
             coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
-            reference_twiss=line.twiss4d(chrom=False))
+            reference_twiss=reference)
 
         def cleanup(**kwargs):
             p.cleanups.append(dict(values=line.values.copy(), **kwargs))

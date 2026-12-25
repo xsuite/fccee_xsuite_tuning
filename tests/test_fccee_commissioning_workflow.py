@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from correction import Correction
+from machine_preparation import nominal_reference
 
 
 @pytest.fixture
@@ -28,6 +29,7 @@ def problem(monkeypatch, tmp_path):
             self.values = dict(nominal=5., betx=.45, orbit_x=.1, orbit_y=.2,
                                skew=.3, quad=.4, tune=.5, chrom=.6)
             self.metadata = dict(correction_knobs=dict(
+                switches={},
                 orbit=dict(x=dict(knobs=['orbit_x']), y=dict(knobs=['orbit_y'])),
                 coupling=dict(knobs=['skew']), optics=dict(knobs=['quad']),
                 tunes=dict(knobs=['tune']), chromaticity=dict(knobs=['chrom'])))
@@ -53,6 +55,7 @@ def problem(monkeypatch, tmp_path):
                         polishing_status='converged', polishing_error=None,
                         final_chromaticity_target_met=True)
     settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=100.),
+        chromaticity=SimpleNamespace(delta_chrom=2e-4),
         tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
         initial_reduction=.30, max_reduction=.50, min_reduction=.01,
         max_orbit_failures=6, max_consecutive_orbit_failures=3,
@@ -71,10 +74,13 @@ def problem(monkeypatch, tmp_path):
             report=dict(status='no_stable_point' if p.initial_mode == 'no_twiss' else 'already_stable'))
     monkeypatch.setattr(module, 'find_stable_twiss', find_stable)
 
-    def prepare(line, **kwargs):
+    def prepare(line, reference, **kwargs):
         assert kwargs['measurement_rngs'] is rng
         assert 'orbit_measurement' not in kwargs
         factor = line.values['nominal']
+        assert reference.factor == factor
+        if kwargs.get('responses') is not None:
+            assert reference is kwargs['responses'].reference
         p.prepared.append(factor)
         rng.phase.normal()
         def correct(**kwargs):
@@ -139,7 +145,7 @@ def problem(monkeypatch, tmp_path):
                 chromaticity_target_met=chromaticity_ready,
                 all_targets_met=ready and chromaticity_ready is not False)
         return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromaticity=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
-            reference_twiss=None, tune_correction=object(),
+            reference_twiss=reference, tune_correction=object(),
             orbit_cleanup=SimpleNamespace(run=clean_initial),
             orbit_correction=SimpleNamespace(correct=clean_destination))
     monkeypatch.setattr(module, 'CommissioningCorrection', prepare)
@@ -201,10 +207,10 @@ def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, error):
 def test_model_failure_after_changing_optics_restores_accepted_machine(problem, monkeypatch, failure):
     p = problem
     prepare = p.module.CommissioningCorrection
-    def fail_at_destination(line, **kwargs):
+    def fail_at_destination(line, reference, **kwargs):
         if p.line.values['nominal'] != 5.:
             raise failure('Model preparation failed after applying proposed optics')
-        return prepare(line, **kwargs)
+        return prepare(line, reference, **kwargs)
     monkeypatch.setattr(p.module, 'CommissioningCorrection', fail_at_destination)
     if failure is RuntimeError:
         with pytest.raises(RuntimeError, match='Beta squeeze failed'):
@@ -252,9 +258,34 @@ def test_failed_model_preparation_propagates(problem, monkeypatch):
         assert line.values['on_nonlinear'] == 1.
         raise RuntimeError('Unstable clean destination')
     monkeypatch.setattr(line, 'twiss4d', fail)
+    expected = line.values.copy()
     with pytest.raises(RuntimeError, match='Unstable clean destination'):
-        importlib.import_module('commissioning_correction').CommissioningCorrection(line,
-            settings=p.squeeze.settings, measurement_rngs=p.rng)
+        p.squeeze._build_correction(None, chromaticity=True)
+    assert line.values == expected
+
+
+def test_missing_reference_chromaticities_fail_before_any_probes(problem):
+    from commissioning_correction import CommissioningCorrection
+
+    reference = problem.line.twiss4d()
+    del reference.dqy
+    with pytest.raises(ValueError, match='chromaticities'):
+        CommissioningCorrection(problem.line, reference, settings=problem.squeeze.settings,
+                                measurement_rngs=problem.rng)
+
+
+def test_prepared_point_reuses_reference_without_touching_machine(problem, monkeypatch):
+    p = problem
+    reference = p.line.twiss4d()
+    responses = SimpleNamespace(reference=reference)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('Cached construction must not change switches or compute a Twiss')
+
+    monkeypatch.setattr(p.line, 'set', unexpected)
+    monkeypatch.setattr(p.line, 'twiss4d', unexpected)
+    p.squeeze._build_correction(responses, chromaticity=True)
+    assert p.squeeze.combined_correction.reference_twiss is reference
 
 
 @pytest.mark.parametrize('stage,family', [('tune', 'tunes'), ('chromaticity', 'chromaticity')])
@@ -387,9 +418,13 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     options = dict(settings=settings, measurement_rngs=problem.rng)
     if fail_svd:
         with pytest.raises(RuntimeError, match='SVD failed'):
-            module.CommissioningCorrection(line, **options)
+            with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference:
+                module.CommissioningCorrection(line, reference, **options)
     else:
-        correction = module.CommissioningCorrection(line, **options)
+        with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference:
+            correction = module.CommissioningCorrection(line, reference, **options)
+        assert correction.reference_twiss is reference
+        assert correction.chromaticity_correction.measurement.reference_twiss is reference
         assert correction.orbit_cleanup.correction is correction.orbit_correction
         assert correction.orbit_measurement is orbit_measurements[0]
         assert correction.orbit_correction.measurement is correction.orbit_measurement
@@ -406,7 +441,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.coupling_measurement.rng is problem.rng.coupling
         assert correction.optics_correction.measured is None  # Construction did not correct.
         previous_optimizer = correction.coupling_optimizer
-        correction.build_optimizers(**options)
+        with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom):
+            correction.build_optimizers(**options)
         assert correction.coupling_optimizer is not previous_optimizer
         assert correction.orbit_measurement is orbit_measurements[1]
         assert correction.orbit_correction.measurement is correction.orbit_measurement
@@ -577,7 +613,7 @@ def attach_cache(problem, points):
     requested = []
     def responses(beta):
         requested.append(beta)
-        return object() if beta in points else None
+        return SimpleNamespace(reference=SimpleNamespace(factor=beta)) if beta in points else None
     cache.at = responses
     problem.squeeze.response_cache = cache
     return requested

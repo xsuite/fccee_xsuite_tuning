@@ -69,16 +69,14 @@ def ip_twiss(line, reference):
     return tw
 
 
-def save_twiss(path, twiss, *, metadata, chromaticity=None):
+def save_twiss(path, twiss, *, metadata):
     """Store the columns used for targets and response scaling, without a live line."""
     path = Path(path)
     data = {key: np.asarray(twiss[key]) for key in TWISS_COLUMNS}
     data['name'] = np.asarray(twiss.name, dtype=str)
-    for key in ('qx', 'qy', 'qs', 'line_length', 'c_minus', 'c_minus_re_0', 'c_minus_im_0'):
+    for key in ('qx', 'qy', 'qs', 'dqx', 'dqy', 'line_length', 'c_minus', 'c_minus_re_0', 'c_minus_im_0'):
         if key in twiss:
             data[key] = twiss[key]
-    if chromaticity is not None:
-        data.update(dqx=chromaticity.dqx, dqy=chromaticity.dqy)
     temporary = path.with_suffix('.tmp.npz')
     np.savez_compressed(temporary, metadata=json.dumps(metadata, allow_nan=False), **data)
     temporary.replace(path)

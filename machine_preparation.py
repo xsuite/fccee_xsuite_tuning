@@ -1,5 +1,6 @@
 """Shared machine preparation for commissioning and response-cache generation."""
 
+from contextlib import contextmanager
 import json
 import logging
 from pathlib import Path
@@ -15,7 +16,7 @@ import corr_chromaticity
 from error_recipe import install_errors
 from machine_layout import magnet_inventory, set_multipole_orders, sextupole_groups
 from correction_knobs import install_nonlinear_switch
-from optics import STEPS_R_MATRIX
+from optics import STEPS_R_MATRIX, reference_twiss
 from progress_log import save_json
 from response_cache import GLOBAL_RESPONSES, lattice_digest
 
@@ -81,6 +82,22 @@ def prepare_machine(input_file, *, seed, start='septum.p'):
         stage='prepared', lattice_file=str(input_file))
     logger.info('Machine prepared at %s.', start)
     return line
+
+
+@contextmanager
+def nominal_reference(line, *, delta_chrom):
+    """Keep errors and corrections off for the reference Twiss and all response probes."""
+    switches = line.metadata['correction_knobs']['switches']
+    saved = {name: float(line[name]) for key, name in switches.items() if key != 'nonlinear'}
+    try:
+        line.set(dict.fromkeys(saved, 0.))
+        if getattr(line, '_radiation_model', None) == 'mean':
+            reference = reference_twiss(line, chrom=True, delta_chrom=delta_chrom)
+        else:
+            reference = line.twiss4d(chrom=True, delta_chrom=delta_chrom)
+        yield reference
+    finally:
+        line.set(saved)
 
 
 def enable_mean_radiation(line):

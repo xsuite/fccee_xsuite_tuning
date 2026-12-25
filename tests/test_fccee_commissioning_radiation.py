@@ -5,7 +5,7 @@ import pytest
 import xtrack as xt
 
 from machine_preparation import (apply_fixed_taper, configure_radiating_line,
-                                 load_correction_line, prepare_fixed_taper)
+                                 load_correction_line, nominal_reference, prepare_fixed_taper)
 from optics import correction_twiss
 from response_cache import GLOBAL_RESPONSES
 
@@ -41,6 +41,28 @@ def test_taper_transfers_by_name_and_survives_reload(tmp_path, monkeypatch):
     (grid/'taper.json').write_text('{}')
     with pytest.raises(ValueError, match='same fixed taper'):
         load_correction_line(path, tmp_path, start='rf')
+
+
+def test_nominal_reference_uses_one_synchronous_twiss_for_all_stages():
+    class Line(dict):
+        _radiation_model = 'mean'
+        metadata = dict(correction_knobs=dict(switches=dict(errors='errors', nonlinear='nonlinear')))
+        set = dict.update
+
+        def twiss(self, **kwargs):
+            assert self == dict(errors=0., nonlinear=1.)
+            calls.append(kwargs)
+            return reference
+
+    line = Line(errors=.75, nonlinear=1.)
+    calls, reference = [], object()
+    with nominal_reference(line, delta_chrom=3e-4) as twiss:
+        assert twiss is reference
+        assert line['errors'] == 0.
+    assert line['errors'] == .75
+    options, = calls
+    assert options['method'] == '6d' and options['radiation_method'] == 'kick_as_co'
+    assert options['chrom'] and options['delta_chrom'] == 3e-4
 
 
 def test_periodic_orbit_and_optics_share_nominal_local_momentum():

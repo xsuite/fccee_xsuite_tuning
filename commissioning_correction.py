@@ -14,7 +14,6 @@ import corr_orbit
 from orbit_cleanup import OrbitCleanup
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
 from measurement import DispersionMeasurement
-from optics import reference_twiss
 
 
 logger = logging.getLogger(__name__)
@@ -23,65 +22,31 @@ logger = logging.getLogger(__name__)
 class CommissioningCorrection:
     """Prepare and correct one nominal optics point, with optional Q' correction.
 
-    Construction builds or loads clean responses/SVDs and restores the machine.
+    Pass nominal optics including chromaticities. Build new responses on a
+    clean line, or supply prepared responses to leave the live line untouched.
     Call correct() to alternate coupling/optics with inner orbit/tunes.
     Set enabled.chromaticity to correct Q' once on-momentum goals pass.
     """
 
-    def __init__(self, line, *, settings, measurement_rngs, responses=None):
+    def __init__(self, line, reference, *, settings, measurement_rngs, responses=None):
         self.line = line
+        self.reference_twiss = reference
         self.enabled = SimpleNamespace(coupling=True, optics=True,
                                        chromaticity=False)
         self.build_optimizers(settings=settings, measurement_rngs=measurement_rngs, responses=responses)
 
     def build_optimizers(self, *, settings, measurement_rngs, responses=None):
-        """Build measurements, optimizers, SVDs and their correction stages.
-
-        Uses the currently installed nominal optics and restores machine settings.
-        Calling again replaces the previous models without acquiring the machine orbit.
-        responses optionally supplies a CachedResponses point from 100b; its raw
-        matrices bypass response builders and its factors bypass decomposition.
-        """
+        """Build the stages at the supplied reference, reusing saved matrices and SVDs if given."""
         started = perf_counter()
+        line, reference = self.line, self.reference_twiss
+        if not hasattr(reference, 'dqx') or not hasattr(reference, 'dqy'):
+            raise ValueError('The nominal reference must include both chromaticities')
         if responses is None:
             logger.info('Preparing correction responses and SVDs.')
         else:
+            if reference is not responses.reference:
+                responses.check_reference(reference)
             logger.info('Loading saved correction responses and SVDs from %s.', responses.directory)
-        line = self.line
-        circuits = line.metadata['correction_knobs']
-
-        reference = getattr(responses, 'reference', None)
-        if reference is not None:
-            # No probes or changes to the seeded machine for a prepared point.
-            self.reference_twiss = reference
-            self._build_corrections(settings, measurement_rngs, responses, reference)
-        else:
-            # Standalone use and adaptive destinations outside the response grid.
-            switches = {name: float(line[name]) for key, name in circuits['switches'].items()
-                        if key != 'nonlinear'}
-            try:
-                line.set(dict.fromkeys(switches, 0.))
-                if getattr(line, '_radiation_model', None) == 'mean':
-                    self.reference_twiss = reference_twiss(
-                        line, chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
-                    chromaticity_reference = self.reference_twiss
-                else:
-                    self.reference_twiss = line.twiss4d(chrom=False)
-                    chromaticity_reference = line.twiss4d(
-                        chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
-                if responses is not None:
-                    responses.check_reference(self.reference_twiss)
-                self._build_corrections(settings, measurement_rngs, responses, chromaticity_reference)
-            finally:
-                line.set(switches)
-
-        self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
-            + self.orbit_correction.knob_names + self.tune_correction.knob_names
-            + self.optics_correction.knob_names + self.chromaticity_correction.knob_names))
-        logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
-
-    def _build_corrections(self, settings, measurement_rngs, responses, chromaticity_reference):
-        line, reference = self.line, self.reference_twiss
 
         def response(name):
             return None if responses is None else responses[name]
@@ -105,7 +70,7 @@ class CommissioningCorrection:
             line, reference, settings=settings.optics, rng=measurement_rngs.phase,
             response=response('optics'), **shared)
         self.chromaticity_correction = corr_chromaticity.build_chromaticity_correction(
-            line, chromaticity_reference, settings=settings.chromaticity, response=response('chromaticity'))
+            line, reference, settings=settings.chromaticity, response=response('chromaticity'))
         self.tune_correction = corr_tune.build_tune_correction(
             line, reference, settings=settings.tunes, measurement=self.tune_measurement,
             response=response('tunes'))
@@ -124,6 +89,11 @@ class CommissioningCorrection:
             chromaticity=self.chromaticity_optimizer)
         for optimizer in self.optimizers.values():
             _ = optimizer.response.svd
+
+        self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
+            + self.orbit_correction.knob_names + self.tune_correction.knob_names
+            + self.optics_correction.knob_names + self.chromaticity_correction.knob_names))
+        logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
     def evaluate(self, measured_optics):
         """Return correction metrics and readiness for one measured machine state.

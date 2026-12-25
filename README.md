@@ -156,8 +156,15 @@ momentum while allowing a one-turn change in zeta.
 applies the fixed taper. [optics.py](optics.py) defines the reference and
 correction Twiss calculations.
 
-[CommissioningCorrection](commissioning_correction.py) coordinates one optics
-point. Its `_stages` method lists the active corrections in order.
+[CommissioningCorrection](commissioning_correction.py) takes an explicit
+nominal Twiss table, including both chromaticities. At a prepared point,
+the workflow passes the saved reference and responses together. For 100b,
+off-grid squeeze points and the error ramp, the caller builds the responses
+inside the same [nominal_reference](machine_preparation.py) block that
+computes the Twiss table. This keeps errors and correction trims disabled
+throughout preparation and restores the switches on exit.
+
+The `_stages` method lists the active corrections in order.
 The defaults in [commissioning_settings.py](commissioning_settings.py) use
 the following global criteria.
 

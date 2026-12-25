@@ -29,7 +29,7 @@ from correction_quality import (ip_metrics, record_joint_quality, reloaded_feedb
                                 final_issues, needs_coupling_recovery, recovery_improves,
                                 require_finite, warning_issues)
 from progress_log import report_json, save_json
-from machine_preparation import enable_mean_radiation, load_correction_line
+from machine_preparation import enable_mean_radiation, load_correction_line, nominal_reference
 from optics import correction_twiss, ip_twiss
 
 
@@ -155,8 +155,14 @@ class CommissioningWorkflow(GlobalWorkflow):
         """Release the previous response matrices before preparing the current optics."""
         self.combined_correction = None
         gc.collect()
-        self.combined_correction = CommissioningCorrection(self.line,
-            measurement_rngs=self.measurement_rngs, settings=self.settings, responses=responses)
+        if responses is None:
+            with nominal_reference(self.line, delta_chrom=self.settings.chromaticity.delta_chrom) as reference:
+                self.combined_correction = CommissioningCorrection(
+                    self.line, reference, measurement_rngs=self.measurement_rngs, settings=self.settings)
+        else:
+            self.combined_correction = CommissioningCorrection(
+                self.line, responses.reference, measurement_rngs=self.measurement_rngs,
+                settings=self.settings, responses=responses)
         self.combined_correction.enabled.chromaticity = chromaticity
 
     def initial_correction(self, co_guess):
