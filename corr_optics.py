@@ -88,18 +88,18 @@ class PhaseMeasurement(Measurement):
     def _extract(self, acquisition):
         twiss = acquisition.twiss
         advances = [phase_advances(twiss, self.indices, plane) for plane in 'xy']
-        return dict(name=np.array(self.bpm_names), dmux=advances[0], dmuy=advances[1],
-                    noise_std=0.), ['name', 'dmux', 'dmuy']
+        data = dict(name=np.array(self.bpm_names), dmux=advances[0], dmuy=advances[1], noise_std=0.)
+        return xt.Table(data, col_names=['name', 'dmux', 'dmuy'])
 
-    def _apply_noise(self, data):
+    def _apply_noise(self, measured):
         # Preserve the existing draw shape/order, including the closing BPM pair.
         sigma = self.noise_std
         if sigma:
             noise = self.rng.normal(scale=sigma, size=(2, len(self.bpm_names)))
-            data['dmux'] += noise[0]
-            data['dmuy'] += noise[1]
-        data['noise_std'] = sigma
-        data['uncertainty'] = dict(dmux=sigma, dmuy=sigma)
+            measured.dmux += noise[0]
+            measured.dmuy += noise[1]
+        measured.noise_std = sigma
+        measured.uncertainty.update(dmux=sigma, dmuy=sigma)
 
 
 class PhaseOpticsMeasurement(Measurement):
@@ -131,7 +131,7 @@ class PhaseOpticsMeasurement(Measurement):
             dx=dispersion.dx[self.indices].copy(), qx=tunes.qx, qy=tunes.qy, noise_std=phases.noise_std,
             uncertainty=dict(phases.uncertainty, dx=dispersion.uncertainty['dx'],
                              qx=tunes.uncertainty['qx'], qy=tunes.uncertainty['qy']))
-        return data, ['name', 'dmux', 'dmuy', 'dx']
+        return xt.Table(data, col_names=['name', 'dmux', 'dmuy', 'dx'])
 
 
 def phase_pair_weights(measurement, interaction_points, settings):

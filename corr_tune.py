@@ -141,8 +141,9 @@ class TuneCorrection(Correction):
 class TuneMeasurement(Measurement):
     def _extract(self, acquisition):
         twiss = acquisition.twiss
-        return dict(name=np.array([], dtype=str), qx=float(twiss.qx), qy=float(twiss.qy),
-                    uncertainty=dict(qx=0., qy=0.)), ['name']
+        data = dict(name=np.array([], dtype=str), qx=float(twiss.qx), qy=float(twiss.qy),
+                    uncertainty=dict(qx=0., qy=0.))
+        return xt.Table(data, col_names=['name'])
 
 
 def build_tune_targets(measurement, reference, settings):

@@ -316,22 +316,22 @@ class OrbitMeasurement(Measurement):
         data.update(zip(self.knob_names, [ref.value for ref in self.knob_refs]))
         if 'particle_on_co' in twiss:
             data['particle_on_co'] = twiss.particle_on_co
-        return data, ['name', 'bx', 'by']
+        return xt.Table(data, col_names=['name', 'bx', 'by'])
 
-    def _apply_systematics(self, data, twiss):
-        positions = SimpleNamespace(x=data['bx'], y=data['by'])
-        data['bx'], data['by'] = aligned_positions(positions, self.alignment_refs)
+    def _apply_systematics(self, measured, twiss):
+        positions = SimpleNamespace(x=measured.bx, y=measured.by)
+        measured.bx, measured.by = aligned_positions(positions, self.alignment_refs)
 
-    def _apply_noise(self, data):
+    def _apply_noise(self, measured):
         if self.noise_std:
             noise = self.rng.normal(scale=self.noise_std, size=(2, len(self.bpm_names)))
-            data['bx'] += noise[0]
-            data['by'] += noise[1]
-        data['uncertainty'] = dict(bx=self.noise_std, by=self.noise_std)
+            measured.bx += noise[0]
+            measured.by += noise[1]
+        measured.uncertainty.update(bx=self.noise_std, by=self.noise_std)
 
-    def _validate(self, data):
-        if not (np.all(np.isfinite([data['bx'], data['by']]))
-                and np.all(np.isfinite([data[name] for name in self.knob_names]))):
+    def _validate(self, measured):
+        if not (np.all(np.isfinite([measured.bx, measured.by]))
+                and np.all(np.isfinite([measured[name] for name in self.knob_names]))):
             raise ValueError('Non-finite closed-orbit BPM reading or correction trim')
 
 

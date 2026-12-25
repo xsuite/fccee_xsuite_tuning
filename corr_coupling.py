@@ -121,11 +121,6 @@ class CouplingMeasurement(Measurement):
             columns.extend([key + '.real', key + '.imag'])
         return columns
 
-    def _read(self, acquisition):
-        data, columns = super()._read(acquisition)
-        # Use the final arrays after readout effects, including any replacements.
-        return data, columns + self.add_rdt_views(data)
-
     def _extract(self, acquisition):
         twiss = acquisition.twiss
         dispersion = acquisition.get(self.dispersion_measurement)
@@ -134,15 +129,17 @@ class CouplingMeasurement(Measurement):
             c_minus=float(twiss.c_minus), dy=dispersion.dy.copy(), qx=tunes.qx, qy=tunes.qy,
             uncertainty=dict(f1001=0., f1010=0., c_minus=0., dy=dispersion.uncertainty['dy'],
                              qx=tunes.uncertainty['qx'], qy=tunes.uncertainty['qy']))
-        return data, ['name', 'f1001', 'f1010', 'dy']
+        # The hooks update the complex columns in place, so these views follow the noise.
+        columns = ['name', 'f1001', 'f1010', 'dy'] + self.add_rdt_views(data)
+        return xt.Table(data, col_names=columns)
 
-    def _apply_noise(self, data):
+    def _apply_noise(self, measured):
         for name in ('f1001', 'f1010'):
             if self.rdt_noise_std:
                 noise = self.rng.normal(scale=self.rdt_noise_std / np.sqrt(2),
-                                        size=(2, len(data[name])))
-                data[name] += noise[0] + 1j * noise[1]
-            data['uncertainty'][name] = self.rdt_noise_std
+                                        size=(2, len(measured[name])))
+                measured[name] += noise[0] + 1j * noise[1]
+            measured.uncertainty[name] = self.rdt_noise_std
 
 
 def build_coupling_targets(measurement, reference, observation_names, settings):

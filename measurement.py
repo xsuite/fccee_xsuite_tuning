@@ -25,8 +25,10 @@ class Acquisition:
     def get(self, measurement):
         if measurement not in self._readings:
             self._readings[measurement] = measurement._read(self)
-        data, columns = self._readings[measurement]
-        return xt.Table(dict(data, twiss=self.twiss, acquisition=self), col_names=columns)
+        # Share the arrays, but keep the back-reference off the cached table.
+        measured = self._readings[measurement]._copy()
+        measured._data.update(twiss=self.twiss, acquisition=self)
+        return measured
 
 
 class MultiMomentumAcquisition(Mapping):
@@ -50,7 +52,7 @@ class MultiMomentumAcquisition(Mapping):
 class Measurement(xt.Action):
     """Extract observables, apply readout effects, then retain the result.
 
-    Subclasses implement _extract(acquisition), returning data and column names.
+    Subclasses implement _extract(acquisition), returning an xt.Table.
     _apply_systematics and _apply_noise modify only that acquisition's data.
     The uncertainty entry gives standard deviations in each observable's units,
     independently of correction weights. Ideal reference readings bypass both
@@ -99,21 +101,28 @@ class Measurement(xt.Action):
         return acquisition.get(self)
 
     def _read(self, acquisition):
-        data, columns = self._extract(acquisition)
-        data.setdefault('uncertainty', {name: 0. for name in columns if name != 'name'})
+        measured = self._extract(acquisition)
+        if 'uncertainty' not in measured:
+            # Metadata can have the same length as a column. Skip column inference.
+            measured._data['uncertainty'] = {
+                name: 0. for name in measured.cols.names if name != 'name'}
         if not acquisition.ideal:
-            self._apply_systematics(data, acquisition.twiss)
-            self._apply_noise(data)
-        self._validate(data)
-        return data, columns
+            self._apply_systematics(measured, acquisition.twiss)
+            self._apply_noise(measured)
+        self._validate(measured)
+        return measured
 
-    def _apply_systematics(self, data, twiss):
+    def _extract(self, acquisition) -> xt.Table:
+        """Return the observables with independent arrays for any mutable columns."""
+        raise NotImplementedError
+
+    def _apply_systematics(self, measured, twiss):
         """Override to apply instrument offsets, rolls, calibration, etc."""
 
-    def _apply_noise(self, data):
+    def _apply_noise(self, measured):
         """Override to add random measurement errors using the owned RNG."""
 
-    def _validate(self, data):
+    def _validate(self, measured):
         """Override for observable-specific acquisition validity checks."""
 
 
@@ -122,10 +131,10 @@ class BetaMeasurement(Measurement):
 
     def _extract(self, acquisition):
         columns = ['name', 'betx', 'bety', 'alfx', 'alfy']
-        return {key: acquisition.twiss[key].copy() for key in columns}, columns
+        return xt.Table({key: acquisition.twiss[key].copy() for key in columns})
 
 
 class DispersionMeasurement(Measurement):
     def _extract(self, acquisition):
         twiss = acquisition.twiss
-        return dict(name=twiss.name.copy(), dx=twiss.dx.copy(), dy=twiss.dy.copy()), ['name', 'dx', 'dy']
+        return xt.Table(dict(name=twiss.name.copy(), dx=twiss.dx.copy(), dy=twiss.dy.copy()))

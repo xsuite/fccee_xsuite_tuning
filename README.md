@@ -227,6 +227,23 @@ the individual readings at each momentum.
 `close_trajectory`. It works on successive tracked sections before a
 periodic orbit is available.
 
+## Defining a measurement
+
+Implement `Measurement._extract(acquisition)` to return an `xt.Table`.
+Copy any arrays that instrument effects can modify. If the table also holds
+scalars or metadata, list only row-dependent arrays in `col_names`, including
+`name`. See [DispersionMeasurement](measurement.py) for a simple example and
+[PhaseOpticsMeasurement](corr_optics.py) for a composite reading.
+
+The base class supplies zero uncertainties for columns other than `name`
+when the table omits `uncertainty`. Provide an explicit dictionary for scalar
+or inherited uncertainties. The optional hooks `_apply_systematics(measured, twiss)`
+and `_apply_noise(measured)` update the table in place. Ideal acquisitions
+skip both hooks. `_validate(measured)` runs in either case.
+
+Use `acquisition.get(instrument)` to reuse a reading. Calls with the same
+instrument share the sampled arrays, so treat the returned tables as read-only.
+
 ## Follow one correction
 
 For a global phase-optics step, start in [corr_optics.py](corr_optics.py).

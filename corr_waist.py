@@ -223,8 +223,9 @@ class WaistMeasurement(Measurement):
                 part = np.log(part)
             parts.append(part)
             errors.append(np.broadcast_to(sigma, part.shape))
-        return dict(name=self.reference_measurement.name, value=np.concatenate(parts),
-                    uncertainty=dict(value=np.concatenate(errors))), ['name', 'value']
+        data = dict(name=self.reference_measurement.name, value=np.concatenate(parts),
+                    uncertainty=dict(value=np.concatenate(errors)))
+        return xt.Table(data, col_names=['name', 'value'])
 
     def run(self, allow_failure=False):
         """Xdeps action entry point, including ideal finite-difference probes."""

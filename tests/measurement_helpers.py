@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import xtrack as xt
 
 from measurement import Acquisition, Measurement
 
@@ -22,12 +23,12 @@ class SyntheticMeasurement(Measurement):
         data = self._data(acquisition.twiss)
         if self.readout is not None:
             data.update(self.readout(acquisition.twiss))
-        return data, ['name']
+        return xt.Table(data, col_names=['name'])
 
     def snapshot(self, twiss, **readings):
         """Supply the already-acquired initial readings without a fresh draw."""
         acquisition = Acquisition(twiss)
-        acquisition._readings[self] = dict(self._data(twiss), **readings), ['name']
+        acquisition._readings[self] = xt.Table(dict(self._data(twiss), **readings), col_names=['name'])
         return acquisition.get(self)
 
 

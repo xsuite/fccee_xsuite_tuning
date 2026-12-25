@@ -72,11 +72,12 @@ class ChromaticityMeasurement(Measurement):
         if not hasattr(twiss, 'dqx') or not hasattr(twiss, 'dqy'):
             twiss = correction_twiss(self.line, reference=self.reference_twiss,
                                      co_guess=twiss.particle_on_co, **self.twiss_kwargs)
-        return dict(name=np.array([], dtype=str), dqx=float(twiss.dqx), dqy=float(twiss.dqy),
-                    uncertainty=dict(dqx=0., dqy=0.)), ['name']
+        data = dict(name=np.array([], dtype=str), dqx=float(twiss.dqx), dqy=float(twiss.dqy),
+                    uncertainty=dict(dqx=0., dqy=0.))
+        return xt.Table(data, col_names=['name'])
 
-    def _validate(self, data):
-        if not np.isfinite([data['dqx'], data['dqy']]).all():
+    def _validate(self, measured):
+        if not np.isfinite([measured.dqx, measured.dqy]).all():
             raise ValueError('Non-finite chromaticity measurement')
 
 

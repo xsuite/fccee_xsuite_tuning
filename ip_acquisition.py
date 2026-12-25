@@ -1,6 +1,7 @@
 """IP optics at a fixed set of trims, after orbit and tune feedback."""
 
 import numpy as np
+import xtrack as xt
 
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
@@ -197,7 +198,7 @@ class IPOpticsMeasurement(Measurement):
                 data[key] = float(tw[key])
                 uncertainty[key] = 0.
         data['uncertainty'] = {key: uncertainty.get(key, 0.) for key in data if key != 'name'}
-        return data, columns
+        return xt.Table(data, col_names=columns)
 
 
 class MultiMomentumMeasurement(Measurement):

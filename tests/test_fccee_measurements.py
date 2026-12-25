@@ -55,6 +55,34 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
     np.testing.assert_array_equal(measured[.003].dx, 2.05)
 
 
+def test_measurement_hooks_receive_a_table_and_metadata_stays_off_the_columns():
+    # Both the source Twiss and the uncertainty dict have as many entries as rows.
+    twiss = xt.Table(dict(name=np.array(['a', 'b']), dx=np.zeros(2), dy=np.zeros(2)))
+    acquisition = Acquisition(twiss)
+
+    class Instrument(DispersionMeasurement):
+        def _apply_systematics(self, measured, twiss):
+            measured.dx += .002
+
+        def _apply_noise(self, measured):
+            measured.dy += .003
+            measured.uncertainty['dy'] = .001
+
+        def _validate(self, measured):
+            assert measured['dx', 'b'] == .002
+            assert measured['dy', 'b'] == .003
+
+    instrument = Instrument(None)
+    assert isinstance(instrument._extract(acquisition), xt.Table)
+    first = acquisition.get(instrument)
+    second = acquisition.get(instrument)
+    assert first.cols.names == ['name', 'dx', 'dy']
+    assert first.uncertainty == dict(dx=0., dy=.001)
+    assert first.twiss is twiss and first.acquisition is acquisition
+    assert first is not second and first.dy is second.dy
+    np.testing.assert_array_equal(twiss.dy, 0.)
+
+
 def test_shared_readouts_are_lazy_and_sampled_once():
     twiss = xt.Table(dict(name=np.array(['a', 'b']), mux=np.array([0., .1]),
         muy=np.array([0., .2]), dx=np.zeros(2), dy=np.zeros(2),
@@ -182,6 +210,10 @@ def test_complex_rdt_noise_rms_cache_and_ideal_reference():
     acquisition = Acquisition(twiss)
     measured = acquisition.get(measurement)
     for name in ('f1001', 'f1010'):
+        for part in ('real', 'imag'):
+            view = measured[name + '.' + part]
+            assert np.shares_memory(view, measured[name])
+            np.testing.assert_array_equal(view, getattr(measured[name], part))
         error = measured[name] - twiss[name]
         np.testing.assert_allclose(np.sqrt(np.mean(abs(error)**2)), sigma, rtol=.01)
         np.testing.assert_allclose([error.real.std(), error.imag.std()], sigma/np.sqrt(2), rtol=.01)
