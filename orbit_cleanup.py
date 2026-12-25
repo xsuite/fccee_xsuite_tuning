@@ -98,6 +98,10 @@ class OrbitState:
         self.scaled_trim_sum_squared = float(scaled_trim_sum_squared)
 
     @property
+    def twiss(self):
+        return self.orbit.twiss
+
+    @property
     def acquisition(self):
         return self.orbit.acquisition
 
@@ -150,10 +154,9 @@ class OrbitCorrection(Correction):
             raise ValueError('The two planes must have disjoint correction knobs')
         self.corrector_strength_weight = 0.
         self.stage_index = 'orbit_correction'
-        self.small_change = False
 
     _snapshot_fields = Correction._snapshot_fields + (
-        'corrector_strength_weight', 'stage_index', 'small_change')
+        'corrector_strength_weight', 'stage_index')
 
     @property
     def default_gains(self):
@@ -226,16 +229,27 @@ class OrbitCorrection(Correction):
         # Keep minimizing at this weight even inside the preferred BPM bounds.
         return False
 
-    def _start_trial(self, gain, *, first):
-        return dict(iteration=self.iterations_attempted, gain=gain,
-                    objective_before=self.objective(self.measured), accepted=False)
+    def _begin_scan(self):
+        self.retained_objective = self.objective(self.measured)
 
-    def _finish_trial(self, row, accepted):
-        row['accepted'] = accepted
-        self.small_change = row.pop('small_change', False)
+    def _accepted_trial(self, info):
+        self.retained_objective = info['objective_after']
+
+    def _trial_stop_reason(self, info, accepted):
+        if info.get('small_change'):
+            return 'small_objective_change'
+
+    def _record_trial(self, row):
+        row.pop('small_change', None)
         self.report['trials'].append(row)
         logger.debug('Orbit iteration %d, gain %g: %s', row['iteration'], row['gain'], row)
-        return self.small_change
+
+    def _finish_step(self, row, trials, solver, previous):
+        row['trials'] = trials
+        if self.scan_stop_reason:
+            return self.scan_stop_reason
+        if not row['accepted']:
+            return 'no_acceptable_step'
 
     def correct(self, orbit=None, *, corrector_strength_weight, co_guess=None,
                 max_iterations=None, stage_index='orbit_correction', on_iteration=None, require_ready=False):
@@ -247,28 +261,24 @@ class OrbitCorrection(Correction):
         within bounds. Keep a small improvement and roll back a small loss.
         Return the retained orbit and the trial report.
         """
+        self._reset_iterations()
         if orbit is None:
             orbit = self.measurement.run(co_guess=co_guess)
-        self.small_change = False
         self.stage_index = stage_index
         self.corrector_strength_weight = float(corrector_strength_weight)
         self.retain(self.state_from_orbit(orbit, dict(stage='input', corrector_strength_weight=None, iteration=None)))
         self.restore()
         self.report = report = dict(corrector_strength_weight=self.corrector_strength_weight, trials=[])
 
-        def finish_step(index, accepted, trials, solver):
-            if on_iteration is not None:
-                on_iteration(self.measured, self.iterations_attempted, accepted)
-            if self.small_change:
-                return 'small_objective_change'
-            if not accepted:
-                return 'no_acceptable_step'
+        def notify(row):
+            on_iteration(self.measured, self.iterations_attempted, row['accepted'])
 
         if max_iterations is None:
             max_iterations = self.settings.max_iterations
-        stop = self._iterate(max_iterations=max_iterations, on_step=finish_step)
+        result = self._iterate(max_iterations=max_iterations, initial_objective=self.objective(self.measured),
+                               report=notify if on_iteration is not None else None)
         endpoint = self.measured
-        report.update(iterations_attempted=self.iterations_attempted, stop_reason=stop,
+        report.update(iterations_attempted=self.iterations_attempted, stop_reason=result['stop_reason'],
                       endpoint_target_met=endpoint.target_met, ready=endpoint.ready, metrics=endpoint.metrics)
         if require_ready and not endpoint.ready:
             raise ValueError('Orbit correction endpoint is outside the BPM bounds')

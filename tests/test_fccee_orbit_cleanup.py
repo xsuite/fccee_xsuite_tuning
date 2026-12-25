@@ -116,12 +116,19 @@ def test_orbit_feedback_restores_weight_and_diagnostics(cleanup_problem):
                                        orbit_corrector_strength_weight=1.)
     correction.correct(orbit=orbit, corrector_strength_weight=1., max_iterations=1)
     first, report = correction.measured, correction.report
+    history, result = correction.history, correction.result
+    assert correction.twiss is first.orbit.twiss
+    assert result['stop_reason'] == report['stop_reason']
+    assert result['objective'] == correction.objective(first) == history[-1]['objective']
+    assert history[-1]['metrics'] is first.metrics
     state = feedback.snapshot()
     correction.correct(orbit=orbit, corrector_strength_weight=10., max_iterations=0)
     assert correction.measured is not first
     before = line.get(cleanup.knob_names)
     feedback.restore(state)
     assert cleanup.current_state is first and correction.report is report
+    assert correction.history is history and correction.result is result
+    assert correction.retained_objective == result['objective']
     assert correction.corrector_strength_weight == 1.
     assert correction.retained_metrics is first.metrics
     assert correction.iterations_attempted == correction.accepted_steps == 1
@@ -348,6 +355,17 @@ def test_exhausted_backtracking_restores_every_trim(cleanup_problem, monkeypatch
     assert [t['gain'] for t in trials] == [2.**-i for i in range(8)]
     np.testing.assert_array_equal(line.get(opts[0].knob_names), baseline.strengths_x)
     np.testing.assert_array_equal(line.get(opts[1].knob_names), baseline.strengths_y)
+
+
+def test_small_orbit_change_stops_gain_scan_without_report(cleanup_problem, monkeypatch):
+    module, line, _, measurement, orbit, opts, settings = cleanup_problem
+    correction = module.OrbitCorrection(line, optimizers=opts, measurement=measurement, settings=settings)
+    correction.retain(correction.state_from_orbit(orbit))
+    monkeypatch.setattr(correction, 'measure', lambda: correction.state_from_orbit(orbit))
+    assert correction.report is None
+    accepted, trials = correction.scan_gains(np.zeros(len(correction.knobs)), gains=(1., .5))
+    assert not accepted and len(trials) == 1
+    assert correction.scan_stop_reason == 'small_objective_change'
 
 
 def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem):

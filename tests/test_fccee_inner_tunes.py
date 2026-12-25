@@ -106,6 +106,7 @@ def test_restore_earlier_outer_reading_restores_inner_endpoints(tracked_inner):
     first = step()
     tune = p.tune_correction
     first_tune, first_orbit = tune.measured, p.cleanup.measured
+    history, result = tune.history, tune.result
     assert first.acquisition is first_tune.acquisition
     first_knobs = p.line.get(p.correction.knob_names)
     second = step()
@@ -118,6 +119,8 @@ def test_restore_earlier_outer_reading_restores_inner_endpoints(tracked_inner):
     np.testing.assert_array_equal(p.line.get(p.correction.knob_names), second_knobs)
     p.correction.restore()
     assert tune.measured is first_tune and p.cleanup.measured is first_orbit
+    assert tune.history is history and tune.result is result
+    assert tune.retained_objective == result['objective']
     np.testing.assert_array_equal(p.line.get(p.correction.knob_names), first_knobs)
     np.testing.assert_array_equal(tune.retained_knobs, first_knobs[-2:])
     assert p.draws == draws

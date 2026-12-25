@@ -21,6 +21,8 @@ class Correction:
     measured = retained_metrics = accepted_knob_values = None
     orbit_tune_feedback = _feedback_state = None
     report = last_trial = direction = None
+    history = result = retained_objective = scan_stop_reason = None
+    max_orbit_failures = max_consecutive_orbit_failures = None
     iterations_attempted = accepted_steps = 0
     knob_regularization_weight = 0.
     knob_regularization_target = None
@@ -56,7 +58,9 @@ class Correction:
     # Keep the inner result with the outer reading, without retaining the response matrices.
     _snapshot_fields = ('measured', 'retained_metrics', 'accepted_knob_values', 'report',
                         'direction', 'iterations_attempted', 'accepted_steps',
-                        'orbit_tune_feedback', '_feedback_state', 'last_trial')
+                        'orbit_tune_feedback', '_feedback_state', 'last_trial',
+                        'history', 'result', 'retained_objective', 'scan_stop_reason',
+                        'max_orbit_failures', 'max_consecutive_orbit_failures')
 
     def snapshot(self):
         return {name: getattr(self, name) for name in self._snapshot_fields}
@@ -106,7 +110,7 @@ class Correction:
         """Select a reading without installing it on the machine."""
         self.accepted_knob_values, self._feedback_state = self._capture_settings(measured.acquisition)
         if measured is not self.measured:
-            self.retained_metrics = None
+            self.retained_metrics = self.retained_objective = None
         self.measured = measured
 
     @property
@@ -162,37 +166,67 @@ class Correction:
             max_scaled_step=max_scaled_step, return_info=return_info,
             **self._fit_options(measured))
 
-    def _iterate(self, *, max_iterations, min_iterations=0, on_step=None, prepare_scan=None):
-        """Run one response's iteration budget, starting at self.measured.
-
-        prepare_scan(dk) supplies per-direction options for scan_gains.
-        on_step(index, accepted, trials, solver) records the outcome and may
-        return a stopping reason. A constrained solver can decline a step by
-        returning None for dk. The loop then reports an empty list of trials.
-        """
+    def _reset_iterations(self):
+        # Replace these objects so a parent snapshot still owns the old run.
+        self.history = []
+        self.result = self.direction = self.last_trial = self.scan_stop_reason = None
         self.iterations_attempted = self.accepted_steps = 0
-        self.direction = None
+
+    def _iterate(self, *, max_iterations, initial_objective, min_iterations=0, report=None):
+        """Keep one history row per attempted direction, including declined solves."""
+        self.retained_objective = initial_objective
+        if self.retained_metrics is None:
+            self.retained_metrics = self.optimizer.compute_metrics(self.measured)
         if min_iterations == 0 and self._goal(self.measured):
-            return 'targets_met'
+            return self._result(initial_objective, 'targets_met')
+
         for index in range(max_iterations):
+            previous = self.retained_objective
             self.iterations_attempted += 1
             self.direction, solver = self.correction_direction(self.measured, return_info=True)
             if self.direction is None:
                 accepted, trials = False, []
             else:
-                options = prepare_scan(self.direction) if prepare_scan else {}
-                accepted, trials = self.scan_gains(self.direction, **options)
+                accepted, trials = self.scan_gains(self.direction, **self._scan_options(self.direction))
             if accepted:
                 self.accepted_steps += 1
-            if on_step is not None:
-                reason = on_step(index, accepted, trials, solver)
-                if reason:
-                    return reason
+            row = dict(iteration=index, accepted=accepted, accepted_steps=self.accepted_steps,
+                       objective=self.retained_objective, metrics=self.retained_metrics)
+            reason = self._finish_step(row, trials, solver, previous)
+            self.history.append(row)
+            if report is not None:
+                report(row)
+            if reason:
+                break
             if self.iterations_attempted >= min_iterations and self._goal(self.measured):
-                return 'targets_met'
+                reason = 'targets_met'
+                break
             if not accepted:
-                return 'stalled'
-        return 'iteration_limit'
+                reason = 'stalled'
+                break
+        else:
+            reason = 'iteration_limit'
+        return self._result(initial_objective, reason)
+
+    def _result(self, initial_objective, reason):
+        self.result = dict(initial_objective=initial_objective, objective=self.retained_objective,
+                           attempts=self.iterations_attempted, accepted_steps=self.accepted_steps,
+                           stop_reason=reason)
+        return self.result
+
+    def _scan_options(self, dk):
+        return {}
+
+    def _begin_scan(self):
+        """Reset the per-direction orbit budget and reuse the starting score."""
+        self.orbit_tune_feedback.consecutive_orbit_failures = 0
+        if self.retained_metrics is None:
+            self.retained_metrics = self._metrics(self.measured)
+        self.retained_objective = self.retained_metrics['objective']
+
+    def _finish_step(self, row, trials, solver, previous):
+        row['trials'] = trials
+        return self.scan_stop_reason
 
     def _goal(self, measured):
         metrics = self.retained_metrics if measured is self.measured else None
@@ -212,16 +246,22 @@ class Correction:
         dk = np.asarray(dk, dtype=float)
         if dk.shape != knobs.shape or not np.all(np.isfinite(dk)):
             raise ValueError('Expected one finite physical increment per knob')
-        # Global and fixed-weight orbit reports include every tested gain.
-        # IP stages instead summarize the returned trials once per direction.
-        record_trials = self.report is not None
+        self.scan_stop_reason = None
+        if self._begin_scan is not None:
+            self._begin_scan()
         trials = []
         retained = False
         try:
             for gain in gains:
                 trial = knobs + gain * dk
-                row = self._start_trial(gain, first=not trials) if record_trials else dict(gain=gain)
+                self.last_trial = row = dict(gain=gain)
+                if self.report is not None:
+                    row.update(iteration=self.iterations_attempted, objective_before=self.retained_objective,
+                               accepted=False)
+                if self.orbit_tune_feedback is not None:
+                    self.orbit_tune_feedback.history = []
                 installed = False
+                info = {}
                 try:
                     self.set(trial)
                     installed = True
@@ -241,15 +281,17 @@ class Correction:
                 if keep:
                     self.retain(candidate)
                     retained = True
-                stop = record_trials and self._finish_trial(row, keep)
-                if keep:
-                    return True, trials
-                if stop:
+                    self._accepted_trial(info)
+                self.scan_stop_reason = self._trial_stop_reason(info, keep)
+                if self.report is not None:
+                    row['accepted'] = keep
+                    self._record_trial(row)
+                if keep or self.scan_stop_reason:
                     break
         finally:
             if not retained:
                 self.restore()
-        return False, trials
+        return retained, trials
 
     # Default policy for tune, coupling, optics and chromaticity corrections.
     def correct(self, *, measured, max_iterations, gains, orbit_tune_feedback=None,
@@ -270,20 +312,18 @@ class Correction:
         self.default_gains = gains
         self.max_orbit_failures = max_orbit_failures
         self.max_consecutive_orbit_failures = max_consecutive_orbit_failures
-        self.iterations_attempted = self.accepted_steps = 0
+        self._reset_iterations()
         initial_measurement = measured
         self.retain(measured)
-        self.direction = self.last_trial = None
+        self.retained_metrics = self._metrics(measured)
+        initial_objective = self.retained_objective = self.retained_metrics['objective']
         self.report = report = dict(status='iteration_limit', stop_reason=None, ready=False, iterations_attempted=0,
             alternate_orbit=alternate_orbit,
             orbit_only_if_needed=orbit_tune_feedback.orbit_only_if_needed,
             alternate_tunes=orbit_tune_feedback.tune_correction is not None,
             orbit_corrector_strength_weight=(float(orbit_tune_feedback.orbit_corrector_strength_weight)
                                              if alternate_orbit else None),
-            before=self._metrics(measured), trials=[])
-        # Keep metrics with the retained reading. Validation and reporting use
-        # the same objective as acceptance, even after a rejected trial.
-        self.retained_metrics = report['before']
+            before=self.retained_metrics, trials=[])
         try:
             self._validate_input(measured, self.retained_metrics)
             if alternate_orbit and (min_iterations or not self._goal(measured)
@@ -298,12 +338,20 @@ class Correction:
                 self._validate(measured, self.retained_metrics)
             report['ready'] = True
 
-            stop = self._iterate(max_iterations=max_iterations, min_iterations=min_iterations)
-            if stop == 'stalled' and report['status'] != 'failed':
+            initial_objective = self.retained_metrics['objective']
+            result = self._iterate(max_iterations=max_iterations, min_iterations=min_iterations,
+                                   initial_objective=initial_objective)
+            reason = result['stop_reason']
+            if reason in ('orbit_failure_limit', 'consecutive_orbit_failure_limit'):
+                report.update(status='failed' if reason == 'orbit_failure_limit' else 'stalled',
+                              stop_reason=reason)
+            elif reason == 'stalled':
                 report['status'] = 'stalled'
         except self.trial_errors as error:
+            self._result(initial_objective, 'failed')
             report.update(status='failed', error=str(error))
         except KeyboardInterrupt:
+            self._result(initial_objective, 'interrupted')
             report['status'] = 'interrupted'
         finally:
             self.restore()
@@ -349,39 +397,36 @@ class Correction:
             info['error'] = str(error)
         return (accepted, dict(after=after, **info)) if return_info else accepted
 
-    def _start_trial(self, gain, *, first):
-        if first:
-            self.orbit_tune_feedback.consecutive_orbit_failures = 0
-        if self.retained_metrics is None:
-            self.retained_metrics = self._metrics(self.measured)
-        self.orbit_tune_feedback.history = []
-        self.last_trial = dict(iteration=self.iterations_attempted, gain=float(gain),
-                               objective_before=self.retained_metrics['objective'], accepted=False)
-        return self.last_trial
+    def _accepted_trial(self, info):
+        # Global guards already evaluated the full metrics. IP trials evaluate
+        # only the objective and fill in the metrics once a gain is accepted.
+        if 'after' in info:
+            self.retained_metrics = info['after']
+            self.retained_objective = self.retained_metrics['objective']
+        else:
+            self.retained_objective = info['objective']
+            self.retained_metrics = self.optimizer.compute_metrics(self.measured)
 
-    def _finish_trial(self, row, accepted):
+    def _trial_stop_reason(self, info, accepted):
+        if accepted:
+            return
+        fb = self.orbit_tune_feedback
+        if self.max_orbit_failures is not None and fb.orbit_failures >= self.max_orbit_failures:
+            return 'orbit_failure_limit'
+        if (self.max_consecutive_orbit_failures is not None
+                and fb.consecutive_orbit_failures >= self.max_consecutive_orbit_failures):
+            return 'consecutive_orbit_failure_limit'
+
+    def _record_trial(self, row):
         history = self.orbit_tune_feedback.history
         if len(history) == 1:
             row.update(history[0])
         elif history:
             row['feedback'] = history
-        row['accepted'] = accepted
         self.report['trials'].append(row)
         logger.debug('%s iteration %d, gain %g: %s, %s',
-            type(self).__name__, row['iteration'], row['gain'], 'accepted' if accepted else 'rejected',
+            type(self).__name__, row['iteration'], row['gain'], 'accepted' if row['accepted'] else 'rejected',
             row.get('after', row.get('error')))
-        if accepted:
-            self.retained_metrics = row['after']
-            return False
-        fb = self.orbit_tune_feedback
-        if self.max_orbit_failures is not None and fb.orbit_failures >= self.max_orbit_failures:
-            self.report.update(status='failed', stop_reason='orbit_failure_limit')
-            return True
-        if (self.max_consecutive_orbit_failures is not None
-                and fb.consecutive_orbit_failures >= self.max_consecutive_orbit_failures):
-            self.report['stop_reason'] = 'consecutive_orbit_failure_limit'
-            return True
-        return False
 
     def _metrics(self, measured):
         metrics = self.optimizer.compute_metrics(measured, **self._fit_options(measured))

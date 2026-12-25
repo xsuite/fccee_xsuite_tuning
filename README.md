@@ -207,9 +207,10 @@ monitoring record, not a machine checkpoint or a reload mechanism.
 
 ### Shared correction loop and feedback
 
-The global tune, coupling, optics and chromaticity controllers and the three
-IP controllers use [`Correction`](correction.py). Its `correct()` loop asks
-the stage for a physical direction from the retained reading, then calls
+Global tune, coupling, optics, chromaticity, fixed-weight orbit and all three
+IP corrections use [`Correction._iterate`](correction.py). Each stage prepares
+its starting measurement in `correct()`. The loop asks the stage for a
+physical direction from the retained reading, then calls
 `scan_gains()`. Each gain starts from the same accepted settings. The first
 accepted trial becomes the next starting point. A failed or interrupted
 scan restores the retained settings, including any inner corrections.
@@ -220,6 +221,34 @@ measured response. Chromatic Dy and coupling can accept progress toward
 feasibility and checks C− after the fit. The global controllers keep their
 orbit failure budgets. Initial orbit cleanup and trajectory threading have
 their own search policies.
+
+After a fit, inspect any of these corrections in IPython with the same fields.
+
+```python
+correction.measured             # retained reading
+correction.twiss                # Twiss for that reading, on momentum for IP scans
+correction.orbit_tune_feedback  # inner controller, or None
+correction.retained_knobs       # physical values in direction order
+correction.retained_objective   # objective at the retained point
+correction.retained_metrics     # stage observables at that point
+correction.last_trial           # most recent gain tried, if any
+correction.history              # one row per completed direction
+correction.result               # summary of the last fit
+```
+
+Each history row has `iteration` (starting at zero), `accepted`, `accepted_steps`,
+`objective` and `metrics`. For example, two rejected gains followed by one
+accepted gain produce one row and increment `accepted_steps` once. A declined
+direction produces one rejected row. A fit that already meets its goal can
+finish with an empty history.
+
+`result` contains `initial_objective`, `objective`, `attempts`, `accepted_steps`
+and `stop_reason`. The initial objective is evaluated after baseline cleanup.
+The global report keeps the incoming metrics in `report['before']`.
+A direct `scan_gains()` updates the retained state and `last_trial` while
+`history` and `result` describe the most recent `correct()` call. The scan
+checks orbit failure limits and small orbit changes even without a report.
+Restoring a parent snapshot also restores the inner histories and results.
 
 [`OrbitTuneFeedback.correct()`](orbit_tune_feedback.py) runs the same
 orbit and tune loop for global and IP trials. It returns the final reading
@@ -333,9 +362,6 @@ its own `history` and `result` even when you call `correction.correct()`
 without a reporting callback.
 
 The builders bind the nominal response and the targets for the incoming machine.
-All three controllers use [`Correction._iterate`](correction.py) for the same
-direction and gain loop as the global stages. [`run_ip_iterations`](ip_acquisition.py)
-records the retained objective and metrics once per attempted direction.
 Waist and chromatic optics run feedback before the first proposal. Chromatic Dy and
 coupling starts from its retained entrance scan. The workflow writes checkpoints,
 checks the reloaded candidates and selects the final machine. A successful
@@ -357,13 +383,13 @@ measured = correction.measured
 measured.acquisition.knob_values      # order follows correction.knobs
 measured.acquisition.feedback_values  # order follows correction.feedback.names
 measured.acquisition.iterations       # inner feedback history
-correction.last_twiss                 # retained synchronous Twiss
+correction.twiss                      # retained synchronous Twiss
 feedback = correction.orbit_tune_feedback
 orbit = feedback.orbit_correction
 tunes = feedback.tune_correction
 orbit.optimizers                      # horizontal and vertical responses
 tunes.optimizer
-orbit.measured.orbit.twiss is tunes.twiss
+orbit.twiss is tunes.twiss
 correction.objective(measured)        # weighted fit including the knob penalty
 correction.correction_direction(measured)
 ```

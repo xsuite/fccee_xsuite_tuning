@@ -180,7 +180,9 @@ class TuneCorrection(Correction):
         scales = np.array([v.weight for v in optimizer.vary])[inputs]
         best_twiss, best_distance = None, np.inf
         report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
-        self.report, self.measured, self.retained_metrics = report, None, None
+        self._reset_iterations()
+        self.report, self.measured = report, None
+        self.retained_metrics = self.retained_objective = None
         self.orbit_tune_feedback = self._feedback_state = None
         self.accepted_knob_values = original
         try:

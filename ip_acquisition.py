@@ -22,39 +22,6 @@ IP_GAINS = (1., .5, .25, .125, .0625)
 IP_KNOB_REGULARIZATION_WEIGHT = .03
 
 
-def run_ip_iterations(correction, initial_objective, report, *, scan_options=None):
-    """Track the retained objective and report one row per attempted direction."""
-    correction.history = []
-    correction.result = None
-    cost = initial_objective
-    correction.retained_metrics = correction.optimizer.compute_metrics(correction.measured)
-
-    def prepare_scan(dk):
-        options = scan_options(dk) if scan_options else {}
-        return dict(current_cost=cost, **options)
-
-    def finish_step(index, accepted, trials, solver):
-        nonlocal cost
-        previous = cost
-        if accepted:
-            cost = trials[-1]['objective']
-            correction.retained_metrics = correction.optimizer.compute_metrics(correction.measured)
-        row = dict(iteration=index, accepted=accepted, accepted_steps=correction.accepted_steps,
-                   objective=cost, metrics=correction.retained_metrics)
-        reason = correction._finish_step(row, trials, solver, previous)
-        correction.history.append(row)
-        if report is not None:
-            report(row)
-        return reason
-
-    stop = correction._iterate(max_iterations=correction.optimizer.settings.max_iterations,
-                               prepare_scan=prepare_scan, on_step=finish_step)
-    correction.result = dict(initial_objective=initial_objective, objective=cost,
-                             attempts=correction.iterations_attempted, accepted_steps=correction.accepted_steps,
-                             stop_reason=stop)
-    return correction.result
-
-
 class ChromaticOpticsReading(dict):
     """Tables by momentum, with the same data in the nominal response row order."""
 
@@ -78,9 +45,13 @@ class MultiMomentumCorrection(Correction):
 
     default_gains = IP_GAINS
     knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
+    _begin_scan = None
     trial_errors = (ValueError, RuntimeError)
     retry_set_errors = False
     error_format = staticmethod(repr)
+
+    def _scan_options(self, dk):
+        return dict(current_cost=self.retained_objective)
 
     def _goal(self, measured):
         # The chromatic fits check the physical limits only after minimization.

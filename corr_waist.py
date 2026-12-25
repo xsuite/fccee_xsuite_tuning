@@ -10,8 +10,7 @@ from beam_measurements import IPOpticsMeasurement
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from correction_quality import ip_metrics
-from ip_acquisition import (IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT, check_inner_feedback,
-                            run_ip_iterations)
+from ip_acquisition import IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT, check_inner_feedback
 from measurement import Acquisition, Measurement
 
 
@@ -139,6 +138,7 @@ class WaistCorrection(Correction):
     stage = 'waist'
     default_gains = IP_GAINS
     knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
+    _begin_scan = None
     trial_errors = (ValueError, RuntimeError)
     retry_set_errors = False
 
@@ -166,14 +166,19 @@ class WaistCorrection(Correction):
         """Fit the waist until the physical tolerances are met or improvement stalls."""
         if self.optimizer.settings.max_iterations < 1:
             raise ValueError('IP max_iterations must be positive')
+        self._reset_iterations()
         self.set(self.retained_knobs)
         snapshot = self.measure()
         cost, snapshot['residual'] = self.objective(snapshot, return_residual=True)
         self.retain(snapshot)
-        result = run_ip_iterations(self, cost, report)
+        result = self._iterate(max_iterations=self.optimizer.settings.max_iterations,
+                               initial_objective=cost, report=report)
         result.update(metrics=self.retained_metrics,
                       target_met=result['stop_reason'] == 'targets_met')
         return result
+
+    def _scan_options(self, dk):
+        return dict(current_cost=self.retained_objective)
 
     def _finish_step(self, row, trials, solver, previous):
         if row['accepted']:

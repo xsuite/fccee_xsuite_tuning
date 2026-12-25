@@ -144,6 +144,44 @@ def test_direct_gain_scan_updates_retained_metrics_and_feedback_report(problem):
     assert trial['orbit']['ready']
 
 
+@pytest.mark.parametrize('total,consecutive,reason', [
+    (2, None, 'orbit_failure_limit'),
+    (None, 2, 'consecutive_orbit_failure_limit'),
+])
+def test_gain_scan_enforces_orbit_limits_without_trial_report(problem, total, consecutive, reason):
+    p = problem
+    p.run(max_iterations=0, max_orbit_failures=total, max_consecutive_orbit_failures=consecutive)
+    correction = p.correction
+    correction.report = None
+    start = correction.measured
+    def fail(**kwargs):
+        raise ValueError('No trial orbit')
+    p.cleanup.correct = fail
+    accepted, trials = correction.scan_gains(np.array([-1.]), gains=(1., .5, .25))
+    assert not accepted and len(trials) == 2
+    assert correction.scan_stop_reason == reason
+    assert correction.measured is start
+    np.testing.assert_array_equal(p.line.get(correction.knob_names), correction.accepted_knob_values)
+
+
+def test_shared_history_and_result_are_per_direction(problem):
+    p = problem
+    result = p.run()
+    correction = p.correction
+    step, = correction.history
+    assert step['trials'] == result.report['trials'] and len(step['trials']) == 2
+    assert step['metrics'] is correction.retained_metrics is result.report['after']
+    assert step['objective'] == correction.retained_objective == correction.result['objective']
+    assert correction.result['initial_objective'] == result.report['baseline']['objective']
+    assert correction.result['attempts'] == correction.result['accepted_steps'] == 1
+    assert correction.result['stop_reason'] == 'targets_met'
+    assert correction.twiss is correction.measured.twiss
+    previous = correction.history
+    p.run()
+    assert correction.history == [] and previous == [step]
+    assert correction.result['attempts'] == 0 and correction.last_trial is None
+
+
 def test_final_bpm_check_rejects_an_optics_improvement(problem):
     p = problem
     original = p.measurement.run
@@ -220,6 +258,8 @@ def test_failed_baseline_cleanup_restores_input(problem):
     p.cleanup.correct = fail
     result = p.run()
     assert result.report['status'] == 'failed' and result.report['iterations_attempted'] == 0
+    assert p.correction.result['stop_reason'] == 'failed'
+    assert p.correction.history == []
     assert result.measurement is result.initial_measurement
     np.testing.assert_array_equal(p.line.get(p.correction.knob_names), [1., 0.])
 

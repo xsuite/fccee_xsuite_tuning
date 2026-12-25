@@ -11,8 +11,7 @@ import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
 from constraints import Constraint
-from ip_acquisition import (MultiMomentumCorrection, MultiMomentumMeasurement,
-                            check_inner_feedback, run_ip_iterations)
+from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, check_inner_feedback
 from measurement import MultiMomentumAcquisition
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings
 from ip_references import IPS, skew_response_spec
@@ -212,11 +211,13 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
 
     def correct(self, *, report=None):
         """Start from the retained scan and verify measured C- only after the fit."""
+        self._reset_iterations()
         self._started = perf_counter()
         self.validate(self.measured)
         cost = self.objective(self.measured)
         self.fit_failures = self.trial_failures(self.measured)
-        result = run_ip_iterations(self, cost, report, scan_options=self._scan_options)
+        result = self._iterate(max_iterations=self.optimizer.settings.max_iterations,
+                               initial_objective=cost, report=report)
         verification = self.acceptance(self.measured)
         result.update(fit_failures=self.fit_failures, verification_failures=verification,
                       failures=list(dict.fromkeys(self.fit_failures + verification)),
@@ -239,7 +240,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
                 row['feedback'] = candidate.feedback
                 row['measured_c_minus'] = {f'{d:+.4f}': tw.c_minus for d, tw in candidate.items()}
 
-        return dict(diagnostics=add_diagnostics, current_failures=self.fit_failures)
+        return dict(**super()._scan_options(dk), diagnostics=add_diagnostics, current_failures=self.fit_failures)
 
     def _finish_step(self, row, trials, solver, previous):
         was_feasible = not self.fit_failures
