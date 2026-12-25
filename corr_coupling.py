@@ -180,25 +180,15 @@ def rescale_coupling_measurement(measured, reference):
 class CouplingCorrection(Correction):
     """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, coupling_optimizer):
-        super().__init__(line, optimizer=coupling_optimizer)
-        self.coupling_optimizer = coupling_optimizer
-        self.rescale_tunes = False
+    rescale_tunes = False
 
-    def correct(self, *, measured, max_iterations, gains, rescale_tunes,
-                orbit_tune_feedback=None, min_iterations=1,
-                max_orbit_failures=None, max_consecutive_orbit_failures=None):
-        """Use the optimizer's goal; startup requires one attempt by default."""
+    def correct(self, *, measured, max_iterations, gains, rescale_tunes, min_iterations=1, **kwargs):
+        """Startup requires one attempt by default, even if the incoming reading meets the goal."""
         self.rescale_tunes = rescale_tunes
         result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-            orbit_tune_feedback=orbit_tune_feedback,
-            min_iterations=min_iterations, max_orbit_failures=max_orbit_failures,
-            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
-        result.initial_twiss = result.initial_measurement.twiss
-        report = result.report
-        report.update(ready_for_optics=report['ready'], coupling_target_met=report['target_met'])
-        if report['status'] == 'failed' and not report['ready']:
-            report['status'] = 'not_ready'
+                                 min_iterations=min_iterations, **kwargs)
+        if result.report['status'] == 'failed' and not result.report['ready']:
+            result.report['status'] = 'not_ready'
         return result
 
     def _direction(self, measured):
@@ -207,7 +197,7 @@ class CouplingCorrection(Correction):
         return super()._direction(measured)
 
     def _metrics(self, measured):
-        metrics = self.coupling_optimizer.compute_metrics(measured)
+        metrics = self.optimizer.compute_metrics(measured)
         return dict(c_minus=metrics['c_minus'], dy_rms=metrics['dy_rms'],
             coupling_rms=metrics['coupling_rms'].tolist(),
             qx=float(measured.qx), qy=float(measured.qy), objective=self.objective(measured))

@@ -197,7 +197,7 @@ def test_added_chromaticity_target_controls_backtracking(chromaticity_module, mo
     # The actual machine has no vertical response. The full step improves Q'
     # in isolation, but changes the sum too much. The half step improves the fit.
     error, response_y = 1., 0.
-    correction = chromaticity_module.ChromaticityCorrection(line, chromaticity_optimizer=opt)
+    correction = chromaticity_module.ChromaticityCorrection(line, optimizer=opt)
     result = correction.correct(measured=opt.measurement.run(), max_iterations=1, gains=(1., .5))
     full, half = result.report['trials']
     assert full['after']['chromaticity_error'][0] == pytest.approx(4/9)
@@ -301,7 +301,7 @@ def test_direct_chromaticity_trials_backtrack_and_restore(chromaticity_module, m
     measured = optimizer.measurement.run()
     direction = optimizer.correction_direction(measured)
     np.testing.assert_allclose(matrix @ direction, -state['error'], atol=1e-9)
-    correction = chromaticity_module.ChromaticityCorrection(line, chromaticity_optimizer=optimizer)
+    correction = chromaticity_module.ChromaticityCorrection(line, optimizer=optimizer)
     result = correction.correct(measured=measured, max_iterations=1, gains=(1., .5))
     assert not result.report['trials'][0]['accepted']
     if fail_trials:

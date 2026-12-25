@@ -63,7 +63,7 @@ def problem(monkeypatch, temp_context_default_func):
     namespace = {}
     def execute():
         correction = importlib.import_module('corr_coupling').CouplingCorrection(
-            line=line, coupling_optimizer=coupling)
+            line=line, optimizer=coupling)
         options = {key: kwargs[key] for key in ('max_iterations', 'gains',
             'rescale_tunes')}
         result = correction.correct(measured=coupling.measurement.from_twiss(kwargs['twiss']),
@@ -102,6 +102,9 @@ def test_acceptance_uses_cleaned_objective_and_rolls_back_both_controls(problem,
     assert len(evaluated) == 4  # Input, cleaned baseline, rejected gain, accepted gain.
     assert evaluated[-1] is result.measurement
     correction = p.namespace['correction']
+    assert correction.result['initial_objective'] == result.report['baseline']['objective']
+    assert result.report['ready'] and result.report['target_met']
+    assert 'ready_for_optics' not in result.report and 'coupling_target_met' not in result.report
     correction._goal(result.initial_measurement)
     assert evaluated[-1] is result.initial_measurement
     first, second = result.report['trials']
@@ -133,7 +136,7 @@ def test_failed_trials_restore_last_accepted_combined_state(problem, monkeypatch
     monkeypatch.setattr(p.cleanup, 'correct', clean)
     result = p.execute()
     assert result.report['status'] == ('interrupted' if interrupt else 'stalled')
-    assert result.report['ready_for_optics']
+    assert result.report['ready']
     np.testing.assert_allclose(p.line.get(['skew', 'orbit']), [0., .1])
     assert result.twiss.skew == 0. and result.twiss.kick == .1
     assert not p.namespace['correction'].last_trial['accepted']
@@ -165,7 +168,7 @@ def test_failed_baseline_cleanup_restores_input(problem, monkeypatch, failure):
     result = p.execute()
     assert result.report['status'] == 'not_ready'
     assert result.report['orbit_failures'] == (0 if failure == 'bpm_bounds' else 1)
-    assert not result.report['ready_for_optics'] and not p.directions
+    assert not result.report['ready'] and not p.directions
     np.testing.assert_array_equal(p.line.get(['skew', 'orbit']), [1., 0.])
     assert result.twiss is p.kwargs['twiss']
 
@@ -184,7 +187,7 @@ def test_bad_trials_are_rejected_without_losing_cleaned_baseline(problem, monkey
             return original(**kwargs)
         monkeypatch.setattr(p.line, 'twiss4d', twiss)
     result = p.execute()
-    assert result.report['status'] == 'stalled' and result.report['ready_for_optics']
+    assert result.report['status'] == 'stalled' and result.report['ready']
     assert not any(t['accepted'] for t in result.report['trials'])
     assert len(p.directions) == 1
     np.testing.assert_allclose(p.line.get(['skew', 'orbit']), [1., .11])
@@ -218,7 +221,7 @@ def test_repeated_call_resets_stage_state_and_uses_supplied_machine(problem, mon
     assert first.report['status'] == 'converged'
     assert second.report['status'] == 'not_ready' and second.report is correction.report
     assert correction.direction is None and correction.last_trial is None
-    assert correction.twiss is current and second.initial_twiss is current
+    assert correction.twiss is current and second.initial_measurement.twiss is current
     assert second.report['trials'] == [] and second.report['iterations_attempted'] == 0
     np.testing.assert_array_equal(correction.accepted_knob_values, [.8, .2])
     np.testing.assert_array_equal(p.line.get(correction.knob_names), [.8, .2])
@@ -227,7 +230,7 @@ def test_repeated_call_resets_stage_state_and_uses_supplied_machine(problem, mon
 def test_orbit_alternation_is_optional_and_off_by_default(problem):
     p = problem
     module = importlib.import_module('corr_coupling')
-    correction = module.CouplingCorrection(line=p.line, coupling_optimizer=p.coupling)
+    correction = module.CouplingCorrection(line=p.line, optimizer=p.coupling)
     result = correction.correct(measured=p.coupling.measurement.from_twiss(p.measure()), max_iterations=3, gains=(.5, .25),
         rescale_tunes=True)
     assert result.report['status'] == 'converged'
@@ -252,14 +255,14 @@ def test_alternation_requires_orbit_correction_and_weight(problem):
 def test_repeated_coupling_goal_includes_vertical_dispersion(problem):
     p = problem
     module = importlib.import_module('corr_coupling')
-    correction = module.CouplingCorrection(p.line, coupling_optimizer=p.coupling)
+    correction = module.CouplingCorrection(p.line, optimizer=p.coupling)
     p.coupling.dy_rms_tol = .003
     # Entry C- passes, but the repeated loop must still reduce Dy.
     p.coupling.compute_metrics = lambda tw: dict(c_minus=tw.c_minus,
         dy_rms=.01*abs(tw.skew), coupling_rms=np.array([abs(tw.skew), 0.]), coupling_ip=0., dy_ip=0.)
     first = correction.correct(measured=p.coupling.measurement.from_twiss(p.measure()), max_iterations=1, gains=(.5,),
         rescale_tunes=True, min_iterations=0)
-    assert first.report['iterations_attempted'] == 1 and first.report['coupling_target_met']
+    assert first.report['iterations_attempted'] == 1 and first.report['target_met']
     second = correction.correct(measured=first.measurement, max_iterations=1, gains=(.5,),
         rescale_tunes=True, min_iterations=0)
     assert second.report['iterations_attempted'] == 0 and not second.report['trials']
@@ -271,7 +274,7 @@ def test_orbit_is_cleaned_even_when_coupling_goal_already_passes(problem):
     initial_twiss = p.measure()
     initial_twiss.bx[:] = .003
     correction = importlib.import_module('corr_coupling').CouplingCorrection(
-        line=p.line, coupling_optimizer=p.coupling)
+        line=p.line, optimizer=p.coupling)
     measured = p.coupling.measurement.from_twiss(initial_twiss)
     assert p.coupling.goal(measured)
     result = correction.correct(measured=measured, max_iterations=1, gains=(.5,),

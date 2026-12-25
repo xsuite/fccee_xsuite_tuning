@@ -121,7 +121,7 @@ def feedback_example(drift):
     tunes = SimpleNamespace(measurement=TuneMeasurement(fb.line),
         vary=[SimpleNamespace(name=name) for name in ('x', 'y')],
         correction_direction=lambda tw, knob_values, **kw: -knob_values)
-    fb.tune_correction = TuneCorrection(fb.line, tune_optimizer=tunes)
+    fb.tune_correction = TuneCorrection(fb.line, optimizer=tunes)
     fb._retain = lambda tw: None
     fb.orbit = orbit
     fb.errors = lambda tw: dict(x=tw.drift, y=0.)

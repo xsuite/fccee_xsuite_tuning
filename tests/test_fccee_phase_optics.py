@@ -151,7 +151,7 @@ def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_pa
 def test_global_fit_replays_saved_knobs_for_solve_score_and_prediction(phase_problem, monkeypatch):
     module, line, reference, measurement, settings = phase_problem
     opt = build(phase_problem)
-    correction = module.OpticsCorrection(line, optics_optimizer=opt)
+    correction = module.OpticsCorrection(line, optimizer=opt)
     measured = measurement.from_twiss(reference, ideal=True)
     measured.dmux[0] += 2e-4
     knobs = correction.knobs
@@ -264,7 +264,7 @@ def test_phase_tolerance_changes_goal_without_changing_objective_or_svd(
 def test_phase_direction_reuses_svd_and_scales_whole_step(phase_problem, monkeypatch):
     module, line, reference, measurement, settings = phase_problem
     optimizer = build(phase_problem)
-    correction = module.OpticsCorrection(line, optics_optimizer=optimizer)
+    correction = module.OpticsCorrection(line, optimizer=optimizer)
     measured = measurement.from_twiss(reference, ideal=True)
     measured.dmux[:] += np.array([.1, -.2, .15, -.05])
     measured.dx[:] += .01

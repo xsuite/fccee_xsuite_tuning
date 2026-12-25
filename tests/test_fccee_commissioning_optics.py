@@ -58,7 +58,7 @@ def problem(monkeypatch, temp_context_default_func):
     p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.OpticsCorrection(line, optics_optimizer=p.optics)
+    p.correction = module.OpticsCorrection(line, optimizer=p.optics)
     p.feedback = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
                                          orbit_corrector_strength_weight=100.)
     p.snapshot = snapshot
@@ -327,7 +327,7 @@ def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem):
 def test_optics_can_run_without_orbit_or_tune_correction(problem):
     p = problem
     module = importlib.import_module('corr_optics')
-    correction = module.OpticsCorrection(line=p.line, optics_optimizer=p.optics)
+    correction = module.OpticsCorrection(line=p.line, optimizer=p.optics)
     result = correction.correct(measured=p.snapshot(), max_iterations=3, gains=(.5,),
                                 noise_margin_sigma=3.)
     trial, = result.report['trials']

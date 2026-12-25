@@ -1210,8 +1210,11 @@ tune step in the outer loop.
 Inspect `workflow.combined_correction.optics_correction` in IPython. Its
 `measured`, `twiss`, `direction` and `report` describe its last correction call.
 The fixed-optics coordinator's `result` describes its last complete pass.
-Its `coupling_result` and `optics_result` retain individual stage results
-when those stages ran during the pass. Inner tune reports
+Its `coupling_result`, `optics_result` and `chromaticity_result` hold each
+stage's latest result in that pass, or `None` if the stage never ran.
+Individual stage reports use `ready` for a validated baseline and `target_met`
+for the retained reading. The combined report names each goal separately,
+including `coupling_target_met` and `optics_target_met`. Inner tune reports
 are under `trial['tunes']`. The outer workflow report nests the initial
 correction under `initial.correction` and destination corrections under
 `attempts[i].correction`.
@@ -1219,8 +1222,8 @@ correction under `initial.correction` and destination corrections under
 ```python
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
 
-tune_correction = corr_tune.TuneCorrection(line=line, tune_optimizer=tunes)
-optics_correction = corr_optics.OpticsCorrection(line=line, optics_optimizer=optics)
+tune_correction = corr_tune.TuneCorrection(line=line, optimizer=tunes)
+optics_correction = corr_optics.OpticsCorrection(line=line, optimizer=optics)
 orbit_tune_feedback = GlobalOrbitTuneFeedback(
     measurement=optics_correction.measurement,
     orbit_correction=orbit_cleanup.correction,

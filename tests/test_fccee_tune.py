@@ -163,7 +163,7 @@ def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkey
     np.testing.assert_allclose(cached.correction_direction(measured), expected)
     assert len(calls) == 5
 
-    correction = tune_module.TuneCorrection(line, tune_optimizer=cached)
+    correction = tune_module.TuneCorrection(line, optimizer=cached)
     result = correction.scan(co_guess=reference.particle_on_co, tune_step=.01)
     for trial in result.report['trials']:
         x, y = trial['tune_offset']
@@ -188,7 +188,7 @@ def tune_scan(tune_module, monkeypatch):
                  for key, w in zip(('qx', 'qy'), weights)], rcond=0.,
         response=SimpleNamespace(svd=SVD(weights[:, None]*jacobian*scales)),
         compute_metrics=lambda tw: dict(tune_error=np.array([tw.qx-.31, tw.qy-.32])))
-    correction = tune_module.TuneCorrection(line, tune_optimizer=optimizer)
+    correction = tune_module.TuneCorrection(line, optimizer=optimizer)
     guess, calls = object(), []
 
     def measure(*, chrom, co_guess):

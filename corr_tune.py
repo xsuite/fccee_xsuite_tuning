@@ -123,21 +123,6 @@ def print_metrics(optimizer, tw, *, log=print):
 class TuneCorrection(Correction):
     """Correct the two tune families, optionally alternating with orbit cleanup."""
 
-    def __init__(self, line, *, tune_optimizer):
-        super().__init__(line, optimizer=tune_optimizer)
-        self.tune_optimizer = tune_optimizer
-
-    def correct(self, *, measured, max_iterations, gains, orbit_tune_feedback=None,
-                max_orbit_failures=None, max_consecutive_orbit_failures=None, min_iterations=0):
-        """Accept a smaller weighted objective after optional orbit cleanup."""
-        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-            min_iterations=min_iterations,
-            orbit_tune_feedback=orbit_tune_feedback,
-            max_orbit_failures=max_orbit_failures,
-            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
-        result.report['tune_target_met'] = result.report['target_met']
-        return result
-
     def find_stable_twiss(self, *, co_guess, tune_step=.05, require_stable=False):
         """Use current optics or scan; optionally raise if no stable point exists.
 

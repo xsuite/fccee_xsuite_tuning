@@ -46,7 +46,7 @@ def problem(monkeypatch, temp_context_default_func):
     p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.TuneCorrection(line, tune_optimizer=p.optimizer)
+    p.correction = module.TuneCorrection(line, optimizer=p.optimizer)
     p.feedback = GlobalOrbitTuneFeedback(p.optimizer.measurement, orbit_correction=p.cleanup,
                                          orbit_corrector_strength_weight=100.)
     p.measure = measure
@@ -120,8 +120,8 @@ def test_tunes_skip_a_satisfied_goal(problem):
 def test_tune_correction_without_orbit(problem):
     p = problem
     module = importlib.import_module('corr_tune')
-    correction = module.TuneCorrection(p.line, tune_optimizer=p.optimizer)
+    correction = module.TuneCorrection(p.line, optimizer=p.optimizer)
     result = correction.correct(measured=p.optimizer.measurement.from_twiss(p.measure()), max_iterations=1, gains=(1.,))
-    assert result.report['tune_target_met'] and result.report['orbit_ready'] is None
+    assert result.report['target_met'] and result.report['orbit_ready'] is None
     assert not p.orbit_calls
     np.testing.assert_allclose(p.line.get(['tune_x', 'tune_y', 'orbit']), [0., 0., 0.], atol=1e-15)

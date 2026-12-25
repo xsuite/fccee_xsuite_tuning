@@ -164,10 +164,6 @@ def install_optics_knobs(line):
 class OpticsCorrection(Correction):
     """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
 
-    def __init__(self, line, *, optics_optimizer):
-        super().__init__(line, optimizer=optics_optimizer)
-        self.optics_optimizer = optics_optimizer
-
     def _direction(self, measured):
         """Limit the largest physical trim change without rotating the step."""
         direction = super()._direction(measured)
@@ -177,17 +173,10 @@ class OpticsCorrection(Correction):
             direction *= limit / largest
         return direction
 
-    def correct(self, *, measured, max_iterations, gains, noise_margin_sigma,
-                orbit_tune_feedback=None,
-                max_orbit_failures=None, max_consecutive_orbit_failures=None):
+    def correct(self, *, measured, max_iterations, gains, noise_margin_sigma, **kwargs):
         """Accept noise-significant improvements after optional orbit cleanup."""
         self.noise_margin_sigma = noise_margin_sigma
-        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-            orbit_tune_feedback=orbit_tune_feedback,
-            max_orbit_failures=max_orbit_failures,
-            max_consecutive_orbit_failures=max_consecutive_orbit_failures)
-        result.report['optics_target_met'] = result.report['target_met']
-        return result
+        return super().correct(measured=measured, max_iterations=max_iterations, gains=gains, **kwargs)
 
     def _validate_input(self, measured, metrics):
         self._validate(measured, metrics)

@@ -318,65 +318,76 @@ class Correction:
             orbit_tune_feedback = GlobalOrbitTuneFeedback(self.measurement)
         orbit_tune_feedback.begin_correction(self, default_gains=gains)
         self.orbit_tune_feedback = orbit_tune_feedback
-        alternate_orbit = orbit_tune_feedback.orbit_correction is not None
         self.default_gains = gains
         self.max_orbit_failures = max_orbit_failures
         self.max_consecutive_orbit_failures = max_consecutive_orbit_failures
         self._reset_iterations()
-        initial_measurement = measured
         self.retain(measured)
         self.retained_metrics = self._metrics(measured)
         initial_objective = self.retained_objective = self.retained_metrics['objective']
-        self.report = report = dict(status='iteration_limit', stop_reason=None, ready=False, iterations_attempted=0,
-            alternate_orbit=alternate_orbit,
-            orbit_only_if_needed=orbit_tune_feedback.orbit_only_if_needed,
-            alternate_tunes=orbit_tune_feedback.tune_correction is not None,
-            orbit_corrector_strength_weight=(float(orbit_tune_feedback.orbit_corrector_strength_weight)
-                                             if alternate_orbit else None),
-            before=self.retained_metrics, trials=[])
-        try:
-            self._validate_input(measured, self.retained_metrics)
-            if alternate_orbit and (min_iterations or not self._goal(measured)
-                                    or not orbit_tune_feedback.orbit_ready(measured)):
-                measured, orbit_report = orbit_tune_feedback.clean_orbit(measured)
-                baseline = self.retained_metrics if measured is self.measured else self._metrics(measured)
-                self._validate(measured, baseline)
-                self.retain(measured)
-                self.retained_metrics = baseline
-                report.update(baseline=baseline, baseline_orbit=orbit_report)
-            else:
-                self._validate(measured, self.retained_metrics)
-            report['ready'] = True
+        self.report = dict(before=self.retained_metrics, ready=False, trials=[])
 
+        try:
+            self._prepare_baseline(min_iterations)
             initial_objective = self.retained_metrics['objective']
-            result = self._iterate(max_iterations=max_iterations, min_iterations=min_iterations,
-                                   initial_objective=initial_objective)
-            reason = result['stop_reason']
-            if reason in ('orbit_failure_limit', 'consecutive_orbit_failure_limit'):
-                report.update(status='failed' if reason == 'orbit_failure_limit' else 'stalled',
-                              stop_reason=reason)
-            elif reason == 'stalled':
-                report['status'] = 'stalled'
+            self._iterate(max_iterations=max_iterations, min_iterations=min_iterations,
+                          initial_objective=initial_objective)
         except self.trial_errors as error:
             self._result(initial_objective, 'failed')
-            report.update(status='failed', error=str(error))
+            self.report['error'] = str(error)
         except KeyboardInterrupt:
             self._result(initial_objective, 'interrupted')
-            report['status'] = 'interrupted'
         finally:
             self.restore()
 
-        report['orbit_failures'] = orbit_tune_feedback.orbit_failures
-        report['iterations_attempted'] = self.iterations_attempted
-        report['after'] = self.retained_metrics
-        report['orbit_ready'] = orbit_tune_feedback.orbit_ready(self.measured) if alternate_orbit else None
-        report['target_met'] = self._goal(self.measured)
-        if (report['target_met'] and report['iterations_attempted'] >= min_iterations
-                and report['status'] not in ('failed', 'interrupted')):
-            report['status'] = 'converged'
-        logger.debug('%s %s: %s', type(self).__name__, report['status'], report['after'])
-        return SimpleNamespace(initial_measurement=initial_measurement,
-            measurement=self.measured, twiss=self.twiss, report=report)
+        self._finish_report(min_iterations)
+        return SimpleNamespace(initial_measurement=measured, measurement=self.measured,
+                               twiss=self.twiss, report=self.report)
+
+    def _prepare_baseline(self, min_iterations):
+        """Retain a cleaned orbit only after the stage validates its new reading."""
+        feedback = self.orbit_tune_feedback
+        measured, metrics = self.measured, self.retained_metrics
+        self._validate_input(measured, metrics)
+        clean_orbit = feedback.orbit_correction is not None and (
+            min_iterations or not self._goal(measured) or not feedback.orbit_ready(measured))
+        if clean_orbit:
+            measured, orbit_report = feedback.clean_orbit(measured)
+            if measured is not self.measured:
+                metrics = self._metrics(measured)
+        self._validate(measured, metrics)
+        if clean_orbit:
+            self.retain(measured)
+            self.retained_metrics = metrics
+            self.report.update(baseline=metrics, baseline_orbit=orbit_report)
+        self.report['ready'] = True
+
+    def _finish_report(self, min_iterations):
+        """Report the retained endpoint, including the outcome of inner feedback."""
+        feedback = self.orbit_tune_feedback
+        alternate_orbit = feedback.orbit_correction is not None
+        orbit_ready = feedback.orbit_ready(self.measured) if alternate_orbit else None
+        target_met = self._goal(self.measured)
+        reason = self.result['stop_reason']
+        if reason in ('failed', 'interrupted'):
+            status = reason
+        elif reason == 'orbit_failure_limit':
+            status = 'failed'
+        elif target_met and self.iterations_attempted >= min_iterations:
+            status = 'converged'
+        elif reason in ('stalled', 'consecutive_orbit_failure_limit'):
+            status = 'stalled'
+        else:
+            status = 'iteration_limit'
+        self.report.update(status=status, after=self.retained_metrics, target_met=target_met,
+            stop_reason=reason if reason in ('orbit_failure_limit', 'consecutive_orbit_failure_limit') else None,
+            iterations_attempted=self.iterations_attempted, orbit_failures=feedback.orbit_failures,
+            orbit_ready=orbit_ready, alternate_orbit=alternate_orbit,
+            orbit_only_if_needed=feedback.orbit_only_if_needed,
+            alternate_tunes=feedback.tune_correction is not None,
+            orbit_corrector_strength_weight=(float(feedback.orbit_corrector_strength_weight)
+                                             if alternate_orbit else None))
+        logger.debug('%s %s: %s', type(self).__name__, status, self.retained_metrics)
 
     def set(self, values):
         # Each candidate starts from the accepted orbit and tune trims too.

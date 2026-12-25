@@ -92,9 +92,6 @@ def compute_metrics(optimizer, tw, **fit_options):
 class ChromaticityCorrection(Correction):
     """Backtrack direct sextupole trials; the caller rechecks other observables."""
 
-    def __init__(self, line, *, chromaticity_optimizer):
-        super().__init__(line, optimizer=chromaticity_optimizer)
-
 
 def goal(optimizer, tw, *, metrics=None):
     if metrics is None:

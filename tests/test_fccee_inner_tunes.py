@@ -23,7 +23,7 @@ def inner(problem, monkeypatch):
         goal=lambda tw, *, metrics=None: np.all(abs(errors(tw)) < 1e-5),
         compute_metrics=lambda tw, **kw: dict(tune_error=errors(tw), objective=sum(errors(tw)**2)),
         correction_direction=lambda tw, **kw: -errors(tw))
-    p.tune_correction = tune_module.TuneCorrection(p.line, tune_optimizer=p.tunes)
+    p.tune_correction = tune_module.TuneCorrection(p.line, optimizer=p.tunes)
     p.combined = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
         orbit_corrector_strength_weight=100., tune_correction=p.tune_correction, tune_gains=(1., .5, .25))
     monkeypatch.setattr(p.line, 'twiss4d', lambda **kw: p.snapshot().twiss)
@@ -155,7 +155,7 @@ def test_inner_tune_backtracking_reuses_tune_correction(inner):
     trial, = result.report['trials']
     first, second = trial['tunes']['trials']
     assert not first['accepted'] and second['accepted'] and second['gain'] == .5
-    assert trial['accepted'] and not result.report['optics_target_met']
+    assert trial['accepted'] and not result.report['target_met']
     assert trial['tunes'] is p.tune_correction.report
     assert not trial['tunes']['alternate_orbit']
     assert p.draws == 4  # Only the retained tune Twiss becomes a phase acquisition.
@@ -285,7 +285,7 @@ def test_coupling_can_use_the_same_inner_tune_correction(inner):
         objective=lambda tw, **kw: tw.quad**2+tw.kick**2,
         correction_direction=lambda tw, **kw: np.array([-2*tw.quad]))
     optimizer.goal = partial(module.goal, optimizer)
-    correction = module.CouplingCorrection(p.line, coupling_optimizer=optimizer)
+    correction = module.CouplingCorrection(p.line, optimizer=optimizer)
     feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=p.cleanup,
         orbit_corrector_strength_weight=100., tune_correction=p.tune_correction, tune_gains=(1., .5))
     result = correction.correct(measured=optimizer.measurement.from_twiss(p.snapshot().twiss),

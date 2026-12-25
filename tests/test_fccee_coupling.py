@@ -194,7 +194,7 @@ def test_coupling_acceptance_uses_active_weights_and_original_reading(
     module, line, _, _, reference, evaluate = coupling_response_problem
     opt = module.build_coupling_corr_optimizer(
         line, reference, observation_names=['sd', 'sf.0'], settings=commissioning_settings)
-    correction = module.CouplingCorrection(line, coupling_optimizer=opt)
+    correction = module.CouplingCorrection(line, optimizer=opt)
     correction.rescale_tunes = True
     before = opt.measurement.from_twiss(evaluate())
     before['qx'] += .05
@@ -237,7 +237,7 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
         line=line, reference=reference, observation_names=['sd', 'sf.0'],
         settings=commissioning_settings)
     assert opt.rcond == 1e-6
-    correction = module.CouplingCorrection(line, coupling_optimizer=opt)
+    correction = module.CouplingCorrection(line, optimizer=opt)
     weights = np.tile([1., 1., 1., 1., 10.], 2) / np.sqrt(2)
     scales = np.array([.5, 2.])
     response = matrix[[0, 2, 4, 6, 8, 1, 3, 5, 7, 9]]
@@ -302,7 +302,7 @@ def test_coupling_tolerance_changes_goal_without_changing_objective_or_svd(coupl
     weights = [target.weight for target in optimizer.targets]
     objective = optimizer.objective(measured)
     svd = optimizer.response.svd
-    correction = module.CouplingCorrection(line, coupling_optimizer=optimizer)
+    correction = module.CouplingCorrection(line, optimizer=optimizer)
     assert optimizer.goal(measured) and correction._goal(measured)
     optimizer.c_minus_tol = 3e-4
     assert not optimizer.goal(measured) and not correction._goal(measured)
