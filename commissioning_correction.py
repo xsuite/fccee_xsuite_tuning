@@ -291,8 +291,8 @@ class CommissioningCorrection:
         if self.enabled.coupling:
             coupling = self.coupling_correction
             stages['coupling'] = coupling, dict(
-                gains=settings.coupling.gains, rescale_tunes=settings.coupling.rescale_tunes,
-                min_iterations=0, orbit_tune_feedback=make_feedback(coupling.measurement))
+                gains=settings.coupling.gains, min_iterations=0,
+                orbit_tune_feedback=make_feedback(coupling.measurement))
         if self.enabled.optics:
             optics = self.optics_correction
             stages['optics'] = optics, dict(

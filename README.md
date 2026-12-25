@@ -198,10 +198,11 @@ any offset. See `workflow.recovery` and `recovery/progress.json`.
 ## Correction module interface
 
 Each `corr_*` module lists its public workflow entry points in `__all__`.
-For example, `corr_optics` exposes `install_optics_knobs`,
-`build_optics_correction` and `OpticsCorrection`. The target, vary, response,
-metric and goal helpers are implementation details. They remain accessible
-for inspection and tests.
+For example, `corr_optics` exposes `install_optics_knobs` and
+`build_optics_correction`. The optics, coupling, tune and chromaticity
+builders all return a [Correction](correction.py). For startup,
+[corr_tune](corr_tune.py) also exposes `find_stable_twiss` and `scan_tunes`.
+Both take the tune correction as their first argument.
 
 Each stage defines its measurement below the public entry points. Shared
 beta and dispersion readings live in [measurement.py](measurement.py).

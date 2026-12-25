@@ -10,7 +10,7 @@ from commissioning_radiation import correction_twiss
 from correction_knobs import install_correction_knob, nominal_family_probes
 
 
-__all__ = ['install_chromaticity_knobs', 'build_chromaticity_correction', 'ChromaticityCorrection']
+__all__ = ['install_chromaticity_knobs', 'build_chromaticity_correction']
 
 
 SEXTUPOLE_FAMILY_KNOBS = ('ksf1', 'ksf2', 'ksd1', 'ksd2')
@@ -64,11 +64,7 @@ def build_chromaticity_correction(line, reference, *, settings, response=None):
             with measurement.ideal_probes():
                 response = optimizer.build_response()
         optimizer.set_response(response)
-    return ChromaticityCorrection(line, measurement=measurement, optimizer=optimizer)
-
-
-class ChromaticityCorrection(Correction):
-    """Backtrack direct sextupole trials; the caller rechecks other observables."""
+    return Correction(line, measurement=measurement, optimizer=optimizer)
 
 
 class ChromaticityMeasurement(Measurement):

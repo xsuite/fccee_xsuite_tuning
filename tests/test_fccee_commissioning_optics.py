@@ -1,20 +1,19 @@
 """Independent optics/orbit acceptance, measurement reuse and rollback."""
-import importlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import xtrack as xt
 
+from correction import Correction
 from measurement_helpers import SyntheticMeasurement, SyntheticOrbitCorrection
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
-import xtrack as xt
 
 
 @pytest.fixture
 def problem(monkeypatch, temp_context_default_func):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('corr_optics')
     line = xt.Line(elements=[xt.Drift(length=1.)])
     line.vars.update(quad=1., orbit=0., tune_x=0., tune_y=0.)
     p = SimpleNamespace(line=line, draws=0, orbit_calls=[], direction_inputs=[], variance=.02)
@@ -52,13 +51,12 @@ def problem(monkeypatch, temp_context_default_func):
     p.measurement = SyntheticMeasurement(line, readout=readout)
     monkeypatch.setattr(line, 'twiss4d', lambda **kw: snapshot().twiss)
     p.optics = SimpleNamespace(vary=[SimpleNamespace(name='quad')],
-        settings=SimpleNamespace(max_trim_change=np.inf),
         correction_direction=direction, compute_metrics=metrics,
         goal=lambda measured, *, metrics=None: abs(measured.twiss.quad) < .1 and np.all(abs(errors(measured.twiss)) < 1e-5))
     p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.OpticsCorrection(line, measurement=p.measurement, optimizer=p.optics)
+    p.correction = Correction(line, measurement=p.measurement, optimizer=p.optics)
     p.feedback = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
                                          orbit_corrector_strength_weight=100.)
     p.snapshot = snapshot
@@ -298,6 +296,33 @@ def test_interruption_inside_measurement_restores_both_groups(problem):
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11])
 
 
+@pytest.mark.parametrize('recovered', [True, False])
+def test_optics_checks_orbit_after_baseline_cleanup(problem, monkeypatch, recovered):
+    p = problem
+    p.line['quad'] = 0.  # Optics already meets its goal, but the orbit still needs cleanup.
+    measured = p.snapshot()
+    measured.twiss.by[:] = 101e-6
+
+    def readback(**kwargs):
+        twiss = p.snapshot().twiss
+        twiss.by[:] = 50e-6 if recovered else 101e-6
+        return twiss
+
+    monkeypatch.setattr(p.line, 'twiss4d', readback)
+    result = p.correction.correct(measured=measured, max_iterations=1, gains=(1.,),
+                                  noise_margin_sigma=3., orbit_tune_feedback=p.feedback)
+    assert len(p.orbit_calls) == 1 and not p.direction_inputs
+    if recovered:
+        assert result.report['status'] == 'converged'
+        assert result.measurement is not measured
+        assert p.line['orbit'] == pytest.approx(.1)
+    else:
+        assert result.report['status'] == 'failed'
+        assert 'outside the BPM bounds' in result.report['error']
+        assert result.measurement is measured
+        assert p.line['orbit'] == 0.
+
+
 def test_failed_baseline_cleanup_restores_input(problem):
     p = problem
     def fail(**kwargs):
@@ -326,8 +351,7 @@ def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem):
 
 def test_optics_can_run_without_orbit_or_tune_correction(problem):
     p = problem
-    module = importlib.import_module('corr_optics')
-    correction = module.OpticsCorrection(line=p.line, measurement=p.measurement, optimizer=p.optics)
+    correction = Correction(line=p.line, measurement=p.measurement, optimizer=p.optics)
     result = correction.correct(measured=p.snapshot(), max_iterations=3, gains=(.5,),
                                 noise_margin_sigma=3.)
     trial, = result.report['trials']

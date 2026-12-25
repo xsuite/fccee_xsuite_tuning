@@ -6,10 +6,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import xtrack as xt
 
+from correction import Correction
 from measurement_helpers import SyntheticMeasurement, SyntheticOrbitCorrection
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
-import xtrack as xt
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def problem(monkeypatch, temp_context_default_func):
     p.cleanup = SyntheticOrbitCorrection(knob_names=['orbit'], correct=clean,
         measurement=SyntheticMeasurement(line),
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=2e-3))
-    p.correction = module.TuneCorrection(line, measurement=p.measurement, optimizer=p.optimizer)
+    p.correction = Correction(line, measurement=p.measurement, optimizer=p.optimizer)
     p.feedback = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
                                          orbit_corrector_strength_weight=100.)
     p.measure = measure
@@ -120,8 +121,7 @@ def test_tunes_skip_a_satisfied_goal(problem):
 
 def test_tune_correction_without_orbit(problem):
     p = problem
-    module = importlib.import_module('corr_tune')
-    correction = module.TuneCorrection(p.line, measurement=p.measurement, optimizer=p.optimizer)
+    correction = Correction(p.line, measurement=p.measurement, optimizer=p.optimizer)
     result = correction.correct(measured=p.measurement.from_twiss(p.measure()), max_iterations=1, gains=(1.,))
     assert result.report['target_met'] and result.report['orbit_ready'] is None
     assert not p.orbit_calls

@@ -14,6 +14,7 @@ import xtrack as xt
 
 from commissioning_correction import CommissioningCorrection
 from global_workflow import GlobalWorkflow
+from corr_tune import find_stable_twiss
 from corr_threading import thread_trajectory, close_trajectory
 from orbit_tune_feedback import IPOrbitTuneFeedback
 from ip_references import orbit_response_data
@@ -164,8 +165,9 @@ class CommissioningWorkflow(GlobalWorkflow):
         responses = None if self.response_cache is None else self.response_cache.at(self.beta_star_scale)
         self._build_correction(responses, chromaticity=False)
         co_guess = self._clean_initial_orbit(co_guess)
-        self.initial_twiss_result = self.combined_correction.tune_correction.find_stable_twiss(
-            co_guess=co_guess, tune_step=self.settings.tunes.scan_step, require_stable=True)
+        self.initial_twiss_result = find_stable_twiss(
+            self.combined_correction.tune_correction, co_guess=co_guess,
+            tune_step=self.settings.tunes.scan_step, require_stable=True)
         result = self.initial_correction_result = self.combined_correction.correct(
             twiss=self.initial_twiss_result.twiss, settings=self.settings,
             max_iterations=self.settings.initial_max_iterations,

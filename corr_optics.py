@@ -10,7 +10,7 @@ from corr_tune import TuneMeasurement
 from response_builders import normal_quadrupole_response
 
 
-__all__ = ['install_optics_knobs', 'build_optics_correction', 'OpticsCorrection']
+__all__ = ['install_optics_knobs', 'build_optics_correction']
 
 
 def install_optics_knobs(line):
@@ -78,34 +78,8 @@ def build_optics_correction(line, reference, *, settings, observation_names, rng
     if response is None:
         response = phase_optics_response(optimizer, measurement.bpm_names)
     optimizer.set_response(response)
-    return OpticsCorrection(line, measurement=measurement, optimizer=optimizer)
-
-
-class OpticsCorrection(Correction):
-    """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
-
-    def _direction(self, measured):
-        """Limit the largest physical trim change without rotating the step."""
-        direction = super()._direction(measured)
-        largest = np.max(np.abs(direction))
-        limit = self.optimizer.settings.max_trim_change
-        if largest > limit:
-            direction *= limit / largest
-        return direction
-
-    def correct(self, *, measured, max_iterations, gains, noise_margin_sigma, **kwargs):
-        """Accept noise-significant improvements after optional orbit cleanup."""
-        self.noise_margin_sigma = noise_margin_sigma
-        return super().correct(measured=measured, max_iterations=max_iterations, gains=gains, **kwargs)
-
-    def _validate_input(self, measured, metrics):
-        self._validate(measured, metrics)
-
-    def _accept(self, before, after):
-        margin = self.noise_margin_sigma * np.sqrt(
-            before['objective_variance'] + after['objective_variance'])
-        return dict(noise_margin=float(margin), accepted=bool(np.isfinite(margin)
-            and before['objective'] - after['objective'] > margin))
+    return Correction(line, measurement=measurement, optimizer=optimizer,
+                      max_trim_change=settings.max_trim_change)
 
 
 def phase_advances(tw, indices, plane):

@@ -527,12 +527,12 @@ def feedback_problem(monkeypatch, settings):
 @pytest.mark.parametrize('settings', [IPFeedbackSettings(), CHROMATIC_FEEDBACK])
 def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch, settings):
     from corr_orbit import OrbitCorrection
-    from corr_tune import TuneCorrection
+    from correction import Correction
 
     line, feedback, calls = feedback_problem(monkeypatch, settings)
     baseline = feedback.base
     orbit, tunes = feedback.orbit_correction, feedback.tune_correction
-    assert isinstance(orbit, OrbitCorrection) and isinstance(tunes, TuneCorrection)
+    assert isinstance(orbit, OrbitCorrection) and type(tunes) is Correction
     assert orbit.knob_regularization_weight == 0.
     assert orbit.objective(orbit.measured) == 0.  # Nonzero incoming orbit.
     line['skew'] = .001

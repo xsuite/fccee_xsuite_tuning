@@ -24,17 +24,26 @@ class Correction:
     history = result = retained_objective = scan_stop_reason = None
     max_orbit_failures = max_consecutive_orbit_failures = None
     iterations_attempted = accepted_steps = 0
+    prepare_fit = max_trim_change = None
     knob_regularization_weight = 0.
     knob_regularization_target = None
     trial_errors = (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError)
     retry_set_errors = True
     error_format = staticmethod(str)
 
-    def __init__(self, line, *, measurement, optimizer):
+    def __init__(self, line, *, measurement, optimizer, max_trim_change=None,
+                 prepare_fit=None, validate_reading=None,
+                 baseline_failure_status='failed', min_iterations=0):
         self.line = line
         self.optimizer = optimizer
         self.measurement = measurement
         self.knobs = [vary.name for vary in optimizer.vary]
+        self.max_trim_change = max_trim_change
+        self.prepare_fit = prepare_fit
+        self.validate_reading = validate_reading
+        self.baseline_failure_status = baseline_failure_status
+        self.default_min_iterations = min_iterations
+        self.noise_margin_sigma = None
 
     @property
     def feedback(self):
@@ -158,7 +167,14 @@ class Correction:
         return dk
 
     def _direction(self, measured):
-        return self.optimizer.correction_direction(measured, **self._fit_options(measured))
+        # A transformed reading is only for the solve. Score the original reading.
+        fit = measured if self.prepare_fit is None else self.prepare_fit(self.optimizer, measured)
+        direction = self.optimizer.correction_direction(fit, **self._fit_options(measured))
+        if self.max_trim_change is not None:
+            largest = np.max(np.abs(direction))
+            if largest > self.max_trim_change:
+                direction *= self.max_trim_change / largest
+        return direction
 
     def _constrained_step(self, measured, *, max_scaled_step, return_info):
         return self.optimizer.compute_constrained_lstsq_step(
@@ -305,13 +321,16 @@ class Correction:
 
     # Default policy for tune, coupling, optics and chromaticity corrections.
     def correct(self, *, measured, max_iterations, gains, orbit_tune_feedback=None,
-                min_iterations=0, max_orbit_failures=None, max_consecutive_orbit_failures=None):
+                min_iterations=None, noise_margin_sigma=None,
+                max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Backtrack directions and retain all accepted trims together.
 
         Optional feedback cleans the baseline orbit and runs on each trial.
         Its measurement must be the stage's own readout. Each call starts
         with fresh failure counters. Consecutive orbit failures can stop a
-        direction and total failures can stop the call.
+        direction and total failures can stop the call. With noise_margin_sigma,
+        the improvement must exceed that many standard deviations of the
+        objective difference between independent measurements.
         """
         if orbit_tune_feedback is None:
             from orbit_tune_feedback import GlobalOrbitTuneFeedback
@@ -319,6 +338,9 @@ class Correction:
         orbit_tune_feedback.begin_correction(self, default_gains=gains)
         self.orbit_tune_feedback = orbit_tune_feedback
         self.default_gains = gains
+        self.noise_margin_sigma = noise_margin_sigma
+        if min_iterations is None:
+            min_iterations = self.default_min_iterations
         self.max_orbit_failures = max_orbit_failures
         self.max_consecutive_orbit_failures = max_consecutive_orbit_failures
         self._reset_iterations()
@@ -348,7 +370,6 @@ class Correction:
         """Retain a cleaned orbit only after the stage validates its new reading."""
         feedback = self.orbit_tune_feedback
         measured, metrics = self.measured, self.retained_metrics
-        self._validate_input(measured, metrics)
         clean_orbit = feedback.orbit_correction is not None and (
             min_iterations or not self._goal(measured) or not feedback.orbit_ready(measured))
         if clean_orbit:
@@ -369,7 +390,9 @@ class Correction:
         orbit_ready = feedback.orbit_ready(self.measured) if alternate_orbit else None
         target_met = self._goal(self.measured)
         reason = self.result['stop_reason']
-        if reason in ('failed', 'interrupted'):
+        if reason == 'failed' and not self.report['ready']:
+            status = self.baseline_failure_status
+        elif reason in ('failed', 'interrupted'):
             status = reason
         elif reason == 'orbit_failure_limit':
             status = 'failed'
@@ -387,7 +410,7 @@ class Correction:
             alternate_tunes=feedback.tune_correction is not None,
             orbit_corrector_strength_weight=(float(feedback.orbit_corrector_strength_weight)
                                              if alternate_orbit else None))
-        logger.debug('%s %s: %s', type(self).__name__, status, self.retained_metrics)
+        logger.debug('%s %s: %s', type(self.measurement).__name__, status, self.retained_metrics)
 
     def set(self, values):
         # Each candidate starts from the accepted orbit and tune trims too.
@@ -409,8 +432,14 @@ class Correction:
         before = (self.retained_metrics if measured is self.measured and self.retained_metrics is not None
                   else self._metrics(measured))
         after = self._metrics(candidate)
-        info = self._accept(before, after)
-        accepted = info.pop('accepted')
+        info = {}
+        if self.noise_margin_sigma is None:
+            accepted = bool(after['objective'] < before['objective'])
+        else:
+            margin = self.noise_margin_sigma * np.sqrt(
+                before['objective_variance'] + after['objective_variance'])
+            info['noise_margin'] = float(margin)
+            accepted = bool(np.isfinite(margin) and before['objective'] - after['objective'] > margin)
         try:
             self._validate(candidate, after)
         except self.trial_errors as error:
@@ -442,7 +471,7 @@ class Correction:
             del row['error']
         self.report['trials'].append(row)
         logger.debug('%s iteration %d, gain %g: %s',
-                     type(self).__name__, row['iteration'], row['gain'], row)
+                     type(self.measurement).__name__, row['iteration'], row['gain'], row)
 
     def _format_trial(self, row):
         metrics = row.pop('metrics')
@@ -454,15 +483,12 @@ class Correction:
         metrics = self.optimizer.compute_metrics(measured, **self._fit_options(measured))
         return {key: np.asarray(value).tolist() for key, value in metrics.items()}
 
-    def _accept(self, before, after):
-        return dict(accepted=bool(after['objective'] < before['objective']))
-
-    def _validate_input(self, measured, metrics):
-        pass
-
     def _validate(self, measured, metrics):
         if not np.isfinite(metrics['objective']):
             raise ValueError('Non-finite correction objective')
         feedback = self.orbit_tune_feedback
-        if feedback.orbit_correction is not None and not feedback.orbit_ready(measured):
+        if (feedback is not None and feedback.orbit_correction is not None
+                and not feedback.orbit_ready(measured)):
             raise ValueError('Full-Twiss orbit is outside the BPM bounds')
+        if self.validate_reading is not None:
+            self.validate_reading(measured)

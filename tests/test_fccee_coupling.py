@@ -201,7 +201,7 @@ def test_coupling_acceptance_uses_active_weights_and_original_reading(
     module, line, _, _, reference, evaluate = coupling_response_problem
     correction = build_correction(module, line, reference, settings=commissioning_settings)
     opt = correction.optimizer
-    correction.rescale_tunes = True
+    opt.settings.rescale_tunes = True
     before = correction.measurement.from_twiss(evaluate())
     before['qx'] += .05
     before.f1001[2] += .01
@@ -211,7 +211,7 @@ def test_coupling_acceptance_uses_active_weights_and_original_reading(
     assert correction._metrics(before)['objective'] == pytest.approx(.01**2/2)
 
     def accepted():
-        return correction._accept(correction._metrics(before), correction._metrics(after))['accepted']
+        return correction.is_accepted(after, before)
 
     assert not accepted()
     dy = next(t for t in opt.targets if t.tar == ('dy', 'sf.0'))
@@ -283,7 +283,7 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
                 [rdts[0].real, rdts[0].imag, rdts[1].real, rdts[1].imag, dy]).ravel()
             expected = -scales * np.linalg.lstsq(
                 weights[:, None] * response * scales, weights * residual, rcond=1e-6)[0]
-            correction.rescale_tunes = rescale
+            opt.settings.rescale_tunes = rescale
             direction = correction._direction(tw)
             np.testing.assert_allclose(direction, expected, atol=1e-14)
             assert opt.objective(tw) == pytest.approx(expected_objective)
@@ -294,6 +294,18 @@ def test_commissioning_direction_rescales_residuals_and_reuses_svd(
     opt.print_metrics(tw, log=lambda *args: None)
     assert module.DEFAULT_COUPLING_CORR_SETTINGS.dispersion_weight == 1.
     assert module.DEFAULT_COUPLING_CORR_SETTINGS.c_minus_tol == .0003
+
+
+def test_coupling_baseline_rejects_nonfinite_tune_before_solving(coupling_response_problem):
+    module, line, knobs, _, reference, evaluate = coupling_response_problem
+    correction = build_correction(module, line, reference)
+    measured = correction.measurement.from_twiss(evaluate())
+    measured['qx'] = np.nan
+    result = correction.correct(measured=measured, max_iterations=1, gains=(1.,))
+    assert result.report['status'] == 'not_ready'
+    assert result.report['error'] == 'Non-finite tunes or coupling'
+    assert result.report['iterations_attempted'] == 0
+    np.testing.assert_array_equal(line.get(knobs), [0., 0.])
 
 
 def test_coupling_tolerance_changes_goal_without_changing_objective_or_svd(coupling_response_problem):

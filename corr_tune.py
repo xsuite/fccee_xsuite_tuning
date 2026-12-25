@@ -15,7 +15,7 @@ from correction_knobs import install_correction_knob, nominal_family_probes
 from commissioning_radiation import correction_twiss
 
 
-__all__ = ['install_tune_knobs', 'build_tune_correction', 'TuneCorrection']
+__all__ = ['install_tune_knobs', 'build_tune_correction', 'find_stable_twiss', 'scan_tunes']
 
 
 logger = logging.getLogger(__name__)
@@ -52,92 +52,90 @@ def build_tune_correction(line, reference, *, settings, measurement=None, respon
     with nominal_family_probes(line, 'tunes', response):
         optimizer = build_tune_corr_optimizer(
             line=line, reference=reference, settings=settings, measurement=measurement, response=response)
-    return TuneCorrection(line, measurement=measurement, optimizer=optimizer)
+    return Correction(line, measurement=measurement, optimizer=optimizer)
 
 
-class TuneCorrection(Correction):
-    """Correct the two tune families, optionally alternating with orbit cleanup."""
+def find_stable_twiss(correction, *, co_guess, tune_step=.05, require_stable=False):
+    """Use current optics or scan; optionally raise if no stable point exists.
 
-    def find_stable_twiss(self, *, co_guess, tune_step=.05, require_stable=False):
-        """Use current optics or scan; optionally raise if no stable point exists.
+    With ``require_stable=True``, raise ValueError after an unsuccessful
+    scan restores its input trims. Otherwise return a result with twiss=None.
+    """
+    started = perf_counter()
+    logger.info('Finding full optics, scanning tune trims if needed.')
+    try:
+        twiss = correction_twiss(correction.line, reference=correction.measurement.reference_twiss,
+                                  chrom=False, co_guess=co_guess)
+    except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+        logger.info(f'Initial full Twiss failed: {error}. Scanning tune trims.')
+        result = scan_tunes(correction, co_guess=co_guess, tune_step=tune_step)
+        result.report['initial_error'] = str(error)
+    else:
+        result = SimpleNamespace(twiss=twiss, report=dict(status='already_stable',
+            qx=float(twiss.qx), qy=float(twiss.qy)))
+    result.report['seconds'] = perf_counter() - started
+    logger.info('Full optics search: %s in %.1f s.', result.report['status'], result.report['seconds'])
+    if require_stable and result.twiss is None:
+        raise ValueError('No stable full Twiss found in the tune scan')
+    return result
 
-        With ``require_stable=True``, raise ValueError after an unsuccessful
-        scan restores its input trims. Otherwise return a result with twiss=None.
-        """
-        started = perf_counter()
-        logger.info('Finding full optics, scanning tune trims if needed.')
-        try:
-            twiss = correction_twiss(self.line, reference=self.measurement.reference_twiss,
-                                     chrom=False, co_guess=co_guess)
-        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-            logger.info(f'Initial full Twiss failed: {error}. Scanning tune trims.')
-            result = self.scan(co_guess=co_guess, tune_step=tune_step)
-            result.report['initial_error'] = str(error)
-        else:
-            result = SimpleNamespace(twiss=twiss, report=dict(status='already_stable',
-                qx=float(twiss.qx), qy=float(twiss.qy)))
-        result.report['seconds'] = perf_counter() - started
-        logger.info('Full optics search: %s in %.1f s.', result.report['status'], result.report['seconds'])
-        if require_stable and result.twiss is None:
-            raise ValueError('No stable full Twiss found in the tune scan')
-        return result
 
-    def scan(self, *, co_guess, tune_step=.05):
-        """Try nine tune offsets; retain the successful Twiss closest to nominal.
+def scan_tunes(correction, *, co_guess, tune_step=.05):
+    """Try nine tune offsets; retain the successful Twiss closest to nominal.
 
-        Offsets in each plane are zero and +/- tune_step, converted to family
-        trims with the prepared response. Every point starts from the original
-        trims and orbit guess. No orbit correction is performed during the scan.
-        If all points fail, return twiss=None and restore the original trims.
-        Interruption or an unexpected exception also restores the original state.
-        """
-        optimizer = self.optimizer
-        original = np.array(self.line.get(self.knobs))
-        retained = original.copy()
-        # Request physical tune offsets, preserving any other fitted readings.
-        targets = [t for t in optimizer.targets if t.active]
-        inputs = np.array([v.active for v in optimizer.vary])
-        scales = np.array([v.weight for v in optimizer.vary])[inputs]
-        best_twiss, best_distance = None, np.inf
-        report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
-        self._reset_iterations()
-        self.report, self.measured = report, None
-        self.retained_metrics = self.retained_objective = None
-        self.orbit_tune_feedback = self._feedback_state = None
-        self.accepted_knob_values = original
-        try:
-            for offset in product((0., -tune_step, tune_step), repeat=2):
-                requested = dict(qx=offset[0], qy=offset[1])
-                rhs = np.array([t.weight * requested.get(t.tag, 0.) for t in targets])
-                delta = np.zeros(len(original))
-                delta[inputs] = scales * optimizer.response.svd.lstsq(rhs, rcond=optimizer.rcond)
-                self.line.set(self.knobs, original + delta)
-                trial = dict(tune_offset=list(offset), trim_change=delta.tolist(), success=False)
-                try:
-                    candidate_measurement = self.measurement.run(co_guess=co_guess)
-                    error = optimizer.compute_metrics(candidate_measurement)['tune_error']
-                    distance = float(np.sum(np.asarray(error)**2))
-                    trial.update(success=True, tunes=[float(candidate_measurement.qx),
-                        float(candidate_measurement.qy)], tune_distance_squared=distance)
-                    if distance < best_distance:
-                        best_twiss, best_distance = candidate_measurement.twiss, distance
-                        best_measurement = candidate_measurement
-                        best_values = original + delta
-                        report['selected'] = len(report['trials'])
-                except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
-                    trial['error'] = str(error)
-                report['trials'].append(trial)
-                logger.debug('Tune scan %s: %s', offset, trial.get('tunes', trial.get('error')))
-            if best_twiss is not None:
-                retained = best_values
-                report['status'] = 'selected'
-            else:
-                report['status'] = 'no_stable_point'
-        finally:
-            self.line.set(self.knobs, retained)
+    Offsets in each plane are zero and +/- tune_step, converted to family
+    trims with the prepared response. Every point starts from the original
+    trims and orbit guess. No orbit correction is performed during the scan.
+    If all points fail, return twiss=None and restore the original trims.
+    Interruption or an unexpected exception also restores the original state.
+    """
+    optimizer = correction.optimizer
+    original = np.array(correction.line.get(correction.knobs))
+    retained = original.copy()
+    # Request physical tune offsets, preserving any other fitted readings.
+    targets = [t for t in optimizer.targets if t.active]
+    inputs = np.array([v.active for v in optimizer.vary])
+    scales = np.array([v.weight for v in optimizer.vary])[inputs]
+    best_twiss, best_distance = None, np.inf
+    report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
+    correction._reset_iterations()
+    correction.report, correction.measured = report, None
+    correction.retained_metrics = correction.retained_objective = None
+    correction.orbit_tune_feedback = correction._feedback_state = None
+    correction.accepted_knob_values = original
+    try:
+        for offset in product((0., -tune_step, tune_step), repeat=2):
+            requested = dict(qx=offset[0], qy=offset[1])
+            rhs = np.array([t.weight * requested.get(t.tag, 0.) for t in targets])
+            delta = np.zeros(len(original))
+            delta[inputs] = scales * optimizer.response.svd.lstsq(rhs, rcond=optimizer.rcond)
+            correction.line.set(correction.knobs, original + delta)
+            trial = dict(tune_offset=list(offset), trim_change=delta.tolist(), success=False)
+            try:
+                candidate_measurement = correction.measurement.run(co_guess=co_guess)
+                error = optimizer.compute_metrics(candidate_measurement)['tune_error']
+                distance = float(np.sum(np.asarray(error)**2))
+                trial.update(success=True, tunes=[float(candidate_measurement.qx),
+                    float(candidate_measurement.qy)], tune_distance_squared=distance)
+                if distance < best_distance:
+                    best_twiss, best_distance = candidate_measurement.twiss, distance
+                    best_measurement = candidate_measurement
+                    best_values = original + delta
+                    report['selected'] = len(report['trials'])
+            except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+                trial['error'] = str(error)
+            report['trials'].append(trial)
+            logger.debug('Tune scan %s: %s', offset, trial.get('tunes', trial.get('error')))
         if best_twiss is not None:
-            self.retain(best_measurement)
-        return SimpleNamespace(twiss=best_twiss, report=report)
+            retained = best_values
+            report['status'] = 'selected'
+        else:
+            report['status'] = 'no_stable_point'
+    finally:
+        correction.line.set(correction.knobs, retained)
+    if best_twiss is not None:
+        correction.retain(best_measurement)
+    return SimpleNamespace(twiss=best_twiss, report=report)
 
 
 class TuneMeasurement(Measurement):

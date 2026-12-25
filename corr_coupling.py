@@ -12,11 +12,12 @@ from machine_layout import sextupole_groups
 from response_builders import skew_quadrupole_derivatives, skew_quadrupole_optics
 
 
-__all__ = ['install_coupling_knobs', 'build_coupling_correction', 'CouplingCorrection']
+__all__ = ['install_coupling_knobs', 'build_coupling_correction']
 
 
 DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
     rcond=1e-6,
+    rescale_tunes=False,
     c_minus_tol=0.0003,
     dispersion_rms_tol=0.001,
     dispersion_weight=1.,
@@ -101,38 +102,11 @@ def build_coupling_correction(line, reference, *, settings, observation_names, r
     if response is None:
         response = coupling_response(optimizer, optics)
     optimizer.set_response(response)
-    return CouplingCorrection(line, measurement=measurement, optimizer=optimizer)
 
-
-class CouplingCorrection(Correction):
-    """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
-
-    rescale_tunes = False
-
-    def correct(self, *, measured, max_iterations, gains, rescale_tunes, min_iterations=1, **kwargs):
-        """Startup requires one attempt by default, even if the incoming reading meets the goal."""
-        self.rescale_tunes = rescale_tunes
-        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-                                 min_iterations=min_iterations, **kwargs)
-        if result.report['status'] == 'failed' and not result.report['ready']:
-            result.report['status'] = 'not_ready'
-        return result
-
-    def _direction(self, measured):
-        if self.rescale_tunes:
-            measured = rescale_coupling_measurement(measured, self.optimizer.reference_measurement)
-        return super()._direction(measured)
-
-    def _metrics(self, measured):
-        metrics = self.optimizer.compute_metrics(measured)
-        return dict(c_minus=metrics['c_minus'], dy_rms=metrics['dy_rms'],
-            coupling_rms=metrics['coupling_rms'].tolist(),
-            qx=float(measured.qx), qy=float(measured.qy), objective=self.objective(measured))
-
-    def _validate(self, measured, metrics):
-        super()._validate(measured, metrics)
-        if not np.all(np.isfinite([measured.qx, measured.qy, measured.c_minus])):
-            raise ValueError('Non-finite tunes or coupling')
+    # Standalone correction attempts one direction. The combined loop can skip it.
+    return Correction(line, measurement=measurement, optimizer=optimizer,
+                      prepare_fit=prepare_fit, validate_reading=validate_reading,
+                      min_iterations=1, baseline_failure_status='not_ready')
 
 
 class CouplingMeasurement(Measurement):
@@ -204,19 +178,24 @@ def coupling_response(optimizer, optics):
         raise ValueError(f'No analytical skew quadrupole response for {exc}') from exc
 
 
-def compute_metrics(optimizer, tw):
-    """RDT and vertical dispersion errors at BPMs, and global c_minus."""
+def compute_metrics(optimizer, tw, **fit_options):
+    """Report physical errors, adding the fit score for a correction trial."""
     reference = optimizer.reference
     coupling_indices = optimizer.coupling_indices
     f1001 = tw['f1001'] - reference['f1001']
     f1010 = tw['f1010'] - reference['f1010']
     dy = tw.dy - reference.dy
-    return dict(
+    metrics = dict(
         coupling_rms=np.array([np.sqrt(np.mean(np.abs(f1001[coupling_indices])**2)),
                                np.sqrt(np.mean(np.abs(f1010[coupling_indices])**2))]),
         c_minus=float(tw.c_minus),
         dy_rms=float(np.sqrt(np.mean(dy[coupling_indices]**2))),
     )
+    # The combined goal only needs diagnostics and can skip the Xdeps evaluation.
+    if fit_options:
+        metrics.update(qx=float(tw.qx), qy=float(tw.qy),
+                       objective=optimizer.objective(tw, **fit_options))
+    return metrics
 
 
 def goal(optimizer, tw, *, metrics=None):
@@ -232,8 +211,16 @@ def print_metrics(optimizer, tw, *, log=print):
         'Dy RMS [mm]', 1e3 * m['dy_rms'])
 
 
-def rescale_coupling_measurement(measured, reference):
+def validate_reading(measured):
+    if not np.all(np.isfinite([measured.qx, measured.qy, measured.c_minus])):
+        raise ValueError('Non-finite tunes or coupling')
+
+
+def prepare_fit(optimizer, measured):
     """Rescale only RDT errors for the fit. Keep the original reading for acceptance."""
+    if not optimizer.settings.rescale_tunes:
+        return measured
+    reference = optimizer.reference_measurement
     # Assigning a column on a shallow Table copy writes into the original array.
     scaled = dict(measured.items())
     for key, sign in (('f1001', -1), ('f1010', 1)):

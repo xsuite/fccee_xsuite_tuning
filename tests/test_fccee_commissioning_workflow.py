@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from correction import Correction
+
 
 @pytest.fixture
 def problem(monkeypatch, tmp_path):
@@ -58,6 +60,16 @@ def problem(monkeypatch, tmp_path):
     squeeze = module.CommissioningWorkflow(line, optics_scan=scan, measurement_rngs=rng,
         settings=settings)
     p.squeeze = squeeze
+
+    def find_stable(correction, **kwargs):
+        assert correction is squeeze.combined_correction.tune_correction
+        p.scans.append(kwargs)
+        assert kwargs['require_stable']
+        if p.initial_mode == 'no_twiss':
+            raise ValueError('No stable full Twiss found in the tune scan')
+        return SimpleNamespace(twiss=None if p.initial_mode == 'no_twiss' else line.twiss4d(),
+            report=dict(status='no_stable_point' if p.initial_mode == 'no_twiss' else 'already_stable'))
+    monkeypatch.setattr(module, 'find_stable_twiss', find_stable)
 
     def prepare(line, **kwargs):
         assert kwargs['measurement_rngs'] is rng
@@ -110,13 +122,6 @@ def problem(monkeypatch, tmp_path):
             return SimpleNamespace(orbit=line.twiss4d(), ready=True, corrector_strength_weight=p.weight,
                 report=dict(ready_for_optics=True,
                 selected_state=dict(corrector_strength_weight=p.weight)))
-        def find_stable(**kwargs):
-            p.scans.append(kwargs)
-            assert kwargs['require_stable']
-            if p.initial_mode == 'no_twiss':
-                raise ValueError('No stable full Twiss found in the tune scan')
-            return SimpleNamespace(twiss=None if p.initial_mode == 'no_twiss' else line.twiss4d(),
-                report=dict(status='no_stable_point' if p.initial_mode == 'no_twiss' else 'already_stable'))
         def clean_destination(**kwargs):
             assert kwargs['co_guess'] is squeeze.accepted_twiss.particle_on_co
             assert kwargs['require_ready']
@@ -134,7 +139,7 @@ def problem(monkeypatch, tmp_path):
                 chromaticity_target_met=chromaticity_ready,
                 all_targets_met=ready and chromaticity_ready is not False)
         return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromaticity=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
-            reference_twiss=None, tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
+            reference_twiss=None, tune_correction=object(),
             orbit_cleanup=SimpleNamespace(run=clean_initial),
             orbit_correction=SimpleNamespace(correct=clean_destination))
     monkeypatch.setattr(module, 'CommissioningCorrection', prepare)
@@ -358,10 +363,10 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         line['tune'] = 123.  # Stand in for a probe that changed the installed trim.
         return optimizer('tune', kwargs['measurement'])
 
-    def stage(cls, name):
+    def stage(name):
         def build(line, reference, **kwargs):
             measurement = SimpleNamespace(**kwargs)
-            return cls(line, measurement=measurement, optimizer=optimizer(name, measurement))
+            return Correction(line, measurement=measurement, optimizer=optimizer(name, measurement))
         return build
 
     def chromaticity(*, action_results, **kwargs):
@@ -373,10 +378,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         return opt
 
     monkeypatch.setattr(module.corr_orbit, 'build_orbit_corr_optimizer', orbit_optimizer)
-    monkeypatch.setattr(module.corr_coupling, 'build_coupling_correction',
-                        stage(module.corr_coupling.CouplingCorrection, 'skew'))
-    monkeypatch.setattr(module.corr_optics, 'build_optics_correction',
-                        stage(module.corr_optics.OpticsCorrection, 'quad'))
+    monkeypatch.setattr(module.corr_coupling, 'build_coupling_correction', stage('skew'))
+    monkeypatch.setattr(module.corr_optics, 'build_optics_correction', stage('quad'))
     monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
     monkeypatch.setattr(module.corr_chromaticity, 'CorrectionOptimizer', chromaticity)
     from commissioning_settings import make_commissioning_settings

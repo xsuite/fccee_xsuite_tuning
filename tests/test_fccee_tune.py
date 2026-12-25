@@ -8,6 +8,9 @@ import numpy as np
 import pytest
 import xtrack as xt
 
+from correction import Correction
+from corr_tune import scan_tunes, find_stable_twiss
+
 from measurement_helpers import patch_fit
 
 
@@ -169,8 +172,8 @@ def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkey
     np.testing.assert_allclose(cached.correction_direction(measured), expected)
     assert len(calls) == 5
 
-    correction = tune_module.TuneCorrection(line, measurement=measurement, optimizer=cached)
-    result = correction.scan(co_guess=reference.particle_on_co, tune_step=.01)
+    correction = Correction(line, measurement=measurement, optimizer=cached)
+    result = scan_tunes(correction, co_guess=reference.particle_on_co, tune_step=.01)
     for trial in result.report['trials']:
         x, y = trial['tune_offset']
         expected = np.linalg.lstsq(weighted, [10*y, 0., 10*x], rcond=None)[0]
@@ -193,7 +196,7 @@ def tune_scan(tune_module, monkeypatch):
                  for key, w in zip(('qx', 'qy'), weights)], rcond=0.,
         response=SimpleNamespace(svd=SVD(weights[:, None]*jacobian*scales)),
         compute_metrics=lambda tw: dict(tune_error=np.array([tw.qx-.31, tw.qy-.32])))
-    correction = tune_module.TuneCorrection(line, measurement=tune_module.TuneMeasurement(line), optimizer=optimizer)
+    correction = Correction(line, measurement=tune_module.TuneMeasurement(line), optimizer=optimizer)
     guess, calls = object(), []
 
     def measure(*, chrom, co_guess):
@@ -211,7 +214,7 @@ def tune_scan(tune_module, monkeypatch):
 
 def test_tune_scan_selects_closest_of_all_nine_points(tune_scan):
     p = tune_scan
-    result = p.correction.scan(co_guess=p.guess, tune_step=.01)
+    result = scan_tunes(p.correction, co_guess=p.guess, tune_step=.01)
     assert len(p.calls) == 9
     assert len({tuple(np.round(offset, 8)) for offset in p.calls}) == 9
     report = result.report
@@ -234,7 +237,7 @@ def test_tune_scan_restores_input_when_no_point_is_stable(tune_scan, monkeypatch
     def fail(**kwargs):
         raise ValueError('unstable')
     monkeypatch.setattr(p.line, 'twiss4d', fail)
-    result = p.correction.scan(co_guess=p.guess)
+    result = scan_tunes(p.correction, co_guess=p.guess)
     assert result.twiss is None and result.report['status'] == 'no_stable_point'
     assert len(result.report['trials']) == 9
     np.testing.assert_array_equal(p.line.get(['tune_x','tune_y']), p.original)
@@ -250,21 +253,21 @@ def test_tune_scan_restores_input_on_unexpected_failure(tune_scan, monkeypatch, 
         return measure(**kwargs)
     monkeypatch.setattr(p.line, 'twiss4d', fail_after_success)
     with pytest.raises(failure):
-        p.correction.scan(co_guess=p.guess)
+        scan_tunes(p.correction, co_guess=p.guess)
     np.testing.assert_array_equal(p.line.get(['tune_x','tune_y']), p.original)
 
 
 @pytest.mark.parametrize('require_stable', [False, True])
 def test_initial_twiss_scans_only_when_needed(tune_scan, monkeypatch, require_stable):
     p = tune_scan
-    result = p.correction.find_stable_twiss(co_guess=p.guess, require_stable=require_stable)
+    result = find_stable_twiss(p.correction, co_guess=p.guess, require_stable=require_stable)
     assert result.twiss is not None and result.report['status'] == 'selected'
     assert result.report['initial_error'] == 'unstable' and len(p.calls) == 10
     retained = p.line.get(['tune_x', 'tune_y'])
-    def unexpected(**kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail('A stable machine must not be scanned')
-    monkeypatch.setattr(p.correction, 'scan', unexpected)
-    result = p.correction.find_stable_twiss(co_guess=p.guess, require_stable=require_stable)
+    monkeypatch.setattr('corr_tune.scan_tunes', unexpected)
+    result = find_stable_twiss(p.correction, co_guess=p.guess, require_stable=require_stable)
     assert result.report['status'] == 'already_stable' and len(p.calls) == 11
     np.testing.assert_array_equal(p.line.get(['tune_x', 'tune_y']), retained)
 
@@ -277,9 +280,9 @@ def test_initial_twiss_failure_restores_trims(tune_scan, monkeypatch, require_st
     monkeypatch.setattr(p.line, 'twiss4d', fail)
     if require_stable:
         with pytest.raises(ValueError, match='No stable full Twiss'):
-            p.correction.find_stable_twiss(co_guess=p.guess, require_stable=True)
+            find_stable_twiss(p.correction, co_guess=p.guess, require_stable=True)
     else:
-        result = p.correction.find_stable_twiss(co_guess=p.guess)
+        result = find_stable_twiss(p.correction, co_guess=p.guess)
         assert result.twiss is None
     assert p.correction.report['status'] == 'no_stable_point'
     assert len(p.correction.report['trials']) == 9
