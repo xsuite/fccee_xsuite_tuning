@@ -108,7 +108,7 @@ class MultiMomentumCorrection(Correction):
         return self.capture_settings(acquisition, iterations=iterations)
 
     def measure(self, *, ideal=False):
-        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
+        return self.measurement.read(self.acquire(ideal=ideal))
 
     def acquire(self, *, ideal=False):
         sync, iterations = self.feedback.correct()
@@ -149,11 +149,11 @@ class IPOpticsMeasurement(Measurement):
         if not np.array_equal(tw.name, self.reference_twiss.name):
             raise ValueError('IP observation ordering differs from the reference')
         bpm = self.phase_measurement.indices
-        orbit = acquisition.get(self.orbit_measurement)
-        phase = acquisition.get(self.phase_measurement)
-        tunes = acquisition.get(self.tune_measurement)
-        beta = acquisition.get(self.beta_measurement)
-        dispersion = acquisition.get(self.dispersion_measurement)
+        orbit = self.orbit_measurement.read(acquisition)
+        phase = self.phase_measurement.read(acquisition)
+        tunes = self.tune_measurement.read(acquisition)
+        beta = self.beta_measurement.read(acquisition)
+        dispersion = self.dispersion_measurement.read(acquisition)
         data = dict(name=tw.name.copy(), qx=tunes.qx, qy=tunes.qy)
         uncertainty = {**tunes.uncertainty, **beta.uncertainty, **dispersion.uncertainty}
         columns = ['name']
@@ -182,7 +182,7 @@ class IPOpticsMeasurement(Measurement):
             data[key] = dispersion[key].copy()
             columns.append(key)
         if 'f1001' in tw:
-            coupling = acquisition.get(self.coupling_measurement)
+            coupling = self.coupling_measurement.read(acquisition)
             for key in ('f1001', 'f1010'):
                 data[key] = coupling[key].copy()
                 columns.append(key)
@@ -263,8 +263,8 @@ class MultiMomentumMeasurement(Measurement):
         matrix /= [v.weight for v in self.vary]
         optimizer.set_response(matrix)
 
-    def from_acquisition(self, acquisition):
-        tables = self.optics.from_acquisition(acquisition)
+    def read(self, acquisition):
+        tables = self.optics.read(acquisition)
         values = np.concatenate([np.atleast_1d(read(tables)) for read in self.readers])
         return ChromaticOpticsReading(tables, acquisition, values)
 

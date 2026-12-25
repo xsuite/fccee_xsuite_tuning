@@ -8,7 +8,7 @@ from commissioning_radiation import correction_twiss
 
 
 class Acquisition:
-    """Sample each measurement once from a fixed simulated machine state.
+    """Hold one simulated machine state and its cached readings.
 
     Readings are lazy: requesting tunes or orbit does not draw phase noise.
     Cached data exclude the acquisition reference to avoid retaining cycles of
@@ -21,14 +21,6 @@ class Acquisition:
         self.twiss = twiss
         self.ideal = ideal
         self._readings = {}
-
-    def get(self, measurement):
-        if measurement not in self._readings:
-            self._readings[measurement] = measurement._read(self)
-        # Share the arrays, but keep the back-reference off the cached table.
-        measured = self._readings[measurement]._copy()
-        measured._data.update(twiss=self.twiss, acquisition=self)
-        return measured
 
 
 class MultiMomentumAcquisition(Mapping):
@@ -91,16 +83,22 @@ class Measurement(xt.Action):
         return self.from_twiss(twiss, ideal=ideal)
 
     def from_twiss(self, twiss, *, ideal=False):
-        """Start a new acquisition; use its get() method to share other readings."""
-        return self.from_acquisition(Acquisition(twiss, ideal=ideal))
+        """Start a new acquisition from an existing Twiss table."""
+        return self.read(Acquisition(twiss, ideal=ideal))
 
-    def from_acquisition(self, acquisition):
-        """Read one retained state or a table per momentum, without running Twiss."""
+    def read(self, acquisition):
+        """Sample once per acquisition, independently at each momentum offset."""
         if isinstance(acquisition, MultiMomentumAcquisition):
-            return {delta: state.get(self) for delta, state in acquisition.items()}
-        return acquisition.get(self)
+            return {delta: self.read(state) for delta, state in acquisition.items()}
 
-    def _read(self, acquisition):
+        if self not in acquisition._readings:
+            acquisition._readings[self] = self._sample(acquisition)
+        # Share the arrays, but keep the back-reference off the cached table.
+        reading = acquisition._readings[self]._copy()
+        reading._data.update(twiss=acquisition.twiss, acquisition=acquisition)
+        return reading
+
+    def _sample(self, acquisition):
         measured = self._extract(acquisition)
         if 'uncertainty' not in measured:
             # Metadata can have the same length as a column. Skip column inference.

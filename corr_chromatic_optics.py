@@ -59,7 +59,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
             reference.off_momentum = self.off(reference.twiss)
         if tuple(reference.off_momentum) != tuple(settings.momentum_offsets):
             raise ValueError('Nominal off-momentum reference offsets differ')
-        clean = optics.from_acquisition(MultiMomentumAcquisition(
+        clean = optics.read(MultiMomentumAcquisition(
             {0.: reference.twiss, **reference.off_momentum}, ideal=True))
         self.clean_off = {d: clean[d] for d in settings.momentum_offsets}
 
@@ -67,7 +67,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         if initial_off is not None and tuple(initial_off) != tuple(settings.momentum_offsets):
             raise ValueError('Incoming off-momentum offsets differ')
         initial = self.scan(feedback.base, off=initial_off, ideal=nominal)
-        entrance = optics.from_acquisition(initial)
+        entrance = optics.read(initial)
         self.base = entrance[0.]
         self.base_off = {d: entrance[d] for d in settings.momentum_offsets}
         self.measurement = ChromaticOpticsMeasurement(self, optics, entrance)
@@ -111,7 +111,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
     def readback(self):
         """Independently check a reloaded candidate without changing its trims."""
         acquisition = self.scan(ip_twiss(self.line, self.reference), ideal=True)
-        self.retain(self.measurement.from_acquisition(acquisition))
+        self.retain(self.measurement.read(acquisition))
         return self.measured
 
     def correction_direction(self, measured, *, return_info=False):

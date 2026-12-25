@@ -143,8 +143,8 @@ class CommissioningCorrection:
         # Read coupling and tunes from the same acquisition as the phase optics.
         acquisition = measured_optics.acquisition
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
-        measured_coupling = acquisition.get(coupling.measurement)
-        measured_tunes = acquisition.get(tunes.measurement)
+        measured_coupling = coupling.measurement.read(acquisition)
+        measured_tunes = tunes.measurement.read(acquisition)
 
         # Collect coupling and phase-optics metrics for the report.
         coupling_metrics = coupling.compute_metrics(measured_coupling)
@@ -153,7 +153,7 @@ class CommissioningCorrection:
         optics_metrics = optics.compute_metrics(measured_optics)
 
         # Check the full orbit, then report the monitors selected for each plane.
-        orbit = acquisition.get(self.orbit_correction.measurement)
+        orbit = self.orbit_correction.measurement.read(acquisition)
         orbit_ready = corr_orbit.full_orbit_ready(orbit, self.orbit_correction.settings)
         orbit_metrics = {}
         for opt in self.orbit_correction.optimizers:
@@ -170,7 +170,7 @@ class CommissioningCorrection:
         chromaticity_metrics = None
         chromaticity_target_met = None
         if self.enabled.chromaticity and on_momentum_ready:
-            measured_chromaticity = acquisition.get(self.chromaticity_optimizer.measurement)
+            measured_chromaticity = self.chromaticity_optimizer.measurement.read(acquisition)
             chromaticity_metrics = {key: np.asarray(value).tolist() for key, value in
                 self.chromaticity_optimizer.compute_metrics(measured_chromaticity).items()}
             chromaticity_target_met = self.chromaticity_optimizer.goal(
@@ -229,7 +229,7 @@ class CommissioningCorrection:
                             extra={'event': 'stage_started', 'progress': {'stage': stage, 'iteration': iteration}})
                 stage_started = perf_counter()
                 measured = (measured_optics if stage == 'optics' else
-                            measured_optics.acquisition.get(correction.measurement))
+                            correction.measurement.read(measured_optics.acquisition))
                 stage_result = correction.correct(measured=measured, max_iterations=1, **options, **limits)
                 setattr(self, f'{stage}_result', stage_result)
                 stage_seconds[stage] += perf_counter() - stage_started
@@ -246,7 +246,7 @@ class CommissioningCorrection:
                 if stage == 'optics':
                     measured_optics = stage_result.measurement
                 elif measured_optics.twiss is not twiss:
-                    measured_optics = stage_result.measurement.acquisition.get(phase_measurement)
+                    measured_optics = phase_measurement.read(stage_result.measurement.acquisition)
                 if stage_report['status'] in ('failed', 'not_ready', 'interrupted'):
                     status = stage_report['status']
                     break

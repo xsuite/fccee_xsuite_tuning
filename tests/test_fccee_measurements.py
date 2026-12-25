@@ -36,17 +36,17 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
 
     monkeypatch.setattr(optics.dispersion_measurement, '_apply_noise', offset)
     acquisition = MultiMomentumAcquisition(tables)
-    coupling = acquisition[.003].get(optics.coupling_measurement)
+    coupling = optics.coupling_measurement.read(acquisition[.003])
     assert calls == [2.]
-    measured = optics.from_acquisition(acquisition)
+    measured = optics.read(acquisition)
     assert measured[.003]['dx', 'b'] == 2.05
     assert measured[.003]['dmux', 'b'] == 1.5
     assert measured[0.]['dy', 'ip'] == .002
     assert measured[.003].uncertainty['dy'] == .001
     np.testing.assert_array_equal(measured[.003].dy, coupling.dy)
-    np.testing.assert_array_equal(optics.from_acquisition(acquisition)[0.].dy, .002)
+    np.testing.assert_array_equal(optics.read(acquisition)[0.].dy, .002)
     assert calls == [2., 1.]
-    ideal = optics.from_acquisition(MultiMomentumAcquisition(tables, ideal=True))
+    ideal = optics.read(MultiMomentumAcquisition(tables, ideal=True))
     assert calls == [2., 1.]
     assert ideal[.003].uncertainty['dy'] == 0.
     np.testing.assert_array_equal(ideal[.003].dy, 0.)
@@ -74,8 +74,8 @@ def test_measurement_hooks_receive_a_table_and_metadata_stays_off_the_columns():
 
     instrument = Instrument(None)
     assert isinstance(instrument._extract(acquisition), xt.Table)
-    first = acquisition.get(instrument)
-    second = acquisition.get(instrument)
+    first = instrument.read(acquisition)
+    second = instrument.read(acquisition)
     assert first.cols.names == ['name', 'dx', 'dy']
     assert first.uncertainty == dict(dx=0., dy=.001)
     assert first.twiss is twiss and first.acquisition is acquisition
@@ -120,10 +120,10 @@ def test_shared_readouts_are_lazy_and_sampled_once():
         noise_std=1e-4, rng=phase_rng, **shared)
     phase_state = deepcopy(phase_rng.bit_generator.state)
     acquisition = Acquisition(twiss)
-    measured_coupling = acquisition.get(coupling)
+    measured_coupling = coupling.read(acquisition)
     assert phase_rng.bit_generator.state == phase_state
     assert calls == ['dispersion', 'tunes']
-    measured_optics = acquisition.get(optics)
+    measured_optics = optics.read(acquisition)
     assert measured_coupling.qx == measured_optics.qx == .32
     assert measured_coupling.qy == measured_optics.qy
     assert measured_optics.uncertainty['qy'] == .001
@@ -135,14 +135,14 @@ def test_shared_readouts_are_lazy_and_sampled_once():
     phase_state = deepcopy(phase_rng.bit_generator.state)
     tune_state = deepcopy(tunes.rng.bit_generator.state)
     for _ in range(3):
-        np.testing.assert_array_equal(acquisition.get(optics).dmux, measured_optics.dmux)
-        assert acquisition.get(coupling).qy == measured_coupling.qy
+        np.testing.assert_array_equal(optics.read(acquisition).dmux, measured_optics.dmux)
+        assert coupling.read(acquisition).qy == measured_coupling.qy
     assert phase_rng.bit_generator.state == phase_state
     assert tunes.rng.bit_generator.state == tune_state
     assert calls == ['dispersion', 'tunes']
 
     ideal = Acquisition(twiss, ideal=True)
-    ideal_optics, ideal_coupling = ideal.get(optics), ideal.get(coupling)
+    ideal_optics, ideal_coupling = optics.read(ideal), coupling.read(ideal)
     assert ideal_optics.qx == twiss.qx and ideal_optics.qy == twiss.qy
     assert ideal_optics.noise_std == 0.
     assert ideal_coupling.c_minus == twiss.c_minus
@@ -155,7 +155,7 @@ def test_shared_readouts_are_lazy_and_sampled_once():
 
     # A subsequent machine state cannot overwrite already retained arrays.
     twiss.dy[:] = 99.
-    np.testing.assert_array_equal(acquisition.get(coupling).dy, [.003, .003])
+    np.testing.assert_array_equal(coupling.read(acquisition).dy, [.003, .003])
     # Cached data must not keep a cycle containing the large source Twiss.
     acquisition_ref = weakref.ref(acquisition)
     del acquisition, measured_optics, measured_coupling
@@ -208,7 +208,7 @@ def test_complex_rdt_noise_rms_cache_and_ideal_reference():
     assert rng.bit_generator.state == initial_state
     assert ideal.uncertainty['f1001'] == 0.
     acquisition = Acquisition(twiss)
-    measured = acquisition.get(measurement)
+    measured = measurement.read(acquisition)
     for name in ('f1001', 'f1010'):
         for part in ('real', 'imag'):
             view = measured[name + '.' + part]
@@ -223,7 +223,7 @@ def test_complex_rdt_noise_rms_cache_and_ideal_reference():
     assert measured.c_minus == twiss.c_minus
     np.testing.assert_array_equal(measured.dy, twiss.dy)
     state = deepcopy(rng.bit_generator.state)
-    np.testing.assert_array_equal(acquisition.get(measurement).f1001, measured.f1001)
+    np.testing.assert_array_equal(measurement.read(acquisition).f1001, measured.f1001)
     assert rng.bit_generator.state == state
     next_measurement = measurement.from_twiss(twiss)
     assert not np.array_equal(next_measurement.f1001, measured.f1001)

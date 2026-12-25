@@ -241,8 +241,10 @@ or inherited uncertainties. The optional hooks `_apply_systematics(measured, twi
 and `_apply_noise(measured)` update the table in place. Ideal acquisitions
 skip both hooks. `_validate(measured)` runs in either case.
 
-Use `acquisition.get(instrument)` to reuse a reading. Calls with the same
-instrument share the sampled arrays, so treat the returned tables as read-only.
+Use `measurement.read(acquisition)` to read an existing machine state.
+Repeated calls on the same measurement and acquisition share the sampled
+arrays, so treat the returned tables as read-only. Each momentum offset
+has its own cache. Use `measurement.from_twiss(twiss)` for a fresh acquisition.
 
 ## Follow one correction
 

@@ -123,8 +123,8 @@ class CouplingMeasurement(Measurement):
 
     def _extract(self, acquisition):
         twiss = acquisition.twiss
-        dispersion = acquisition.get(self.dispersion_measurement)
-        tunes = acquisition.get(self.tune_measurement)
+        dispersion = self.dispersion_measurement.read(acquisition)
+        tunes = self.tune_measurement.read(acquisition)
         data = dict(name=twiss.name.copy(), f1001=twiss.f1001.copy(), f1010=twiss.f1010.copy(),
             c_minus=float(twiss.c_minus), dy=dispersion.dy.copy(), qx=tunes.qx, qy=tunes.qy,
             uncertainty=dict(f1001=0., f1010=0., c_minus=0., dy=dispersion.uncertainty['dy'],

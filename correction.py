@@ -95,7 +95,7 @@ class Correction:
 
     def retain_entrance(self, acquisition):
         """Project the entrance acquisition once the fit rows have been declared."""
-        self.entrance = self.measurement.from_acquisition(acquisition)
+        self.entrance = self.measurement.read(acquisition)
         self.knob_regularization_target = acquisition.knob_values
         self.retain(self.entrance)
 

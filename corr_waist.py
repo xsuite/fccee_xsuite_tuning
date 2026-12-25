@@ -56,7 +56,7 @@ class WaistCorrection(Correction):
         self.line.set(self.knobs, values)
 
     def measure(self, *, ideal=False):
-        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
+        return self.measurement.read(self.acquire(ideal=ideal))
 
     def correct(self, *, report=None):
         """Fit the waist until the physical tolerances are met or improvement stalls."""
@@ -162,7 +162,7 @@ def waist_goal(optimizer, measured, *, metrics=None):
 
 def waist_metrics(optimizer, measured):
     measurement = optimizer.measurement
-    optics = measured.acquisition.get(measurement.optics)
+    optics = measurement.optics.read(measured.acquisition)
     metrics = ip_metrics(optics, measurement.reference)
     obs = measurement.reference.bpm_indices
     base = measurement.entrance
@@ -202,7 +202,7 @@ class WaistMeasurement(Measurement):
                 for i, (name, v) in enumerate(zip(names, values), first)]
 
     def _extract(self, acquisition):
-        optics = acquisition.get(self.optics)
+        optics = self.optics.read(acquisition)
         parts, errors = [], []
         for key, indices in self.groups:
             quantity = key.removeprefix('log_')
@@ -240,7 +240,7 @@ def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, 
     measurement.knobs = [v.name for v in vary]
     correction = WaistCorrection(measurement)
     entrance = correction.capture_settings(Acquisition(initial, ideal=ideal))
-    measurement.entrance = measurement.optics.from_acquisition(entrance)
+    measurement.entrance = measurement.optics.read(entrance)
     targets = build_waist_targets(measurement, measurement.entrance, reference.twiss)
     target_values = measurement.reference_measurement = xt.Table(dict(
         name=np.array(measurement.names), value=np.array([t.value for t in targets])))

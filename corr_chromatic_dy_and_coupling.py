@@ -54,13 +54,13 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         vary = build_chromatic_dy_and_coupling_vary(line, reference.twiss)
         self.knobs = [v.name for v in vary]
         initial = self.scan(feedback.base, ideal=nominal)
-        entrance = optics.from_acquisition(initial)
+        entrance = optics.read(initial)
         self.baseline = entrance[0.]
         self.base_off = {d: entrance[d] for d in settings.momentum_offsets}
         if nominal:
             self.clean_off = self.base_off
         else:
-            clean = optics.from_acquisition(MultiMomentumAcquisition(
+            clean = optics.read(MultiMomentumAcquisition(
                 {0.: reference.twiss, **reference.off_momentum}, ideal=True))
             self.clean_off = {d: clean[d] for d in self.base_off}
         self.measurement = ChromaticDyAndCouplingMeasurement(self, optics, entrance)
@@ -88,7 +88,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         """Read the serialized candidate with no feedback or simulated errors."""
         self.line = line
         sync = ip_twiss(line, self.reference)
-        self.retain(self.measurement.from_acquisition(self.scan(sync, ideal=True)))
+        self.retain(self.measurement.read(self.scan(sync, ideal=True)))
         self.validate()
 
     def violations(self, measured):
@@ -415,8 +415,8 @@ class ChromaticDyAndCouplingMeasurement(MultiMomentumMeasurement):
         yield (build_chromatic_dy_and_coupling_targets(self),
                build_chromatic_dy_and_coupling_constraints(self))
 
-    def from_acquisition(self, acquisition):
-        measured = super().from_acquisition(acquisition)
+    def read(self, acquisition):
+        measured = super().read(acquisition)
         rows = acquisition.iterations
         measured.feedback = rows[-1] if rows else None
         if rows and self.evaluation.feedback.settings.joint:

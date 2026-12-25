@@ -178,11 +178,11 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         return self.measurement.run(co_guess=co_guess)
 
     def tune_error(self, measured):
-        tunes = measured.acquisition.get(self.tune_correction.measurement)
+        tunes = self.tune_correction.measurement.read(measured.acquisition)
         return self.tune_correction.optimizer.compute_metrics(tunes)['tune_error']
 
     def errors(self, measured):
-        orbit = measured.acquisition.get(self.orbit_correction.measurement)
+        orbit = self.orbit_correction.measurement.read(measured.acquisition)
         return {p: rms(values) for p, values in zip('xy', (orbit.bx, orbit.by))}
 
     def clean_orbit(self, measured):
@@ -200,7 +200,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
 
     def _clean_orbit(self, measured):
         correction = self.orbit_correction
-        orbit = measured.acquisition.get(correction.measurement)
+        orbit = correction.measurement.read(measured.acquisition)
         if self.orbit_only_if_needed:
             state = OrbitState(orbit=orbit, optimizers=correction.optimizers,
                                settings=correction.settings, source={})
@@ -220,7 +220,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         if self.tune_correction is None:
             return measured, None
         twiss = measured.twiss
-        tune_readings = measured.acquisition.get(self.tune_correction.measurement)
+        tune_readings = self.tune_correction.measurement.read(measured.acquisition)
         # A configured feedback tolerance may be tighter than the standalone
         # tune goal. The loop has already decided a step is needed in that case.
         result = self.tune_correction.correct(measured=tune_readings, max_iterations=1,
@@ -231,12 +231,12 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         if result.report['status'] == 'failed':
             raise ValueError(result.report['error'])
         if result.twiss is not twiss:
-            measured = result.measurement.acquisition.get(self.measurement)
+            measured = self.measurement.read(result.measurement.acquisition)
         return measured, result.report
 
     def orbit_ready(self, measured):
         correction = self.orbit_correction
-        orbit = measured.acquisition.get(correction.measurement)
+        orbit = correction.measurement.read(measured.acquisition)
         return full_orbit_ready(orbit, correction.settings)
 
 
@@ -294,8 +294,8 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
     def _retain(self, acquisition):
         """Keep both corrections at the same synchronous point, even after a skipped solve."""
         orbit, tunes = self.orbit_correction, self.tune_correction
-        orbit.retain(orbit.state_from_orbit(acquisition.get(orbit.measurement)))
-        tunes.retain(acquisition.get(tunes.measurement))
+        orbit.retain(orbit.state_from_orbit(orbit.measurement.read(acquisition)))
+        tunes.retain(tunes.measurement.read(acquisition))
 
     def correct(self, *, co_guess=None):
         tw, history = super().correct(co_guess=co_guess)

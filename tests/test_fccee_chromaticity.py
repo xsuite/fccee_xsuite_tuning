@@ -267,7 +267,7 @@ def test_chromaticity_measurement_reuses_chromatic_twiss_and_caches_readout(chro
     source = xd.Table(dict(name=np.array([]), particle_on_co=co_guess), col_names=['name'])
     measured = measurement.from_twiss(source)
     assert measured.dqx == 2. and measured.dqy == 3.
-    assert measured.acquisition.get(measurement).dqx == 2.
+    assert measurement.read(measured.acquisition).dqx == 2.
     assert len(calls) == 1 and calls[0] == dict(chrom=True, delta_chrom=2e-4, co_guess=co_guess)
     assert measured.uncertainty == dict(dqx=0., dqy=0.)
     measurement.from_twiss(chromatic)

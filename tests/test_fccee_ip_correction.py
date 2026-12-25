@@ -241,7 +241,7 @@ def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
     assert opt.compute_metrics(measured)['max_ip_alpha'] == 0.
     assert opt.goal(measured)
     assert len(calls) == len(readings) == 1
-    assert measured.acquisition.get(beta).alfx[-1] == 0.
+    assert beta.read(measured.acquisition).alfx[-1] == 0.
 
 
 def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch):

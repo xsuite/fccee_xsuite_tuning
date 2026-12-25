@@ -124,9 +124,9 @@ class PhaseOpticsMeasurement(Measurement):
         self.phase_measurement.noise_std = value
 
     def _extract(self, acquisition):
-        phases = acquisition.get(self.phase_measurement)
-        dispersion = acquisition.get(self.dispersion_measurement)
-        tunes = acquisition.get(self.tune_measurement)
+        phases = self.phase_measurement.read(acquisition)
+        dispersion = self.dispersion_measurement.read(acquisition)
+        tunes = self.tune_measurement.read(acquisition)
         data = dict(name=phases.name.copy(), dmux=phases.dmux.copy(), dmuy=phases.dmuy.copy(),
             dx=dispersion.dx[self.indices].copy(), qx=tunes.qx, qy=tunes.qy, noise_std=phases.noise_std,
             uncertainty=dict(phases.uncertainty, dx=dispersion.uncertainty['dx'],

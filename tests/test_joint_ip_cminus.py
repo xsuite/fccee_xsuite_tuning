@@ -83,11 +83,11 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     monkeypatch.setattr(instrument, '_apply_noise', perturb)
     line.set(['skew', 'feedback'], [.0001, .02])
     acquisition = correction.acquire()
-    measured = correction.measurement.from_acquisition(acquisition)
+    measured = correction.measurement.read(acquisition)
     assert measured[0.]['f1001', 'bpm1'] == pytest.approx(.00011)
     assert measured[.003].uncertainty['f1001'] == 1e-5
     assert measured['value', 0] == measured[0.].qx
-    np.testing.assert_array_equal(correction.measurement.from_acquisition(acquisition).value,
+    np.testing.assert_array_equal(correction.measurement.read(acquisition).value,
                                   measured.value)
     assert len(calls) == 2
     metrics = opt.compute_metrics(measured)

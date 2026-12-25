@@ -133,10 +133,10 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     np.testing.assert_array_equal(opt.response.matrix[:, 0], column[order] * measurement.scales[order])
     line.set(['trim', 'feedback'], [.25, .02])
     acquisition = correction.acquire()
-    measured = measurement.from_acquisition(acquisition)
+    measured = measurement.read(acquisition)
     assert measured[.003]['dx', 'bpm1'] == .003 * .25
     assert measured[0.]['dmux', 'bpm1'] == 1e-5
-    assert measurement.from_acquisition(acquisition)[.003]['dmux', 'bpm1'] == 2e-5
+    assert measurement.read(acquisition)[.003]['dmux', 'bpm1'] == 2e-5
     assert len(calls) == 2
     assert measured['value', 0] == measured[0.].qx
     with pytest.raises(KeyError, match='Undefined chromatic reading'):
@@ -212,7 +212,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     feedback = SyntheticIPFeedback(base=twiss(), names=['feedback'], reset=lambda: None,
                                correct=lambda: (twiss(), []))
     monkeypatch.setattr(normal, 'IPOpticsMeasurement', lambda *a, **kw: SimpleNamespace(
-        reference_twiss=reference.twiss, from_acquisition=lambda acq: {d: s.twiss for d, s in acq.items()}))
+        reference_twiss=reference.twiss, read=lambda acq: {d: s.twiss for d, s in acq.items()}))
     monkeypatch.setattr(normal, 'nominal_ip_line', lambda *args: (line, reference))
     monkeypatch.setattr(normal, 'nominal_feedback', lambda *args: feedback)
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'off', lambda *a, **kw: {.003: None})

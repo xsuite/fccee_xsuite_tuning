@@ -69,7 +69,7 @@ def test_readout_is_shared_live_and_snapshot_based(orbit_problem, monkeypatch):
     assert converted['trim_h0'] == 3e-5
     np.testing.assert_array_equal(orbit.bx, saved)
     assert orbit['trim_h0'] == 1e-5 and len(calls) == 1
-    retained = orbit.acquisition.get(measurement)
+    retained = measurement.read(orbit.acquisition)
     np.testing.assert_array_equal(retained.bx, saved)
     assert retained['trim_h0'] == 1e-5
     ideal = measurement.from_twiss(tw, ideal=True)
@@ -213,13 +213,13 @@ def test_orbit_noise_follows_alignment_and_is_cached(orbit_problem):
     assert ideal.uncertainty['bx'] == 0.
     noiseless = module.OrbitMeasurement(line).from_twiss(twiss)
     acquisition = Acquisition(twiss)
-    measured = acquisition.get(measurement)
+    measured = measurement.read(acquisition)
     expected_noise = np.random.default_rng(42).normal(scale=1e-6, size=(2, len(measurement.bpm_names)))
     np.testing.assert_allclose(measured.bx - noiseless.bx, expected_noise[0], atol=1e-19)
     np.testing.assert_allclose(measured.by - noiseless.by, expected_noise[1], atol=1e-19)
     assert measured.uncertainty == dict(bx=1e-6, by=1e-6)
     state = deepcopy(rng.bit_generator.state)
-    np.testing.assert_array_equal(acquisition.get(measurement).bx, measured.bx)
+    np.testing.assert_array_equal(measurement.read(acquisition).bx, measured.bx)
     assert rng.bit_generator.state == state
     np.testing.assert_array_equal(twiss.x[twiss.rows.indices[measurement.bpm_names]], ideal.bx)
 

@@ -29,7 +29,7 @@ class SyntheticMeasurement(Measurement):
         """Supply the already-acquired initial readings without a fresh draw."""
         acquisition = Acquisition(twiss)
         acquisition._readings[self] = xt.Table(dict(self._data(twiss), **readings), col_names=['name'])
-        return acquisition.get(self)
+        return self.read(acquisition)
 
 
 class SyntheticOrbitCorrection(SimpleNamespace):
