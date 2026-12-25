@@ -94,6 +94,10 @@ def test_fixed_fit_replays_both_planes_from_orbit_readbacks(cleanup_problem, mon
             monkeypatch.setattr(vary, 'container', {})
     dk = correction.correction_direction(measured)
     cost, residual = correction.objective(measured, return_residual=True)
+    keep, info = correction.is_accepted(measured, measured, return_info=True)
+    assert not keep and info['objective'] == cost
+    assert info['metrics'] is measured.metrics
+    assert 'objective_after' not in info and info['within_bounds'] == measured.ready
     assert cost == pytest.approx(residual @ residual + .25 * np.sum((saved/settings.kick_scale)**2))
     dx, dy = np.split(dk, [len(measured.strengths_x)])
     response = np.concatenate([opt.response.matrix @ step

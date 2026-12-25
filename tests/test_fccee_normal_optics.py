@@ -171,6 +171,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
         patch.setattr(correction, 'failures', lambda candidate: ['dispersion'])
         keep, info = correction.is_accepted(measured, other, return_info=True)
         assert not keep and info['failures'] == ['dispersion']
+        assert info['metrics'] is metrics
         assert info['objective'] == correction.objective(measured)
     assert correction.measured is other
     assert len(calls) == 4

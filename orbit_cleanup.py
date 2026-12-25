@@ -222,8 +222,8 @@ class OrbitCorrection(Correction):
             return accepted
         small = (measured.ready and candidate.ready
                  and abs(before - after) <= self.settings.relative_tolerance * max(before, 1e-30))
-        return accepted, dict(objective_after=after, within_bounds=candidate.ready,
-                              metrics=candidate.metrics, small_change=small)
+        return accepted, dict(objective=after, metrics=candidate.metrics,
+                              within_bounds=candidate.ready, small_change=small)
 
     def _goal(self, measured):
         # Keep minimizing at this weight even inside the preferred BPM bounds.
@@ -232,14 +232,13 @@ class OrbitCorrection(Correction):
     def _begin_scan(self):
         self.retained_objective = self.objective(self.measured)
 
-    def _accepted_trial(self, info):
-        self.retained_objective = info['objective_after']
-
     def _trial_stop_reason(self, info, accepted):
         if info.get('small_change'):
             return 'small_objective_change'
 
     def _record_trial(self, row):
+        if 'objective' in row:
+            row['objective_after'] = row.pop('objective')
         row.pop('small_change', None)
         self.report['trials'].append(row)
         logger.debug('Orbit iteration %d, gain %g: %s', row['iteration'], row['gain'], row)

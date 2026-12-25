@@ -318,7 +318,8 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         previous = np.linalg.norm(self.violations(measured)) if current_failures else 0.
         accepted = improves(current_failures, failures, previous, violation, current_cost, cost)
         if return_info:
-            return bool(accepted), dict(objective=cost, failures=failures, violation=violation)
+            return bool(accepted), dict(objective=cost, metrics=self.metrics(candidate),
+                                        failures=failures, violation=violation)
         return bool(accepted)
 
     def acceptance(self, measured=None, *, verify_c_minus=True):

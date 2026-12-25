@@ -207,7 +207,9 @@ class WaistCorrection(Correction):
         cost, residual = self.objective(candidate, return_residual=True)
         accepted = cost < current_cost
         if return_info:
-            return accepted, dict(objective=cost, residual=residual)
+            # Only retained waist points need full optics diagnostics.
+            metrics = self.optimizer.compute_metrics(candidate) if accepted else None
+            return accepted, dict(objective=cost, metrics=metrics, residual=residual)
         return accepted
 
     def retain(self, measured):

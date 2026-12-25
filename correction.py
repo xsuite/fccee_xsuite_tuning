@@ -281,11 +281,15 @@ class Correction:
                 if keep:
                     self.retain(candidate)
                     retained = True
-                    self._accepted_trial(info)
+                    self.retained_objective = info['objective']
+                    self.retained_metrics = info['metrics']
                 self.scan_stop_reason = self._trial_stop_reason(info, keep)
                 if self.report is not None:
                     row['accepted'] = keep
                     self._record_trial(row)
+                else:
+                    # IP progress stores metrics once per direction, not per gain.
+                    row.pop('metrics', None)
                 if keep or self.scan_stop_reason:
                     break
         finally:
@@ -384,6 +388,7 @@ class Correction:
         return measured
 
     def is_accepted(self, candidate, measured, *, return_info=False):
+        """Return the decision, optionally with candidate objective, metrics and stage checks."""
         before = (self.retained_metrics if measured is self.measured and self.retained_metrics is not None
                   else self._metrics(measured))
         after = self._metrics(candidate)
@@ -395,17 +400,9 @@ class Correction:
             # Keep the measured metrics and noise margin even when a guard fails.
             accepted = False
             info['error'] = str(error)
-        return (accepted, dict(after=after, **info)) if return_info else accepted
-
-    def _accepted_trial(self, info):
-        # Global guards already evaluated the full metrics. IP trials evaluate
-        # only the objective and fill in the metrics once a gain is accepted.
-        if 'after' in info:
-            self.retained_metrics = info['after']
-            self.retained_objective = self.retained_metrics['objective']
-        else:
-            self.retained_objective = info['objective']
-            self.retained_metrics = self.optimizer.compute_metrics(self.measured)
+        if return_info:
+            return accepted, dict(objective=after['objective'], metrics=after, **info)
+        return accepted
 
     def _trial_stop_reason(self, info, accepted):
         if accepted:
@@ -418,6 +415,10 @@ class Correction:
             return 'consecutive_orbit_failure_limit'
 
     def _record_trial(self, row):
+        # Global reports include the objective in the candidate metrics.
+        if 'metrics' in row:
+            row['after'] = row.pop('metrics')
+            del row['objective']
         history = self.orbit_tune_feedback.history
         if len(history) == 1:
             row.update(history[0])

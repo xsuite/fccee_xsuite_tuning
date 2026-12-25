@@ -252,7 +252,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         cost = self.objective(candidate)
         accepted = bool(np.isfinite(cost) and not failures and cost < current_cost)
         if return_info:
-            return accepted, dict(objective=cost, failures=failures)
+            return accepted, dict(objective=cost, metrics=self.metrics(candidate), failures=failures)
         return accepted
 
     def _compute_metrics(self, measured):

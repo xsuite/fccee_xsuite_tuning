@@ -93,6 +93,28 @@ def test_margin_uses_final_state_and_rejection_restores_all_groups(problem, monk
     assert result.report['status'] == 'converged'
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [0., .1], atol=1e-15)
     assert p.correction.last_trial is second
+    assert second['after'] is p.correction.retained_metrics
+    assert 'metrics' not in second and 'objective' not in second
+
+
+def test_acceptance_info_describes_the_candidate_before_and_after_a_guard_failure(problem):
+    p = problem
+    p.run(max_iterations=0)
+    start = p.correction.measured
+    p.line['quad'] = 0.
+    candidate = p.snapshot()
+    draws = p.draws
+    keep, info = p.correction.is_accepted(candidate, start, return_info=True)
+    assert keep and info['objective'] == info['metrics']['objective']
+    assert info['objective'] < p.correction.retained_objective
+    assert 'after' not in info and 'noise_margin' in info
+    # Each acquisition keeps its own BPM reading once checked.
+    outside = p.snapshot()
+    outside.twiss.by[:] = 101e-6
+    keep, rejected = p.correction.is_accepted(outside, start, return_info=True)
+    assert not keep and 'outside the BPM bounds' in rejected['error']
+    assert rejected['objective'] == rejected['metrics']['objective'] == info['objective']
+    assert p.correction.measured is start and p.draws == draws
 
 
 def test_zero_noise_accepts_any_strict_improvement(problem):

@@ -358,6 +358,7 @@ def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch)
         keep, info = correction.is_accepted(other, saved, return_info=True)
         assert keep
         assert info['objective'] == pytest.approx(.03**2)
+        assert info['metrics'] == opt.compute_metrics(other)
         np.testing.assert_allclose(info['residual'], 0., atol=1e-10)
         assert opt.compute_metrics(saved) == metrics
         assert not opt.goal(saved)
@@ -378,6 +379,16 @@ def test_waist_beta_change_is_diagnostic(monkeypatch):
     result = opt.correction.correct()
     assert result['target_met']
     assert result['metrics']['bpm_beta_change_rms']['betx'] == pytest.approx(.01/(1+.03**2))
+
+
+def test_waist_rejection_skips_metrics(monkeypatch):
+    opt, _, _, readings = waist_problem(monkeypatch)
+    correction = opt.correction
+    measured = correction.measure()
+    monkeypatch.setattr(opt, 'compute_metrics', lambda *_: pytest.fail('Rejected waist point'))
+    keep, info = correction.is_accepted(measured, measured, return_info=True)
+    assert not keep and info['objective'] == correction.objective(measured)
+    assert info['metrics'] is None and len(readings) == 1
 
 
 def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypatch):

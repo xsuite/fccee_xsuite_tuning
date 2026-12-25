@@ -118,6 +118,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
         patch.setattr(correction, 'trial_failures', lambda m: ['ip_dy'] if m is measured else [])
         keep, info = correction.is_accepted(other, measured, return_info=True)
         assert keep and info['failures'] == []
+        assert info['metrics'] is other.metrics is opt.compute_metrics(other)
         assert info['objective'] > correction.objective(measured)
         assert correction.is_accepted(measured, other) is False
     assert correction.measured is other

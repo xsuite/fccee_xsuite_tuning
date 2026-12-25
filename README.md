@@ -215,6 +215,21 @@ physical direction from the retained reading, then calls
 accepted trial becomes the next starting point. A failed or interrupted
 scan restores the retained settings, including any inner corrections.
 
+To check a candidate against the retained reading without moving the line
+or selecting a new reading, call `is_accepted()`. It returns a boolean by
+default. For any correction, request the candidate details with
+
+```python
+keep, info = correction.is_accepted(candidate, correction.measured, return_info=True)
+info['objective']  # weighted objective at the candidate settings
+info['metrics']    # candidate optics or orbit diagnostics
+```
+
+Both keys are present even on rejection. A rejected waist point has
+`metrics=None` because its decision needs only the objective. The gain scan
+reuses an accepted candidate's metrics. Additional fields depend on the stage,
+for example `noise_margin` for global optics and `failures` for chromatic fits.
+
 The stage supplies the measurements, acceptance criteria and stopping rules.
 For example, waist stops at its physical targets and can restart with a
 measured response. Chromatic Dy and coupling can accept progress toward
@@ -428,10 +443,7 @@ feedback before measuring the candidate. On success the scan retains that
 reading. The fit result's `u` reports the total change since stage entrance
 in units of the knob weights. The trim JSON files record physical settings.
 
-`is_accepted()` returns a boolean and leaves both the retained reading and the line
-unchanged. Use `keep, info = correction.is_accepted(candidate, measured, return_info=True)`
-to inspect the candidate objective and checks. Waist requires a lower cost.
-Chromatic optics also requires every
+Waist requires a lower cost. Chromatic optics also requires every
 physical guard to pass. Chromatic Dy and coupling gives priority to recovering
 feasibility. With fixed BPM RDT bounds it checks the measured C− separately
 after the gain scan. An accepted step can still be short of the stage goal.
