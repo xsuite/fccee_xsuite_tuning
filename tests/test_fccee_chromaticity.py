@@ -9,6 +9,8 @@ import pytest
 import xdeps as xd
 import xtrack as xt
 
+from measurement_helpers import patch_fit
+
 
 @pytest.fixture
 def chromaticity_module(monkeypatch):
@@ -187,11 +189,11 @@ def test_chromaticity_step_uses_active_targets_and_trims(chromaticity_module, mo
 def test_added_chromaticity_target_controls_backtracking(chromaticity_module, monkeypatch):
     line = sextupole_line()
     knobs = chromaticity_module.install_chromaticity_knobs(line)
-    original = chromaticity_module.build_chromaticity_targets
 
-    def targets(m, ref, settings):
-        return [*original(m, ref, settings),
-                m.target(lambda tw: tw.dqx + tw.dqy, value=6., weight=2., tol=1e-8, tag='sum')]
+    def add_sum(targets, vary):
+        measurement = targets[0].action
+        extra = measurement.target(lambda tw: tw.dqx + tw.dqy, value=6., weight=2., tol=1e-8, tag='sum')
+        return [*targets, extra], vary
 
     def twiss(**kwargs):
         x, y, _, _ = line.get(knobs)
@@ -199,7 +201,7 @@ def test_added_chromaticity_target_controls_backtracking(chromaticity_module, mo
                              dqx=2.+error+x, dqy=3.+response_y*y), col_names=['name'])
 
     error, response_y = 0., 1.
-    monkeypatch.setattr(chromaticity_module, 'build_chromaticity_targets', targets)
+    patch_fit(monkeypatch, chromaticity_module, add_sum)
     monkeypatch.setattr(line, 'twiss4d', twiss)
     correction = build_correction(line, twiss())
     opt = correction.optimizer

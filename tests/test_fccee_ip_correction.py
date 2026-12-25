@@ -14,16 +14,17 @@ import ip_response_cache as cache
 
 
 def waist_problem(monkeypatch, *, settings=None):
-    line = xt.Line()
     knobs = ['left', 'right']
     initial = np.array([0.003, -0.002])
     scales = np.array([1e-5, 3e-6])
+    magnets = ['qd0al.1.p', 'qf1br.1.p']
+    line = xt.Line(elements={name: xt.Quadrupole(length=1e-3/scale)
+                             for name, scale in zip(magnets, scales)})
+    line.metadata['correction_knobs'] = dict(optics=dict(knobs=knobs, quadrupoles=magnets))
     line.set(knobs, initial)
     line.set(['orbit', 'tune'], [0., 0.])
     line.metadata['commissioning'] = dict(fixed_taper_sha256='fixed')
-    monkeypatch.setattr(corr_waist, 'build_waist_vary', lambda *_: [
-        xt.Vary(k, step=.25*s, weight=s) for k, s in zip(knobs, scales)])
-    names = ['a', 'b', 'c', 'ip']
+    names = [*magnets, 'c', 'ip']
     readings = []
 
     def twiss(left, right):
@@ -210,7 +211,7 @@ def test_waist_phase_advances_include_wrap_and_ignore_common_phase(monkeypatch):
         measured = opt.correction.measurement.from_twiss(tw, ideal=True).value
         rows = dict(zip(opt.correction.measurement.names, measured, strict=True))
         for key, expected in [('dmux', [2., 4., -3.]), ('dmuy', [-1., 4., 1.])]:
-            np.testing.assert_allclose([rows[f'bpm_{key}@{bpm}'] for bpm in 'abc'], expected)
+            np.testing.assert_allclose([rows[f'bpm_{key}@{bpm}'] for bpm in tw.name[:3]], expected)
         assert rows['qx'] == 3. and rows['ip_alfx@ip'] == -.01
 
 
@@ -256,7 +257,7 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
     readings.clear()
     opt.set_response(matrix)
     assert 'bpm_dmux@c' in opt.response.rows
-    assert 'bpm_log_betx@a' not in opt.response.rows
+    assert 'bpm_log_betx@qd0al.1.p' not in opt.response.rows
     svd = opt.response.svd
     weighted = matrix * np.array([t.weight for t in opt.targets])[:, None] * scales
     np.testing.assert_allclose(svd.matrix, weighted)
@@ -423,13 +424,16 @@ def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypat
 
 def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tmp_path):
     import ip_references
-    original = corr_waist.build_waist_targets
-    def extra(m, initial, reference):
-        return [*original(m, initial, reference),
-                *m.targets('px', at=m.reference.ip_indices, value=0., weight=1.)]
+    original = corr_waist.WaistMeasurement.targets
+
+    def extra(self, quantity, **kwargs):
+        rows = original(self, quantity, **kwargs)
+        if quantity == 'dy':
+            rows.extend(original(self, 'px', at=self.reference.ip_indices, value=0., weight=1.))
+        return rows
 
     ordinary, *_ = waist_problem(monkeypatch)
-    monkeypatch.setattr(corr_waist, 'build_waist_targets', extra)
+    monkeypatch.setattr(corr_waist.WaistMeasurement, 'targets', extra)
     monkeypatch.setattr(ip_references, 'ip_directory',
                         lambda *_: (tmp_path, dict(reference_sha256='test')))
     nominal, _, scales, probes = waist_problem(monkeypatch)

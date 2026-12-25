@@ -255,8 +255,8 @@ For a global phase-optics step, start in [corr_optics.py](corr_optics.py).
 1. `PhaseOpticsMeasurement` extracts adjacent BPM phase advances, Dx and tunes
    from an [acquisition](measurement.py). A shared acquisition keeps the
    readings from the same point together. Reusing it avoids drawing noise twice.
-2. `build_phase_optics_targets` sets reference values and weights.
-   `build_phase_optics_vary` selects quadrupole trims. `phase_optics_response`
+2. `build_optics_correction` sets reference values and weights, then
+   selects the quadrupole trims. `phase_optics_response`
    evaluates the analytical derivatives in that row and column order.
 3. [CorrectionOptimizer](correction_optimizer.py) proposes a physical knob
    increment from the saved measurement and response. The unconstrained solve
@@ -309,8 +309,8 @@ and [joint_ip_cminus.py](joint_ip_cminus.py) for the phase-sensitive C⁻ check.
 
 ## Change a fit
 
-For an existing observable or installed knob, edit the stage's target or
-vary builder once. Its declarations must determine the measured residuals,
+For an existing observable or installed knob, edit the target or vary list
+in the stage builder. These declarations must determine the measured residuals,
 the response order, the weights and the saved layout. Regenerate the relevant
 responses and check that a step from a saved reading follows the new fit.
 

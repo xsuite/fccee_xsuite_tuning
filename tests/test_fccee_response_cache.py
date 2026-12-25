@@ -202,7 +202,7 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
     assert keys() == baseline
 
     for i, (module, name) in enumerate([
-            (waist, 'build_waist_targets'),
+            (waist, 'build_waist_corr_optimizer'),
             (skew, 'build_chromatic_dy_and_coupling_vary'),
             (optics, 'probe_chromatic_optics_column')]):
         with monkeypatch.context() as patch:

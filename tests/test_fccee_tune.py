@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
+from measurement_helpers import patch_fit
+
 
 @pytest.fixture
 def tune_module(monkeypatch):
@@ -130,19 +132,21 @@ def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkey
 
     reference = twiss()
     monkeypatch.setattr(line, 'twiss4d', twiss)
-    original = tune_module.build_tune_targets
 
-    def targets(measurement, ref, settings):
-        qx, qy = original(measurement, ref, settings)
-        extra = measurement.target(lambda m: m.qx+m.qy, value=.64,
-                                   weight=5., tol=1e-8, tag='sum')
-        return [qy, extra, qx]
+    def add_sum(targets, vary):
+        qx, qy = targets
+        extra = qx.action.target(lambda m: m.qx+m.qy, value=.64,
+                                 weight=5., tol=1e-8, tag='sum')
+        return [qy, extra, qx], vary
 
-    monkeypatch.setattr(tune_module, 'build_tune_targets', targets)
     measurement = tune_module.TuneMeasurement(line)
+
     def build(response=None):
-        return tune_module.build_tune_corr_optimizer(
-            line, reference, measurement=measurement, tune_knobs=knobs[::-1], response=response)
+        # Extend only the global fit. IP feedback still requests the two tunes.
+        with monkeypatch.context() as patch:
+            patch_fit(patch, tune_module, add_sum)
+            return tune_module.build_tune_corr_optimizer(
+                line, reference, measurement=measurement, tune_knobs=knobs[::-1], response=response)
 
     opt = build()
     assert len(calls) == 5

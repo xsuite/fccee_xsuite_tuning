@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
+from measurement_helpers import patch_fit
+
 
 @pytest.fixture
 def coupling_problem(monkeypatch, temp_context_default_func):
@@ -155,20 +157,17 @@ def test_coupling_targets_and_varies_drive_response_cache_and_step(
         coupling_response_problem, monkeypatch, tmp_path):
     from response_cache import CachedResponses, save_optimizer_responses
     module, line, _, blocks, reference, evaluate = coupling_response_problem
-    original_targets = module.build_coupling_targets
-    original_vary = module.build_coupling_vary
     selected = [('dy', 'sf.0'), ('f1001.imag', 'sd'), ('f1010.real', 'sd')]
 
-    def targets(*args):
-        by_key = {t.tar: t for t in original_targets(*args)}
+    def select(targets, vary):
+        by_key = {t.tar: t for t in targets}
         by_key['dy', 'sf.0'].tag = 'dispersion at split magnet'
-        return [by_key[key] for key in selected]
+        return [by_key[key] for key in selected], vary[::-1]
 
     def build(response=None):
         return build_correction(module, line, reference, response=response)
 
-    monkeypatch.setattr(module, 'build_coupling_targets', targets)
-    monkeypatch.setattr(module, 'build_coupling_vary', lambda *args: original_vary(*args)[::-1])
+    patch_fit(monkeypatch, module, select)
     correction = build()
     opt = correction.optimizer
     np.testing.assert_array_equal(opt.response.matrix, blocks[[9, 2, 4], ::-1])

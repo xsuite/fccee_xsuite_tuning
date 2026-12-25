@@ -335,27 +335,6 @@ class OrbitMeasurement(Measurement):
             raise ValueError('Non-finite closed-orbit BPM reading or correction trim')
 
 
-def build_orbit_vary(circuits, kick_weight):
-    return [xt.Vary(name, step=1e-7, weight=kick_weight) for name in circuits['knobs']]
-
-
-def build_orbit_targets(measurement, plane, monitors, vary, settings, target_orbit, bpm_weight):
-    """Match the incoming BPM readings or zero, optionally penalizing total kicks."""
-    key = 'b' + plane
-    if bpm_weight is None:
-        bpm_weight = 1 / np.sqrt(len(monitors))
-    desired = (np.zeros(len(monitors)) if target_orbit is None else
-               target_orbit[key][target_orbit.rows.indices[monitors]])
-    targets = [measurement.target(key, at=name, value=value, tol=settings.orbit_tol,
-                                  weight=bpm_weight, tag=f'{key}@{name}')
-               for name, value in zip(monitors, desired, strict=True)]
-    if settings.corrector_weight > 0:
-        targets += [measurement.target(v.name, value=0., tol=1e-15,
-                    weight=settings.corrector_weight / np.sqrt(len(vary)),
-                    tag=f'strength@{v.name}') for v in vary]
-    return targets
-
-
 def orbit_fit_response(optimizer):
     """Select physical kicks by Vary name and place BPM and trim rows in Target order."""
     circuits = optimizer.line.metadata['correction_knobs']['orbit'][optimizer.plane]
@@ -403,18 +382,37 @@ def build_orbit_corr_optimizer(line, reference, *, plane, settings=None,
     measurement.reference_twiss = reference
     if orbit is None:
         orbit = measurement.from_twiss(reference)
+
+    # Vary the correctors in this plane, with kicks in physical units.
     circuits = line.metadata['correction_knobs']['orbit'][plane]
-    vary = build_orbit_vary(circuits, kick_weight)
-    if not circuits['monitors'] or not vary:
+    monitors = circuits['monitors']
+    vary = [xt.Vary(name, step=1e-7, weight=kick_weight) for name in circuits['knobs']]
+    if not monitors or not vary:
         raise ValueError('Orbit correction needs BPMs and correctors')
-    targets = build_orbit_targets(measurement, plane, circuits['monitors'], vary,
-                                  settings, target_orbit, bpm_weight)
+
+    # Target zero or the incoming orbit, optionally penalizing total kicks.
+    key = 'b' + plane
+    if bpm_weight is None:
+        bpm_weight = 1 / np.sqrt(len(monitors))
+    desired = (np.zeros(len(monitors)) if target_orbit is None else
+               target_orbit[key][target_orbit.rows.indices[monitors]])
+    targets = [measurement.target(key, at=name, value=value, tol=settings.orbit_tol,
+                                  weight=bpm_weight, tag=f'{key}@{name}')
+               for name, value in zip(monitors, desired, strict=True)]
+    if settings.corrector_weight > 0:
+        targets += [measurement.target(v.name, value=0., tol=1e-15,
+                    weight=settings.corrector_weight / np.sqrt(len(vary)),
+                    tag=f'strength@{v.name}') for v in vary]
+
+    # IP feedback keeps the weights used to calibrate the response.
     if use_response_weights:
         layout = response['layout']
         for t, weight in zip(targets, layout['target_weights'], strict=True):
             t.weight = weight
         for v, weight in zip(vary, layout['knob_weights'], strict=True):
             v.weight = weight
+
+    # Build the optimizer and identify its BPM rows for diagnostics.
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: orbit},

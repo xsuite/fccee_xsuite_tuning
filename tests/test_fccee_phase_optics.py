@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from measurement_helpers import patch_fit
 from test_fccee_optics_response import optics_problem
 
 
@@ -103,23 +104,16 @@ def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_pa
     from response_cache import CachedResponses, save_optimizer_responses
     module, _, reference, _, settings = phase_problem
     full = build(phase_problem).optimizer
-    make_targets = module.build_phase_optics_targets
-    make_vary = module.build_phase_optics_vary
     # Leave out both neighbors of the closing phase pair. Its end BPM must
     # still be qf0. Select magnets independently of the installed knob order.
     rows = [13, 3, 8, 5]
     columns = [7, 2, 0]
-    def targets(*args):
-        all_targets = make_targets(*args)
-        all_targets[3].tag = 'closing pair'
-        return [all_targets[i] for i in rows]
 
-    def varies(line):
-        all_varies = make_vary(line)
-        return [all_varies[i] for i in columns]
+    def select(targets, vary):
+        targets[3].tag = 'closing pair'
+        return [targets[i] for i in rows], [vary[i] for i in columns]
 
-    monkeypatch.setattr(module, 'build_phase_optics_targets', targets)
-    monkeypatch.setattr(module, 'build_phase_optics_vary', varies)
+    patch_fit(monkeypatch, module, select)
     opt = build(phase_problem).optimizer
     expected = full.response.matrix[np.ix_(rows, columns)]
     np.testing.assert_array_equal(opt.response.matrix, expected)
@@ -189,13 +183,13 @@ def test_global_fit_replays_saved_knobs_for_solve_score_and_prediction(phase_pro
 
 def test_repeated_phase_target_shares_one_noise_draw(phase_problem, monkeypatch):
     module, _, reference, _, _ = phase_problem
-    make_targets = module.build_phase_optics_targets
-    def targets(*args):
-        first = make_targets(*args)[0]
-        second = first.copy()
+
+    def repeat(targets, vary):
+        second = targets[0].copy()
         second.tag = 'same reading'
-        return [first, second]
-    monkeypatch.setattr(module, 'build_phase_optics_targets', targets)
+        return [targets[0], second], vary
+
+    patch_fit(monkeypatch, module, repeat)
     correction = build(phase_problem)
     opt = correction.optimizer
     measured = correction.measurement.from_twiss(reference, ideal=True)

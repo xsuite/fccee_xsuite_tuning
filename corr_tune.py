@@ -148,28 +148,24 @@ class TuneMeasurement(Measurement):
         return xt.Table(data, col_names=['name'])
 
 
-def build_tune_targets(measurement, reference, settings):
-    return build_tune_preservation_targets(measurement, reference, settings)
-
-
-def build_tune_preservation_targets(measurement, reference, settings):
-    """IP feedback restores just the two tunes even if the global fit adds rows."""
-    return [measurement.target(key, value=reference[key], tol=settings.tune_tol, tag=key)
-            for key in ('qx', 'qy')]
-
-
 def build_tune_corr_optimizer(line, reference, *, measurement, settings=None,
                               response=None, tune_knobs=None, tunes_only=False, **twiss_kwargs):
     """Build tune correction; response accepts a raw matrix or exported Xdeps data."""
     if settings is None:
         settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
-    if tune_knobs is None:
-        tune_knobs = line.metadata['correction_knobs']['tunes']['knobs']
+
+    # Target the reference tunes, or the incoming tunes for IP feedback.
     measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
-    builder = build_tune_preservation_targets if tunes_only else build_tune_targets
-    targets = builder(measurement, target_values, settings)
+    targets = [measurement.target(key, value=target_values[key], tol=settings.tune_tol, tag=key)
+               for key in ('qx', 'qy')]
+
+    # Vary the quadrupole family trims.
+    if tune_knobs is None:
+        tune_knobs = line.metadata['correction_knobs']['tunes']['knobs']
     vary = [xt.Vary(knob, step=1e-7) for knob in tune_knobs]
+
+    # Build the optimizer and bind the saved or measured response.
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: target_values},
@@ -179,6 +175,7 @@ def build_tune_corr_optimizer(line, reference, *, measurement, settings=None,
         vary=vary, targets=targets)
     optimizer.reference_measurement = target_values
     optimizer.rcond = 0.
+
     if response is None:
         with measurement.ideal_probes(**twiss_kwargs):
             response = optimizer.build_response()

@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
+from measurement_helpers import patch_fit
+
 
 @pytest.fixture
 def orbit_problem(monkeypatch, temp_context_default_func):
@@ -237,21 +239,21 @@ def test_orbit_fit_follows_target_and_vary_order(orbit_problem, monkeypatch):
             measurement=measurement, orbit=orbit, **kwargs)
 
     original = build().response.to_dict(include_svd=True)
-    targets, vary = module.build_orbit_targets, module.build_orbit_vary
 
-    def select_vary(*args):
-        knobs = vary(*args)
-        knobs[4].weight = 3.
-        return [knobs[4], knobs[0]]
+    # Feedback uses the weights of the nominal response even if the requested scales differ.
+    feedback = build(response=original, use_response_weights=True, bpm_weight=7., kick_weight=3.)
+    np.testing.assert_allclose(feedback.bpm_weights, 1/np.sqrt(8))
+    np.testing.assert_allclose(feedback.kick_scales, 1.)
 
-    def select_targets(*args):
-        rows = targets(*args)
-        rows[2].weight = 5.
-        rows[2].value = 1e-4
-        return [rows[-1], rows[2], rows[-2], rows[0]]
+    def select(targets, vary):
+        vary[4].weight = 3.
+        targets[2].weight = 5.
+        targets[2].value = 1e-4
+        # Retain the strength targets for the two selected correctors.
+        targets[8].weight = targets[12].weight = settings.corrector_weight / np.sqrt(2)
+        return [targets[8], targets[2], targets[12], targets[0]], [vary[4], vary[0]]
 
-    monkeypatch.setattr(module, 'build_orbit_vary', select_vary)
-    monkeypatch.setattr(module, 'build_orbit_targets', select_targets)
+    patch_fit(monkeypatch, module, select)
     opt = build()
     assert opt.knob_names == ['trim_h3', 'trim_h0']
     assert opt.monitor_names == ['bpm5', 'bpm7']
@@ -270,5 +272,5 @@ def test_orbit_fit_follows_target_and_vary_order(orbit_problem, monkeypatch):
     stale = dict(cached, layout=dict(cached['layout'], columns=opt.knob_names[::-1]))
     with pytest.raises(ResponseMismatchError, match='columns'):
         build(response=stale)
-    restored = build(response=cached, use_response_weights=True)
+    restored = build(response=cached)
     np.testing.assert_allclose(restored.correction_direction(orbit), step, atol=1e-15)

@@ -13,9 +13,8 @@ import xtrack as xt
 import ip_response_cache as cache
 from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
 from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix, waist_probe_sources
-from corr_orbit import (OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer,
-                        build_orbit_targets, build_orbit_vary)
-from corr_tune import TuneMeasurement, build_tune_corr_optimizer, build_tune_preservation_targets
+from corr_orbit import OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer
+from corr_tune import TuneMeasurement, build_tune_corr_optimizer
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
@@ -77,8 +76,7 @@ FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPO
                     Correction.apply_step, Correction.correction_direction, Correction._fit_options,
                     Correction._direction, CorrectionOptimizer.correction_direction,
                     *orbit_feedback_sources(),
-                    orbit_response_data, build_orbit_corr_optimizer, build_orbit_targets, build_orbit_vary,
-                    build_tune_corr_optimizer, build_tune_preservation_targets)
+                    orbit_response_data, build_orbit_corr_optimizer, build_tune_corr_optimizer)
 
 RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Correction.restore,
                           Correction.retained_knobs.fget, Correction.knob_names.fget,

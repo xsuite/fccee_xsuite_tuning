@@ -37,12 +37,18 @@ def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
 def build_chromaticity_correction(line, reference, *, settings, response=None):
     """Build the Q-prime fit using the same momentum step for probes and readout."""
     measurement = ChromaticityMeasurement(line, delta_chrom=settings.delta_chrom)
-    knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
     measurement.reference_twiss = reference
     with nominal_family_probes(line, 'chromaticity', response):
+        # Target the nominal chromaticities in both planes.
         target_values = measurement.from_twiss(reference, ideal=True)
-        targets = build_chromaticity_targets(measurement, target_values, settings)
+        targets = [measurement.target(key, value=target_values[key], tol=settings.chromaticity_tol, tag=key)
+                   for key in ('dqx', 'dqy')]
+
+        # Vary the sextupole family trims.
+        knobs = line.metadata['correction_knobs']['chromaticity']['knobs']
         vary = [xt.Vary(knob, step=settings.response_step) for knob in knobs]
+
+        # Build the optimizer and bind the saved or measured response.
         optimizer = CorrectionOptimizer(
             line=line, reference_twiss=reference, settings=settings,
             action_results={measurement: target_values},
@@ -53,6 +59,7 @@ def build_chromaticity_correction(line, reference, *, settings, response=None):
         optimizer.ideal_chromaticities = np.array([target_values.dqx, target_values.dqy])
         optimizer.chromaticity_tol = settings.chromaticity_tol
         optimizer.rcond = settings.rcond
+
         if response is None:
             with measurement.ideal_probes():
                 response = optimizer.build_response()
@@ -87,11 +94,6 @@ class ChromaticityMeasurement(Measurement):
     def _validate(self, measured):
         if not np.isfinite([measured.dqx, measured.dqy]).all():
             raise ValueError('Non-finite chromaticity measurement')
-
-
-def build_chromaticity_targets(measurement, reference, settings):
-    return [measurement.target(key, value=reference[key], tol=settings.chromaticity_tol, tag=key)
-            for key in ('dqx', 'dqy')]
 
 
 def compute_metrics(optimizer, tw, **fit_options):

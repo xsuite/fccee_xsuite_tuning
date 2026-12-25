@@ -54,16 +54,37 @@ def install_coupling_knobs(line, *, groups=None):
 def build_coupling_correction(line, reference, *, settings, observation_names, rng,
                               dispersion_measurement, tune_measurement, response=None):
     """Build the RDT and Dy correction with the shared dispersion and tune readouts."""
+
+    # Measure the ideal reference without drawing coupling noise.
     measurement = CouplingMeasurement(
         line, rdt_noise_std=settings.rdt_noise_std, rng=rng,
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
     measurement.reference_twiss = reference
     target_values = measurement.from_twiss(reference, ideal=True)
-    targets = build_coupling_targets(measurement, target_values, observation_names, settings)
 
+    # Target both components of each resonance driving term and vertical dispersion.
+    norm = np.sqrt(len(observation_names))
+    observables = [
+        ('f1001.real', 'real_f1001', 1.),
+        ('f1001.imag', 'imag_f1001', 1.),
+        ('f1010.real', 'real_f1010', 1.),
+        ('f1010.imag', 'imag_f1010', 1.),
+        ('dy', 'dy', settings.dispersion_weight),
+    ]
+    targets = [
+        measurement.target(key, at=name, value=target_values[key, name],
+                           weight=weight / norm, tol=1e-15, tag=f'{tag}@{name}')
+        for name in observation_names
+        for key, tag, weight in observables
+    ]
+
+    # Vary one integrated skew trim per sextupole, scaled at its midpoint.
     circuits = line.metadata['correction_knobs']['coupling']
     optics = skew_quadrupole_optics(line, reference, circuits['magnet_groups'])
-    vary = build_coupling_vary(circuits['knobs'], optics['scale'])
+    vary = [xt.Vary(knob, step=1e-7, weight=scale)
+            for knob, scale in zip(circuits['knobs'], optics['scale'], strict=True)]
+
+    # Build the optimizer and set the stopping tolerances.
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: target_values},
@@ -76,6 +97,7 @@ def build_coupling_correction(line, reference, *, settings, observation_names, r
     optimizer.c_minus_tol = settings.c_minus_tol
     optimizer.dy_rms_tol = settings.dispersion_rms_tol
 
+    # Use the saved response or calculate it in target and vary order.
     if response is None:
         response = coupling_response(optimizer, optics)
     optimizer.set_response(response)
@@ -158,30 +180,6 @@ class CouplingMeasurement(Measurement):
                                         size=(2, len(measured[name])))
                 measured[name] += noise[0] + 1j * noise[1]
             measured.uncertainty[name] = self.rdt_noise_std
-
-
-def build_coupling_targets(measurement, reference, observation_names, settings):
-    """Match both complex RDTs and vertical dispersion at the BPMs."""
-    rdt_weight = 1 / np.sqrt(len(observation_names))
-    dy_weight = settings.dispersion_weight / np.sqrt(len(observation_names))
-    targets = []
-    for name in observation_names:
-        for key in ('f1001', 'f1010'):
-            for part in ('real', 'imag'):
-                quantity = f'{key}.{part}'
-                targets.append(measurement.target(quantity, at=name,
-                    value=reference[quantity, name], tol=1e-15,
-                    weight=rdt_weight, tag=f'{part}_{key}@{name}'))
-        targets.append(measurement.target('dy', at=name,
-            value=reference['dy', name], tol=1e-15,
-            weight=dy_weight, tag=f'dy@{name}'))
-    return targets
-
-
-def build_coupling_vary(knobs, scales):
-    """One integrated skew trim per physical sextupole, scaled at its midpoint."""
-    return [xt.Vary(knob, step=1e-7, weight=scale)
-            for knob, scale in zip(knobs, scales, strict=True)]
 
 
 def coupling_response(optimizer, optics):

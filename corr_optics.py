@@ -33,15 +33,34 @@ def install_optics_knobs(line):
 def build_optics_correction(line, reference, *, settings, observation_names, rng,
                             dispersion_measurement, tune_measurement, response=None):
     """Build the phase and Dx correction with the shared dispersion and tune readouts."""
+
+    # Measure the ideal reference without drawing phase noise.
     measurement = PhaseOpticsMeasurement(
         line=line, reference=reference, observation_names=observation_names,
         noise_std=settings.phase_noise_std, rng=rng,
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
     target_values = measurement.from_twiss(reference, ideal=True)
-    targets = build_phase_optics_targets(
-        measurement, target_values, settings.interaction_points, settings)
-    vary = build_phase_optics_vary(line)
 
+    # Target adjacent BPM phase advances, horizontal dispersion and both tunes.
+    names = measurement.bpm_names
+    norm = np.sqrt(len(names))
+    phase_weights = phase_pair_weights(measurement, settings) / settings.phase_scale
+    dx_weights = np.full(len(names), settings.dispersion_weight)
+    targets = []
+    for key, weights in [('dmux', phase_weights), ('dmuy', phase_weights), ('dx', dx_weights)]:
+        targets.extend(
+            measurement.target(key, at=name, value=target_values[key, name],
+                               weight=weight / norm, tol=1e-15, tag=f'{key}@{name}')
+            for name, weight in zip(names, weights, strict=True))
+    targets.extend(
+        measurement.target(key, value=target_values[key], weight=1/settings.tune_tol, tol=1e-15, tag=key)
+        for key in ('qx', 'qy'))
+
+    # Vary one normal trim per physical quadrupole.
+    knobs = line.metadata['correction_knobs']['optics']['knobs']
+    vary = [xt.Vary(knob, step=1e-7, weight=1.) for knob in knobs]
+
+    # Build the optimizer and set the stopping tolerances.
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference, settings=settings,
         action_results={measurement: target_values},
@@ -55,6 +74,7 @@ def build_optics_correction(line, reference, *, settings, observation_names, rng
     optimizer.horizontal_dispersion_rms_tol = settings.horizontal_dispersion_rms_tol
     optimizer.tune_tol = settings.tune_tol
 
+    # Use the saved response or calculate it in target and vary order.
     if response is None:
         response = phase_optics_response(optimizer, measurement.bpm_names)
     optimizer.set_response(response)
@@ -152,44 +172,19 @@ class PhaseOpticsMeasurement(Measurement):
         return xt.Table(data, col_names=['name', 'dmux', 'dmuy', 'dx'])
 
 
-def phase_pair_weights(measurement, interaction_points, settings):
+def phase_pair_weights(measurement, settings):
     """Emphasize pairs near or across an IP, including the closing pair."""
     reference = measurement.reference_twiss
     start_s = reference.s[measurement.indices]
     end_s = np.roll(start_s, -1).copy()
     end_s[-1] += reference.line_length
-    ip_s = reference['s', list(interaction_points)]
+    ip_s = reference['s', list(settings.interaction_points)]
     distance = np.abs(start_s[:, None] - ip_s[None, :])
     near_ip = np.any(np.minimum(distance, reference.line_length - distance)
                      < settings.ir_half_length, axis=1)
     spans_ip = np.any((ip_s[None, :] - start_s[:, None]) % reference.line_length
                       < (end_s - start_s)[:, None], axis=1)
     return np.where(near_ip | spans_ip, settings.ir_phase_weight, 1.)
-
-
-def build_phase_optics_targets(measurement, reference, interaction_points, settings):
-    """Match ideal adjacent-BPM advances, horizontal dispersion and tunes."""
-    names = measurement.bpm_names
-    norm = np.sqrt(len(names))
-    phase_weights = phase_pair_weights(measurement, interaction_points, settings) / settings.phase_scale
-
-    def at_bpms(key, weights):
-        return [measurement.target(key, at=name, value=reference[key, name],
-                                   weight=w / norm, tol=1e-15, tag=f'{key}@{name}')
-                for name, w in zip(names, np.broadcast_to(weights, len(names)), strict=True)]
-
-    return [
-        *at_bpms('dmux', phase_weights),
-        *at_bpms('dmuy', phase_weights),
-        *at_bpms('dx', settings.dispersion_weight),
-        measurement.target('qx', value=reference.qx, weight=1/settings.tune_tol, tol=1e-15, tag='qx'),
-        measurement.target('qy', value=reference.qy, weight=1/settings.tune_tol, tol=1e-15, tag='qy'),
-    ]
-
-
-def build_phase_optics_vary(line):
-    knobs = line.metadata['correction_knobs']['optics']['knobs']
-    return [xt.Vary(knob, step=1e-7, weight=1.) for knob in knobs]
 
 
 def phase_optics_response(optimizer, bpm_names):

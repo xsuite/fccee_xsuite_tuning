@@ -8,6 +8,17 @@ import xtrack as xt
 from measurement import Acquisition, Measurement
 
 
+def patch_fit(monkeypatch, module, edit):
+    """Change a stage's declared rows and columns before the optimizer uses them."""
+    optimizer = module.CorrectionOptimizer
+
+    def build(*, targets, vary, **kwargs):
+        targets, vary = edit(targets, vary)
+        return optimizer(targets=targets, vary=vary, **kwargs)
+
+    monkeypatch.setattr(module, 'CorrectionOptimizer', build)
+
+
 class SyntheticMeasurement(Measurement):
     def __init__(self, line, readout=None):
         super().__init__(line)
