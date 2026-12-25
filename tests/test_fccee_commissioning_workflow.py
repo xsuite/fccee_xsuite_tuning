@@ -135,8 +135,8 @@ def problem(monkeypatch, tmp_path):
                 all_targets_met=ready and chromaticity_ready is not False)
         return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromaticity=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
             reference_twiss=None, tune_correction=SimpleNamespace(find_stable_twiss=find_stable),
-            orbit_cleanup=SimpleNamespace(run=clean_initial,
-                correct_orbit_at_fixed_weight=clean_destination))
+            orbit_cleanup=SimpleNamespace(run=clean_initial),
+            orbit_correction=SimpleNamespace(correct=clean_destination))
     monkeypatch.setattr(module, 'CommissioningCorrection', prepare)
     return p
 
@@ -252,6 +252,46 @@ def test_failed_model_preparation_propagates(problem, monkeypatch):
             settings=p.squeeze.settings, measurement_rngs=p.rng)
 
 
+@pytest.mark.parametrize('stage,family', [('tune', 'tunes'), ('chromaticity', 'chromaticity')])
+def test_family_builder_restores_failed_probe_and_never_switches_for_cache(problem, monkeypatch, stage, family):
+    from commissioning_settings import make_commissioning_settings
+
+    module = importlib.import_module('corr_' + stage)
+    build = getattr(module, 'build_' + stage + '_correction')
+    settings = getattr(make_commissioning_settings(), family)
+    line = problem.line
+    circuits = line.metadata['correction_knobs']
+    knob, = circuits[family]['knobs']
+    circuits['switches'] = {family: 'enabled'}
+    line.values['enabled'] = 0.
+    expected = line.values.copy()
+    monkeypatch.setattr(type(line), '__getitem__', lambda obj, k: obj.values[k], raising=False)
+    monkeypatch.setattr(type(line), '__setitem__', lambda obj, k, v: obj.values.update({k: v}), raising=False)
+    cached = object()
+
+    def optimizer(*, response, **kwargs):
+        if response is None:
+            assert line[knob] == 0. and line['enabled'] == 1.
+            line[knob] = 123.
+            raise RuntimeError('probe failed')
+        assert response is cached
+        return SimpleNamespace(measurement=object(), vary=[SimpleNamespace(name=knob)])
+
+    monkeypatch.setattr(module, 'build_' + stage + '_corr_optimizer', optimizer)
+    with pytest.raises(RuntimeError, match='probe failed'):
+        build(line, object(), settings=settings)
+    assert line.values == expected
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('Cached construction must not change the machine')
+
+    monkeypatch.setattr(line, 'set', unexpected)
+    monkeypatch.setattr(type(line), '__setitem__', unexpected)
+    correction = build(line, object(), settings=settings, response=cached)
+    assert correction.measurement is correction.optimizer.measurement
+    assert correction.knobs == [knob]
+
+
 @pytest.mark.parametrize('fail_svd', [False, True])
 def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, fail_svd):
     module = importlib.import_module('commissioning_correction')
@@ -274,10 +314,11 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert kwargs['rng'] is problem.rng.orbit
         assert kwargs['noise_std'] == 1e-6
         assert current_line is line
-        measurement = SimpleNamespace(line=line, run=acquire_orbit)
+        measurement = SimpleNamespace(line=line, run=acquire_orbit, bpm_names=['bpm'],
+                                      from_twiss=lambda reference, ideal: object())
         orbit_measurements.append(measurement)
         return measurement
-    monkeypatch.setattr(module, 'OrbitMeasurement', build_orbit_measurement)
+    monkeypatch.setattr(module.corr_orbit, 'OrbitMeasurement', build_orbit_measurement)
 
     class Response:
         def __init__(self, name):
@@ -295,19 +336,23 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
                                response=Response(name), settings=SimpleNamespace(c_minus_tol=.003),
                                c_minus_tol=.003, dy_rms_tol=.003)
 
-    def cleanup(**kwargs):
-        assert 'orbit' not in kwargs
+    def orbit_optimizer(current_line, reference, *, plane, measurement, response, **kwargs):
+        assert response is None
         assert line['on_errors'] == line['on_tunes'] == 0.
         assert line['on_nonlinear'] == 1.
-        return SimpleNamespace(measurement=kwargs['measurement'], knob_names=['orbit_x', 'orbit_y'],
-            optimizers=[optimizer('orbit_x', kwargs['measurement']), optimizer('orbit_y', kwargs['measurement'])])
+        opt = optimizer('orbit_' + plane, measurement)
+        opt.plane = plane
+        opt.knob_names = [opt.vary[0].name]
+        opt.bpm_rows = [0]
+        opt.targets = [SimpleNamespace(value=0.)]
+        return opt
 
     def tunes(**kwargs):
         assert line['tune'] == 0. and line['on_tunes'] == 1.
         line['tune'] = 123.  # Stand in for a probe that changed the installed trim.
         return optimizer('tune', kwargs['measurement'])
 
-    monkeypatch.setattr(module.orbit_module, 'OrbitCleanup', cleanup)
+    monkeypatch.setattr(module.corr_orbit, 'build_orbit_corr_optimizer', orbit_optimizer)
     monkeypatch.setattr(module.corr_coupling, 'build_coupling_corr_optimizer',
                         lambda **kw: optimizer('skew', kw['measurement']))
     monkeypatch.setattr(module.corr_optics, 'PhaseOpticsMeasurement', lambda **kw: SimpleNamespace(**kw))
@@ -319,7 +364,8 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert line['on_errors'] == line['on_tunes'] == 0.
         return optimizer('chrom', SimpleNamespace())
     monkeypatch.setattr(module.corr_chromaticity, 'build_chromaticity_corr_optimizer', chromaticity)
-    settings = SimpleNamespace(orbit=SimpleNamespace(noise_std=1e-6),
+    from commissioning_settings import make_commissioning_settings
+    settings = SimpleNamespace(orbit=make_commissioning_settings().orbit,
         coupling=SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003, rdt_noise_std=1.25e-3), tunes=None,
         optics=SimpleNamespace(phase_noise_std=1e-4, interaction_points=()),
         chromaticity=SimpleNamespace(delta_chrom=2e-4))
@@ -329,9 +375,10 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
             module.CommissioningCorrection(line, **options)
     else:
         correction = module.CommissioningCorrection(line, **options)
+        assert correction.orbit_cleanup.correction is correction.orbit_correction
         assert correction.orbit_measurement is orbit_measurements[0]
-        assert correction.orbit_cleanup.measurement is correction.orbit_measurement
-        assert all(opt.measurement is correction.orbit_measurement for opt in correction.orbit_cleanup.optimizers)
+        assert correction.orbit_correction.measurement is correction.orbit_measurement
+        assert all(opt.measurement is correction.orbit_measurement for opt in correction.orbit_correction.optimizers)
         assert correction.reference_twiss.factor == 5.
         assert correction.coupling_optimizer.c_minus_tol == .003
         assert correction.coupling_optimizer.dy_rms_tol == .003
@@ -347,21 +394,20 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         correction.build_optimizers(**options)
         assert correction.coupling_optimizer is not previous_optimizer
         assert correction.orbit_measurement is orbit_measurements[1]
-        assert correction.orbit_cleanup.measurement is correction.orbit_measurement
+        assert correction.orbit_correction.measurement is correction.orbit_measurement
         assert correction.coupling_correction.optimizer is correction.coupling_optimizer
         assert correction.optics_correction.optimizer is correction.optics_optimizer
         assert correction.tune_correction.optimizer is correction.tune_optimizer
         for stage in (correction.coupling_correction, correction.optics_correction):
             assert stage.orbit_tune_feedback is None
-        assert set(correction.orbit_cleanup.knob_names + correction.tune_correction.knob_names) <= set(correction.knob_names)
+        assert set(correction.orbit_correction.knob_names + correction.tune_correction.knob_names) <= set(correction.knob_names)
         assert correction.phase_measurement.rng is problem.rng.phase
         assert correction.coupling_measurement.rng is problem.rng.coupling
     builds = 1 if fail_svd else 2
     assert len(orbit_measurements) == builds
     assert prepared == (['orbit_x', 'orbit_y', 'skew', 'quad', 'tune']
                         + ([] if fail_svd else ['chrom'])) * builds
-    if not fail_svd:
-        assert line.values == expected
+    assert line.values == expected
 
 
 @pytest.mark.parametrize('selected_weight', [23., None])

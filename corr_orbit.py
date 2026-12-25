@@ -7,9 +7,13 @@ import xtrack as xt
 
 from bpm_readout import alignment_refs, aligned_positions
 from measurement import Measurement
+from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from response_builders import orbit_response
 from machine_layout import bpm_names
+
+
+__all__ = ['install_orbit_knobs', 'build_orbit_correction', 'OrbitCorrection']
 
 
 DEFAULT_ORBIT_CORR_SETTINGS = SimpleNamespace(
@@ -17,6 +21,39 @@ DEFAULT_ORBIT_CORR_SETTINGS = SimpleNamespace(
     rcond=1e-6,
     corrector_weight=0.,  # metres/radian; zero disables the strength penalty.
 )
+
+
+DEFAULT_ORBIT_CLEANUP_SETTINGS = SimpleNamespace(
+    bpm_scale=50e-6, kick_scale=100e-6, noise_std=0.,
+    target_bpm_rms=50e-6, max_bpm_rms=100e-6, max_bpm_abs=2e-3,
+    corrector_strength_weight_min=1e-3, corrector_strength_weight_max=100.,
+    weight_log_tolerance=.1,
+    max_weight_trials=12, max_total_iterations=90, max_iterations=15,
+    max_backtracks=7, relative_tolerance=1e-6,
+)
+
+
+def build_orbit_correction(line, reference, *, settings=None, rng=None, measurement=None, responses=None):
+    """Prepare both planes for global orbit correction and the strength-weight search."""
+    settings = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS if settings is None else settings)
+    _validate_settings(settings)
+    if measurement is None:
+        measurement = OrbitMeasurement(line, noise_std=settings.noise_std, rng=rng)
+    elif measurement.line is not line:
+        raise ValueError('Measurement must use the supplied line')
+    model_orbit = measurement.from_twiss(reference, ideal=True)
+    orbit_settings = copy(DEFAULT_ORBIT_CORR_SETTINGS)
+    orbit_settings.orbit_tol = settings.target_bpm_rms
+    orbit_settings.corrector_weight = 0.
+    orbit_settings.rcond = 0.  # The strength penalty already damps weak modes.
+    optimizers = []
+    for plane in 'xy':
+        opt = build_orbit_corr_optimizer(line, reference, plane=plane,
+            measurement=measurement, orbit=model_orbit, settings=orbit_settings,
+            response=None if responses is None else responses[plane],
+            bpm_weight=1 / settings.bpm_scale, kick_weight=settings.kick_scale)
+        optimizers.append(opt)
+    return OrbitCorrection(line, optimizers=optimizers, measurement=measurement, settings=settings)
 
 
 class OrbitMeasurement(Measurement):
@@ -345,3 +382,246 @@ def print_metrics(optimizer, orbit, *, log=print):
     log(f'Orbit {optimizer.plane}: RMS {1e6 * rms:.3f} um '
         f'(goal {1e6 * optimizer.orbit_tol:.3f} um), '
         f'corrector RMS {1e6 * strength_rms:.3f} urad')
+
+
+class OrbitState:
+    """Retain one orbit, its trim readbacks and the quantities used to rank endpoints.
+
+    The global fit measures displacement from zero. IP fits supply the incoming
+    orbit as their target. Keep the two scaled sums separate so changing the
+    strength weight needs no new reading or residual calculation.
+    """
+
+    def __init__(self, *, orbit, optimizers, settings, source, targets=None):
+        self.orbit = orbit
+        self.source = source
+        self.metrics = {}
+        strengths = {}
+        self.scaled_bpm_sum_squared = self.scaled_trim_sum_squared = 0.
+        for opt in optimizers:
+            plane = opt.plane
+            target = None if targets is None else targets[plane]
+            readings, kicks = plane_values(opt, orbit, target=target)
+            self.metrics[plane] = plane_metrics(readings, kicks)
+            strengths[plane] = kicks
+            self.scaled_bpm_sum_squared += float(np.sum((readings * opt.bpm_weights)**2))
+            self.scaled_trim_sum_squared += float(np.sum((kicks / opt.kick_scales)**2))
+
+        self.strengths = np.concatenate([strengths['x'], strengths['y']])
+        self.strengths_x, self.strengths_y = np.split(self.strengths, [len(strengths['x'])])
+        self.total_trim_squared = float(np.sum(self.strengths**2))
+        if all(np.isfinite(value) for metrics in self.metrics.values() for value in metrics.values()):
+            self.worst_bpm_rms = max(m['bpm_rms'] for m in self.metrics.values())
+            peak = max(m['bpm_max'] for m in self.metrics.values())
+        else:
+            self.worst_bpm_rms = peak = np.inf
+        self.ready = within_bpm_bounds(self.worst_bpm_rms, peak, settings)
+        self.target_met = bool(self.ready and self.worst_bpm_rms <= settings.target_bpm_rms)
+        self.bpm_bound_ratio = max(self.worst_bpm_rms / settings.max_bpm_rms,
+                                   peak / settings.max_bpm_abs)
+
+    @property
+    def twiss(self):
+        return self.orbit.twiss
+
+    @property
+    def acquisition(self):
+        return self.orbit.acquisition
+
+    def better_than(self, other):
+        """Prefer usable states, then target states. Exact ties retain the earlier state."""
+        if not self.ready:
+            return False
+        if not other.ready:
+            return True
+        if self.target_met != other.target_met:
+            return self.target_met
+        if self.target_met:
+            return (self.total_trim_squared, self.worst_bpm_rms) < (
+                other.total_trim_squared, other.worst_bpm_rms)
+        return (self.worst_bpm_rms, self.total_trim_squared) < (
+            other.worst_bpm_rms, other.total_trim_squared)
+
+
+class OrbitCorrection(Correction):
+    """Fit both planes with one gain per orbit, relative to the declared BPM targets.
+
+    Global cleanup uses correct() with a fixed strength weight and BPM bounds.
+    IP feedback applies full unregularized steps and checks its own tolerances.
+    """
+
+    knob_regularization_target = 0.
+    retry_set_errors = False
+
+    def __init__(self, line, *, optimizers, measurement, settings=None):
+        self.line = line
+        self.settings = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS) if settings is None else settings
+        self.optimizers, self.measurement = optimizers, measurement
+        self.targets = {opt.plane: bpm_targets(opt) for opt in optimizers}
+        self.knobs = [name for opt in optimizers for name in opt.knob_names]
+        if len(set(self.knobs)) != len(self.knobs):
+            raise ValueError('The two planes must have disjoint correction knobs')
+        self.corrector_strength_weight = 0.
+        self.stage_index = 'orbit_correction'
+
+    _snapshot_fields = Correction._snapshot_fields + (
+        'corrector_strength_weight', 'stage_index')
+
+    @property
+    def default_gains(self):
+        return tuple(2.**-i for i in range(self.settings.max_backtracks + 1))
+
+    @property
+    def knob_regularization_weight(self):
+        # Xdeps squares its weight. The cleanup schedule weights the squared kick.
+        return np.sqrt(self.corrector_strength_weight)
+
+    def state_from_orbit(self, orbit, source=None):
+        """Project one BPM readout onto the two declared orbit targets."""
+        state = OrbitState(orbit=orbit, optimizers=self.optimizers, settings=self.settings,
+                           source=source, targets=self.targets)
+        # The orbit already contains the trim readbacks, even for an earlier point.
+        self._capture_settings(orbit.acquisition, knob_values=state.strengths)
+        return state
+
+    def retain(self, measured):
+        super().retain(measured)
+        self.retained_metrics = measured.metrics
+
+    def measure(self):
+        orbit = self.measurement.run(co_guess=self.measured.orbit.particle_on_co)
+        return self.state_from_orbit(orbit, dict(stage=self.stage_index,
+            corrector_strength_weight=self.corrector_strength_weight, iteration=self.iterations_attempted))
+
+    def _planes(self, measured):
+        options = self._fit_options(measured)
+        strengths = options.pop('knob_values')
+        start = 0
+        for opt in self.optimizers:
+            stop = start + len(opt.knob_names)
+            yield opt, slice(start, stop), dict(knob_values=strengths[start:stop], **options)
+            start = stop
+
+    def _direction(self, measured):
+        return np.concatenate([opt.correction_direction(measured.orbit, **options)
+                               for opt, _, options in self._planes(measured)])
+
+    def objective(self, measured, *, return_residual=False):
+        # Reuse both sums when the search changes weight at the same orbit.
+        cost = (measured.scaled_bpm_sum_squared
+                + self.corrector_strength_weight * measured.scaled_trim_sum_squared)
+        if return_residual:
+            residual = np.concatenate([opt.weighted_residual(measured.orbit, knob_values=options['knob_values'])
+                                       for opt, _, options in self._planes(measured)])
+            return cost, residual
+        return cost
+
+    def predicted_objective(self, measured, dk, *, return_change=False):
+        dk = np.asarray(dk, dtype=float)
+        if dk.shape != measured.strengths.shape:
+            raise ValueError('Expected one increment per orbit corrector')
+        return sum(opt.predicted_objective(measured.orbit, dk[indices], return_change=return_change, **options)
+                   for opt, indices, options in self._planes(measured))
+
+    def is_accepted(self, candidate, measured, *, return_info=False):
+        before, after = self.objective(measured), self.objective(candidate)
+        improves_bounds = not measured.ready and candidate.bpm_bound_ratio < measured.bpm_bound_ratio
+        accepted = bool(np.isfinite(after) and after < before and (candidate.ready or improves_bounds))
+        if not return_info:
+            return accepted
+        small = (measured.ready and candidate.ready
+                 and abs(before - after) <= self.settings.relative_tolerance * max(before, 1e-30))
+        return accepted, dict(objective=after, metrics=candidate.metrics,
+                              within_bounds=candidate.ready, small_change=small)
+
+    def _goal(self, measured):
+        # Keep minimizing at this weight even inside the preferred BPM bounds.
+        return False
+
+    def _scan_options(self, dk, current_cost):
+        self.retained_objective = self.objective(self.measured)
+        return {}
+
+    def _trial_stop_reason(self, trial):
+        if trial.get('small_change'):
+            return 'small_objective_change'
+
+    def _format_trial(self, row):
+        objective = row.pop('objective')
+        if objective is None:
+            del row['metrics']
+        else:
+            row['objective_after'] = objective
+        row.pop('small_change', None)
+
+    def _finish_step(self, row, solver, previous):
+        if self.scan_stop_reason:
+            return self.scan_stop_reason
+        if not row['accepted']:
+            return 'no_acceptable_step'
+
+    def correct(self, orbit=None, *, corrector_strength_weight, co_guess=None,
+                max_iterations=None, stage_index='orbit_correction', on_iteration=None, require_ready=False):
+        """Fit both planes even when the input meets the preferred RMS target.
+
+        Start from the supplied orbit or measure once with co_guess. Retry
+        smaller gains from the last accepted settings and closed orbit.
+        Stop on a small change of either sign only when both readings are
+        within bounds. Keep a small improvement and roll back a small loss.
+        Return the retained orbit and the trial report.
+        """
+        self._reset_iterations()
+        if orbit is None:
+            orbit = self.measurement.run(co_guess=co_guess)
+        self.stage_index = stage_index
+        self.corrector_strength_weight = float(corrector_strength_weight)
+        self.retain(self.state_from_orbit(orbit, dict(stage='input', corrector_strength_weight=None, iteration=None)))
+        self.restore()
+        self.report = report = dict(corrector_strength_weight=self.corrector_strength_weight, trials=[])
+
+        def notify(row):
+            on_iteration(self.measured, self.iterations_attempted, row['accepted'])
+
+        if max_iterations is None:
+            max_iterations = self.settings.max_iterations
+        result = self._iterate(max_iterations=max_iterations, initial_objective=self.objective(self.measured),
+                               report=notify if on_iteration is not None else None)
+        endpoint = self.measured
+        report.update(iterations_attempted=self.iterations_attempted, stop_reason=result['stop_reason'],
+                      endpoint_target_met=endpoint.target_met, ready=endpoint.ready, metrics=endpoint.metrics)
+        if require_ready and not endpoint.ready:
+            raise ValueError('Orbit correction endpoint is outside the BPM bounds')
+        return SimpleNamespace(orbit=endpoint.orbit, report=report)
+
+
+def _validate_settings(settings):
+    """Reject invalid controls before measuring or changing the machine.
+
+    Parameters
+    ----------
+    settings : types.SimpleNamespace
+        Cleanup scales, bounds, weight range and iteration budgets.
+    """
+    positive = ('bpm_scale', 'kick_scale', 'target_bpm_rms', 'max_bpm_rms',
+                'max_bpm_abs', 'corrector_strength_weight_min',
+                'corrector_strength_weight_max', 'weight_log_tolerance')
+    if any(not np.isfinite(getattr(settings, name)) or getattr(settings, name) <= 0
+           for name in positive):
+        raise ValueError('Cleanup scales, bounds and weights must be finite and positive')
+    if (settings.target_bpm_rms > settings.max_bpm_rms
+            or settings.corrector_strength_weight_min > settings.corrector_strength_weight_max):
+        raise ValueError('Invalid cleanup target/bound or weight range')
+    for name in ('max_weight_trials', 'max_total_iterations', 'max_iterations', 'max_backtracks'):
+        value = getattr(settings, name)
+        minimum = 0 if name == 'max_backtracks' else 1
+        if not isinstance(value, (int, np.integer)) or value < minimum:
+            raise ValueError(f'Invalid cleanup {name}')
+    if not np.isfinite(settings.relative_tolerance) or settings.relative_tolerance < 0:
+        raise ValueError('Invalid relative objective tolerance')
+
+
+def orbit_feedback_sources():
+    """Identify the orbit state and direction used by nominal IP feedback."""
+    return (bpm_targets, rms, plane_values, plane_metrics, within_bpm_bounds,
+            OrbitState.__init__, OrbitCorrection.__init__, OrbitCorrection.state_from_orbit,
+            OrbitCorrection._planes, OrbitCorrection._direction)

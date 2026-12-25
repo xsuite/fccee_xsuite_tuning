@@ -153,7 +153,7 @@ def test_goal_checks_use_retained_readings_instead_of_truth():
     correction.optics_optimizer = SimpleNamespace(compute_metrics=lambda m: {}, goal=lambda m, *, metrics=None: True)
     correction.tune_optimizer = SimpleNamespace(measurement=measurement,
         goal=lambda m: abs(m.tune_error) < 1e-5)
-    correction.orbit_cleanup = SimpleNamespace(measurement=measurement,
+    correction.orbit_correction = SimpleNamespace(measurement=measurement,
         optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(2), knob_names=['kick']) for p in 'xy'],
         settings=SimpleNamespace(max_bpm_rms=100e-6, max_bpm_abs=.002))
     for _ in range(3):

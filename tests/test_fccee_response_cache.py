@@ -98,8 +98,8 @@ def test_roundtrip_reuses_factors_and_preserves_weight_invalidation(cleanup_prob
     cached.check_reference(reference)
     with monkeypatch.context() as patch:
         patch.setattr(np.linalg, 'svd', lambda *a, **kw: pytest.fail('Cached solve decomposed again'))
-        restored = module._build_optimizers(line, reference, measurement, settings,
-            responses=dict(x=cached['orbit_x'], y=optimizers[1].response.matrix))[0]
+        restored = module.build_orbit_correction(line, reference, measurement=measurement, settings=settings,
+            responses=dict(x=cached['orbit_x'], y=optimizers[1].response.matrix)).optimizers[0]
         np.testing.assert_array_equal(restored.response.matrix, optimizer.response.matrix)
         np.testing.assert_allclose(restored.response.svd.lstsq(rhs, rcond=1e-8), original, atol=1e-14)
         assert isinstance(restored.response.svd.U, np.memmap)

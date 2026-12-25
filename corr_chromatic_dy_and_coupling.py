@@ -11,13 +11,22 @@ import xtrack as xt
 
 from beam_measurements import IPOpticsMeasurement
 from constraints import Constraint
-from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, check_inner_feedback
+from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, check_inner_feedback, rms
 from measurement import MultiMomentumAcquisition
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings
 from ip_references import IPS, skew_response_spec
 from commissioning_radiation import ip_twiss, load_correction_line
 from correction_quality import ip_metrics, require_finite
 from joint_ip_cminus import BPMCoupling
+
+
+__all__ = [
+    'build_chromatic_dy_and_coupling_correction',
+    'ChromaticDyAndCouplingCorrection',
+    'ChromaticDyAndCouplingSettings',
+    'skew_preservation_settings',
+    'validate_skew_checkpoint',
+]
 
 
 @dataclass(frozen=True)
@@ -132,10 +141,6 @@ def build_chromatic_dy_and_coupling_constraints(measurement):
         limits.append(Constraint.from_callable(components, function=phase,
             gradient=phase.gradient, upper=limit*(1-fit.phase_margin), tag=f'{d:+.4f}'))
     return limits
-
-
-def rms(values):
-    return float(np.sqrt(np.mean(np.square(values))))
 
 
 def _distance(values, group):
@@ -372,6 +377,14 @@ class ChromaticDyAndCouplingMeasurement(MultiMomentumMeasurement):
         if rows and self.evaluation.feedback.settings.joint:
             measured.feedback = dict(rows[-1], tune_iterations=len(rows)-1)
         return measured
+
+
+def skew_probe_sources():
+    """Identify the chromatic Dy and coupling model used during calibration."""
+    return (ChromaticDyAndCouplingCorrection.__init__, ChromaticDyAndCouplingCorrection.acquire,
+            ChromaticDyAndCouplingMeasurement, build_chromatic_dy_and_coupling_targets,
+            build_chromatic_dy_and_coupling_vary, build_chromatic_dy_and_coupling_constraints,
+            check_inner_feedback)
 
 
 def goal(optimizer, measured):

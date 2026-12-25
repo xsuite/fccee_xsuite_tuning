@@ -78,7 +78,7 @@ def test_readout_is_shared_live_and_snapshot_based(orbit_problem, monkeypatch):
 
 
 def test_relative_orbit_and_absolute_readiness_use_the_same_reading(orbit_problem):
-    from orbit_cleanup import OrbitCorrection
+    from corr_orbit import OrbitCorrection
 
     module, line, reference, measurement = orbit_problem
     line.vars.update(dx=3e-4, dy=-2e-4, trim_v1=2e-6)

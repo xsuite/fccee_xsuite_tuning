@@ -6,8 +6,8 @@ import numpy as np
 import xtrack as xt
 
 from measurement import Acquisition
-from orbit_cleanup import OrbitCorrection, OrbitState
-from corr_orbit import OrbitMeasurement, build_orbit_corr_optimizer, full_orbit_ready, rms
+from corr_orbit import (OrbitCorrection, OrbitMeasurement, OrbitState,
+                        build_orbit_corr_optimizer, full_orbit_ready, rms)
 from commissioning_radiation import ip_twiss
 
 

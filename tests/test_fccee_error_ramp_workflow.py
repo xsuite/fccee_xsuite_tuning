@@ -93,7 +93,8 @@ def problem(monkeypatch):
             return SimpleNamespace(twiss=line.twiss4d(chrom=False), metrics=metrics,
                 report=dict(status=status, iterations_attempted=2, **metrics))
 
-        correction.orbit_cleanup = SimpleNamespace(run=cleanup, correct_orbit_at_fixed_weight=cleanup)
+        correction.orbit_cleanup = SimpleNamespace(run=cleanup)
+        correction.orbit_correction = SimpleNamespace(correct=cleanup)
         correction.correct = correct
         return correction
 

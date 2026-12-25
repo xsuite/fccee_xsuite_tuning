@@ -10,10 +10,10 @@ import corr_coupling
 import corr_chromaticity
 import corr_optics
 import corr_tune
-import orbit_cleanup as orbit_module
-from corr_orbit import OrbitMeasurement, full_orbit_ready, plane_values, plane_metrics
+import corr_orbit
+from orbit_cleanup import OrbitCleanup
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
-from beam_measurements import CouplingMeasurement, DispersionMeasurement, TuneMeasurement
+from beam_measurements import DispersionMeasurement, TuneMeasurement
 from commissioning_radiation import reference_twiss
 
 
@@ -54,13 +54,11 @@ class CommissioningCorrection:
         if reference is not None:
             # No probes or changes to the seeded machine for a prepared point.
             self.reference_twiss = reference
-            self._make_optimizers(settings, measurement_rngs, responses, reference)
+            self._build_corrections(settings, measurement_rngs, responses, reference)
         else:
             # Standalone use and adaptive destinations outside the response grid.
             switches = {name: float(line[name]) for key, name in circuits['switches'].items()
                         if key != 'nonlinear'}
-            trims = circuits['tunes']['knobs'] + circuits['chromaticity']['knobs']
-            saved = line.get(trims)
             try:
                 line.set(dict.fromkeys(switches, 0.))
                 if getattr(line, '_radiation_model', None) == 'mean':
@@ -73,79 +71,55 @@ class CommissioningCorrection:
                         chrom=True, delta_chrom=settings.chromaticity.delta_chrom)
                 if responses is not None:
                     responses.check_reference(self.reference_twiss)
-                self._make_optimizers(settings, measurement_rngs, responses, chromaticity_reference)
+                self._build_corrections(settings, measurement_rngs, responses, chromaticity_reference)
             finally:
-                line.set(trims, saved)
                 line.set(switches)
 
-        self.tune_correction = corr_tune.TuneCorrection(line, optimizer=self.tune_optimizer)
-        self.coupling_correction = corr_coupling.CouplingCorrection(line, optimizer=self.coupling_optimizer)
-        self.optics_correction = corr_optics.OpticsCorrection(line, optimizer=self.optics_optimizer)
-        self.chromaticity_correction = corr_chromaticity.ChromaticityCorrection(line,
-            optimizer=self.chromaticity_optimizer)
         self.knob_names = list(dict.fromkeys(self.coupling_correction.knob_names
-            + self.orbit_cleanup.knob_names + self.tune_correction.knob_names
+            + self.orbit_correction.knob_names + self.tune_correction.knob_names
             + self.optics_correction.knob_names + self.chromaticity_correction.knob_names))
         logger.info('Correction responses and SVDs prepared in %.1f s.', perf_counter()-started)
 
-    def _make_optimizers(self, settings, measurement_rngs, responses, chromaticity_reference):
-        line = self.line
-        circuits = line.metadata['correction_knobs']
-        bpm_names = list(dict.fromkeys(circuits['orbit']['x']['monitors']
-                                      + circuits['orbit']['y']['monitors']))
+    def _build_corrections(self, settings, measurement_rngs, responses, chromaticity_reference):
+        line, reference = self.line, self.reference_twiss
 
-        # Build the orbit measurement and both orbit optimizers.
-        self.orbit_measurement = OrbitMeasurement(line, noise_std=settings.orbit.noise_std,
-            rng=measurement_rngs.orbit)
-        self.orbit_cleanup = orbit_module.OrbitCleanup(line=line, reference=self.reference_twiss,
-            measurement=self.orbit_measurement, settings=settings.orbit,
-            responses=None if responses is None else
-                {plane: responses[f'orbit_{plane}'] for plane in 'xy'})
+        def response(name):
+            return None if responses is None else responses[name]
 
-        # Share dispersion and tune measurements across correction stages.
-        self.dispersion_measurement = DispersionMeasurement(line, reference=self.reference_twiss)
-        self.tune_measurement = TuneMeasurement(line, reference=self.reference_twiss)
+        self.orbit_correction = corr_orbit.build_orbit_correction(
+            line, reference, settings=settings.orbit, rng=measurement_rngs.orbit,
+            responses=None if responses is None else {p: response('orbit_' + p) for p in 'xy'})
+        self.orbit_cleanup = OrbitCleanup(self.orbit_correction)
+        self.orbit_measurement = self.orbit_correction.measurement
 
-        # Build coupling correction with C-minus and vertical-dispersion goals.
-        self.coupling_measurement = CouplingMeasurement(line,
-            rdt_noise_std=settings.coupling.rdt_noise_std, rng=measurement_rngs.coupling,
-            dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
-        self.coupling_optimizer = corr_coupling.build_coupling_corr_optimizer(
-            line=line, reference=self.reference_twiss, observation_names=bpm_names,
-            settings=settings.coupling, measurement=self.coupling_measurement,
-            response=None if responses is None else responses['coupling'])
+        # An acquisition must give the same tune and dispersion readings to every stage.
+        self.dispersion_measurement = DispersionMeasurement(line, reference=reference)
+        self.tune_measurement = TuneMeasurement(line, reference=reference)
+        shared = dict(observation_names=self.orbit_measurement.bpm_names,
+                      dispersion_measurement=self.dispersion_measurement,
+                      tune_measurement=self.tune_measurement)
+        self.coupling_correction = corr_coupling.build_coupling_correction(
+            line, reference, settings=settings.coupling, rng=measurement_rngs.coupling,
+            response=response('coupling'), **shared)
+        self.optics_correction = corr_optics.build_optics_correction(
+            line, reference, settings=settings.optics, rng=measurement_rngs.phase,
+            response=response('optics'), **shared)
+        self.chromaticity_correction = corr_chromaticity.build_chromaticity_correction(
+            line, chromaticity_reference, settings=settings.chromaticity, response=response('chromaticity'))
+        self.tune_correction = corr_tune.build_tune_correction(
+            line, reference, settings=settings.tunes, measurement=self.tune_measurement,
+            response=response('tunes'))
 
-        # Build phase-optics correction with the supplied phase-noise stream.
-        self.phase_measurement = corr_optics.PhaseOpticsMeasurement(line=line, reference=self.reference_twiss,
-            observation_names=bpm_names, noise_std=settings.optics.phase_noise_std, rng=measurement_rngs.phase,
-            dispersion_measurement=self.dispersion_measurement, tune_measurement=self.tune_measurement)
-        self.optics_optimizer = corr_optics.build_phase_optics_corr_optimizer(
-            line=line, reference=self.reference_twiss, measurement=self.phase_measurement,
-            interaction_points=settings.optics.interaction_points, settings=settings.optics,
-            response=None if responses is None else responses['optics'])
-
-        # Only a new numerical response needs to probe the trim families.
-        if responses is None:
-            chromaticity_knobs = circuits['chromaticity']['knobs']
-            line.set(chromaticity_knobs, np.zeros(len(chromaticity_knobs)))
-            line[circuits['switches']['chromaticity']] = 1.
-        self.chromaticity_optimizer = corr_chromaticity.build_chromaticity_corr_optimizer(
-            line=line, reference=chromaticity_reference, settings=settings.chromaticity,
-            delta_chrom=settings.chromaticity.delta_chrom,
-            response=None if responses is None else responses['chromaticity'])
-        if responses is None:
-            line[circuits['switches']['chromaticity']] = 0.
-            tune_knobs = circuits['tunes']['knobs']
-            line.set(tune_knobs, np.zeros(len(tune_knobs)))
-            line[circuits['switches']['tunes']] = 1.
-        self.tune_optimizer = corr_tune.build_tune_corr_optimizer(
-            line=line, reference=self.reference_twiss, settings=settings.tunes,
-            measurement=self.tune_measurement,
-            response=None if responses is None else responses['tunes'])
+        self.coupling_measurement = self.coupling_correction.measurement
+        self.phase_measurement = self.optics_correction.measurement
+        self.coupling_optimizer = self.coupling_correction.optimizer
+        self.optics_optimizer = self.optics_correction.optimizer
+        self.tune_optimizer = self.tune_correction.optimizer
+        self.chromaticity_optimizer = self.chromaticity_correction.optimizer
 
         # Materialize new SVDs; imported responses already carry their factors.
-        self.optimizers = dict(orbit_x=self.orbit_cleanup.optimizers[0],
-            orbit_y=self.orbit_cleanup.optimizers[1], coupling=self.coupling_optimizer,
+        self.optimizers = dict(orbit_x=self.orbit_correction.optimizers[0],
+            orbit_y=self.orbit_correction.optimizers[1], coupling=self.coupling_optimizer,
             optics=self.optics_optimizer, tunes=self.tune_optimizer,
             chromaticity=self.chromaticity_optimizer)
         for optimizer in self.optimizers.values():
@@ -179,12 +153,12 @@ class CommissioningCorrection:
         optics_metrics = optics.compute_metrics(measured_optics)
 
         # Check the full orbit, then report the monitors selected for each plane.
-        orbit = acquisition.get(self.orbit_cleanup.measurement)
-        orbit_ready = full_orbit_ready(orbit, self.orbit_cleanup.settings)
+        orbit = acquisition.get(self.orbit_correction.measurement)
+        orbit_ready = corr_orbit.full_orbit_ready(orbit, self.orbit_correction.settings)
         orbit_metrics = {}
-        for opt in self.orbit_cleanup.optimizers:
-            readings, kicks = plane_values(opt, orbit)
-            orbit_metrics[opt.plane] = plane_metrics(readings, kicks)
+        for opt in self.orbit_correction.optimizers:
+            readings, kicks = corr_orbit.plane_values(opt, orbit)
+            orbit_metrics[opt.plane] = corr_orbit.plane_metrics(readings, kicks)
 
         # Check each optimizer's goals on this retained machine state.
         coupling_target_met = coupling.goal(measured_coupling, metrics=coupling_metrics)
@@ -307,7 +281,7 @@ class CommissioningCorrection:
         """Select corrections in execution order and bind the settings shared by all iterations."""
         def make_feedback(measurement):
             return GlobalOrbitTuneFeedback(measurement, settings=settings.feedback,
-                orbit_correction=self.orbit_cleanup.correction,
+                orbit_correction=self.orbit_correction,
                 orbit_corrector_strength_weight=orbit_corrector_strength_weight,
                 orbit_only_if_needed=orbit_only_if_needed,
                 tune_correction=self.tune_correction if settings.alternate_tunes else None,

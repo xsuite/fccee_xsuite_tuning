@@ -15,13 +15,22 @@ from commissioning_settings import commissioning_ip_settings
 from commissioning_radiation import ip_twiss
 from ip_references import chromatic_probe_fingerprint, nominal_ip_line, nominal_feedback
 from correction_progress import optics_event
-from corr_chromatic_dy_and_coupling import rms
 from constraints import Constraint
 from beam_measurements import IPOpticsMeasurement, phase_advances
-from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement
+from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, rms
 from measurement import MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import ip_metrics, target_issues, regressions, require_finite, warning_issues
+
+
+__all__ = [
+    'build_chromatic_optics_correction',
+    'ChromaticOpticsCorrection',
+    'ChromaticOpticsSettings',
+    'prepare_chromatic_optics_responses',
+    'validate_chromatic_optics_input',
+    'validate_chromatic_optics_checkpoint',
+]
 
 
 @dataclass(frozen=True)

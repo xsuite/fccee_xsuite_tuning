@@ -1,6 +1,27 @@
 """Correction family offsets and the common nonlinear-strength switch."""
 
+from contextlib import contextmanager
+import numpy as np
 import xtrack as xt
+
+
+@contextmanager
+def nominal_family_probes(line, family, response):
+    """Enable one zeroed trim family for numerical probes, leaving cached fits untouched."""
+    if response is not None:
+        yield
+        return
+    circuits = line.metadata['correction_knobs']
+    knobs = circuits[family]['knobs']
+    switch = circuits['switches'][family]
+    saved, enabled = line.get(knobs), line[switch]
+    try:
+        line.set(knobs, np.zeros(len(knobs)))
+        line[switch] = 1.
+        yield
+    finally:
+        line[switch] = enabled
+        line.set(knobs, saved)
 
 
 def install_correction_knob(env, name, add):

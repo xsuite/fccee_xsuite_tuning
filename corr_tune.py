@@ -11,8 +11,11 @@ import xtrack as xt
 from correction_optimizer import CorrectionOptimizer
 from correction import Correction
 from beam_measurements import TuneMeasurement
-from correction_knobs import install_correction_knob
+from correction_knobs import install_correction_knob, nominal_family_probes
 from commissioning_radiation import correction_twiss
+
+
+__all__ = ['install_tune_knobs', 'build_tune_correction', 'TuneCorrection']
 
 
 logger = logging.getLogger(__name__)
@@ -21,6 +24,14 @@ logger = logging.getLogger(__name__)
 DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
     tune_tol=1e-5,
 )
+
+
+def build_tune_correction(line, reference, *, settings, measurement=None, response=None):
+    """Build the tune fit from a prepared response or probe the nominal families."""
+    with nominal_family_probes(line, 'tunes', response):
+        optimizer = build_tune_corr_optimizer(
+            line=line, reference=reference, settings=settings, measurement=measurement, response=response)
+    return TuneCorrection(line, optimizer=optimizer)
 
 
 def build_tune_targets(measurement, reference, settings):

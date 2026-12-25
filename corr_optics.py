@@ -5,8 +5,24 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction import Correction
-from beam_measurements import PhaseOpticsMeasurement as PhaseOpticsMeasurement
+from beam_measurements import PhaseOpticsMeasurement
 from response_builders import normal_quadrupole_response
+
+
+__all__ = ['install_optics_knobs', 'build_optics_correction', 'OpticsCorrection']
+
+
+def build_optics_correction(line, reference, *, settings, observation_names, rng,
+                            dispersion_measurement, tune_measurement, response=None):
+    """Build the phase and Dx correction with the shared dispersion and tune readouts."""
+    measurement = PhaseOpticsMeasurement(
+        line=line, reference=reference, observation_names=observation_names,
+        noise_std=settings.phase_noise_std, rng=rng,
+        dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
+    optimizer = build_phase_optics_corr_optimizer(
+        line=line, reference=reference, measurement=measurement, settings=settings,
+        interaction_points=settings.interaction_points, response=response)
+    return OpticsCorrection(line, optimizer=optimizer)
 
 
 def phase_pair_weights(measurement, interaction_points, settings):

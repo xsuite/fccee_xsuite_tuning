@@ -9,7 +9,10 @@ import xtrack as xt
 from correction_optimizer import CorrectionOptimizer
 from correction import Correction
 from beam_measurements import ChromaticityMeasurement
-from correction_knobs import install_correction_knob
+from correction_knobs import install_correction_knob, nominal_family_probes
+
+
+__all__ = ['install_chromaticity_knobs', 'build_chromaticity_correction', 'ChromaticityCorrection']
 
 
 DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
@@ -19,6 +22,15 @@ DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
 )
 
 SEXTUPOLE_FAMILY_KNOBS = ('ksf1', 'ksf2', 'ksd1', 'ksd2')
+
+
+def build_chromaticity_correction(line, reference, *, settings, response=None):
+    """Build the Q-prime fit using the same momentum step for probes and readout."""
+    with nominal_family_probes(line, 'chromaticity', response):
+        optimizer = build_chromaticity_corr_optimizer(
+            line=line, reference=reference, settings=settings, response=response,
+            delta_chrom=settings.delta_chrom)
+    return ChromaticityCorrection(line, optimizer=optimizer)
 
 
 def build_chromaticity_targets(measurement, reference, settings):

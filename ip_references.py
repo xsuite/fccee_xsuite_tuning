@@ -12,18 +12,15 @@ import xtrack as xt
 
 import ip_response_cache as cache
 from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
-from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix
-from corr_orbit import (build_orbit_corr_optimizer, build_orbit_targets, build_orbit_vary,
-                        OrbitMeasurement, bpm_targets, rms, plane_values,
-                        plane_metrics, within_bpm_bounds)
+from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix, waist_probe_sources
+from corr_orbit import (OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer,
+                        build_orbit_targets, build_orbit_vary)
 from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
-from orbit_cleanup import OrbitCorrection, OrbitState
 from correction_progress import IP_STAGES, ip_event
-from ip_acquisition import (MultiMomentumCorrection, MultiMomentumMeasurement,
-                            ChromaticOpticsReading, check_inner_feedback)
+from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, ChromaticOpticsReading
 from machine_preparation import prepare_nominal_machine
 from optics_scan import OpticsScan
 from radiation_tools import STEPS_R_MATRIX, save_json
@@ -78,9 +75,7 @@ def orbit_response_data(reference_dir):
 FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback,
                     Correction.apply_step, Correction.correction_direction, Correction._fit_options,
                     Correction._direction, CorrectionOptimizer.correction_direction,
-                    bpm_targets, rms, plane_values, plane_metrics, within_bpm_bounds,
-                    OrbitState.__init__, OrbitCorrection.__init__, OrbitCorrection.state_from_orbit,
-                    OrbitCorrection._planes, OrbitCorrection._direction,
+                    *orbit_feedback_sources(),
                     orbit_response_data, build_orbit_corr_optimizer, build_orbit_targets, build_orbit_vary,
                     build_tune_corr_optimizer, build_tune_preservation_targets)
 
@@ -88,6 +83,7 @@ RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Corre
                           Correction.retained_knobs.fget, Correction.knob_names.fget,
                           Correction.feedback.fget, Correction.capture_settings,
                           Correction.retain_entrance)
+
 
 def probe_fingerprint(*sources):
     """Hash the physical readout and nominal probes. Live fits and reports are independent."""
@@ -123,25 +119,13 @@ def reference_inputs(directory, settings):
 
 
 def waist_implementation():
-    from corr_waist import (WaistCorrection, WaistMeasurement, build_waist_targets, build_waist_vary,
-                            measure_waist_response, _nominal_columns)
-    return probe_fingerprint(WaistMeasurement, WaistCorrection.__init__, WaistCorrection.acquire,
-                             WaistCorrection.measure, WaistCorrection.set, check_inner_feedback,
-                             build_waist_targets, build_waist_vary, build_waist_corr_optimizer,
-                             measure_waist_response, _nominal_columns, prepare_waist_matrix)
+    return probe_fingerprint(*waist_probe_sources())
 
 
 def skew_implementation():
-    from corr_chromatic_dy_and_coupling import (
-        ChromaticDyAndCouplingCorrection, ChromaticDyAndCouplingMeasurement,
-        build_chromatic_dy_and_coupling_targets, build_chromatic_dy_and_coupling_vary,
-        build_chromatic_dy_and_coupling_constraints)
-    return chromatic_probe_fingerprint(
-        ChromaticDyAndCouplingCorrection.__init__, ChromaticDyAndCouplingCorrection.acquire,
-        ChromaticDyAndCouplingMeasurement, build_chromatic_dy_and_coupling_targets,
-        build_chromatic_dy_and_coupling_vary, build_chromatic_dy_and_coupling_constraints,
-        check_inner_feedback, cache.measure, nominal_chromatic_evaluation,
-        measure_chromatic_columns, _chromatic_columns)
+    from corr_chromatic_dy_and_coupling import skew_probe_sources
+    return chromatic_probe_fingerprint(*skew_probe_sources(), cache.measure, nominal_chromatic_evaluation,
+                                       measure_chromatic_columns, _chromatic_columns)
 
 
 def ip_directory(directory, settings):

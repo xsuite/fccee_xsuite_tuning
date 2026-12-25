@@ -118,7 +118,7 @@ fb.tune_correction.optimizer
 
 The global corrections are accessible through `combined_correction`.
 For example, inspect `combined_correction.optics_correction` and
-`combined_correction.orbit_cleanup.correction`. A correction retains its own
+`combined_correction.orbit_correction`. A correction retains its own
 stage reading. Later stages can change the shared line. Use `twiss` for the
 final optics and `report`, `ip_report` and `chromatic_optics_report` for the
 workflow decisions. A skipped stage can have no correction object.
@@ -194,6 +194,33 @@ recovery attempt on a separate line from `ip_correction/after_waist.json.gz`.
 It retries the skew fit and repeats the IP stages. The retry must reduce the
 number of final warnings without introducing or worsening any warning at
 any offset. See `workflow.recovery` and `recovery/progress.json`.
+
+## Correction module interface
+
+Each `corr_*` module lists its public workflow entry points in `__all__`.
+For example, `corr_optics` exposes `install_optics_knobs`,
+`build_optics_correction` and `OpticsCorrection`. The target, vary, response,
+metric and goal helpers are implementation details. They remain accessible
+for inspection and tests.
+
+- **Installation.** [Machine preparation](machine_preparation.py) calls the
+  five global `install_*_knobs` functions once per line. IP stages reuse
+  installed trims.
+- **Construction.** Call `build_<stage>_correction(line, reference, ...)`
+  to get a configured correction. The module owns the stage measurement,
+  optimizer and fit definition. [CommissioningCorrection](commissioning_correction.py)
+  supplies shared instruments, random streams and cached responses. For a
+  clean reference, 100b uses the same builders without cached responses.
+  The IP builders require the prepared response and its specification.
+- **Execution.** The workflow supplies stage-specific inputs and feedback.
+  Use `correction.correct(...)` to run the fit. Inspect `correction.measurement`
+  and `correction.optimizer` to follow the calculation. Orbit exposes
+  `correction.optimizers` for the two planes. [OrbitCleanup](orbit_cleanup.py)
+  takes that same correction and searches for the strength penalty.
+
+[Threading](corr_threading.py) exposes `thread_trajectory` and
+`close_trajectory`. It works on successive tracked sections before a
+periodic orbit is available.
 
 ## Follow one correction
 

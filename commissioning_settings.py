@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import corr_coupling
-from orbit_cleanup import DEFAULT_ORBIT_CLEANUP_SETTINGS
+from corr_orbit import DEFAULT_ORBIT_CLEANUP_SETTINGS
 from orbit_tune_feedback import FeedbackSettings, IPFeedbackSettings
 
 

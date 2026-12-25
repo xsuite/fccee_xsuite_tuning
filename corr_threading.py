@@ -12,6 +12,9 @@ from correction_optimizer import CorrectionOptimizer
 from response_builders import trajectory_response
 
 
+__all__ = ['thread_trajectory', 'close_trajectory']
+
+
 logger = logging.getLogger(__name__)
 
 

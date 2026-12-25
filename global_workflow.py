@@ -56,7 +56,7 @@ class GlobalWorkflow:
     def _correct_destination(self, step):
         """Clean the orbit, compute periodic optics and require every enabled goal."""
         correction = self.combined_correction
-        cleanup = correction.orbit_cleanup.correct_orbit_at_fixed_weight(
+        cleanup = correction.orbit_correction.correct(
             co_guess=self.accepted_twiss.particle_on_co,
             corrector_strength_weight=self.orbit_corrector_strength_weight, require_ready=True)
         twiss = self._destination_twiss(cleanup.orbit.particle_on_co)

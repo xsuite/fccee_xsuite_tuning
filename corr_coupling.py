@@ -12,12 +12,27 @@ from machine_layout import sextupole_groups
 from response_builders import skew_quadrupole_derivatives, skew_quadrupole_optics
 
 
+__all__ = ['install_coupling_knobs', 'build_coupling_correction', 'CouplingCorrection']
+
+
 DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
     rcond=1e-6,
     c_minus_tol=0.0003,
     dispersion_rms_tol=0.001,
     dispersion_weight=1.,
 )
+
+
+def build_coupling_correction(line, reference, *, settings, observation_names, rng,
+                              dispersion_measurement, tune_measurement, response=None):
+    """Build the RDT and Dy correction with the shared dispersion and tune readouts."""
+    measurement = CouplingMeasurement(
+        line, rdt_noise_std=settings.rdt_noise_std, rng=rng,
+        dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
+    optimizer = build_coupling_corr_optimizer(
+        line=line, reference=reference, measurement=measurement, settings=settings,
+        observation_names=observation_names, response=response)
+    return CouplingCorrection(line, optimizer=optimizer)
 
 
 def build_coupling_targets(measurement, reference, observation_names, settings):
@@ -73,9 +88,8 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
     response accepts a raw matrix or exported Xdeps response data, including SVD.
     Knob scales are still derived from the supplied reference.
 
-    Supply workflow-defined settings and BPM observation_names. The workflow
-    restores errors/trims after model preparation and owns
-    all measurement, trial acceptance and rollback.
+    The global coordinator supplies clean optics and BPM names.
+    CouplingCorrection owns the gain trials and rollback.
     """
     if settings is None:
         settings = copy(DEFAULT_COUPLING_CORR_SETTINGS)

@@ -8,6 +8,10 @@ from constraints import response_targets
 from measurement import Measurement, MultiMomentumAcquisition
 
 
+def rms(values):
+    return float(np.sqrt(np.mean(np.square(values))))
+
+
 def check_inner_feedback(iterations):
     """Check the tight orbit and tune tolerances used by waist and nominal skew probes."""
     final = iterations[-1]

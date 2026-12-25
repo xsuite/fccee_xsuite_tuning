@@ -14,6 +14,9 @@ from ip_acquisition import IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT, check_inner_
 from measurement import Acquisition, Measurement
 
 
+__all__ = ['build_waist_correction', 'WaistCorrection']
+
+
 def build_waist_targets(measurement, initial, reference):
     """Match the four IPs and preserve the optics at entry to this pass."""
     ips = measurement.reference.ip_indices
@@ -296,3 +299,11 @@ def prepare_waist_matrix(optimizer, settings, report):
             completed += len(worker_probes)
             report(completed)
     return matrix
+
+
+def waist_probe_sources():
+    """Identify the waist declarations and measurements used by nominal probes."""
+    return (WaistMeasurement, WaistCorrection.__init__, WaistCorrection.acquire,
+            WaistCorrection.measure, WaistCorrection.set, check_inner_feedback,
+            build_waist_targets, build_waist_vary, build_waist_corr_optimizer,
+            measure_waist_response, _nominal_columns, prepare_waist_matrix)

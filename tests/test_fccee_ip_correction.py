@@ -522,7 +522,7 @@ def feedback_problem(monkeypatch, settings):
 
 @pytest.mark.parametrize('settings', [IPFeedbackSettings(), CHROMATIC_FEEDBACK])
 def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch, settings):
-    from orbit_cleanup import OrbitCorrection
+    from corr_orbit import OrbitCorrection
     from corr_tune import TuneCorrection
 
     line, feedback, calls = feedback_problem(monkeypatch, settings)
