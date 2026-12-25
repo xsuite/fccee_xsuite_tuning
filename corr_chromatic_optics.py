@@ -33,127 +33,13 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
-class ChromaticOpticsSettings:
-    momentum_offsets: tuple = (-.003,.003,-.006,.006)
-    validation_offsets: tuple = (-.009,-.008,-.006,-.003,0.,.003,.006,.008,.009)
-    max_iterations: int = 10
-    response_workers: int = 3
-    on_tune_change: float = 2e-6
-    on_beta_change_rms: float = .005
-    on_dx_change_rms_m: float = .0002
-    on_phase_change_rms: float = 1e-4
-    on_orbit_change_rms_m: float = 2e-6
-    off_coupling_growth: float = 1.2
-    off_dy_floor_m: float = .003
-    off_dy_growth: float = 1.2
-    off_beta_error_floor: float = .02
-    off_beta_error_growth: float = 1.1
-
-    def validate(self):
-        if not self.momentum_offsets or len(set(self.momentum_offsets))!=len(self.momentum_offsets):
-            raise ValueError('Distinct nonempty momentum offsets required')
-        if any(not np.isfinite(d) or d==0 for d in self.momentum_offsets):
-            raise ValueError('Fit offsets must be finite and nonzero')
-        if self.max_iterations<1 or self.response_workers<1:
-            raise ValueError('Positive iteration and worker counts required')
-        for key,value in asdict(self).items():
-            if key not in ('momentum_offsets','validation_offsets','max_iterations','response_workers'):
-                if not np.isfinite(value) or value<=0:raise ValueError(f'Invalid {key}')
-
-
-def phase(tw, indices, plane):
-    if 'dmu'+plane in tw:
-        return tw['dmu'+plane][indices]
-    return phase_advances(tw, indices, plane)
-
-
-def build_chromatic_optics_targets(measurement, delta):
-    """Preserve the incoming machine on momentum and restore clean optics off momentum."""
-    ev = measurement.evaluation
-    targets = measurement.targets
-    norm, bpm = ev.reference.bpm_norm, ev.reference.bpm_indices
-    if delta:
-        ref = ev.clean_off[delta]
-        prefix = f'off_{delta:+.4f}_'
-        return [
-            *targets(prefix+'phase_x', lambda t: phase(t[delta], bpm, 'x'),
-                     value=phase(ref, bpm, 'x'), scale=1e-3*norm),
-            *targets(prefix+'phase_y', lambda t: phase(t[delta], bpm, 'y'),
-                     value=phase(ref, bpm, 'y'), scale=1e-3*norm),
-            *targets(prefix+'dx', lambda t: t[delta].dx[bpm], value=ref.dx[bpm], scale=.01*norm),
-            *targets(prefix+'tunes', lambda t: [t[delta].qx, t[delta].qy],
-                     value=[ref.qx, ref.qy], scale=.003),
-        ]
-    return [
-        *measurement.on_momentum_targets(match_ip=False),
-        *targets('global_cminus', lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0], scale=3e-4),
-        *targets('on_dx', lambda t: t[0.].dx[bpm], scale=.0002*norm),
-    ]
-
-
-def build_chromatic_optics_vary(line, reference):
-    """Select IR quadrupoles and set their physical probe steps."""
-    optics = line.metadata['correction_knobs']['optics']
-    vary = []
-    for knob, magnet in zip(optics['knobs'], optics['quadrupoles'], strict=True):
-        if re.fullmatch(r'q[fd](?:0[ab]|1[abcd]|[2-9]|1\d|20)[lr]\.\d+\.p', magnet):
-            beta = max(reference['betx', magnet], reference['bety', magnet])
-            scale = 1e-3 / (float(line[magnet].length) * beta)
-            vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
-    return vary
-
-
-def build_chromatic_optics_constraints(measurement, delta):
-    """Prediction limits in physical units. Actual Twiss checks remain independent."""
-    ev = measurement.evaluation
-    cfg, ip = ev.settings, ev.ip_settings
-    bpm = ev.reference.bpm_indices
-    rows = measurement.rows
-    limits = []
-    if delta:
-        tw, ref = ev.base_off[delta], ev.clean_off[delta]
-        prefix = f'off_{delta:+.4f}_'
-        c_limit = max(ip.c_minus_tolerance, cfg.off_coupling_growth * float(tw.c_minus))
-        dy_limit = max(cfg.off_dy_floor_m, cfg.off_dy_growth * rms(tw.dy[bpm]))
-        cminus = rows(prefix+'cminus', lambda t: [t[delta].c_minus_re_0, t[delta].c_minus_im_0], scale=.001)
-        dy = rows(prefix+'dy', lambda t: t[delta].dy[bpm], scale=.003*ev.reference.bpm_norm)
-        limits.append(Constraint.norm(cminus, limit=c_limit, tag=prefix+'cminus'))
-        limits.append(Constraint.rms(dy, limit=dy_limit, tag=prefix+'dy'))
-        for key in ('betx', 'bety'):
-            name = prefix+'log_'+key
-            error = np.log(tw[key][bpm] / ref[key][bpm])
-            radius = max(cfg.off_beta_error_floor * ev.reference.bpm_norm,
-                         cfg.off_beta_error_growth * np.linalg.norm(error))
-            beta = rows(name, lambda t, k=key: np.log(t[delta][k][bpm]), scale=.01*ev.reference.bpm_norm)
-            limits.append(Constraint.norm(beta, center=np.log(ref[key][bpm]), limit=radius, tag=name))
-        return limits
-
-    for name in ('ip_alfx', 'ip_alfy'):
-        tol = ip.waist_alpha_tolerance
-        limits.append(Constraint.bounds(rows(name), lower=-tol, upper=tol, tag=name))
-    for key in ('betx', 'bety'):
-        name = 'ip_log_'+key
-        beta = ev.reference.twiss[key][ev.reference.ip_indices]
-        tol = ip.waist_beta_relative_tolerance
-        limits.append(Constraint.bounds(rows(name), lower=np.log(beta*(1-tol)),
-                                        upper=np.log(beta*(1+tol)), tag=name))
-        name = 'bpm_log_'+key
-        limits.append(Constraint.rms(rows(name), center=np.log(ev.base[key][bpm]),
-                                     limit=cfg.on_beta_change_rms, tag=name))
-    tol = ip.ip_dy_tolerance
-    limits.append(Constraint.bounds(rows('ip_dy'), lower=-tol, upper=tol, tag='ip_dy'))
-    limits.append(Constraint.norm(rows('global_cminus'), limit=ip.c_minus_tolerance, tag='global_cminus'))
-    for key in ('f1001', 'f1010'):
-        for real, imag in zip(rows('ip_'+key+'_real'), rows('ip_'+key+'_imag'), strict=True):
-            limits.append(Constraint.norm([real, imag], limit=ip.ip_rdt_tolerance, tag=key))
-    limits.append(Constraint.rms(rows('on_dx'), center=ev.base.dx[bpm],
-                                 limit=cfg.on_dx_change_rms_m, tag='on_dx'))
-    for key in ('mux', 'muy'):
-        name = 'bpm_'+key
-        limits.append(Constraint.rms(rows(name), center=ev.base[key][bpm],
-                                     limit=cfg.on_phase_change_rms, tag=name))
-    return limits
+def build_chromatic_optics_correction(line, reference, feedback, settings, ip_settings, *,
+                                     response, spec, waist, joint_fit, initial_off=None):
+    """Bind the nominal response and the guards from the preceding IP stages."""
+    correction = ChromaticOpticsEvaluation(line, reference, feedback, settings, ip_settings,
+                                           spec, waist=waist, joint_fit=joint_fit, initial_off=initial_off)
+    build_chromatic_optics_optimizer(correction, response)
+    return correction
 
 
 class ChromaticOpticsCorrection(MultiMomentumCorrection):
@@ -324,6 +210,198 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         return fail
 
 
+@dataclass(frozen=True)
+class ChromaticOpticsSettings:
+    momentum_offsets: tuple = (-.003,.003,-.006,.006)
+    validation_offsets: tuple = (-.009,-.008,-.006,-.003,0.,.003,.006,.008,.009)
+    max_iterations: int = 10
+    response_workers: int = 3
+    on_tune_change: float = 2e-6
+    on_beta_change_rms: float = .005
+    on_dx_change_rms_m: float = .0002
+    on_phase_change_rms: float = 1e-4
+    on_orbit_change_rms_m: float = 2e-6
+    off_coupling_growth: float = 1.2
+    off_dy_floor_m: float = .003
+    off_dy_growth: float = 1.2
+    off_beta_error_floor: float = .02
+    off_beta_error_growth: float = 1.1
+
+    def validate(self):
+        if not self.momentum_offsets or len(set(self.momentum_offsets))!=len(self.momentum_offsets):
+            raise ValueError('Distinct nonempty momentum offsets required')
+        if any(not np.isfinite(d) or d==0 for d in self.momentum_offsets):
+            raise ValueError('Fit offsets must be finite and nonzero')
+        if self.max_iterations<1 or self.response_workers<1:
+            raise ValueError('Positive iteration and worker counts required')
+        for key,value in asdict(self).items():
+            if key not in ('momentum_offsets','validation_offsets','max_iterations','response_workers'):
+                if not np.isfinite(value) or value<=0:raise ValueError(f'Invalid {key}')
+
+
+def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_settings=None, allow_build=True):
+    """Prepare once, or strictly load the compatible nominal response."""
+    settings = settings or ChromaticOpticsSettings()
+    settings.validate()
+    ip_settings = ip_settings or commissioning_ip_settings()
+    reference_dir = Path(reference_dir)
+    line, clean = nominal_ip_line(reference_dir, ip_settings)
+    evaluation = ChromaticOpticsCorrection(line, clean, nominal_feedback(line, clean),
+                                          settings, ip_settings, nominal=True)
+    spec=evaluation.spec
+    root = reference_dir/'normal_off_momentum_responses'
+    directory = root/cache.fingerprint(spec)
+    path = directory/'response.npz'
+    if path.exists():
+        response = cache.load(path, spec)
+        optics_event('cached', 'Loaded nominal normal-quadrupole response', cache=str(path), columns=len(evaluation.knobs))
+        return clean, spec, response, path
+    if not allow_build:
+        raise FileNotFoundError(f'Missing compatible chromatic optics cache: {path}. Run 100d_prepare_off_momentum_responses.py first; correction never builds responses.')
+    from chromatic_optics_workers import measure_parallel
+    matrix=measure_parallel(evaluation,directory,settings,ip_settings,
+        report=lambda done,total:optics_event('preparing_response',f'Chromatic optics response: {done}/{total}',completed=done,total=total))
+    response=cache.save(path,spec,matrix)
+    optics_event('cached','Normal-quadrupole response ready',cache=str(path),columns=len(evaluation.knobs))
+    return clean,spec,response,path
+
+
+def validate_chromatic_optics_input(correction, report):
+    """The incoming machine must remain a valid fallback if the fit stalls."""
+    report['before'] = correction.metrics()
+    require_finite(report['before'])
+    report['input_validation'] = validation(correction)
+    for offset, row in report['input_validation'].items():
+        if 'error' in row:
+            raise ValueError(f"Invalid input optics at {offset}: {row['error']}")
+    report['issues'] = correction.incoming_issues
+    report['warnings'] = warning_issues(report['issues'])
+    report['targets_met'] = not report['issues']
+    failures = correction.failures()
+    if failures:
+        raise ValueError(f'Invalid joint input: {failures}')
+    report['initial_objective'] = correction.objective(correction.entrance)
+    if not np.isfinite(report['initial_objective']):
+        raise ValueError('Nonfinite input objective')
+
+
+def validate_chromatic_optics_checkpoint(correction, candidate):
+    """Check the serialized candidate on an independent line with its saved taper."""
+    line = xt.load(candidate, with_progress=False)
+    line.build_tracker()
+    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
+    line.configure_radiation(model='mean')
+    check = copy(correction)
+    check.line = line
+    check.readback()
+    failures = check.failures()
+    final = check.objective(check.measured)
+    if not np.isfinite(final) or final >= correction.result['initial_objective']:
+        failures.append('No objective improvement after reload')
+    actual = check.metrics()
+    stages = {name: check.ip_settings.targets_met(name, actual)
+              for name in ('waist', 'chromatic_dy_and_coupling')}
+    grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
+            for key, row in validation(check).items()]
+    failures.extend(f"Invalid optics at {row['offset']:+.4f}" for row in grid if 'error' in row)
+    return dict(validation=grid, ip_targets_met=stages, metrics=actual,
+                objective=final, failures=failures)
+
+
+def phase(tw, indices, plane):
+    if 'dmu'+plane in tw:
+        return tw['dmu'+plane][indices]
+    return phase_advances(tw, indices, plane)
+
+
+def build_chromatic_optics_targets(measurement, delta):
+    """Preserve the incoming machine on momentum and restore clean optics off momentum."""
+    ev = measurement.evaluation
+    targets = measurement.targets
+    norm, bpm = ev.reference.bpm_norm, ev.reference.bpm_indices
+    if delta:
+        ref = ev.clean_off[delta]
+        prefix = f'off_{delta:+.4f}_'
+        return [
+            *targets(prefix+'phase_x', lambda t: phase(t[delta], bpm, 'x'),
+                     value=phase(ref, bpm, 'x'), scale=1e-3*norm),
+            *targets(prefix+'phase_y', lambda t: phase(t[delta], bpm, 'y'),
+                     value=phase(ref, bpm, 'y'), scale=1e-3*norm),
+            *targets(prefix+'dx', lambda t: t[delta].dx[bpm], value=ref.dx[bpm], scale=.01*norm),
+            *targets(prefix+'tunes', lambda t: [t[delta].qx, t[delta].qy],
+                     value=[ref.qx, ref.qy], scale=.003),
+        ]
+    return [
+        *measurement.on_momentum_targets(match_ip=False),
+        *targets('global_cminus', lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0], scale=3e-4),
+        *targets('on_dx', lambda t: t[0.].dx[bpm], scale=.0002*norm),
+    ]
+
+
+def build_chromatic_optics_vary(line, reference):
+    """Select IR quadrupoles and set their physical probe steps."""
+    optics = line.metadata['correction_knobs']['optics']
+    vary = []
+    for knob, magnet in zip(optics['knobs'], optics['quadrupoles'], strict=True):
+        if re.fullmatch(r'q[fd](?:0[ab]|1[abcd]|[2-9]|1\d|20)[lr]\.\d+\.p', magnet):
+            beta = max(reference['betx', magnet], reference['bety', magnet])
+            scale = 1e-3 / (float(line[magnet].length) * beta)
+            vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
+    return vary
+
+
+def build_chromatic_optics_constraints(measurement, delta):
+    """Prediction limits in physical units. Actual Twiss checks remain independent."""
+    ev = measurement.evaluation
+    cfg, ip = ev.settings, ev.ip_settings
+    bpm = ev.reference.bpm_indices
+    rows = measurement.rows
+    limits = []
+    if delta:
+        tw, ref = ev.base_off[delta], ev.clean_off[delta]
+        prefix = f'off_{delta:+.4f}_'
+        c_limit = max(ip.c_minus_tolerance, cfg.off_coupling_growth * float(tw.c_minus))
+        dy_limit = max(cfg.off_dy_floor_m, cfg.off_dy_growth * rms(tw.dy[bpm]))
+        cminus = rows(prefix+'cminus', lambda t: [t[delta].c_minus_re_0, t[delta].c_minus_im_0], scale=.001)
+        dy = rows(prefix+'dy', lambda t: t[delta].dy[bpm], scale=.003*ev.reference.bpm_norm)
+        limits.append(Constraint.norm(cminus, limit=c_limit, tag=prefix+'cminus'))
+        limits.append(Constraint.rms(dy, limit=dy_limit, tag=prefix+'dy'))
+        for key in ('betx', 'bety'):
+            name = prefix+'log_'+key
+            error = np.log(tw[key][bpm] / ref[key][bpm])
+            radius = max(cfg.off_beta_error_floor * ev.reference.bpm_norm,
+                         cfg.off_beta_error_growth * np.linalg.norm(error))
+            beta = rows(name, lambda t, k=key: np.log(t[delta][k][bpm]), scale=.01*ev.reference.bpm_norm)
+            limits.append(Constraint.norm(beta, center=np.log(ref[key][bpm]), limit=radius, tag=name))
+        return limits
+
+    for name in ('ip_alfx', 'ip_alfy'):
+        tol = ip.waist_alpha_tolerance
+        limits.append(Constraint.bounds(rows(name), lower=-tol, upper=tol, tag=name))
+    for key in ('betx', 'bety'):
+        name = 'ip_log_'+key
+        beta = ev.reference.twiss[key][ev.reference.ip_indices]
+        tol = ip.waist_beta_relative_tolerance
+        limits.append(Constraint.bounds(rows(name), lower=np.log(beta*(1-tol)),
+                                        upper=np.log(beta*(1+tol)), tag=name))
+        name = 'bpm_log_'+key
+        limits.append(Constraint.rms(rows(name), center=np.log(ev.base[key][bpm]),
+                                     limit=cfg.on_beta_change_rms, tag=name))
+    tol = ip.ip_dy_tolerance
+    limits.append(Constraint.bounds(rows('ip_dy'), lower=-tol, upper=tol, tag='ip_dy'))
+    limits.append(Constraint.norm(rows('global_cminus'), limit=ip.c_minus_tolerance, tag='global_cminus'))
+    for key in ('f1001', 'f1010'):
+        for real, imag in zip(rows('ip_'+key+'_real'), rows('ip_'+key+'_imag'), strict=True):
+            limits.append(Constraint.norm([real, imag], limit=ip.ip_rdt_tolerance, tag=key))
+    limits.append(Constraint.rms(rows('on_dx'), center=ev.base.dx[bpm],
+                                 limit=cfg.on_dx_change_rms_m, tag='on_dx'))
+    for key in ('mux', 'muy'):
+        name = 'bpm_'+key
+        limits.append(Constraint.rms(rows(name), center=ev.base[key][bpm],
+                                     limit=cfg.on_phase_change_rms, tag=name))
+    return limits
+
+
 class ChromaticOpticsEvaluation(ChromaticOpticsCorrection):
     """Keep the nominal response layout. Check the extra guards on actual optics."""
 
@@ -406,33 +484,6 @@ def chromatic_optics_implementation():
         build_chromatic_optics_targets, build_chromatic_optics_vary, build_chromatic_optics_constraints, phase)
 
 
-def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_settings=None, allow_build=True):
-    """Prepare once, or strictly load the compatible nominal response."""
-    settings = settings or ChromaticOpticsSettings()
-    settings.validate()
-    ip_settings = ip_settings or commissioning_ip_settings()
-    reference_dir = Path(reference_dir)
-    line, clean = nominal_ip_line(reference_dir, ip_settings)
-    evaluation = ChromaticOpticsCorrection(line, clean, nominal_feedback(line, clean),
-                                          settings, ip_settings, nominal=True)
-    spec=evaluation.spec
-    root = reference_dir/'normal_off_momentum_responses'
-    directory = root/cache.fingerprint(spec)
-    path = directory/'response.npz'
-    if path.exists():
-        response = cache.load(path, spec)
-        optics_event('cached', 'Loaded nominal normal-quadrupole response', cache=str(path), columns=len(evaluation.knobs))
-        return clean, spec, response, path
-    if not allow_build:
-        raise FileNotFoundError(f'Missing compatible chromatic optics cache: {path}. Run 100d_prepare_off_momentum_responses.py first; correction never builds responses.')
-    from chromatic_optics_workers import measure_parallel
-    matrix=measure_parallel(evaluation,directory,settings,ip_settings,
-        report=lambda done,total:optics_event('preparing_response',f'Chromatic optics response: {done}/{total}',completed=done,total=total))
-    response=cache.save(path,spec,matrix)
-    optics_event('cached','Normal-quadrupole response ready',cache=str(path),columns=len(evaluation.knobs))
-    return clean,spec,response,path
-
-
 class ChromaticOpticsMeasurement(MultiMomentumMeasurement):
     def declarations(self):
         for delta in (0., *self.evaluation.base_off):
@@ -444,59 +495,8 @@ def goal(optimizer, measured):
     return not optimizer.correction.failures(measured)
 
 
-def build_chromatic_optics_correction(line, reference, feedback, settings, ip_settings, *,
-                                     response, spec, waist, joint_fit, initial_off=None):
-    """Bind the nominal response and the guards from the preceding IP stages."""
-    correction = ChromaticOpticsEvaluation(line, reference, feedback, settings, ip_settings,
-                                           spec, waist=waist, joint_fit=joint_fit, initial_off=initial_off)
-    build_chromatic_optics_optimizer(correction, response)
-    return correction
-
-
 def build_chromatic_optics_optimizer(correction, response):
     """Bind the nominal cache without reevaluating the machine or changing its layout."""
     return correction.build_optimizer(response, name='Chromatic optics',
                                       reference_twiss=correction.base,
                                       settings=correction.settings, goal=goal)
-
-
-def validate_chromatic_optics_input(correction, report):
-    """The incoming machine must remain a valid fallback if the fit stalls."""
-    report['before'] = correction.metrics()
-    require_finite(report['before'])
-    report['input_validation'] = validation(correction)
-    for offset, row in report['input_validation'].items():
-        if 'error' in row:
-            raise ValueError(f"Invalid input optics at {offset}: {row['error']}")
-    report['issues'] = correction.incoming_issues
-    report['warnings'] = warning_issues(report['issues'])
-    report['targets_met'] = not report['issues']
-    failures = correction.failures()
-    if failures:
-        raise ValueError(f'Invalid joint input: {failures}')
-    report['initial_objective'] = correction.objective(correction.entrance)
-    if not np.isfinite(report['initial_objective']):
-        raise ValueError('Nonfinite input objective')
-
-
-def validate_chromatic_optics_checkpoint(correction, candidate):
-    """Check the serialized candidate on an independent line with its saved taper."""
-    line = xt.load(candidate, with_progress=False)
-    line.build_tracker()
-    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
-    line.configure_radiation(model='mean')
-    check = copy(correction)
-    check.line = line
-    check.readback()
-    failures = check.failures()
-    final = check.objective(check.measured)
-    if not np.isfinite(final) or final >= correction.result['initial_objective']:
-        failures.append('No objective improvement after reload')
-    actual = check.metrics()
-    stages = {name: check.ip_settings.targets_met(name, actual)
-              for name in ('waist', 'chromatic_dy_and_coupling')}
-    grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
-            for key, row in validation(check).items()]
-    failures.extend(f"Invalid optics at {row['offset']:+.4f}" for row in grid if 'error' in row)
-    return dict(validation=grid, ip_targets_met=stages, metrics=actual,
-                objective=final, failures=failures)

@@ -29,122 +29,14 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
-class ChromaticDyAndCouplingSettings:
-    max_iterations: int = 6
-    gains: tuple = (1., .5, .25)
-    step_limit: float = 20.
-    # Leave room for model errors at the active IP skew constraints.
-    skew_margin: float = .15
-    # (absolute momentum offset, BPM RMS |f1001| limit, BPM RMS |f1010| limit)
-    bpm_rdt_limits: tuple = ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))
-    phase_margin: float = .03
-    minimum_relative_improvement: float = .001
-    dy_limit_m: float = .003
-    feedback: IPFeedbackSettings = CHROMATIC_FEEDBACK
-    # Recovery only, after both standard endpoint searches fail.
-    bpm_repair_fractions: tuple = ()
-
-    def __post_init__(self):
-        if not all(0 < f <= 1 for f in self.bpm_repair_fractions):
-            raise ValueError('BPM repair requires fractions in (0, 1]')
-        if not self.bpm_rdt_limits or not 0 <= self.phase_margin < 1:
-            raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
-        offsets = set()
-        for d, a, b in self.bpm_rdt_limits:
-            if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
-                raise ValueError('Invalid BPM RDT limits')
-            offsets.add(d)
-        if (self.max_iterations < 1 or not self.gains
-                or not all(0 < g <= 1 for g in self.gains)
-                or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
-                or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
-            raise ValueError('Invalid joint fit settings')
-
-
-def build_chromatic_dy_and_coupling_targets(measurement):
-    """Fit physical readings with weight 1/scale. Preserve the incoming BPM Dy."""
-    ev = measurement.evaluation
-    ref = ev.reference
-    bpm, norm = ref.bpm_indices, ref.bpm_norm
-    beta = ref.twiss.bety[ref.ip_indices]
-    emittance = ev.settings.vertical_reference_emittance
-    targets = measurement.targets
-    objective = measurement.on_momentum_targets(match_ip=True)
-    for d, clean in ev.clean_off.items():
-        prefix = f'off_{d:+.4f}_'
-        objective.extend(targets(prefix+'dy', lambda t, d=d: t[d].dy[bpm], value=0., scale=.003*norm))
-        # IP displacements relative to the synchronous orbit, in half beam sizes.
-        for key, scales in [('y', .5*np.sqrt(beta*emittance)), ('py', .5*np.sqrt(emittance/beta))]:
-            for name, i, scale in zip(IPS, ref.ip_indices, scales, strict=True):
-                def shift(t, d=d, key=key, i=i):
-                    return t[d][key][i] - t[0.][key][i]
-                objective.extend(targets(prefix+'ip_'+key+'_'+name, shift, value=0., scale=scale))
-        objective.extend(measurement.coupling_targets(d, .003, .003*norm, value=0.))
-        for key in ('betx', 'bety'):
-            objective.extend(targets(prefix+'log_'+key, lambda t, d=d, k=key: np.log(t[d][k][bpm]),
-                                     value=np.log(clean[key][bpm]), scale=.01*norm))
-    return objective
-
-
-def build_chromatic_dy_and_coupling_vary(line, reference):
-    """Scale each skew trim by the beta functions at its first magnet."""
-    coupling = line.metadata['correction_knobs']['coupling']
-    vary = []
-    for knob, group in zip(coupling['knobs'], coupling['magnet_groups'], strict=True):
-        magnet = group[0]
-        if magnet.startswith(('sdy', 'sdm', 'sfm', 'sfx', 'scrab')):
-            scale = 1e-3 / np.sqrt(reference['betx', magnet] * reference['bety', magnet])
-            vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
-    return vary
-
-
-def build_chromatic_dy_and_coupling_constraints(measurement):
-    """Physical bounds before applying prediction margins to the IP skew limits."""
-    ev = measurement.evaluation
-    settings, fit = ev.settings, ev.fit
-    rows = measurement.rows
-    limits = []
-    for key in ('ip_alfx', 'ip_alfy'):
-        tol = settings.waist_alpha_tolerance
-        limits.append(Constraint.bounds(rows(key), lower=-tol, upper=tol, tag=key))
-    for key in ('betx', 'bety'):
-        name = 'ip_log_'+key
-        beta = np.log(ev.reference.twiss[key][ev.reference.ip_indices])
-        tol = settings.waist_beta_relative_tolerance
-        # At 100% or more there is no positive lower bound.
-        lower = beta + np.log1p(-tol) if tol < 1 else np.log(np.finfo(float).tiny)
-        limits.append(Constraint.bounds(rows(name), lower=lower, upper=beta+np.log1p(tol), tag=name))
-    tol = settings.ip_dy_tolerance
-    limits.append(Constraint.bounds(rows('ip_dy'), lower=-tol, upper=tol, tag='ip_dy'))
-    for key in ('f1001', 'f1010'):
-        for real, imag in zip(rows('ip_'+key+'_real'), rows('ip_'+key+'_imag'), strict=True):
-            limits.append(Constraint.norm([real, imag], limit=settings.ip_rdt_tolerance, tag=key))
-    limits.append(Constraint.rms(rows('bpm_dy'), limit=fit.dy_limit_m, tag='bpm_dy'))
-
-    bounds = {d: (a, b) for d, a, b in fit.bpm_rdt_limits}
-    for d, tw in [(0., ev.baseline), *ev.base_off.items()]:
-        prefix = f'off_{d:+.4f}_' if d else ''
-        if abs(d) not in bounds:
-            raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
-        components = []
-        for key, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
-            name = prefix+'bpm_'+key
-            pair = rows(name+'_real') + rows(name+'_imag')
-            # RMS of a complex RDT divides by the number of BPMs.
-            limits.append(Constraint.norm(pair, limit=limit*ev.reference.bpm_norm, tag=name))
-            components.extend(pair)
-        limit = settings.c_minus_tolerance
-        if d:
-            limit = max(limit, settings.off_coupling_growth * tw.c_minus)
-        phase = BPMCoupling(tw)
-        limits.append(Constraint.from_callable(components, function=phase,
-            gradient=phase.gradient, upper=limit*(1-fit.phase_margin), tag=f'{d:+.4f}'))
-    return limits
-
-
-def _distance(values, group):
-    return np.linalg.norm(values[group['indices']] - group['center'])
+def build_chromatic_dy_and_coupling_correction(line, reference, feedback, settings, fit, *, response, spec):
+    """Check the actual skew layout before binding the nominal response."""
+    correction = ChromaticDyAndCouplingCorrection(line, reference, feedback, settings, fit)
+    if correction.spec != spec:
+        keys = sorted(k for k in set(spec) | set(correction.spec) if correction.spec.get(k) != spec.get(k))
+        raise ValueError(f'Chromatic Dy and coupling response metadata mismatch: {keys}')
+    build_chromatic_dy_and_coupling_optimizer(correction, response)
+    return correction
 
 
 class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
@@ -365,6 +257,159 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
                 raise ValueError(f'Inconsistent off-momentum modes at {d:+.4f}')
 
 
+@dataclass(frozen=True)
+class ChromaticDyAndCouplingSettings:
+    max_iterations: int = 6
+    gains: tuple = (1., .5, .25)
+    step_limit: float = 20.
+    # Leave room for model errors at the active IP skew constraints.
+    skew_margin: float = .15
+    # (absolute momentum offset, BPM RMS |f1001| limit, BPM RMS |f1010| limit)
+    bpm_rdt_limits: tuple = ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))
+    phase_margin: float = .03
+    minimum_relative_improvement: float = .001
+    dy_limit_m: float = .003
+    feedback: IPFeedbackSettings = CHROMATIC_FEEDBACK
+    # Recovery only, after both standard endpoint searches fail.
+    bpm_repair_fractions: tuple = ()
+
+    def __post_init__(self):
+        if not all(0 < f <= 1 for f in self.bpm_repair_fractions):
+            raise ValueError('BPM repair requires fractions in (0, 1]')
+        if not self.bpm_rdt_limits or not 0 <= self.phase_margin < 1:
+            raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
+        offsets = set()
+        for d, a, b in self.bpm_rdt_limits:
+            if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
+                raise ValueError('Invalid BPM RDT limits')
+            offsets.add(d)
+        if (self.max_iterations < 1 or not self.gains
+                or not all(0 < g <= 1 for g in self.gains)
+                or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
+                or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
+            raise ValueError('Invalid joint fit settings')
+
+
+def skew_preservation_settings(settings, incoming):
+    """Freeze the skew guard at the measured waist, keeping the 101 targets intact."""
+    alpha = incoming['max_ip_alpha']
+    beta = incoming['max_ip_beta_relative_error']
+    require_finite([alpha, beta], 'incoming waist')
+    return replace(settings,
+        waist_alpha_tolerance=max(settings.waist_alpha_tolerance, alpha) + .001,
+        waist_beta_relative_tolerance=max(settings.waist_beta_relative_tolerance, beta) + .0001)
+
+
+def validate_skew_checkpoint(correction, candidate, settings):
+    """Check the saved skew machine without disturbing the retained optimizer or line."""
+    feedback = correction.feedback
+    baseline = feedback.base
+    fit = correction.fit
+    ev = copy(correction)
+    ref = correction.reference
+    ev.readback(load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0]))
+    # Restore the absolute reporting thresholds for the independent reload.
+    ev.settings = settings
+    failures = list(dict.fromkeys(correction.result['failures'] + ev.acceptance()))
+    errors = feedback.errors(ev.last_twiss)
+    tunes = [ev.last_twiss.qx - baseline.qx, ev.last_twiss.qy - baseline.qy]
+    if not np.isfinite([*errors.values(), *tunes]).all():
+        raise ValueError('Nonfinite orbit or tunes after reload')
+    if not all(x <= fit.feedback.orbit_tolerance_m for x in errors.values()):
+        failures.append(f'Reloaded orbit RMS exceeds {fit.feedback.orbit_tolerance_m * 1e9:g} nm')
+    if not all(abs(x) <= fit.feedback.tune_tolerance for x in tunes):
+        failures.append(f'Reloaded tune error exceeds {fit.feedback.tune_tolerance:g}')
+    return dict(metrics=ev.metrics(), target_met=not failures, acceptance_failures=failures,
+                reload_checked=True, reloaded_orbit_rms_m=errors, reloaded_tune_errors=tunes,
+                orbit_tolerance_m=fit.feedback.orbit_tolerance_m,
+                tune_tolerance=fit.feedback.tune_tolerance)
+
+
+def build_chromatic_dy_and_coupling_targets(measurement):
+    """Fit physical readings with weight 1/scale. Preserve the incoming BPM Dy."""
+    ev = measurement.evaluation
+    ref = ev.reference
+    bpm, norm = ref.bpm_indices, ref.bpm_norm
+    beta = ref.twiss.bety[ref.ip_indices]
+    emittance = ev.settings.vertical_reference_emittance
+    targets = measurement.targets
+    objective = measurement.on_momentum_targets(match_ip=True)
+    for d, clean in ev.clean_off.items():
+        prefix = f'off_{d:+.4f}_'
+        objective.extend(targets(prefix+'dy', lambda t, d=d: t[d].dy[bpm], value=0., scale=.003*norm))
+        # IP displacements relative to the synchronous orbit, in half beam sizes.
+        for key, scales in [('y', .5*np.sqrt(beta*emittance)), ('py', .5*np.sqrt(emittance/beta))]:
+            for name, i, scale in zip(IPS, ref.ip_indices, scales, strict=True):
+                def shift(t, d=d, key=key, i=i):
+                    return t[d][key][i] - t[0.][key][i]
+                objective.extend(targets(prefix+'ip_'+key+'_'+name, shift, value=0., scale=scale))
+        objective.extend(measurement.coupling_targets(d, .003, .003*norm, value=0.))
+        for key in ('betx', 'bety'):
+            objective.extend(targets(prefix+'log_'+key, lambda t, d=d, k=key: np.log(t[d][k][bpm]),
+                                     value=np.log(clean[key][bpm]), scale=.01*norm))
+    return objective
+
+
+def build_chromatic_dy_and_coupling_vary(line, reference):
+    """Scale each skew trim by the beta functions at its first magnet."""
+    coupling = line.metadata['correction_knobs']['coupling']
+    vary = []
+    for knob, group in zip(coupling['knobs'], coupling['magnet_groups'], strict=True):
+        magnet = group[0]
+        if magnet.startswith(('sdy', 'sdm', 'sfm', 'sfx', 'scrab')):
+            scale = 1e-3 / np.sqrt(reference['betx', magnet] * reference['bety', magnet])
+            vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
+    return vary
+
+
+def build_chromatic_dy_and_coupling_constraints(measurement):
+    """Physical bounds before applying prediction margins to the IP skew limits."""
+    ev = measurement.evaluation
+    settings, fit = ev.settings, ev.fit
+    rows = measurement.rows
+    limits = []
+    for key in ('ip_alfx', 'ip_alfy'):
+        tol = settings.waist_alpha_tolerance
+        limits.append(Constraint.bounds(rows(key), lower=-tol, upper=tol, tag=key))
+    for key in ('betx', 'bety'):
+        name = 'ip_log_'+key
+        beta = np.log(ev.reference.twiss[key][ev.reference.ip_indices])
+        tol = settings.waist_beta_relative_tolerance
+        # At 100% or more there is no positive lower bound.
+        lower = beta + np.log1p(-tol) if tol < 1 else np.log(np.finfo(float).tiny)
+        limits.append(Constraint.bounds(rows(name), lower=lower, upper=beta+np.log1p(tol), tag=name))
+    tol = settings.ip_dy_tolerance
+    limits.append(Constraint.bounds(rows('ip_dy'), lower=-tol, upper=tol, tag='ip_dy'))
+    for key in ('f1001', 'f1010'):
+        for real, imag in zip(rows('ip_'+key+'_real'), rows('ip_'+key+'_imag'), strict=True):
+            limits.append(Constraint.norm([real, imag], limit=settings.ip_rdt_tolerance, tag=key))
+    limits.append(Constraint.rms(rows('bpm_dy'), limit=fit.dy_limit_m, tag='bpm_dy'))
+
+    bounds = {d: (a, b) for d, a, b in fit.bpm_rdt_limits}
+    for d, tw in [(0., ev.baseline), *ev.base_off.items()]:
+        prefix = f'off_{d:+.4f}_' if d else ''
+        if abs(d) not in bounds:
+            raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
+        components = []
+        for key, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
+            name = prefix+'bpm_'+key
+            pair = rows(name+'_real') + rows(name+'_imag')
+            # RMS of a complex RDT divides by the number of BPMs.
+            limits.append(Constraint.norm(pair, limit=limit*ev.reference.bpm_norm, tag=name))
+            components.extend(pair)
+        limit = settings.c_minus_tolerance
+        if d:
+            limit = max(limit, settings.off_coupling_growth * tw.c_minus)
+        phase = BPMCoupling(tw)
+        limits.append(Constraint.from_callable(components, function=phase,
+            gradient=phase.gradient, upper=limit*(1-fit.phase_margin), tag=f'{d:+.4f}'))
+    return limits
+
+
+def _distance(values, group):
+    return np.linalg.norm(values[group['indices']] - group['center'])
+
+
 class ChromaticDyAndCouplingMeasurement(MultiMomentumMeasurement):
     def declarations(self):
         yield (build_chromatic_dy_and_coupling_targets(self),
@@ -390,16 +435,6 @@ def skew_probe_sources():
 def goal(optimizer, measured):
     """Include the final C- check, even when gain trials defer it."""
     return not optimizer.correction.acceptance(measured)
-
-
-def build_chromatic_dy_and_coupling_correction(line, reference, feedback, settings, fit, *, response, spec):
-    """Check the actual skew layout before binding the nominal response."""
-    correction = ChromaticDyAndCouplingCorrection(line, reference, feedback, settings, fit)
-    if correction.spec != spec:
-        keys = sorted(k for k in set(spec) | set(correction.spec) if correction.spec.get(k) != spec.get(k))
-        raise ValueError(f'Chromatic Dy and coupling response metadata mismatch: {keys}')
-    build_chromatic_dy_and_coupling_optimizer(correction, response)
-    return correction
 
 
 def build_chromatic_dy_and_coupling_optimizer(ev, response):
@@ -480,38 +515,3 @@ def improves(old_failures, failures, old_violation, violation, cost, trial_cost)
         allowed.update(('c_minus', 'BPM RDT', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
     return (bool(old_failures) and names(failures) <= allowed
             and violation < .999 * old_violation and trial_cost < cost)
-
-
-def skew_preservation_settings(settings, incoming):
-    """Freeze the skew guard at the measured waist, keeping the 101 targets intact."""
-    alpha = incoming['max_ip_alpha']
-    beta = incoming['max_ip_beta_relative_error']
-    require_finite([alpha, beta], 'incoming waist')
-    return replace(settings,
-        waist_alpha_tolerance=max(settings.waist_alpha_tolerance, alpha) + .001,
-        waist_beta_relative_tolerance=max(settings.waist_beta_relative_tolerance, beta) + .0001)
-
-
-def validate_skew_checkpoint(correction, candidate, settings):
-    """Check the saved skew machine without disturbing the retained optimizer or line."""
-    feedback = correction.feedback
-    baseline = feedback.base
-    fit = correction.fit
-    ev = copy(correction)
-    ref = correction.reference
-    ev.readback(load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0]))
-    # Restore the absolute reporting thresholds for the independent reload.
-    ev.settings = settings
-    failures = list(dict.fromkeys(correction.result['failures'] + ev.acceptance()))
-    errors = feedback.errors(ev.last_twiss)
-    tunes = [ev.last_twiss.qx - baseline.qx, ev.last_twiss.qy - baseline.qy]
-    if not np.isfinite([*errors.values(), *tunes]).all():
-        raise ValueError('Nonfinite orbit or tunes after reload')
-    if not all(x <= fit.feedback.orbit_tolerance_m for x in errors.values()):
-        failures.append(f'Reloaded orbit RMS exceeds {fit.feedback.orbit_tolerance_m * 1e9:g} nm')
-    if not all(abs(x) <= fit.feedback.tune_tolerance for x in tunes):
-        failures.append(f'Reloaded tune error exceeds {fit.feedback.tune_tolerance:g}')
-    return dict(metrics=ev.metrics(), target_met=not failures, acceptance_failures=failures,
-                reload_checked=True, reloaded_orbit_rms_m=errors, reloaded_tune_errors=tunes,
-                orbit_tolerance_m=fit.feedback.orbit_tolerance_m,
-                tune_tolerance=fit.feedback.tune_tolerance)

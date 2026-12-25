@@ -12,6 +12,23 @@ from response_builders import normal_quadrupole_response
 __all__ = ['install_optics_knobs', 'build_optics_correction', 'OpticsCorrection']
 
 
+def install_optics_knobs(line):
+    """Install new optics trims initialized to zero, preserving k1 family expressions."""
+    table = line.get_table()
+    quadrupoles = list(dict.fromkeys(table.rows.match(element_type='Quadrupole').env_name))
+    knobs = [f'dk1_corr_optimics_{name}' for name in quadrupoles]
+    switch = 'on_corr_optics'
+    assert all(knob not in line.vars for knob in knobs), 'Optics correction knobs already exist'
+    line[switch] = 1.
+    for name, knob in zip(quadrupoles, knobs):
+        line[knob] = 0.
+        line.ref[name].k1 += line.ref[switch] * line.ref[knob]
+
+    line.metadata.setdefault('correction_knobs', {})['optics'] = dict(
+        knobs=knobs, quadrupoles=quadrupoles, units='m^-2')
+    return knobs
+
+
 def build_optics_correction(line, reference, *, settings, observation_names, rng,
                             dispersion_measurement, tune_measurement, response=None):
     """Build the phase and Dx correction with the shared dispersion and tune readouts."""
@@ -23,6 +40,33 @@ def build_optics_correction(line, reference, *, settings, observation_names, rng
         line=line, reference=reference, measurement=measurement, settings=settings,
         interaction_points=settings.interaction_points, response=response)
     return OpticsCorrection(line, optimizer=optimizer)
+
+
+class OpticsCorrection(Correction):
+    """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
+
+    def _direction(self, measured):
+        """Limit the largest physical trim change without rotating the step."""
+        direction = super()._direction(measured)
+        largest = np.max(np.abs(direction))
+        limit = self.optimizer.settings.max_trim_change
+        if largest > limit:
+            direction *= limit / largest
+        return direction
+
+    def correct(self, *, measured, max_iterations, gains, noise_margin_sigma, **kwargs):
+        """Accept noise-significant improvements after optional orbit cleanup."""
+        self.noise_margin_sigma = noise_margin_sigma
+        return super().correct(measured=measured, max_iterations=max_iterations, gains=gains, **kwargs)
+
+    def _validate_input(self, measured, metrics):
+        self._validate(measured, metrics)
+
+    def _accept(self, before, after):
+        margin = self.noise_margin_sigma * np.sqrt(
+            before['objective_variance'] + after['objective_variance'])
+        return dict(noise_margin=float(margin), accepted=bool(np.isfinite(margin)
+            and before['objective'] - after['objective'] > margin))
 
 
 def phase_pair_weights(measurement, interaction_points, settings):
@@ -158,47 +202,3 @@ def print_phase_metrics(optimizer, measured, *, log=print):
     metrics = optimizer.compute_metrics(measured)
     log('Optics: phase RMS/max [turns]', metrics['phase_rms'], metrics['phase_max'],
         'Dx RMS [mm]', 1e3 * metrics['dx_rms'], 'tune errors', metrics['tune_error'])
-
-
-def install_optics_knobs(line):
-    """Install new optics trims initialized to zero, preserving k1 family expressions."""
-    table = line.get_table()
-    quadrupoles = list(dict.fromkeys(table.rows.match(element_type='Quadrupole').env_name))
-    knobs = [f'dk1_corr_optimics_{name}' for name in quadrupoles]
-    switch = 'on_corr_optics'
-    assert all(knob not in line.vars for knob in knobs), 'Optics correction knobs already exist'
-    line[switch] = 1.
-    for name, knob in zip(quadrupoles, knobs):
-        line[knob] = 0.
-        line.ref[name].k1 += line.ref[switch] * line.ref[knob]
-
-    line.metadata.setdefault('correction_knobs', {})['optics'] = dict(
-        knobs=knobs, quadrupoles=quadrupoles, units='m^-2')
-    return knobs
-
-
-class OpticsCorrection(Correction):
-    """Correct phase/Dx/tunes with optional fixed-weight orbit cleanup."""
-
-    def _direction(self, measured):
-        """Limit the largest physical trim change without rotating the step."""
-        direction = super()._direction(measured)
-        largest = np.max(np.abs(direction))
-        limit = self.optimizer.settings.max_trim_change
-        if largest > limit:
-            direction *= limit / largest
-        return direction
-
-    def correct(self, *, measured, max_iterations, gains, noise_margin_sigma, **kwargs):
-        """Accept noise-significant improvements after optional orbit cleanup."""
-        self.noise_margin_sigma = noise_margin_sigma
-        return super().correct(measured=measured, max_iterations=max_iterations, gains=gains, **kwargs)
-
-    def _validate_input(self, measured, metrics):
-        self._validate(measured, metrics)
-
-    def _accept(self, before, after):
-        margin = self.noise_margin_sigma * np.sqrt(
-            before['objective_variance'] + after['objective_variance'])
-        return dict(noise_margin=float(margin), accepted=bool(np.isfinite(margin)
-            and before['objective'] - after['objective'] > margin))

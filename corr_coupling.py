@@ -23,6 +23,34 @@ DEFAULT_COUPLING_CORR_SETTINGS = SimpleNamespace(
 )
 
 
+def install_coupling_knobs(line, *, groups=None):
+    """Install new integrated skew trims, preserving existing sextupole expressions.
+
+    The lattice inventory groups pieces belonging to the same physical
+    magnet. A sextupole can have several pieces, so each group gets one knob
+    for the total integrated skew-quadrupole strength, rather than one knob per
+    piece. Each piece receives a fraction of that ksl[1] trim proportional to
+    its length; summing over the group recovers the full trim. The contribution
+    is outside on_nonlinear, so the skew trim remains active when k2 is off.
+    """
+    if groups is None:
+        groups = sextupole_groups(line)
+    knobs = [f'dk1sl_coupling_{names[0]}' for names in groups]
+    switch = 'on_coupling_corr'
+    assert all(knob not in line.vars for knob in knobs), 'Coupling correction knobs already exist'
+    line[switch] = 1.
+    for names, knob in zip(groups, knobs):
+        line[knob] = 0.
+        length = sum(line.get(name).length for name in names)
+        for name in names:
+            line.ref[name].ksl[1] += (line.ref[switch] * line.ref[knob]
+                                      * line.get(name).length / length)
+
+    line.metadata.setdefault('correction_knobs', {})['coupling'] = dict(
+        knobs=knobs, magnet_groups=groups, units='m^-1')
+    return knobs
+
+
 def build_coupling_correction(line, reference, *, settings, observation_names, rng,
                               dispersion_measurement, tune_measurement, response=None):
     """Build the RDT and Dy correction with the shared dispersion and tune readouts."""
@@ -33,6 +61,37 @@ def build_coupling_correction(line, reference, *, settings, observation_names, r
         line=line, reference=reference, measurement=measurement, settings=settings,
         observation_names=observation_names, response=response)
     return CouplingCorrection(line, optimizer=optimizer)
+
+
+class CouplingCorrection(Correction):
+    """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
+
+    rescale_tunes = False
+
+    def correct(self, *, measured, max_iterations, gains, rescale_tunes, min_iterations=1, **kwargs):
+        """Startup requires one attempt by default, even if the incoming reading meets the goal."""
+        self.rescale_tunes = rescale_tunes
+        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
+                                 min_iterations=min_iterations, **kwargs)
+        if result.report['status'] == 'failed' and not result.report['ready']:
+            result.report['status'] = 'not_ready'
+        return result
+
+    def _direction(self, measured):
+        if self.rescale_tunes:
+            measured = rescale_coupling_measurement(measured, self.optimizer.reference_measurement)
+        return super()._direction(measured)
+
+    def _metrics(self, measured):
+        metrics = self.optimizer.compute_metrics(measured)
+        return dict(c_minus=metrics['c_minus'], dy_rms=metrics['dy_rms'],
+            coupling_rms=metrics['coupling_rms'].tolist(),
+            qx=float(measured.qx), qy=float(measured.qy), objective=self.objective(measured))
+
+    def _validate(self, measured, metrics):
+        super()._validate(measured, metrics)
+        if not np.all(np.isfinite([measured.qx, measured.qy, measured.c_minus])):
+            raise ValueError('Non-finite tunes or coupling')
 
 
 def build_coupling_targets(measurement, reference, observation_names, settings):
@@ -123,34 +182,6 @@ def build_coupling_corr_optimizer(line, reference, *, observation_names,
     return optimizer
 
 
-def install_coupling_knobs(line, *, groups=None):
-    """Install new integrated skew trims, preserving existing sextupole expressions.
-
-    The lattice inventory groups pieces belonging to the same physical
-    magnet. A sextupole can have several pieces, so each group gets one knob
-    for the total integrated skew-quadrupole strength, rather than one knob per
-    piece. Each piece receives a fraction of that ksl[1] trim proportional to
-    its length; summing over the group recovers the full trim. The contribution
-    is outside on_nonlinear, so the skew trim remains active when k2 is off.
-    """
-    if groups is None:
-        groups = sextupole_groups(line)
-    knobs = [f'dk1sl_coupling_{names[0]}' for names in groups]
-    switch = 'on_coupling_corr'
-    assert all(knob not in line.vars for knob in knobs), 'Coupling correction knobs already exist'
-    line[switch] = 1.
-    for names, knob in zip(groups, knobs):
-        line[knob] = 0.
-        length = sum(line.get(name).length for name in names)
-        for name in names:
-            line.ref[name].ksl[1] += (line.ref[switch] * line.ref[knob]
-                                      * line.get(name).length / length)
-
-    line.metadata.setdefault('correction_knobs', {})['coupling'] = dict(
-        knobs=knobs, magnet_groups=groups, units='m^-1')
-    return knobs
-
-
 def compute_metrics(optimizer, tw):
     """RDT and vertical dispersion errors at BPMs, and global c_minus."""
     reference = optimizer.reference
@@ -189,34 +220,3 @@ def rescale_coupling_measurement(measured, reference):
         scaled[key] = reference[key] + (current / nominal) * (measured[key] - reference[key])
     CouplingMeasurement.add_rdt_views(scaled)
     return xt.Table(scaled, col_names=measured.cols.names)
-
-
-class CouplingCorrection(Correction):
-    """Correct RDTs/Dy, optionally alternating with fixed-weight orbit cleanup."""
-
-    rescale_tunes = False
-
-    def correct(self, *, measured, max_iterations, gains, rescale_tunes, min_iterations=1, **kwargs):
-        """Startup requires one attempt by default, even if the incoming reading meets the goal."""
-        self.rescale_tunes = rescale_tunes
-        result = super().correct(measured=measured, max_iterations=max_iterations, gains=gains,
-                                 min_iterations=min_iterations, **kwargs)
-        if result.report['status'] == 'failed' and not result.report['ready']:
-            result.report['status'] = 'not_ready'
-        return result
-
-    def _direction(self, measured):
-        if self.rescale_tunes:
-            measured = rescale_coupling_measurement(measured, self.optimizer.reference_measurement)
-        return super()._direction(measured)
-
-    def _metrics(self, measured):
-        metrics = self.optimizer.compute_metrics(measured)
-        return dict(c_minus=metrics['c_minus'], dy_rms=metrics['dy_rms'],
-            coupling_rms=metrics['coupling_rms'].tolist(),
-            qx=float(measured.qx), qy=float(measured.qy), objective=self.objective(measured))
-
-    def _validate(self, measured, metrics):
-        super()._validate(measured, metrics)
-        if not np.all(np.isfinite([measured.qx, measured.qy, measured.c_minus])):
-            raise ValueError('Non-finite tunes or coupling')

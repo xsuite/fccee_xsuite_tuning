@@ -17,6 +17,103 @@ from measurement import Acquisition, Measurement
 __all__ = ['build_waist_correction', 'WaistCorrection']
 
 
+def build_waist_correction(line, reference, feedback, initial, *, settings, response, spec):
+    """Bind the nominal response to the incoming waist and check the probe settings."""
+    optimizer = build_waist_corr_optimizer(line, reference, feedback, initial, settings=settings)
+    optimizer.set_response(response)
+    if ([v.step for v in optimizer.vary] != spec['steps']
+            or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
+            or reference.twiss_kwargs['delta0'] != spec['delta0']
+            or reference.twiss_kwargs['radiation_method'] != spec['radiation_method']):
+        raise ValueError('Actual waist probe settings differ from the cache')
+    optimizer.correction.spec = spec
+    return optimizer.correction
+
+
+class WaistCorrection(Correction):
+    """Own the feedback and acquire one machine state for each trial."""
+
+    stage = 'waist'
+    default_gains = IP_GAINS
+    knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
+    trial_errors = (ValueError, RuntimeError)
+    retry_set_errors = False
+
+    def __init__(self, measurement):
+        self.measurement = measurement
+        self.reference = measurement.reference
+        self.line = measurement.line
+        self.orbit_tune_feedback = measurement.feedback
+        self.knobs = measurement.knobs
+
+    def acquire(self, *, ideal=False):
+        # This reset must also happen for each of Xdeps' +/- response probes.
+        self.feedback.reset()
+        tw, iterations = self.feedback.correct()
+        check_inner_feedback(iterations)
+        return self.capture_settings(Acquisition(tw, ideal=ideal), iterations=iterations)
+
+    def set(self, values):
+        self.line.set(self.knobs, values)
+
+    def measure(self, *, ideal=False):
+        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
+
+    def correct(self, *, report=None):
+        """Fit the waist until the physical tolerances are met or improvement stalls."""
+        if self.optimizer.settings.max_iterations < 1:
+            raise ValueError('IP max_iterations must be positive')
+        self._reset_iterations()
+        self.set(self.retained_knobs)
+        snapshot = self.measure()
+        cost, snapshot['residual'] = self.objective(snapshot, return_residual=True)
+        self.retain(snapshot)
+        result = self._iterate(max_iterations=self.optimizer.settings.max_iterations,
+                               initial_objective=cost, report=report)
+        result.update(metrics=self.retained_metrics,
+                      target_met=result['stop_reason'] == 'targets_met')
+        return result
+
+    def _scan_options(self, dk, current_cost):
+        return {} if current_cost is None else dict(current_cost=current_cost)
+
+    def _finish_step(self, row, solver, previous):
+        if row['accepted']:
+            self.measured['residual'] = row['trials'][-1]['residual']
+        reached = self.optimizer.goal(self.measured, metrics=row['metrics'])
+        row.update(target_met=bool(reached), inner_feedback=self.last_feedback)
+        if reached:
+            return 'targets_met'
+        threshold = self.optimizer.settings.minimum_relative_improvement * max(previous, 1.)
+        if row['accepted'] and previous - row['objective'] < threshold:
+            return 'small_improvement'
+
+    def _direction(self, measured):
+        dk = super()._direction(measured)
+        # Limit the largest change to 20 Vary weights without rotating the step.
+        peak = self.optimizer.max_scaled_step(dk)
+        if peak > 20.:
+            dk = dk * (20. / peak)
+        return dk
+
+    def is_accepted(self, candidate, measured, *, current_cost=None, return_info=False):
+        """Keep a waist trial when it lowers the objective."""
+        if current_cost is None:
+            current_cost = self.objective(measured)
+        cost, residual = self.objective(candidate, return_residual=True)
+        accepted = cost < current_cost
+        if return_info:
+            # Only retained waist points need full optics diagnostics.
+            metrics = self.optimizer.compute_metrics(candidate) if accepted else None
+            return accepted, dict(objective=cost, metrics=metrics, residual=residual)
+        return accepted
+
+    def retain(self, measured):
+        super().retain(measured)
+        rows = measured.acquisition.iterations
+        self.last_feedback = rows[-1] if rows else None
+
+
 def build_waist_targets(measurement, initial, reference):
     """Match the four IPs and preserve the optics at entry to this pass."""
     ips = measurement.reference.ip_indices
@@ -135,90 +232,6 @@ class WaistMeasurement(Measurement):
         return self.optimizer.correction.measure(ideal=self._probe_kwargs is not None)
 
 
-class WaistCorrection(Correction):
-    """Own the feedback and acquire one machine state for each trial."""
-
-    stage = 'waist'
-    default_gains = IP_GAINS
-    knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
-    trial_errors = (ValueError, RuntimeError)
-    retry_set_errors = False
-
-    def __init__(self, measurement):
-        self.measurement = measurement
-        self.reference = measurement.reference
-        self.line = measurement.line
-        self.orbit_tune_feedback = measurement.feedback
-        self.knobs = measurement.knobs
-
-    def acquire(self, *, ideal=False):
-        # This reset must also happen for each of Xdeps' +/- response probes.
-        self.feedback.reset()
-        tw, iterations = self.feedback.correct()
-        check_inner_feedback(iterations)
-        return self.capture_settings(Acquisition(tw, ideal=ideal), iterations=iterations)
-
-    def set(self, values):
-        self.line.set(self.knobs, values)
-
-    def measure(self, *, ideal=False):
-        return self.measurement.from_acquisition(self.acquire(ideal=ideal))
-
-    def correct(self, *, report=None):
-        """Fit the waist until the physical tolerances are met or improvement stalls."""
-        if self.optimizer.settings.max_iterations < 1:
-            raise ValueError('IP max_iterations must be positive')
-        self._reset_iterations()
-        self.set(self.retained_knobs)
-        snapshot = self.measure()
-        cost, snapshot['residual'] = self.objective(snapshot, return_residual=True)
-        self.retain(snapshot)
-        result = self._iterate(max_iterations=self.optimizer.settings.max_iterations,
-                               initial_objective=cost, report=report)
-        result.update(metrics=self.retained_metrics,
-                      target_met=result['stop_reason'] == 'targets_met')
-        return result
-
-    def _scan_options(self, dk, current_cost):
-        return {} if current_cost is None else dict(current_cost=current_cost)
-
-    def _finish_step(self, row, solver, previous):
-        if row['accepted']:
-            self.measured['residual'] = row['trials'][-1]['residual']
-        reached = self.optimizer.goal(self.measured, metrics=row['metrics'])
-        row.update(target_met=bool(reached), inner_feedback=self.last_feedback)
-        if reached:
-            return 'targets_met'
-        threshold = self.optimizer.settings.minimum_relative_improvement * max(previous, 1.)
-        if row['accepted'] and previous - row['objective'] < threshold:
-            return 'small_improvement'
-
-    def _direction(self, measured):
-        dk = super()._direction(measured)
-        # Limit the largest change to 20 Vary weights without rotating the step.
-        peak = self.optimizer.max_scaled_step(dk)
-        if peak > 20.:
-            dk = dk * (20. / peak)
-        return dk
-
-    def is_accepted(self, candidate, measured, *, current_cost=None, return_info=False):
-        """Keep a waist trial when it lowers the objective."""
-        if current_cost is None:
-            current_cost = self.objective(measured)
-        cost, residual = self.objective(candidate, return_residual=True)
-        accepted = cost < current_cost
-        if return_info:
-            # Only retained waist points need full optics diagnostics.
-            metrics = self.optimizer.compute_metrics(candidate) if accepted else None
-            return accepted, dict(objective=cost, metrics=metrics, residual=residual)
-        return accepted
-
-    def retain(self, measured):
-        super().retain(measured)
-        rows = measured.acquisition.iterations
-        self.last_feedback = rows[-1] if rows else None
-
-
 def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, columns=slice(None),
                                optics=None, ideal=False):
     """Use identical targets and varies for clean probes and correction on a seed."""
@@ -243,19 +256,6 @@ def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, 
     correction.optimizer = optimizer
     correction.retain_entrance(entrance)
     return optimizer
-
-
-def build_waist_correction(line, reference, feedback, initial, *, settings, response, spec):
-    """Bind the nominal response to the incoming waist and check the probe settings."""
-    optimizer = build_waist_corr_optimizer(line, reference, feedback, initial, settings=settings)
-    optimizer.set_response(response)
-    if ([v.step for v in optimizer.vary] != spec['steps']
-            or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
-            or reference.twiss_kwargs['delta0'] != spec['delta0']
-            or reference.twiss_kwargs['radiation_method'] != spec['radiation_method']):
-        raise ValueError('Actual waist probe settings differ from the cache')
-    optimizer.correction.spec = spec
-    return optimizer.correction
 
 
 def measure_waist_response(optimizer):

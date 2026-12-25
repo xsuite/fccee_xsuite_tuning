@@ -24,6 +24,24 @@ DEFAULT_CHROMATICITY_CORR_SETTINGS = SimpleNamespace(
 SEXTUPOLE_FAMILY_KNOBS = ('ksf1', 'ksf2', 'ksd1', 'ksd2')
 
 
+def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
+    """Install new family trims initialized to zero and return their names.
+
+    Keep family variables nominal; dependent sextupoles follow family.total,
+    including the trims and their existing on_nonlinear scaling.
+    """
+    knobs = [f'd{family}_chromaticity' for family in families]
+    switch = 'on_chromaticity_corr'
+    assert all(knob not in line.vars for knob in knobs), 'Chromaticity correction knobs already exist'
+    line[switch] = 1.
+    for family, knob in zip(families, knobs):
+        line[knob] = 0.
+        install_correction_knob(line.env, family, line.ref[switch] * line.ref[knob])
+    line.metadata.setdefault('correction_knobs', {})['chromaticity'] = dict(
+        knobs=knobs, family_knobs=list(families), units='m^-3')
+    return knobs
+
+
 def build_chromaticity_correction(line, reference, *, settings, response=None):
     """Build the Q-prime fit using the same momentum step for probes and readout."""
     with nominal_family_probes(line, 'chromaticity', response):
@@ -31,6 +49,10 @@ def build_chromaticity_correction(line, reference, *, settings, response=None):
             line=line, reference=reference, settings=settings, response=response,
             delta_chrom=settings.delta_chrom)
     return ChromaticityCorrection(line, optimizer=optimizer)
+
+
+class ChromaticityCorrection(Correction):
+    """Backtrack direct sextupole trials; the caller rechecks other observables."""
 
 
 def build_chromaticity_targets(measurement, reference, settings):
@@ -74,24 +96,6 @@ def build_chromaticity_corr_optimizer(line, reference, *, settings=None, measure
     return optimizer
 
 
-def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
-    """Install new family trims initialized to zero and return their names.
-
-    Keep family variables nominal; dependent sextupoles follow family.total,
-    including the trims and their existing on_nonlinear scaling.
-    """
-    knobs = [f'd{family}_chromaticity' for family in families]
-    switch = 'on_chromaticity_corr'
-    assert all(knob not in line.vars for knob in knobs), 'Chromaticity correction knobs already exist'
-    line[switch] = 1.
-    for family, knob in zip(families, knobs):
-        line[knob] = 0.
-        install_correction_knob(line.env, family, line.ref[switch] * line.ref[knob])
-    line.metadata.setdefault('correction_knobs', {})['chromaticity'] = dict(
-        knobs=knobs, family_knobs=list(families), units='m^-3')
-    return knobs
-
-
 def compute_metrics(optimizer, tw, **fit_options):
     if 'dqx' not in tw or 'dqy' not in tw:
         return dict(chromaticities=None, chromaticity_error=None, objective=None)
@@ -99,10 +103,6 @@ def compute_metrics(optimizer, tw, **fit_options):
     error = values - optimizer.ideal_chromaticities
     return dict(chromaticities=values, chromaticity_error=error,
                 objective=optimizer.objective(tw, **fit_options))
-
-
-class ChromaticityCorrection(Correction):
-    """Backtrack direct sextupole trials; the caller rechecks other observables."""
 
 
 def goal(optimizer, tw, *, metrics=None):

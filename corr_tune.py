@@ -26,68 +26,6 @@ DEFAULT_TUNE_CORR_SETTINGS = SimpleNamespace(
 )
 
 
-def build_tune_correction(line, reference, *, settings, measurement=None, response=None):
-    """Build the tune fit from a prepared response or probe the nominal families."""
-    with nominal_family_probes(line, 'tunes', response):
-        optimizer = build_tune_corr_optimizer(
-            line=line, reference=reference, settings=settings, measurement=measurement, response=response)
-    return TuneCorrection(line, optimizer=optimizer)
-
-
-def build_tune_targets(measurement, reference, settings):
-    return build_tune_preservation_targets(measurement, reference, settings)
-
-
-def build_tune_preservation_targets(measurement, reference, settings):
-    """IP feedback restores just the two tunes even if the global fit adds rows."""
-    return [measurement.target(key, value=reference[key], tol=settings.tune_tol, tag=key)
-            for key in ('qx', 'qy')]
-
-
-def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None,
-                              response=None, tune_knobs=None, tunes_only=False, **twiss_kwargs):
-    """Build tune correction; response accepts a raw matrix or exported Xdeps data."""
-    if settings is None:
-        settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
-    if tune_knobs is None:
-        tune_knobs = line.metadata['correction_knobs']['tunes']['knobs']
-    measurement = measurement or TuneMeasurement(line)
-    measurement.reference_twiss = reference
-    target_values = measurement.from_twiss(reference, ideal=True)
-    builder = build_tune_preservation_targets if tunes_only else build_tune_targets
-    targets = builder(measurement, target_values, settings)
-    vary = [xt.Vary(knob, step=1e-7) for knob in tune_knobs]
-    optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference, settings=settings,
-        action_results={measurement: target_values},
-        compute_metrics=compute_metrics, goal=goal,
-        print_metrics=print_metrics,
-        name='tunes',
-        vary=vary, targets=targets)
-    optimizer.measurement = measurement
-    optimizer.reference_measurement = target_values
-    optimizer.rcond = 0.
-    if response is None:
-        with measurement.ideal_probes(**twiss_kwargs):
-            response = optimizer.build_response()
-    elif tunes_only and isinstance(response, dict):
-        # Reuse the cached SVD for the usual layout. For an extended fit,
-        # select the physical tune rows and installed families by name.
-        layout = response['layout']
-        rows, columns = layout['rows'], layout['columns']
-        tunes = [target.tag for target in targets]
-        if rows != tunes or columns != list(tune_knobs):
-            if (any(rows.count(key) != 1 for key in tunes)
-                    or any(columns.count(key) != 1 for key in tune_knobs)):
-                raise ValueError('IP feedback requires qx, qy and each installed tune family exactly once')
-            response = response['matrix'][np.ix_([rows.index(key) for key in tunes],
-                                                 [columns.index(key) for key in tune_knobs])]
-    optimizer.set_response(response)
-    optimizer.tune_tol = settings.tune_tol
-
-    return optimizer
-
-
 def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
     """Install new family trims initialized to zero and return their names.
 
@@ -107,28 +45,12 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
     return knobs
 
 
-def compute_metrics(optimizer, tw, **fit_options):
-    reference = optimizer.reference
-    tunes = np.array([tw.qx, tw.qy])
-    return dict(tunes=tunes, tune_error=tunes - np.array([reference.qx, reference.qy]),
-                objective=optimizer.objective(tw, **fit_options))
-
-
-def tune_goal(tw, reference, *, tolerance, metrics=None):
-    if metrics is None:
-        error = np.array([tw.qx - reference.qx, tw.qy - reference.qy])
-    else:
-        error = metrics['tune_error']
-    return bool(np.all(np.abs(error) < tolerance))
-
-
-def goal(optimizer, tw, *, metrics=None):
-    return tune_goal(tw, optimizer.reference, tolerance=optimizer.tune_tol, metrics=metrics)
-
-
-def print_metrics(optimizer, tw, *, log=print):
-    m = optimizer.compute_metrics(tw)
-    log('Tunes:', m['tunes'], 'error', m['tune_error'])
+def build_tune_correction(line, reference, *, settings, measurement=None, response=None):
+    """Build the tune fit from a prepared response or probe the nominal families."""
+    with nominal_family_probes(line, 'tunes', response):
+        optimizer = build_tune_corr_optimizer(
+            line=line, reference=reference, settings=settings, measurement=measurement, response=response)
+    return TuneCorrection(line, optimizer=optimizer)
 
 
 class TuneCorrection(Correction):
@@ -214,3 +136,81 @@ class TuneCorrection(Correction):
         if best_twiss is not None:
             self.retain(best_measurement)
         return SimpleNamespace(twiss=best_twiss, report=report)
+
+
+def build_tune_targets(measurement, reference, settings):
+    return build_tune_preservation_targets(measurement, reference, settings)
+
+
+def build_tune_preservation_targets(measurement, reference, settings):
+    """IP feedback restores just the two tunes even if the global fit adds rows."""
+    return [measurement.target(key, value=reference[key], tol=settings.tune_tol, tag=key)
+            for key in ('qx', 'qy')]
+
+
+def build_tune_corr_optimizer(line, reference, *, settings=None, measurement=None,
+                              response=None, tune_knobs=None, tunes_only=False, **twiss_kwargs):
+    """Build tune correction; response accepts a raw matrix or exported Xdeps data."""
+    if settings is None:
+        settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
+    if tune_knobs is None:
+        tune_knobs = line.metadata['correction_knobs']['tunes']['knobs']
+    measurement = measurement or TuneMeasurement(line)
+    measurement.reference_twiss = reference
+    target_values = measurement.from_twiss(reference, ideal=True)
+    builder = build_tune_preservation_targets if tunes_only else build_tune_targets
+    targets = builder(measurement, target_values, settings)
+    vary = [xt.Vary(knob, step=1e-7) for knob in tune_knobs]
+    optimizer = CorrectionOptimizer(
+        line=line, reference_twiss=reference, settings=settings,
+        action_results={measurement: target_values},
+        compute_metrics=compute_metrics, goal=goal,
+        print_metrics=print_metrics,
+        name='tunes',
+        vary=vary, targets=targets)
+    optimizer.measurement = measurement
+    optimizer.reference_measurement = target_values
+    optimizer.rcond = 0.
+    if response is None:
+        with measurement.ideal_probes(**twiss_kwargs):
+            response = optimizer.build_response()
+    elif tunes_only and isinstance(response, dict):
+        # Reuse the cached SVD for the usual layout. For an extended fit,
+        # select the physical tune rows and installed families by name.
+        layout = response['layout']
+        rows, columns = layout['rows'], layout['columns']
+        tunes = [target.tag for target in targets]
+        if rows != tunes or columns != list(tune_knobs):
+            if (any(rows.count(key) != 1 for key in tunes)
+                    or any(columns.count(key) != 1 for key in tune_knobs)):
+                raise ValueError('IP feedback requires qx, qy and each installed tune family exactly once')
+            response = response['matrix'][np.ix_([rows.index(key) for key in tunes],
+                                                 [columns.index(key) for key in tune_knobs])]
+    optimizer.set_response(response)
+    optimizer.tune_tol = settings.tune_tol
+
+    return optimizer
+
+
+def compute_metrics(optimizer, tw, **fit_options):
+    reference = optimizer.reference
+    tunes = np.array([tw.qx, tw.qy])
+    return dict(tunes=tunes, tune_error=tunes - np.array([reference.qx, reference.qy]),
+                objective=optimizer.objective(tw, **fit_options))
+
+
+def tune_goal(tw, reference, *, tolerance, metrics=None):
+    if metrics is None:
+        error = np.array([tw.qx - reference.qx, tw.qy - reference.qy])
+    else:
+        error = metrics['tune_error']
+    return bool(np.all(np.abs(error) < tolerance))
+
+
+def goal(optimizer, tw, *, metrics=None):
+    return tune_goal(tw, optimizer.reference, tolerance=optimizer.tune_tol, metrics=metrics)
+
+
+def print_metrics(optimizer, tw, *, log=print):
+    m = optimizer.compute_metrics(tw)
+    log('Tunes:', m['tunes'], 'error', m['tune_error'])
