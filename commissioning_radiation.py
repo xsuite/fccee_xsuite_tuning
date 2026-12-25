@@ -1,17 +1,23 @@
-"""Fixed nominal taper, synchronous references and free-period commissioning optics."""
+"""Radiating line setup, fixed taper and synchronous and free-period optics."""
 
+import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 import xtrack as xt
 
-from radiation_tools import RADIATION_METHOD, STEPS_R_MATRIX, save_json
-from reference_optics import lattice_digest
+from progress_log import save_json
 
 
+RADIATION_METHOD = 'kick_as_co'
+STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9, dzeta=1e-7, ddelta=1e-8)
 GLOBAL_RESPONSES = 'global_responses_5d'
 TAPER_FIELDS = ('delta_taper', '_own_phase_taper')
+
+
+def lattice_digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def enable_mean_radiation(line):
@@ -95,3 +101,28 @@ def ip_twiss(line, reference):
     if not np.array_equal(tw.name, reference.twiss.name):
         raise ValueError('Observation ordering differs from nominal IP response')
     return tw
+
+
+def prepare_radiating_line(path, *, start="septum.p"):
+    """Prepare a private reload, accepting a saved Line or the nominal Environment."""
+    loaded = xt.load(path, with_progress=False)
+    line = loaded if isinstance(loaded, xt.Line) else loaded.z_p
+    configure_radiating_line(line, start=start)
+    tw = line.twiss(method='6d', radiation_method='full', chrom=False, steps_R_matrix=STEPS_R_MATRIX)
+    return line, tw
+
+
+def configure_radiating_line(line, *, start):
+    """Preserve the fixed taper on corrected machines and compensate the clean reference."""
+    line.twiss_default.clear()
+    line.cycle(name_first_element=start, inplace=True)
+    if line.tracker is None:
+        line.build_tracker()
+    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
+    if line.metadata.get('commissioning', {}).get('fixed_taper_sha256'):
+        line.configure_radiation(model='mean')
+        return
+    line.configure_radiation(model=None)
+    orbit = line.twiss4d(chrom=False)
+    line.configure_radiation(model='mean')
+    line.compensate_radiation_energy_loss(co_guess=orbit.particle_on_co)

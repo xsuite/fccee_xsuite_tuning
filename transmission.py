@@ -4,10 +4,16 @@ from pathlib import Path
 import hashlib
 
 import numpy as np
+import xtrack as xt
 from scipy.optimize import brentq
 
-from radiation_tools import (COORDINATES, STEPS_R_MATRIX, prepare_radiating_line,
-    gaussian_launch_map, replace_horizontal_dispersion, save_json)
+from commissioning_radiation import STEPS_R_MATRIX, prepare_radiating_line
+from progress_log import save_json
+
+
+COORDINATES = ('x', 'px', 'y', 'py', 'zeta', 'delta')
+MAX_CONTINUATION_STEP = 5e-4
+MIN_CONTINUATION_STEP = 1e-6
 
 
 @dataclass
@@ -70,6 +76,58 @@ def serializable(settings):
     for key in ('machine', 'nominal_reference', 'output_dir'):
         data[key] = str(Path(data[key]).resolve())
     return data
+
+
+def injection_optics(line, synchronous_twiss, offset):
+    """Continue the radiating orbit to the requested momentum without retuning RF.
+
+    5D optics closes x, px, y, py and delta, allowing zeta to slip per turn.
+    It is a launch reference, not a stationary off-energy 6D bunch.
+    """
+    current = float(synchronous_twiss.delta[0])
+    target = current + offset
+    tw = synchronous_twiss
+    reached = [current]
+    step = min(MAX_CONTINUATION_STEP, abs(offset))
+    while abs(target - current) > 1e-14:
+        trial = current + np.sign(target - current) * step
+        try:
+            candidate = line.twiss(method='5d', delta0=trial,
+                co_guess=tw.particle_on_co, radiation_method='full', chrom=False,
+                steps_R_matrix=STEPS_R_MATRIX)
+            if not np.all(np.isfinite([candidate.qx, candidate.qy, candidate.qs])):
+                raise ValueError('Nonfinite off-energy tunes')
+            np.testing.assert_allclose(candidate.delta[0], trial, atol=1e-10, rtol=0)
+        except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as err:
+            step /= 2
+            if step < MIN_CONTINUATION_STEP:
+                raise RuntimeError(f'Injection optics failed: target delta={target:+.8f}, '
+                                   f'last reached {current:+.8f}') from err
+            continue
+        tw, current = candidate, trial
+        reached.append(current)
+        print(f'Injection optics: delta={current:+.6f}, '
+              f'Qx={tw.qx:.6f}, Qy={tw.qy:.6f}', flush=True)
+        step = min(MAX_CONTINUATION_STEP, 2 * step, abs(target - current))
+    return tw, np.asarray(reached)
+
+
+def gaussian_launch_map(line,tw,settings):
+    """Physical response to the six independent unit Gaussian draws."""
+    basis=np.concatenate([np.eye(6),-np.eye(6)],axis=1)
+    p=line.build_particles(particle_on_co=tw.particle_on_co,W_matrix=tw.W_matrix[0],
+        gemitt_x=settings['gemitt_x'],gemitt_y=settings['gemitt_y'],
+        **dict(zip(('x_norm','px_norm','y_norm','py_norm'),basis[:4])),
+        zeta=float(tw.zeta[0])+settings['sigma_zeta']*basis[4],
+        delta=float(tw.delta[0])+settings['sigma_delta']*basis[5])
+    coords=np.array([np.asarray(getattr(p,k)) for k in COORDINATES])
+    return (coords[:,:6]-coords[:,6:])/2
+
+
+def replace_horizontal_dispersion(reference_map,dispersion,sigma_delta):
+    result=np.array(reference_map,copy=True)
+    result[:2,5]=np.asarray(dispersion)*sigma_delta
+    return result
 
 
 def solve_launch(settings):

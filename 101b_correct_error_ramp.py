@@ -12,7 +12,7 @@ from time import perf_counter
 from commissioning_settings import make_commissioning_settings, make_measurement_rngs
 from machine_preparation import prepare_machine
 from error_ramp_workflow import ErrorRampWorkflow
-from optics_scan import OpticsScan
+from reference_optics import OpticsScan
 from progress_log import start_progress_log
 
 

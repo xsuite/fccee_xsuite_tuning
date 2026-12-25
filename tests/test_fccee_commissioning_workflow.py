@@ -21,7 +21,7 @@ def problem(monkeypatch, tmp_path):
         summary[name] = dict(beta_factor=factor)
         (tmp_path/name).write_text(json.dumps(dict(nominal=factor, betx=.09*factor)))
     (tmp_path/'scan_summary.json').write_text(json.dumps(summary))
-    scan = importlib.import_module('optics_scan').OpticsScan(tmp_path)
+    scan = importlib.import_module('reference_optics').OpticsScan(tmp_path)
 
     class Line:
         def __init__(self):

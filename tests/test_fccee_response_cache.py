@@ -12,7 +12,8 @@ from test_fccee_orbit import orbit_problem
 def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
     import json
     from commissioning_settings import make_commissioning_settings
-    from reference_optics import global_metadata, lattice_digest, save_twiss
+    from commissioning_radiation import lattice_digest
+    from reference_optics import global_metadata, save_twiss
     from response_cache import OpticsResponseCache, save_responses
 
     _, line, reference, _, _, optimizers, _ = cleanup_problem
@@ -50,8 +51,8 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     from corr_chromatic_optics import ChromaticOpticsSettings
     from ip_references import (IPReference, ip_directory, load_ip_references, load_chromatic_optics_references,
                                chromatic_optics_directory, save_chromatic_optics_references)
-    from ip_response_cache import fingerprint, save
-    from reference_optics import lattice_digest
+    from response_cache import fingerprint, save_ip_response
+    from commissioning_radiation import lattice_digest
 
     lattice = tmp_path/'optics/fccee_z_lcc_nominal.json'
     lattice.parent.mkdir()
@@ -74,7 +75,7 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     spec = dict(inputs, knobs=['k'], delta0=.0017)
     save_chromatic_optics_references(clean, spec, settings=normal, ip_settings=ip)
     matrix = np.array([[1.], [2.]])
-    save(tmp_path/'normal_off_momentum_responses'/fingerprint(spec)/'response.npz', spec, matrix)
+    save_ip_response(tmp_path/'normal_off_momentum_responses'/fingerprint(spec)/'response.npz', spec, matrix)
     loaded, _, response, _ = load_chromatic_optics_references(tmp_path, normal, ip, clean)
     assert loaded is clean
     np.testing.assert_array_equal(response['matrix'], matrix)
@@ -212,3 +213,34 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
     monkeypatch.setattr(refs.MultiMomentumCorrection, 'off', changed)
     after = keys()
     assert after[0] == baseline[0] and all(after[i] != baseline[i] for i in (1, 2))
+
+
+def _sample_columns(columns, matrix):
+    import os
+    for key in ('OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'OMP_NUM_THREADS'):
+        assert os.environ[key] == '1'
+    return matrix[:, columns]
+
+
+def test_parallel_response_preserves_vary_order_and_thread_settings(monkeypatch):
+    import os
+    from ip_references import parallel_response
+
+    monkeypatch.setenv('OMP_NUM_THREADS', '4')
+    monkeypatch.delenv('VECLIB_MAXIMUM_THREADS', raising=False)
+    matrix = np.arange(15.).reshape(3, 5)
+    completed = []
+    actual = parallel_response(_sample_columns, matrix, shape=matrix.shape, workers=2,
+                               report=completed.append)
+    np.testing.assert_array_equal(actual, matrix)
+    assert completed[-1] == 5 and completed == sorted(set(completed))
+    assert os.environ['OMP_NUM_THREADS'] == '4'
+    assert 'VECLIB_MAXIMUM_THREADS' not in os.environ
+
+
+def test_parallel_response_rejects_invalid_columns():
+    from ip_references import parallel_response
+
+    with pytest.raises(ValueError, match='Invalid nominal response columns'):
+        parallel_response(_sample_columns, np.array([[np.nan]]), shape=(1, 1),
+                          workers=1, report=lambda done: None)

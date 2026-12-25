@@ -15,10 +15,9 @@ from types import SimpleNamespace
 from machine_preparation import prepare_nominal_machine
 from commissioning_correction import CommissioningCorrection
 from commissioning_settings import make_commissioning_settings
-from optics_scan import OpticsScan
 from response_cache import save_responses
-from reference_optics import global_metadata, lattice_digest, save_twiss
-from commissioning_radiation import GLOBAL_RESPONSES, prepare_fixed_taper
+from reference_optics import OpticsScan, global_metadata, save_twiss
+from commissioning_radiation import GLOBAL_RESPONSES, lattice_digest, prepare_fixed_taper
 
 
 HERE = Path(__file__).resolve().parent

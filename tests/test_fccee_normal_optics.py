@@ -8,7 +8,7 @@ import corr_chromatic_optics as normal
 from commissioning_settings import IPSettings
 from ip_references import IPReference
 from constraints import constrained_step
-from radiation_tools import report_json
+from progress_log import report_json
 
 
 def test_masked_objective_still_enforces_excluded_guard_rows():
@@ -187,7 +187,6 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
 
 
 def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, monkeypatch):
-    import chromatic_optics_workers
     from constraints import Constraint
 
     line = xt.Line()
@@ -224,7 +223,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
         return np.column_stack([normal.probe_chromatic_optics_column(ev, start, i)
                                 for i in range(len(ev.vary))])
 
-    monkeypatch.setattr(chromatic_optics_workers, 'measure_parallel', measure)
+    monkeypatch.setattr(normal, '_prepare_optics_matrix', measure)
     monkeypatch.setattr(normal, 'build_chromatic_optics_vary',
                         lambda *_: [xt.Vary('left', step=.125, weight=1.)])
     monkeypatch.setattr(normal, 'build_chromatic_optics_targets',
@@ -309,7 +308,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     np.testing.assert_array_equal(response['matrix'], [[0., 2.], [4., 2.]])
     ev, _ = correct(spec, response)
     assert ev.optimizer.n_objectives == len(ev.optimizer.targets) == 2
-    monkeypatch.setattr(chromatic_optics_workers, 'measure_parallel',
+    monkeypatch.setattr(normal, '_prepare_optics_matrix',
                         lambda *a, **kw: pytest.fail('Unexpected response probes'))
     loaded, cached = prepare(False)
     assert loaded == spec
@@ -323,3 +322,32 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     with pytest.raises(RuntimeError, match='probe failed'):
         normal.probe_chromatic_optics_column(ev, np.zeros(2), 0)
     np.testing.assert_array_equal(line.get(ev.knobs), np.zeros(2))
+
+
+def test_optics_worker_keeps_reference_and_checkpoints_columns(tmp_path, monkeypatch):
+    import json
+    from progress_log import save_json
+
+    kwargs = dict(delta0=.0017, radiation_method='kick_as_co')
+    save_json(tmp_path/'job.json', dict(reference_dir=str(tmp_path), twiss_kwargs=kwargs))
+    save_json(tmp_path/'spec.json', dict(knobs=['a', 'b', 'c', 'd', 'e']))
+    line = SimpleNamespace(get=lambda names: np.arange(len(names)))
+    monkeypatch.setattr(normal.xt, 'load', lambda *a, **kw: line)
+    monkeypatch.setattr(normal, 'enable_mean_radiation', lambda line: None)
+    monkeypatch.setattr(normal, 'reference_twiss', lambda line: object())
+    monkeypatch.setattr(normal, 'IPReference', lambda *args: SimpleNamespace())
+    monkeypatch.setattr(normal, 'nominal_feedback', lambda *args: object())
+
+    def build(line, ref, feedback, settings, ip_settings, spec, *, nominal):
+        assert nominal and ref.twiss_kwargs == kwargs
+        return SimpleNamespace(knobs=spec['knobs'], measurement=SimpleNamespace(readings=[0, 1]))
+
+    monkeypatch.setattr(normal, 'ChromaticOpticsCorrection', build)
+    monkeypatch.setattr(normal, 'probe_chromatic_optics_column',
+                        lambda ev, values, j: np.array([values[j], -values[j]]))
+    result = normal._optics_columns(slice(1, 5, 2), tmp_path, None, None)
+    np.testing.assert_array_equal(result, [[1., 3.], [-1., -3.]])
+    with np.load(tmp_path/'worker_1.npz') as saved:
+        np.testing.assert_array_equal(saved['indices'], [1, 3])
+        np.testing.assert_array_equal(saved['matrix'], result)
+    assert json.loads((tmp_path/'worker_1.json').read_text()) == dict(completed=2, last_column=3)

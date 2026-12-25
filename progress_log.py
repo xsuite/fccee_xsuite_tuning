@@ -1,4 +1,4 @@
-"""Small, append-only progress records for the local viewer; no machine reads."""
+"""JSON reports and append-only progress records for the local viewer."""
 
 import json
 import logging
@@ -13,16 +13,25 @@ import uuid
 OMIT = {'history', 'stages', 'settings', 'attempts', 'initial', 'polishing', 'correction', 'trials'}
 
 
-def json_value(value):
+def report_json(value, *, compact=False):
+    """Keep full diagnostics on disk and omit large histories from the live feed."""
     if isinstance(value, dict):
-        return {str(key): json_value(item) for key, item in value.items() if key not in OMIT}
+        if compact:
+            return {str(k): report_json(v, compact=True) for k, v in value.items() if k not in OMIT}
+        return {k: report_json(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [json_value(item) for item in value]
+        return [report_json(item, compact=compact) for item in value]
     if hasattr(value, 'tolist'):
-        return json_value(value.tolist())
+        return report_json(value.tolist(), compact=compact)
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
+
+
+def save_json(path, value):
+    temporary = path.with_suffix('.tmp.json')
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
+    temporary.replace(path)
 
 
 class ProgressLog(logging.Handler):
@@ -48,7 +57,7 @@ class ProgressLog(logging.Handler):
 
     def write(self, event):
         event.update(version=1, run_id=self.run_id)
-        self.stream.write(json.dumps(json_value(event), allow_nan=False) + '\n')
+        self.stream.write(json.dumps(report_json(event, compact=True), allow_nan=False) + '\n')
         self.stream.flush()
 
     def emit(self, record):

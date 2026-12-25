@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from measurement_helpers import SyntheticIPFeedback
 
-from joint_ip_cminus import coupling_and_gradient
+from corr_chromatic_dy_and_coupling import coupling_and_gradient
 from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
 
 
@@ -223,7 +223,7 @@ def test_phase_margin_requires_valid_bounds(margin, limits):
 
 
 def test_bpm_coupling_observable_gradient_and_tune_refresh():
-    from joint_ip_cminus import BPMCoupling
+    from corr_chromatic_dy_and_coupling import BPMCoupling
 
     rng = np.random.default_rng(76)
     values = rng.normal(size=28)*.002

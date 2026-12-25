@@ -10,14 +10,13 @@ import numpy as np
 import xtrack as xt
 
 from constraints import Constraint
-from ip_acquisition import (IPOpticsMeasurement, MultiMomentumCorrection, MultiMomentumMeasurement,
-                            check_inner_feedback, rms)
-from measurement import MultiMomentumAcquisition
-from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings
+from correction import MultiMomentumCorrection
+from corr_orbit import rms
+from measurement import IPOpticsMeasurement, MultiMomentumAcquisition, MultiMomentumMeasurement
+from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings, check_inner_feedback
 from ip_references import IPS, skew_response_spec
 from commissioning_radiation import ip_twiss, load_correction_line
 from correction_quality import ip_metrics, require_finite
-from joint_ip_cminus import BPMCoupling
 
 
 __all__ = [
@@ -510,3 +509,51 @@ def improves(old_failures, failures, old_violation, violation, cost, trial_cost)
         allowed.update(('c_minus', 'BPM RDT', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
     return (bool(old_failures) and names(failures) <= allowed
             and violation < .999 * old_violation and trial_cost < cost)
+
+
+# Phase-sensitive C- constraint on cached BPM RDTs (doc/rdt_cminus.tex).
+
+def coupling_and_gradient(components, tune_split):
+    """BPM average and its gradient in the three real RDT combinations.
+
+    For F=f1001 and G=f1010, F-G = x+i*y and F-conj(G) = x+i*z.
+    At a zero factor the square root is nonsmooth. Use zero contribution
+    to the search gradient there, retaining the exact value for the check.
+    """
+    x, y, z = components
+    a = x*x + y*y
+    b = x*x + z*z
+    p = np.sqrt(a*b)
+    den = 1 + 4*p
+    local = 4*tune_split*np.sqrt(p)/den
+    weight = local*(1-4*p)/(2*den*len(x))
+    wa = np.divide(weight, a, out=np.zeros_like(weight), where=a > 0)
+    wb = np.divide(weight, b, out=np.zeros_like(weight), where=b > 0)
+    return float(np.mean(local)), np.array([x*(wa+wb), y*wa, z*wb])
+
+
+class BPMCoupling:
+    """Predict |C-| from unweighted Re F, Im F, Re G, Im G at the BPMs."""
+
+    def __init__(self, twiss):
+        self.update_tunes(twiss)
+
+    def update_tunes(self, twiss):
+        # Freeze this momentum's split throughout the solve and gain trials.
+        self.tune_split = abs(twiss.qx % 1 - twiss.qy % 1)
+        if not np.isfinite(self.tune_split) or self.tune_split <= 0:
+            raise ValueError('Invalid C- tune split')
+        self._values = None
+
+    def __call__(self, values):
+        if self._values is None or not np.array_equal(values, self._values):
+            fr, fi, gr, gi = np.split(values, 4)
+            components = (fr - gr, fi - gi, fi + gi)
+            self._value, self._gradient = coupling_and_gradient(components, self.tune_split)
+            self._values = values.copy()
+        return self._value
+
+    def gradient(self, values):
+        self(values)
+        dx, dy, dz = self._gradient
+        return np.concatenate([dx, dy + dz, -dx, dz - dy])

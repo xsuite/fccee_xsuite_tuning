@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
-from bpm_readout import alignment_refs as _alignment_refs, aligned_positions as _aligned_positions
+from measurement import alignment_refs as _alignment_refs, aligned_positions as _aligned_positions
 from correction_optimizer import CorrectionOptimizer
 from response_builders import trajectory_response
 

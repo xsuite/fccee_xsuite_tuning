@@ -3,6 +3,7 @@
 Responses are prepared on the clean reference only. Actual trials restore the
 BPM orbit and tunes and must pass independently evaluated optics guards.
 """
+from contextlib import redirect_stderr, redirect_stdout
 from copy import copy
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -12,13 +13,16 @@ import re
 import numpy as np
 import xtrack as xt
 from commissioning_settings import commissioning_ip_settings
-from commissioning_radiation import ip_twiss
-from ip_references import chromatic_probe_fingerprint, nominal_ip_line, nominal_feedback
+from commissioning_radiation import enable_mean_radiation, ip_twiss, reference_twiss
+from ip_references import (IPReference, chromatic_probe_fingerprint, nominal_ip_line,
+                           nominal_feedback, parallel_response)
+from progress_log import save_json
 from correction_progress import optics_event
 from constraints import Constraint
-from ip_acquisition import IPOpticsMeasurement, MultiMomentumCorrection, MultiMomentumMeasurement, rms
-from measurement import MultiMomentumAcquisition
-import ip_response_cache as cache
+from correction import MultiMomentumCorrection
+from corr_orbit import rms
+from measurement import IPOpticsMeasurement, MultiMomentumAcquisition, MultiMomentumMeasurement
+import response_cache as cache
 from correction_quality import ip_metrics, target_issues, regressions, require_finite, warning_issues
 
 
@@ -248,22 +252,24 @@ def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_setti
     line, clean = nominal_ip_line(reference_dir, ip_settings)
     evaluation = ChromaticOpticsCorrection(line, clean, nominal_feedback(line, clean),
                                           settings, ip_settings, nominal=True)
-    spec=evaluation.spec
-    root = reference_dir/'normal_off_momentum_responses'
-    directory = root/cache.fingerprint(spec)
+    spec = evaluation.spec
+    directory = reference_dir/'normal_off_momentum_responses'/cache.fingerprint(spec)
     path = directory/'response.npz'
     if path.exists():
-        response = cache.load(path, spec)
+        response = cache.load_ip_response(path, spec)
         optics_event('cached', 'Loaded nominal normal-quadrupole response', cache=str(path), columns=len(evaluation.knobs))
         return clean, spec, response, path
     if not allow_build:
         raise FileNotFoundError(f'Missing compatible chromatic optics cache: {path}. Run 100d_prepare_off_momentum_responses.py first; correction never builds responses.')
-    from chromatic_optics_workers import measure_parallel
-    matrix=measure_parallel(evaluation,directory,settings,ip_settings,
-        report=lambda done,total:optics_event('preparing_response',f'Chromatic optics response: {done}/{total}',completed=done,total=total))
-    response=cache.save(path,spec,matrix)
-    optics_event('cached','Normal-quadrupole response ready',cache=str(path),columns=len(evaluation.knobs))
-    return clean,spec,response,path
+
+    import fcntl
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory/'prepare.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        matrix = _prepare_optics_matrix(evaluation, directory)
+        response = cache.save_ip_response(path, spec, matrix)
+    optics_event('cached', 'Normal-quadrupole response ready', cache=str(path), columns=len(evaluation.knobs))
+    return clean, spec, response, path
 
 
 def validate_chromatic_optics_input(correction, report):
@@ -469,10 +475,60 @@ def probe_chromatic_optics_column(evaluation, values, index):
         evaluation.set(values)
 
 
+def _prepare_optics_matrix(evaluation, directory):
+    """Keep the parent's exact local momentum and a checkpoint for each worker."""
+    settings, ip_settings = evaluation.settings, evaluation.ip_settings
+    reference = evaluation.reference
+    evaluation.line.to_json(directory/'nominal.json.gz')
+    save_json(directory/'spec.json', evaluation.spec)
+    save_json(directory/'job.json', dict(reference_dir=str(reference.reference_dir.resolve()),
+        twiss_kwargs=reference.twiss_kwargs, settings=asdict(settings), ip_settings=asdict(ip_settings)))
+    total = len(evaluation.knobs)
+    progress_files = []
+    for i in range(min(settings.response_workers, total)):
+        path = directory/f'worker_{i}.json'
+        path.unlink(missing_ok=True)
+        path.with_suffix('.npz').unlink(missing_ok=True)
+        progress_files.append(path)
+
+    def report(done):
+        optics_event('preparing_response', f'Chromatic optics response: {done}/{total}',
+                     completed=done, total=total)
+
+    report(0)
+    return parallel_response(_optics_columns, directory, settings, ip_settings,
+                             shape=(len(evaluation.measurement.readings), total),
+                             workers=settings.response_workers, report=report,
+                             progress_files=progress_files)
+
+
+def _optics_columns(columns, directory, settings, ip_settings):
+    worker = directory/f'worker_{columns.start}'
+    with worker.with_suffix('.log').open('w') as stream, redirect_stdout(stream), redirect_stderr(stream):
+        job = json.loads((directory/'job.json').read_text())
+        spec = json.loads((directory/'spec.json').read_text())
+        line = xt.load(directory/'nominal.json.gz', with_progress=False)
+        enable_mean_radiation(line)
+        reference = IPReference(reference_twiss(line), Path(job['reference_dir']))
+        reference.twiss_kwargs = job['twiss_kwargs']
+        evaluation = ChromaticOpticsCorrection(line, reference, nominal_feedback(line, reference),
+                                               settings, ip_settings, spec, nominal=True)
+        values = np.array(line.get(evaluation.knobs), float)
+        indices = range(len(values))[columns]
+        matrix = np.empty((len(evaluation.measurement.readings), len(indices)))
+        for i, j in enumerate(indices, 1):
+            matrix[:, i-1] = probe_chromatic_optics_column(evaluation, values, j)
+            np.savez_compressed(worker.with_suffix('.npz'), indices=indices[:i], matrix=matrix[:, :i])
+            save_json(worker.with_suffix('.json'), dict(completed=i, last_column=j))
+            print(f'Column {j+1}/{len(values)}', flush=True)
+        return matrix
+
+
 def chromatic_optics_implementation():
     """Check probe definitions before starting a seed and the actual layout at binding."""
     return chromatic_probe_fingerprint(
         ChromaticOpticsCorrection.__init__, ChromaticOpticsMeasurement, probe_chromatic_optics_column,
+        _optics_columns,
         build_chromatic_optics_targets, build_chromatic_optics_vary, build_chromatic_optics_constraints)
 
 

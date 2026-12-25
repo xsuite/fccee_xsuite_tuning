@@ -11,8 +11,7 @@ from commissioning_correction import CommissioningCorrection
 from corr_coupling import CouplingMeasurement
 from corr_optics import PhaseOpticsMeasurement
 from corr_tune import TuneMeasurement
-from ip_acquisition import IPOpticsMeasurement
-from measurement import Acquisition, DispersionMeasurement, MultiMomentumAcquisition
+from measurement import Acquisition, DispersionMeasurement, IPOpticsMeasurement, MultiMomentumAcquisition
 
 
 def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):

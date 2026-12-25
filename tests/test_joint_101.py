@@ -15,7 +15,7 @@ from correction_quality import record_joint_quality
 from commissioning_settings import commissioning_ip_settings, commissioning_joint_fit
 from corr_chromatic_dy_and_coupling import skew_preservation_settings
 import corr_chromatic_optics as normal
-import ip_response_cache as cache
+import response_cache as cache
 
 
 def ip_workflow(line, directory, ip, fit):
@@ -77,7 +77,7 @@ def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_pa
     name = 'chromatic_dy_and_coupling'
     spec = dict(stage=name)
     path = tmp_path/'ip_responses'/cache.fingerprint(spec)/f'{name}.npz'
-    cache.save(path, spec, matrix)
+    cache.save_ip_response(path, spec, matrix)
     _, responses, definitions = ip_references.prepare_ip_responses(tmp_path, allow_build=False)
     assert stages == ['waist', 'chromatic_dy_and_coupling']
     np.testing.assert_array_equal(responses['chromatic_dy_and_coupling']['matrix'], matrix)

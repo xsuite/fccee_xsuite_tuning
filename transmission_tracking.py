@@ -7,16 +7,54 @@ from pathlib import Path
 from time import perf_counter
 import hashlib
 import json
+import math
 import numpy as np
 import xobjects as xo
 import xtrack as xt
 import xfields as xf
 from matplotlib.backends.backend_pdf import PdfPages
-from radiation_tools import (COORDINATES, STEPS_R_MATRIX, prepare_radiating_line,
-    injection_optics, gaussian_launch_map, replace_horizontal_dispersion,
-    snapshot, save_json, beam_sample)
-from tracking_aperture import install_start_aperture
+from commissioning_radiation import STEPS_R_MATRIX, prepare_radiating_line
+from progress_log import save_json
+from transmission import COORDINATES, injection_optics, gaussian_launch_map, replace_horizontal_dispersion
 from transmission_plots import plot_ip_stats, plot_profile
+
+
+DEFAULT_APERTURE_RADIUS = .025  # Metres; centred on the design orbit.
+APERTURE_NAME = 'tracking_start_aperture'
+
+
+def install_start_aperture(line, radius=DEFAULT_APERTURE_RADIUS, *, start):
+    """Insert a circular limit at the already-cycled line's entrance.
+
+    The limit is first in tracking order, including on the first turn. Existing
+    apertures are retained. The caller builds its tracker after insertion.
+    """
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError('Tracking aperture radius must be finite and positive')
+    if APERTURE_NAME in line.element_names:
+        raise ValueError(f'{APERTURE_NAME} already exists in the analysis line')
+    line.insert(APERTURE_NAME, xt.LimitEllipse(a=radius, b=radius), at=0)
+    line.cycle(name_first_element=APERTURE_NAME, inplace=True)
+    return dict(element=APERTURE_NAME, location=start, radius_m=float(radius),
+                center_x_m=0., center_y_m=0., shape='circle',
+                loss_condition='x**2 + y**2 > radius_m**2')
+
+
+def snapshot(particles):
+    """Keep all coordinates and losses in launch order despite reordering."""
+    order = np.argsort(np.asarray(particles.particle_id))
+    return {key: np.asarray(getattr(particles, key))[order].copy()
+            for key in (*COORDINATES, 'particle_id', 'state', 'at_turn', 'at_element')}
+
+
+def beam_sample(particles, turn):
+    mask = np.asarray(particles.state) > 0
+    row = dict(turn=int(turn), surviving_particles=int(mask.sum()))
+    for key in ('x', 'y', 'zeta'):
+        values = np.asarray(getattr(particles, key))[mask]
+        row['mean_' + key] = float(np.mean(values)) if len(values) else None
+        row['sigma_' + key] = float(np.std(values)) if len(values) else None
+    return row
 
 
 def track(settings, geometry):

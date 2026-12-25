@@ -4,9 +4,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, correction_twiss,
-                                     load_correction_line, prepare_fixed_taper)
-from radiation_tools import configure_radiating_line
+from commissioning_radiation import (GLOBAL_RESPONSES, apply_fixed_taper, configure_radiating_line,
+                                     correction_twiss, load_correction_line, prepare_fixed_taper)
 
 
 def test_taper_transfers_by_name_and_survives_reload(tmp_path, monkeypatch):

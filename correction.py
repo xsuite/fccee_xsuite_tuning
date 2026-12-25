@@ -6,8 +6,15 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
+from correction_optimizer import CorrectionOptimizer
+from measurement import MultiMomentumAcquisition
+
 
 logger = logging.getLogger(__name__)
+
+
+IP_GAINS = (1., .5, .25, .125, .0625)
+IP_KNOB_REGULARIZATION_WEIGHT = .03
 
 
 class Correction:
@@ -492,3 +499,83 @@ class Correction:
             raise ValueError('Full-Twiss orbit is outside the BPM bounds')
         if self.validate_reading is not None:
             self.validate_reading(measured)
+
+
+class MultiMomentumCorrection(Correction):
+    """Acquire the full scan with feedback applied only on momentum."""
+
+    default_gains = IP_GAINS
+    knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
+    trial_errors = (ValueError, RuntimeError)
+    retry_set_errors = False
+    error_format = staticmethod(repr)
+
+    def _scan_options(self, dk, current_cost):
+        return {} if current_cost is None else dict(current_cost=current_cost)
+
+    def _goal(self, measured):
+        # The chromatic fits check the physical limits only after minimization.
+        return False
+
+    def build_optimizer(self, response, *, name, reference_twiss, settings, goal):
+        """Bind the declared rows and nominal response to the retained reading."""
+        measurement = self.measurement
+        if response['matrix'].shape != (len(measurement.readings), len(measurement.vary)):
+            raise ValueError(f'Incompatible {name} response shape')
+        optimizer = CorrectionOptimizer(
+            line=self.line, name=name, reference_twiss=reference_twiss, settings=settings,
+            vary=measurement.vary, targets=measurement.objectives, constraints=measurement.constraints,
+            action_results={measurement: self.measured}, goal=goal,
+            compute_metrics=lambda opt, measured: opt.correction.metrics(measured))
+        optimizer.correction = self
+
+        # Restore physical derivatives in optimizer order before Xdeps applies weights.
+        order = [target.tar[1] for target in optimizer.targets]
+        matrix = response['matrix'][order]
+        matrix *= measurement.scales[order, None]
+        matrix /= [v.weight for v in measurement.vary]
+        optimizer.set_response(matrix)
+        self.optimizer = optimizer
+        return optimizer
+
+    def evaluate(self, *, ideal=False):
+        """Return normalized rows for a finite-difference response probe."""
+        self.retain(self.measure(ideal=ideal))
+        return self.measured.value / self.measurement.scales
+
+    def metrics(self, measured=None):
+        """Share diagnostics across guards and reports for this stage's reading."""
+        measured = self.measured if measured is None else measured
+        if measured.metrics is None:
+            measured.metrics = self._compute_metrics(measured)
+        return measured.metrics
+
+    def off(self, sync, *, offsets=None):
+        offsets = self.settings.momentum_offsets if offsets is None else offsets
+        kw = self.reference.twiss_kwargs
+        return {d: self.line.twiss(method='5d', delta0=kw['delta0'] + d,
+                    co_guess=sync.particle_on_co, radiation_method=kw['radiation_method'],
+                    chrom=False, coupling_edw_teng=True, steps_R_matrix=kw['steps_R_matrix'])
+                for d in offsets}
+
+    def scan(self, sync, *, off=None, iterations=(), ideal=False):
+        if off is None:
+            off = self.off(sync)
+        acquisition = MultiMomentumAcquisition({0.: sync, **off}, ideal=ideal)
+        return self.capture_settings(acquisition, iterations=iterations)
+
+    def measure(self, *, ideal=False):
+        return self.measurement.read(self.acquire(ideal=ideal))
+
+    def acquire(self, *, ideal=False):
+        sync, iterations = self.feedback.correct()
+        return self.scan(sync, iterations=iterations, ideal=ideal)
+
+    def set(self, values):
+        self.feedback.reset()
+        self.line.set(self.knobs, values)
+
+    def retain(self, measured):
+        super().retain(measured)
+        self.last_off = {d: state.twiss for d, state in measured.acquisition.items() if d != 0.}
+        self.last_feedback = measured.feedback

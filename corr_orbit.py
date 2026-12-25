@@ -5,8 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
-from bpm_readout import alignment_refs, aligned_positions
-from measurement import Measurement
+from measurement import Measurement, alignment_refs, aligned_positions
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from response_builders import orbit_response

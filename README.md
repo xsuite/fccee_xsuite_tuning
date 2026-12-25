@@ -48,6 +48,13 @@ Rebuild dependent stages when upstream optics or responses change. For example,
 changing the global orbit response affects the nominal feedback in both 100c
 and 100d. None of the preparation steps needs a machine-error seed.
 
+[reference_optics.py](reference_optics.py) prepares the nominal working point,
+interpolates the squeeze strengths and stores Twiss tables.
+[response_cache.py](response_cache.py) reads and writes global and IP response
+matrices. The three IP fits use [parallel_response](ip_references.py) to
+divide the columns among independent nominal lines and restore their Vary
+order. The worker count is set by `response_workers` in 100c and 100d.
+
 Edit `SEED`, `OUTPUT_DIR` and the threading settings at the top of
 [101_correct.py](101_correct.py). Choose a fresh output directory to keep a
 previous run. Starting 101 removes any old `final_machine.json.gz` there.
@@ -206,7 +213,7 @@ Both take the tune correction as their first argument.
 
 Each stage defines its measurement below the public entry points. Shared
 beta and dispersion readings live in [measurement.py](measurement.py).
-The three IP stages use [IPOpticsMeasurement](ip_acquisition.py) to combine
+The three IP stages use [IPOpticsMeasurement](measurement.py) to combine
 the individual readings at each momentum.
 
 - **Installation.** [Machine preparation](machine_preparation.py) calls the
@@ -306,7 +313,7 @@ A constraint bounds a predicted reading. For example, an RMS bound on
 a group of N rows limits the squared distance from its center to N times
 the squared limit. A row used only in a constraint has no contribution
 to the objective. See [constraints.py](constraints.py) for the prediction
-and [joint_ip_cminus.py](joint_ip_cminus.py) for the phase-sensitive C⁻ check.
+and [BPMCoupling](corr_chromatic_dy_and_coupling.py) for the phase-sensitive C⁻ check.
 
 ## Change a fit
 
@@ -320,7 +327,7 @@ responses and check that a step from a saved reading follows the new fit.
   [coupling](corr_coupling.py) and the [response equations](doc/response_matrices.pdf).
   Threading first selects causally reachable BPMs for each section.
 - **Numerical probes** use the declared vary steps and read the declared
-  targets. Both chromatic fits use [MultiMomentumMeasurement](ip_acquisition.py).
+  targets. Both chromatic fits use [MultiMomentumMeasurement](measurement.py).
   Use `measurement.targets` for an objective and `measurement.rows` for a
   constraint. Reuse a group name to share its readings.
 - **New observables** may need a [measurement](measurement.py) and

@@ -7,7 +7,7 @@ import logging
 from time import perf_counter
 
 from correction_quality import warning_issues
-from radiation_tools import report_json, save_json
+from progress_log import report_json, save_json
 
 
 IP_STAGES = ['waist', 'chromatic_dy_and_coupling']

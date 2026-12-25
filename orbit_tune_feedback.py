@@ -264,6 +264,16 @@ class IPFeedbackSettings(FeedbackSettings):
 CHROMATIC_FEEDBACK = IPFeedbackSettings(tune_tolerance=1e-6, orbit_tolerance_m=1e-9)
 
 
+def check_inner_feedback(iterations):
+    """Check the tight orbit and tune tolerances used by waist and nominal skew probes."""
+    final = iterations[-1]
+    orbit_error = max(final['orbit']['after'].values())
+    tune_error = max(abs(v) for v in final['tune_error'])
+    if orbit_error > 1e-9 or tune_error > 1e-7:
+        raise RuntimeError(f'Inner correction failed: orbit RMS={orbit_error:g}, tune error={tune_error:g}')
+    return final
+
+
 class IPOrbitTuneFeedback(OrbitTuneFeedback):
     """Restore the incoming lattice-frame orbit and tunes using the nominal responses."""
 

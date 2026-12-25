@@ -10,7 +10,8 @@ from commissioning_settings import IPSettings
 import corr_waist
 from corr_waist import build_waist_corr_optimizer
 from correction_optimizer import CorrectionOptimizer
-import ip_response_cache as cache
+import response_cache as cache
+from ip_references import measure_response
 
 
 def waist_problem(monkeypatch, *, settings=None):
@@ -478,16 +479,16 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
     state=values.copy()
     def setter(v):state[:]=v
     def evaluate():return a@state
-    jac=cache.measure(setter,evaluate,values,scales,report=lambda _:None)
+    jac=measure_response(setter,evaluate,values,scales,report=lambda _:None)
     np.testing.assert_allclose(jac,a*scales)
     np.testing.assert_array_equal(state,values)
     path=tmp_path/'response.npz';spec=dict(reference='a',knobs=['a','b','c','d'])
-    cache.save(path,spec,jac);response=cache.load(path,spec)
-    with pytest.raises(ValueError,match='mismatch'):cache.load(path,dict(spec,reference='b'))
+    cache.save_ip_response(path,spec,jac);response=cache.load_ip_response(path,spec)
+    with pytest.raises(ValueError,match='mismatch'):cache.load_ip_response(path,dict(spec,reference='b'))
     np.testing.assert_array_equal(response['matrix'],jac)
     def fail():raise RuntimeError('Twiss failed')
     with pytest.raises(RuntimeError):
-        cache.measure(setter,fail,values,scales)
+        measure_response(setter,fail,values,scales)
     np.testing.assert_array_equal(state,values)
 
 
@@ -687,7 +688,7 @@ def test_ip_reference_is_shared_by_independent_lines(tmp_path):
 
 
 def test_off_momentum_offsets_follow_local_synchronous_momentum():
-    from ip_acquisition import MultiMomentumCorrection
+    from correction import MultiMomentumCorrection
     calls=[]
     def twiss(**kwargs):
         calls.append(kwargs)

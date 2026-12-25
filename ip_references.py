@@ -1,33 +1,31 @@
 """Offline radiating reference optics and the response definitions used by 101."""
 
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 import inspect
 import json
 from multiprocessing import get_context
+import os
 from pathlib import Path
 
 import numpy as np
 import xtrack as xt
 
-import ip_response_cache as cache
+import response_cache as cache
 from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
-from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix, waist_probe_sources
+from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_probe_sources
 from corr_orbit import OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer
 from corr_tune import TuneMeasurement, build_tune_corr_optimizer
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
-from correction import Correction
+from correction import Correction, MultiMomentumCorrection
 from correction_optimizer import CorrectionOptimizer
 from correction_progress import IP_STAGES, ip_event
-from ip_acquisition import (ChromaticOpticsReading, IPOpticsMeasurement, MultiMomentumCorrection,
-                            MultiMomentumMeasurement)
+from measurement import ChromaticOpticsReading, IPOpticsMeasurement, MultiMomentumMeasurement
 from machine_preparation import prepare_nominal_machine
-from optics_scan import OpticsScan
-from radiation_tools import STEPS_R_MATRIX, save_json
-from reference_optics import lattice_digest, load_twiss, save_twiss
-from response_cache import CachedResponses, save_optimizer_responses
-from commissioning_radiation import (GLOBAL_RESPONSES, RADIATION_METHOD, apply_fixed_taper,
-                                     correction_kwargs, ip_twiss, reference_twiss)
+from progress_log import save_json
+from reference_optics import OpticsScan, load_twiss, save_twiss
+from commissioning_radiation import (GLOBAL_RESPONSES, RADIATION_METHOD, STEPS_R_MATRIX, apply_fixed_taper,
+                                     correction_kwargs, ip_twiss, lattice_digest, reference_twiss)
 
 IPS = ['ipa', 'ipd', 'ipg', 'ipj']
 
@@ -67,8 +65,8 @@ def nominal_feedback(line, reference, responses=None):
 
 def orbit_response_data(reference_dir):
     """Bind both inner corrections to the nominal beta-star cache from 100b."""
-    cache = CachedResponses(Path(reference_dir) / GLOBAL_RESPONSES / 'optics_000')
-    return {key: cache[key] for key in ('orbit_x', 'orbit_y', 'tunes')}
+    responses = cache.CachedResponses(Path(reference_dir) / GLOBAL_RESPONSES / 'optics_000')
+    return {key: responses[key] for key in ('orbit_x', 'orbit_y', 'tunes')}
 
 
 # These declarations also affect every nominal IP response probe.
@@ -89,7 +87,7 @@ def probe_fingerprint(*sources):
     from corr_coupling import CouplingMeasurement
     from corr_optics import PhaseMeasurement
     from measurement import Acquisition, BetaMeasurement, DispersionMeasurement, Measurement
-    common = (IPReference, ip_twiss, correction_kwargs, reference_twiss, nominal_ip_line,
+    common = (IPReference, ip_twiss, correction_kwargs, reference_twiss, nominal_ip_line, parallel_response,
               nominal_feedback, *FEEDBACK_SOURCES, *RETAINED_STATE_SOURCES,
               Acquisition, Measurement, IPOpticsMeasurement, BetaMeasurement, CouplingMeasurement,
               DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, TuneMeasurement)
@@ -118,12 +116,12 @@ def reference_inputs(directory, settings):
 
 
 def waist_implementation():
-    return probe_fingerprint(*waist_probe_sources())
+    return probe_fingerprint(*waist_probe_sources(), _waist_columns, prepare_waist_matrix)
 
 
 def skew_implementation():
     from corr_chromatic_dy_and_coupling import skew_probe_sources
-    return chromatic_probe_fingerprint(*skew_probe_sources(), cache.measure, nominal_chromatic_evaluation,
+    return chromatic_probe_fingerprint(*skew_probe_sources(), measure_response, nominal_chromatic_evaluation,
                                        measure_chromatic_columns, _chromatic_columns)
 
 
@@ -141,6 +139,71 @@ def waist_spec(response):
                 layout_sha256=cache.fingerprint(layout), **response['metadata'])
 
 
+def parallel_response(worker, *args, shape, workers, report, progress_files=None):
+    """Probe interleaved columns on independent nominal lines, in Vary order."""
+    total = shape[1]
+    count = min(workers, total)
+    if count < 1:
+        raise ValueError('Expected at least one worker and response column')
+    matrix = np.empty(shape)
+    slices = [slice(i, total, count) for i in range(count)]
+    with ProcessPoolExecutor(count, mp_context=get_context('spawn')) as pool:
+        # Limit BLAS before the child imports NumPy. Restore the parent's environment.
+        threads = ('OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'OMP_NUM_THREADS')
+        previous = {key: os.environ.get(key) for key in threads}
+        try:
+            os.environ.update(dict.fromkeys(threads, '1'))
+            jobs = {pool.submit(worker, columns, *args): columns for columns in slices}
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+        pending = set(jobs)
+        completed = reported = 0
+        while pending:
+            done, pending = wait(pending, timeout=3 if progress_files else None,
+                                 return_when=FIRST_COMPLETED)
+            for job in done:
+                columns = jobs[job]
+                block = job.result()
+                if block.shape != matrix[:, columns].shape or not np.isfinite(block).all():
+                    raise ValueError(f'Invalid nominal response columns {columns}')
+                matrix[:, columns] = block
+                completed += block.shape[1]
+            # Long optics probes publish checkpoints before an entire block is ready.
+            progress = completed
+            if progress_files and pending:
+                progress = sum(json.loads(path.read_text())['completed']
+                               for path in progress_files if path.exists())
+            if progress > reported:
+                report(progress)
+                reported = progress
+    return matrix
+
+
+def _waist_columns(columns, reference_dir, settings, rows, probes):
+    line, reference = nominal_ip_line(reference_dir, settings)
+    feedback = nominal_feedback(line, reference)
+    opt = build_waist_corr_optimizer(line, reference, feedback, feedback.base,
+                                     settings=settings, columns=columns, ideal=True)
+    if tuple(t.tag for t in opt.targets) != rows or [(v.name, v.step) for v in opt.vary] != probes[columns]:
+        raise ValueError('Waist worker targets or probes differ')
+    return measure_waist_response(opt)
+
+
+def prepare_waist_matrix(optimizer, settings, report):
+    if min(settings.response_workers, len(optimizer.vary)) == 1:
+        return measure_waist_response(optimizer)
+    rows = tuple(t.tag for t in optimizer.targets)
+    probes = [(v.name, v.step) for v in optimizer.vary]
+    return parallel_response(_waist_columns, optimizer.correction.reference.reference_dir,
+                             settings, rows, probes, shape=(len(rows), len(probes)),
+                             workers=settings.response_workers, report=report)
+
+
 def prepare_waist_response(optimizer, *, settings, allow_build, event):
     """Prepare the actual Xdeps response, including the factors used during correction."""
     reference = optimizer.correction.reference
@@ -151,7 +214,7 @@ def prepare_waist_response(optimizer, *, settings, allow_build, event):
                     radiation_method=reference.twiss_kwargs['radiation_method'], delta0=reference.twiss_kwargs['delta0'],
                     reference_tunes=[reference.twiss.qx, reference.twiss.qy, reference.twiss.qs])
     if (directory/'responses.json').is_file():
-        response = CachedResponses(directory)['waist']
+        response = cache.CachedResponses(directory)['waist']
         if response['metadata'] != metadata:
             raise ValueError('Waist probe settings differ. Run 100c_prepare_ip_responses.py.')
         optimizer.set_response(response)
@@ -166,7 +229,7 @@ def prepare_waist_response(optimizer, *, settings, allow_build, event):
         optimizer.set_response(prepare_waist_matrix(optimizer, settings, report))
         optimizer.response.metadata.update(metadata)
         directory.mkdir(parents=True, exist_ok=True)
-        save_optimizer_responses(directory, {'waist': optimizer})
+        cache.save_optimizer_responses(directory, {'waist': optimizer})
         response = optimizer.response.to_dict(include_svd=True)
         event('waist', 'cached', 'Prepared nominal IP waist response', completed=len(steps), total=len(steps))
     return response, waist_spec(response)
@@ -178,7 +241,29 @@ def nominal_chromatic_evaluation(line, reference, feedback, settings):
                                            commissioning_joint_fit(make_commissioning_settings()), nominal=True)
 
 
-def measure_chromatic_columns(ev, columns, report):
+def measure_response(set_values, evaluate, values, scales, step=.25, report=None):
+    """Centered response to dimensionless knob changes; always restore magnets."""
+    columns = []
+    try:
+        for j in range(len(values)):
+            offset = np.zeros(len(values))
+            offset[j] = step * scales[j]
+            set_values(values + offset)
+            plus = evaluate()
+            set_values(values - offset)
+            minus = evaluate()
+            columns.append((plus - minus) / (2 * step))
+            if report is not None:
+                report(j+1)
+    finally:
+        set_values(values)
+    matrix = np.array(columns).T
+    if not np.all(np.isfinite(matrix)):
+        raise ValueError('Nonfinite response')
+    return matrix
+
+
+def measure_chromatic_columns(ev, columns, report=None):
     """Probe physical Vary steps, returning normalized rows per unit scaled trim."""
     values = np.array(ev.line.get(ev.knobs), float)
     selected = ev.measurement.vary[columns]
@@ -191,15 +276,17 @@ def measure_chromatic_columns(ev, columns, report):
         trial[columns] = probe
         ev.set(trial)
 
-    matrix = cache.measure(set_values, ev.evaluate, values[columns], steps, step=1., report=report)
+    matrix = measure_response(set_values, ev.evaluate, values[columns], steps, step=1., report=report)
     return matrix * (np.array([v.weight for v in selected]) / steps)
 
 
-def _chromatic_columns(reference_dir, settings, columns):
+def _chromatic_columns(columns, reference_dir, settings, spec):
     line, reference = nominal_ip_line(reference_dir, settings)
     feedback = nominal_feedback(line, reference)
     ev = nominal_chromatic_evaluation(line, reference, feedback, settings)
-    return ev.spec, measure_chromatic_columns(ev, columns, lambda message: None)
+    if ev.spec != spec:
+        raise ValueError('Chromatic Dy and coupling worker definitions differ')
+    return measure_chromatic_columns(ev, columns)
 
 
 def prepare_chromatic_dy_and_coupling_response(line, reference, feedback, settings, *, allow_build, event):
@@ -208,34 +295,23 @@ def prepare_chromatic_dy_and_coupling_response(line, reference, feedback, settin
     directory = reference.reference_dir/'ip_responses'/cache.fingerprint(ev.spec)
     path = directory/f'{stage}.npz'
     if path.exists():
-        response = cache.load(path, ev.spec)
+        response = cache.load_ip_response(path, ev.spec)
     else:
         if not allow_build:
             raise FileNotFoundError(f'Missing {path}. Run 100c_prepare_ip_responses.py first.')
         total = len(ev.knobs)
-        completed = 0
 
-        def progress(count):
-            nonlocal completed
-            completed += count
+        def progress(completed):
             event(stage, 'calibrating', 'Preparing nominal IP response', completed=completed, total=total)
 
         progress(0)
-        count = min(settings.response_workers, total)
-        if count == 1:
-            matrix = measure_chromatic_columns(ev, slice(None), lambda message: progress(1))
+        if min(settings.response_workers, total) == 1:
+            matrix = measure_chromatic_columns(ev, slice(None), progress)
         else:
-            matrix = np.empty((len(ev.measurement.readings), total))
-            with ProcessPoolExecutor(count, mp_context=get_context('spawn')) as pool:
-                jobs = {pool.submit(_chromatic_columns, reference.reference_dir, settings,
-                                    slice(i, None, count)): i for i in range(count)}
-                for job in as_completed(jobs):
-                    spec, data = job.result()
-                    if spec != ev.spec:
-                        raise ValueError('Chromatic Dy and coupling worker definitions differ')
-                    matrix[:, jobs[job]::count] = data
-                    progress(data.shape[1])
-        response = cache.save(path, ev.spec, matrix)
+            matrix = parallel_response(_chromatic_columns, reference.reference_dir, settings, ev.spec,
+                                       shape=(len(ev.measurement.readings), total),
+                                       workers=settings.response_workers, report=progress)
+        response = cache.save_ip_response(path, ev.spec, matrix)
         save_json(path.with_suffix('.json'), ev.spec)
     event(stage, 'cached', 'Loaded nominal IP response', response_source='nominal cache')
     reference.off_momentum = {d: ev.entrance.acquisition[d].twiss for d in ev.base_off}
@@ -254,7 +330,7 @@ def save_ip_references(clean, responses, definitions, *, settings):
     # The waist response was saved by prepare_waist_response.
     stage = 'chromatic_dy_and_coupling'
     spec = definitions[stage]
-    cache.save(directory/f'{stage}.npz', spec, responses[stage]['matrix'])
+    cache.save_ip_response(directory/f'{stage}.npz', spec, responses[stage]['matrix'])
     save_json(directory/'references.json', dict(inputs=inputs, kw=clean.twiss_kwargs, definitions=definitions))
 
 
@@ -286,13 +362,13 @@ def load_ip_references(reference_dir, settings):
                 or spec.get('offsets', inputs['offsets']) != inputs['offsets']):
             raise ValueError(f'Inconsistent {stage} reference. Run 100c_prepare_ip_responses.py.')
         if stage == 'waist':
-            responses[stage] = CachedResponses(directory)[stage]
+            responses[stage] = cache.CachedResponses(directory)[stage]
             if spec != waist_spec(responses[stage]):
                 raise ValueError('Inconsistent waist response. Run 100c_prepare_ip_responses.py.')
         else:
             if spec['implementation_sha256'] != inputs['implementation']:
                 raise ValueError('Inconsistent skew response. Run 100c_prepare_ip_responses.py.')
-            responses[stage] = cache.load(directory/f'{stage}.npz', spec)
+            responses[stage] = cache.load_ip_response(directory/f'{stage}.npz', spec)
     return clean, responses, definitions
 
 
@@ -329,7 +405,7 @@ def load_chromatic_optics_references(reference_dir, settings, ip_settings, clean
     if clean.twiss_kwargs['delta0'] != spec['delta0']:
         raise ValueError('Normal and IP reference momenta differ')
     path = root/'normal_off_momentum_responses'/cache.fingerprint(spec)/'response.npz'
-    return clean, spec, cache.load(path, spec), path
+    return clean, spec, cache.load_ip_response(path, spec), path
 
 
 def prepare_ip_responses(reference_dir, *, settings=None, allow_build=True, progress_callback=None):

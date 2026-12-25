@@ -1,16 +1,14 @@
 """IP waist correction and the nominal response for the same Target and Vary lists."""
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from multiprocessing import get_context
 import re
 
 import numpy as np
 import xtrack as xt
 
-from correction import Correction
+from correction import Correction, IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT
 from correction_optimizer import CorrectionOptimizer
 from correction_quality import ip_metrics
-from ip_acquisition import IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT, IPOpticsMeasurement, check_inner_feedback
-from measurement import Acquisition, Measurement
+from measurement import Acquisition, IPOpticsMeasurement, Measurement
+from orbit_tune_feedback import check_inner_feedback
 
 
 __all__ = ['build_waist_correction', 'WaistCorrection']
@@ -263,42 +261,8 @@ def measure_waist_response(optimizer):
         optimizer.correction.feedback.reset()
 
 
-def _nominal_columns(reference_dir, settings, columns):
-    from ip_references import nominal_ip_line, nominal_feedback
-    line, reference = nominal_ip_line(reference_dir, settings)
-    feedback = nominal_feedback(line, reference)
-    opt = build_waist_corr_optimizer(line, reference, feedback, feedback.base,
-                                     settings=settings, columns=columns, ideal=True)
-    matrix = measure_waist_response(opt)
-    return tuple(t.tag for t in opt.targets), [(v.name, v.step) for v in opt.vary], matrix
-
-
-def prepare_waist_matrix(optimizer, settings, report):
-    """Keep each set of response probes on an independent nominal line."""
-    count = min(settings.response_workers, len(optimizer.vary))
-    if count == 1:
-        return measure_waist_response(optimizer)
-    reference = optimizer.correction.reference
-    rows = tuple(t.tag for t in optimizer.targets)
-    probes = [(v.name, v.step) for v in optimizer.vary]
-    matrix = np.empty((len(rows), len(probes)))
-    with ProcessPoolExecutor(count, mp_context=get_context('spawn')) as pool:
-        jobs = {pool.submit(_nominal_columns, reference.reference_dir, settings, slice(i, None, count)): i
-                for i in range(count)}
-        completed = 0
-        for job in as_completed(jobs):
-            i = jobs[job]
-            worker_rows, worker_probes, data = job.result()
-            if worker_rows != rows or worker_probes != probes[i::count]:
-                raise ValueError('Waist worker targets or probes differ')
-            matrix[:, i::count] = data
-            completed += len(worker_probes)
-            report(completed)
-    return matrix
-
-
 def waist_probe_sources():
     """Identify the waist declarations and measurements used by nominal probes."""
     return (WaistMeasurement, WaistCorrection.__init__, WaistCorrection.acquire,
             WaistCorrection.measure, WaistCorrection.set, check_inner_feedback,
-            build_waist_corr_optimizer, measure_waist_response, _nominal_columns, prepare_waist_matrix)
+            build_waist_corr_optimizer, measure_waist_response)

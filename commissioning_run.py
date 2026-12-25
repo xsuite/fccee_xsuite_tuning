@@ -8,16 +8,14 @@ from types import SimpleNamespace
 import numpy as np
 
 from machine_preparation import prepare_machine
-from commissioning_radiation import GLOBAL_RESPONSES, apply_fixed_taper
-from reference_optics import lattice_digest
+from commissioning_radiation import GLOBAL_RESPONSES, apply_fixed_taper, lattice_digest
+from reference_optics import OpticsScan
 from commissioning_settings import (make_commissioning_settings, make_measurement_rngs,
                                     commissioning_ip_settings, commissioning_joint_fit)
 from response_cache import OpticsResponseCache
 from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete
-from radiation_tools import save_json, report_json
 from correction_quality import final_issues, warning_issues
-from optics_scan import OpticsScan
-from progress_log import start_progress_log
+from progress_log import report_json, save_json, start_progress_log
 from correction_progress import plan_ip_correction, plan_chromatic_optics
 from corr_chromatic_optics import ChromaticOpticsSettings
 from ip_references import load_ip_references, load_chromatic_optics_references

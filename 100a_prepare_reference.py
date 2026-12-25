@@ -1,6 +1,6 @@
 """Prepare the clean reference at the desired bare working point. Edit constants."""
 from pathlib import Path
-from reference_machine import prepare_reference
+from reference_optics import prepare_reference
 
 HERE = Path(__file__).resolve().parent
 SOURCE_DIR = HERE / 'large_beta_optics' / 'optics'

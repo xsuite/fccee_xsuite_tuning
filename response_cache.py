@@ -1,16 +1,18 @@
-"""Raw responses and weighted SVD factors for selected nominal optics points.
+"""Global and IP response matrices, metadata and reusable Xdeps SVD factors.
 
 Only numerical arrays and JSON are saved, never optimizers or machine objects.
 Each point is opened independently; the SVD factors use read-only memory maps.
 """
 
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 from xdeps import ResponseMismatchError as CacheMismatchError
-from reference_optics import global_metadata, lattice_digest, load_twiss
+from commissioning_radiation import lattice_digest
+from reference_optics import global_metadata, load_twiss
 
 
 REFERENCE_COLUMNS = ('s', 'betx', 'bety', 'alfx', 'alfy', 'mux', 'muy', 'dx', 'dpx', 'dy', 'dpy')
@@ -118,3 +120,29 @@ class OpticsResponseCache:
                       and abs(beta / target - 1) <= relative_tolerance]
         selected = min(candidates, key=lambda beta: abs(beta / target - 1)) if candidates else target
         return selected, self.at(selected)
+
+
+def fingerprint(metadata):
+    return hashlib.sha256(json.dumps(metadata, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def save_ip_response(path, metadata, matrix):
+    """Save the constrained response and its definitions atomically."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.tmp')
+    with temporary.open('wb') as stream:
+        np.savez_compressed(stream, metadata=json.dumps(metadata, sort_keys=True),
+                            fingerprint=fingerprint(metadata), matrix=matrix)
+    temporary.replace(path)
+    return dict(matrix=matrix)
+
+
+def load_ip_response(path, metadata):
+    with np.load(path, allow_pickle=False) as saved:
+        if str(saved['fingerprint']) != fingerprint(metadata) or json.loads(str(saved['metadata'])) != metadata:
+            raise ValueError(f'IP response metadata mismatch: {path}')
+        matrix = saved['matrix']
+    if not np.isfinite(matrix).all():
+        raise ValueError(f'Nonfinite cached response: {path}')
+    return dict(matrix=matrix)
