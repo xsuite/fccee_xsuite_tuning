@@ -41,10 +41,21 @@ def build_optics_correction(line, reference, *, settings, observation_names, rng
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
     target_values = measurement.from_twiss(reference, ideal=True)
 
+    # Emphasize BPM pairs near or spanning an IP, including the last-to-first pair.
+    start_s = reference.s[measurement.indices]
+    end_s = np.roll(start_s, -1).copy()
+    end_s[-1] += reference.line_length
+    ip_s = reference['s', list(settings.interaction_points)]
+    distance = np.abs(start_s[:, None] - ip_s[None, :])
+    near_ip = np.any(np.minimum(distance, reference.line_length - distance)
+                     < settings.ir_half_length, axis=1)
+    spans_ip = np.any((ip_s[None, :] - start_s[:, None]) % reference.line_length
+                      < (end_s - start_s)[:, None], axis=1)
+    phase_weights = np.where(near_ip | spans_ip, settings.ir_phase_weight, 1.) / settings.phase_scale
+
     # Target adjacent BPM phase advances, horizontal dispersion and both tunes.
     names = measurement.bpm_names
     norm = np.sqrt(len(names))
-    phase_weights = phase_pair_weights(measurement, settings) / settings.phase_scale
     dx_weights = np.full(len(names), settings.dispersion_weight)
     targets = []
     for key, weights in [('dmux', phase_weights), ('dmuy', phase_weights), ('dx', dx_weights)]:
@@ -57,8 +68,8 @@ def build_optics_correction(line, reference, *, settings, observation_names, rng
         for key in ('qx', 'qy'))
 
     # Vary one normal trim per physical quadrupole.
-    knobs = line.metadata['correction_knobs']['optics']['knobs']
-    vary = [xt.Vary(knob, step=1e-7, weight=1.) for knob in knobs]
+    circuits = line.metadata['correction_knobs']['optics']
+    vary = [xt.Vary(knob, step=1e-7, weight=1.) for knob in circuits['knobs']]
 
     # Build the optimizer and set the stopping tolerances.
     optimizer = CorrectionOptimizer(
@@ -76,16 +87,13 @@ def build_optics_correction(line, reference, *, settings, observation_names, rng
 
     # Use the saved response or calculate it in target and vary order.
     if response is None:
-        response = phase_optics_response(optimizer, measurement.bpm_names)
+        magnets = dict(zip(circuits['knobs'], circuits['quadrupoles'], strict=True))
+        quadrupoles = [magnets[v.name] for v in optimizer.vary]
+        response, _ = normal_quadrupole_response(
+            line, reference, quadrupoles, phase_at=names, targets=optimizer.targets)
     optimizer.set_response(response)
     return Correction(line, measurement=measurement, optimizer=optimizer,
                       max_trim_change=settings.max_trim_change)
-
-
-def phase_advances(tw, indices, plane):
-    """Adjacent phase advances, including the pair across the ring boundary."""
-    mu = tw['mu' + plane][indices]
-    return np.diff(mu, append=mu[0] + tw['q' + plane])
 
 
 class PhaseMeasurement(Measurement):
@@ -99,8 +107,11 @@ class PhaseMeasurement(Measurement):
 
     def _extract(self, acquisition):
         twiss = acquisition.twiss
-        advances = [phase_advances(twiss, self.indices, plane) for plane in 'xy']
-        data = dict(name=np.array(self.bpm_names), dmux=advances[0], dmuy=advances[1], noise_std=0.)
+        data = dict(name=np.array(self.bpm_names), noise_std=0.)
+        for plane in 'xy':
+            mu = twiss['mu' + plane][self.indices]
+            # The last BPM is paired with the first BPM on the next turn.
+            data['dmu' + plane] = np.diff(mu, append=mu[0] + twiss['q' + plane])
         return xt.Table(data, col_names=['name', 'dmux', 'dmuy'])
 
     def _apply_noise(self, measured):
@@ -144,33 +155,6 @@ class PhaseOpticsMeasurement(Measurement):
             uncertainty=dict(phases.uncertainty, dx=dispersion.uncertainty['dx'],
                              qx=tunes.uncertainty['qx'], qy=tunes.uncertainty['qy']))
         return xt.Table(data, col_names=['name', 'dmux', 'dmuy', 'dx'])
-
-
-def phase_pair_weights(measurement, settings):
-    """Emphasize pairs near or across an IP, including the closing pair."""
-    reference = measurement.reference_twiss
-    start_s = reference.s[measurement.indices]
-    end_s = np.roll(start_s, -1).copy()
-    end_s[-1] += reference.line_length
-    ip_s = reference['s', list(settings.interaction_points)]
-    distance = np.abs(start_s[:, None] - ip_s[None, :])
-    near_ip = np.any(np.minimum(distance, reference.line_length - distance)
-                     < settings.ir_half_length, axis=1)
-    spans_ip = np.any((ip_s[None, :] - start_s[:, None]) % reference.line_length
-                      < (end_s - start_s)[:, None], axis=1)
-    return np.where(near_ip | spans_ip, settings.ir_phase_weight, 1.)
-
-
-def phase_optics_response(optimizer, bpm_names):
-    """Calculate the physical derivatives in the optimizer's row and column order."""
-    line = optimizer.line
-    circuits = line.metadata['correction_knobs']['optics']
-    magnets = dict(zip(circuits['knobs'], circuits['quadrupoles'], strict=True))
-    quadrupoles = [magnets[v.name] for v in optimizer.vary]
-    matrix, _ = normal_quadrupole_response(
-        line, optimizer.reference, quadrupoles, phase_at=bpm_names,
-        targets=optimizer.targets)
-    return matrix
 
 
 def phase_diagnostics(optimizer, measured):

@@ -16,7 +16,6 @@ from commissioning_radiation import ip_twiss
 from ip_references import chromatic_probe_fingerprint, nominal_ip_line, nominal_feedback
 from correction_progress import optics_event
 from constraints import Constraint
-from corr_optics import phase_advances
 from ip_acquisition import IPOpticsMeasurement, MultiMomentumCorrection, MultiMomentumMeasurement, rms
 from measurement import MultiMomentumAcquisition
 import ip_response_cache as cache
@@ -156,7 +155,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
             tune_change=float(max(abs(sync.qx-base.qx), abs(sync.qy-base.qy))),
             beta_change_rms={k: rms(sync[k][bpm]/base[k][bpm]-1) for k in ('betx', 'bety')},
             dx_change_rms_m=rms(sync.dx[bpm]-base.dx[bpm]),
-            phase_change_rms={p: rms(phase(sync, bpm, p)-phase(base, bpm, p)) for p in 'xy'},
+            phase_change_rms={p: rms(sync['dmu'+p][bpm]-base['dmu'+p][bpm]) for p in 'xy'},
             orbit_change_rms_m={p: rms(sync[p][bpm]-base[p][bpm]) for p in 'xy'},
             off_momentum={})
         for d, ref in self.clean_off.items():
@@ -164,7 +163,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
             metrics['off_momentum'][f'{d:+.4f}'] = dict(
                 c_minus=float(tw.c_minus), dy_rms_m=rms(tw.dy[bpm]),
                 beta_error_rms={k: rms(tw[k][bpm]/ref[k][bpm]-1) for k in ('betx', 'bety')},
-                phase_error_rms={p: rms(phase(tw, bpm, p)-phase(ref, bpm, p)) for p in 'xy'},
+                phase_error_rms={p: rms(tw['dmu'+p][bpm]-ref['dmu'+p][bpm]) for p in 'xy'},
                 dx_error_rms_m=rms(tw.dx[bpm]-ref.dx[bpm]),
                 tune_errors=[float(tw.qx-ref.qx), float(tw.qy-ref.qy)])
         return metrics
@@ -309,12 +308,6 @@ def validate_chromatic_optics_checkpoint(correction, candidate):
                 objective=final, failures=failures)
 
 
-def phase(tw, indices, plane):
-    if 'dmu'+plane in tw:
-        return tw['dmu'+plane][indices]
-    return phase_advances(tw, indices, plane)
-
-
 def build_chromatic_optics_targets(measurement, delta):
     """Preserve the incoming machine on momentum and restore clean optics off momentum."""
     ev = measurement.evaluation
@@ -324,10 +317,8 @@ def build_chromatic_optics_targets(measurement, delta):
         ref = ev.clean_off[delta]
         prefix = f'off_{delta:+.4f}_'
         return [
-            *targets(prefix+'phase_x', lambda t: phase(t[delta], bpm, 'x'),
-                     value=phase(ref, bpm, 'x'), scale=1e-3*norm),
-            *targets(prefix+'phase_y', lambda t: phase(t[delta], bpm, 'y'),
-                     value=phase(ref, bpm, 'y'), scale=1e-3*norm),
+            *targets(prefix+'phase_x', lambda t: t[delta].dmux[bpm], value=ref.dmux[bpm], scale=1e-3*norm),
+            *targets(prefix+'phase_y', lambda t: t[delta].dmuy[bpm], value=ref.dmuy[bpm], scale=1e-3*norm),
             *targets(prefix+'dx', lambda t: t[delta].dx[bpm], value=ref.dx[bpm], scale=.01*norm),
             *targets(prefix+'tunes', lambda t: [t[delta].qx, t[delta].qy],
                      value=[ref.qx, ref.qy], scale=.003),
@@ -482,7 +473,7 @@ def chromatic_optics_implementation():
     """Check probe definitions before starting a seed and the actual layout at binding."""
     return chromatic_probe_fingerprint(
         ChromaticOpticsCorrection.__init__, ChromaticOpticsMeasurement, probe_chromatic_optics_column,
-        build_chromatic_optics_targets, build_chromatic_optics_vary, build_chromatic_optics_constraints, phase)
+        build_chromatic_optics_targets, build_chromatic_optics_vary, build_chromatic_optics_constraints)
 
 
 class ChromaticOpticsMeasurement(MultiMomentumMeasurement):

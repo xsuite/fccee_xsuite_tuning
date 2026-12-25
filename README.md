@@ -257,8 +257,8 @@ For a global phase-optics step, start in [corr_optics.py](corr_optics.py).
    from an [acquisition](measurement.py). A shared acquisition keeps the
    readings from the same point together. Reusing it avoids drawing noise twice.
 2. `build_optics_correction` sets reference values and weights, then
-   selects the quadrupole trims. `phase_optics_response`
-   evaluates the analytical derivatives in that row and column order.
+   selects the quadrupole trims. If no saved response is supplied, the builder
+   calls `normal_quadrupole_response` in the optimizer's target and vary order.
 3. [CorrectionOptimizer](correction_optimizer.py) proposes a physical knob
    increment from the saved measurement and response. The unconstrained solve
    uses Xdeps `compute_lstsq_step`. The two chromatic fits use

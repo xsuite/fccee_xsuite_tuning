@@ -76,7 +76,13 @@ class MultiMomentumCorrection(Correction):
             action_results={measurement: self.measured}, goal=goal,
             compute_metrics=lambda opt, measured: opt.correction.metrics(measured))
         optimizer.correction = self
-        measurement.bind_response(optimizer, response)
+
+        # Restore physical derivatives in optimizer order before Xdeps applies weights.
+        order = [target.tar[1] for target in optimizer.targets]
+        matrix = response['matrix'][order]
+        matrix *= measurement.scales[order, None]
+        matrix /= [v.weight for v in measurement.vary]
+        optimizer.set_response(matrix)
         self.optimizer = optimizer
         return optimizer
 
@@ -253,14 +259,6 @@ class MultiMomentumMeasurement(Measurement):
         self.scales = np.asarray(scales, float)
         for i, row in enumerate(self.readings):
             row.tar = ('value', i)
-
-    def bind_response(self, optimizer, response):
-        """Restore physical derivatives in optimizer order before Xdeps applies weights."""
-        order = [target.tar[1] for target in optimizer.targets]
-        matrix = response['matrix'][order]
-        matrix *= self.scales[order, None]
-        matrix /= [v.weight for v in self.vary]
-        optimizer.set_response(matrix)
 
     def read(self, acquisition):
         tables = self.optics.read(acquisition)

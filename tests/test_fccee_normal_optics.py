@@ -39,15 +39,13 @@ def test_missing_normal_cache_never_builds_on_seed(tmp_path,monkeypatch):
         normal.prepare_chromatic_optics_responses(tmp_path,allow_build=False)
 
 
-def test_normal_offsets_follow_sawtooth_and_phase_includes_wrap():
+def test_normal_offsets_follow_sawtooth():
     evaluation=normal.ChromaticOpticsCorrection.__new__(normal.ChromaticOpticsCorrection)
     evaluation.settings=normal.ChromaticOpticsSettings(momentum_offsets=(-.003,.003))
     evaluation.line=SimpleNamespace(twiss=lambda **kw:kw['delta0'])
     evaluation.reference=SimpleNamespace(twiss_kwargs=dict(steps_R_matrix={}, delta0=.0017, radiation_method='kick_as_co'))
     result=evaluation.off(SimpleNamespace(delta=[.0019],particle_on_co=None))
     np.testing.assert_allclose(list(result.values()),[-.0013,.0047])
-    tw={'mux':np.array([.1,.4,.8]),'qx':1.2}
-    np.testing.assert_allclose(normal.phase(tw,np.arange(3),'x'),[.3,.4,.5])
 
 
 def test_nonfinite_diagnostic_is_saved_without_losing_failure_details():

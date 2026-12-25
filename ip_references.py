@@ -87,12 +87,12 @@ RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Corre
 def probe_fingerprint(*sources):
     """Hash the physical readout and nominal probes. Live fits and reports are independent."""
     from corr_coupling import CouplingMeasurement
-    from corr_optics import PhaseMeasurement, phase_advances
+    from corr_optics import PhaseMeasurement
     from measurement import Acquisition, BetaMeasurement, DispersionMeasurement, Measurement
     common = (IPReference, ip_twiss, correction_kwargs, reference_twiss, nominal_ip_line,
               nominal_feedback, *FEEDBACK_SOURCES, *RETAINED_STATE_SOURCES,
               Acquisition, Measurement, IPOpticsMeasurement, BetaMeasurement, CouplingMeasurement,
-              DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
+              DispersionMeasurement, OrbitMeasurement, PhaseMeasurement, TuneMeasurement)
     return cache.fingerprint([inspect.getsource(f) for f in (*common, *sources)])
 
 

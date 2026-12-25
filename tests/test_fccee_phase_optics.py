@@ -39,7 +39,13 @@ def test_phase_noise_is_per_pair_and_snapshot(phase_problem, monkeypatch):
     assert measurement.bpm_names == ['qf0', 'driftf1', 'qf3', 'qd5']
     clean = measurement.from_twiss(reference, ideal=True)
     assert clean.noise_std == 0.
-    np.testing.assert_allclose([sum(clean.dmux), sum(clean.dmuy)], [reference.qx, reference.qy])
+    for plane in 'xy':
+        mu = reference['mu' + plane][measurement.indices]
+        tune = reference['q' + plane]
+        advances = clean['dmu' + plane]
+        np.testing.assert_allclose(advances[:-1], np.diff(mu))
+        assert advances[-1] == pytest.approx(tune + mu[0] - mu[-1])
+        assert sum(advances) == pytest.approx(tune)
     original_mux = reference.mux.copy()
     generator = np.random.default_rng(12346)
     expected_first = generator.normal(scale=1e-4, size=(2, 4))

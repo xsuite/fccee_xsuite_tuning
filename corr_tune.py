@@ -202,16 +202,13 @@ def compute_metrics(optimizer, tw, **fit_options):
                 objective=optimizer.objective(tw, **fit_options))
 
 
-def tune_goal(tw, reference, *, tolerance, metrics=None):
+def goal(optimizer, tw, *, metrics=None):
     if metrics is None:
+        reference = optimizer.reference
         error = np.array([tw.qx - reference.qx, tw.qy - reference.qy])
     else:
         error = metrics['tune_error']
-    return bool(np.all(np.abs(error) < tolerance))
-
-
-def goal(optimizer, tw, *, metrics=None):
-    return tune_goal(tw, optimizer.reference, tolerance=optimizer.tune_tol, metrics=metrics)
+    return bool(np.all(np.abs(error) < optimizer.tune_tol))
 
 
 def print_metrics(optimizer, tw, *, log=print):
