@@ -115,3 +115,17 @@ class Measurement(xt.Action):
 
     def _validate(self, data):
         """Override for observable-specific acquisition validity checks."""
+
+
+class BetaMeasurement(Measurement):
+    """Twiss beta and alpha in both planes at the lattice observation points."""
+
+    def _extract(self, acquisition):
+        columns = ['name', 'betx', 'bety', 'alfx', 'alfy']
+        return {key: acquisition.twiss[key].copy() for key in columns}, columns
+
+
+class DispersionMeasurement(Measurement):
+    def _extract(self, acquisition):
+        twiss = acquisition.twiss
+        return dict(name=twiss.name.copy(), dx=twiss.dx.copy(), dy=twiss.dy.copy()), ['name', 'dx', 'dy']

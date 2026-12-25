@@ -203,6 +203,11 @@ For example, `corr_optics` exposes `install_optics_knobs`,
 metric and goal helpers are implementation details. They remain accessible
 for inspection and tests.
 
+Each stage defines its measurement below the public entry points. Shared
+beta and dispersion readings live in [measurement.py](measurement.py).
+The three IP stages use [IPOpticsMeasurement](ip_acquisition.py) to combine
+the individual readings at each momentum.
+
 - **Installation.** [Machine preparation](machine_preparation.py) calls the
   five global `install_*_knobs` functions once per line. IP stages reuse
   installed trims.
@@ -296,7 +301,7 @@ responses and check that a step from a saved reading follows the new fit.
   targets. Both chromatic fits use [MultiMomentumMeasurement](ip_acquisition.py).
   Use `measurement.targets` for an objective and `measurement.rows` for a
   constraint. Reuse a group name to share its readings.
-- **New observables** may need a [measurement](beam_measurements.py) and
+- **New observables** may need a [measurement](measurement.py) and
   a derivative. Add instrument effects in `_apply_systematics` or
   `_apply_noise`. Global defaults use 1 µm BPM noise, 0.0001 turns of
   phase noise and 0.00125 RMS complex RDT noise, with independent streams.

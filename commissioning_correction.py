@@ -13,7 +13,7 @@ import corr_tune
 import corr_orbit
 from orbit_cleanup import OrbitCleanup
 from orbit_tune_feedback import GlobalOrbitTuneFeedback
-from beam_measurements import DispersionMeasurement, TuneMeasurement
+from measurement import DispersionMeasurement
 from commissioning_radiation import reference_twiss
 
 
@@ -94,7 +94,7 @@ class CommissioningCorrection:
 
         # An acquisition must give the same tune and dispersion readings to every stage.
         self.dispersion_measurement = DispersionMeasurement(line, reference=reference)
-        self.tune_measurement = TuneMeasurement(line, reference=reference)
+        self.tune_measurement = corr_tune.TuneMeasurement(line, reference=reference)
         shared = dict(observation_names=self.orbit_measurement.bpm_names,
                       dispersion_measurement=self.dispersion_measurement,
                       tune_measurement=self.tune_measurement)

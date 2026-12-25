@@ -9,9 +9,9 @@ from time import perf_counter
 import numpy as np
 import xtrack as xt
 
-from beam_measurements import IPOpticsMeasurement
 from constraints import Constraint
-from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, check_inner_feedback, rms
+from ip_acquisition import (IPOpticsMeasurement, MultiMomentumCorrection, MultiMomentumMeasurement,
+                            check_inner_feedback, rms)
 from measurement import MultiMomentumAcquisition
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings
 from ip_references import IPS, skew_response_spec

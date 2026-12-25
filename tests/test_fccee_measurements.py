@@ -7,15 +7,15 @@ import weakref
 import numpy as np
 import xtrack as xt
 
-from beam_measurements import (
-    CouplingMeasurement, DispersionMeasurement, PhaseOpticsMeasurement, TuneMeasurement)
 from commissioning_correction import CommissioningCorrection
-from measurement import Acquisition, MultiMomentumAcquisition
+from corr_coupling import CouplingMeasurement
+from corr_optics import PhaseOpticsMeasurement
+from corr_tune import TuneMeasurement
+from ip_acquisition import IPOpticsMeasurement
+from measurement import Acquisition, DispersionMeasurement, MultiMomentumAcquisition
 
 
 def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
-    from beam_measurements import IPOpticsMeasurement
-
     def state(dx):
         data = dict(name=np.array(['a', 'ip', 'b']), qx=2.5, qy=3.5,
                     mux=np.array([0., .5, 1.]), muy=np.array([0., .6, 1.5]),

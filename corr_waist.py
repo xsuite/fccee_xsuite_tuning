@@ -6,11 +6,10 @@ import re
 import numpy as np
 import xtrack as xt
 
-from beam_measurements import IPOpticsMeasurement
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from correction_quality import ip_metrics
-from ip_acquisition import IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT, check_inner_feedback
+from ip_acquisition import IP_GAINS, IP_KNOB_REGULARIZATION_WEIGHT, IPOpticsMeasurement, check_inner_feedback
 from measurement import Acquisition, Measurement
 
 

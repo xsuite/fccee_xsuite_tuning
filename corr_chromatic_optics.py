@@ -16,8 +16,8 @@ from commissioning_radiation import ip_twiss
 from ip_references import chromatic_probe_fingerprint, nominal_ip_line, nominal_feedback
 from correction_progress import optics_event
 from constraints import Constraint
-from beam_measurements import IPOpticsMeasurement, phase_advances
-from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, rms
+from corr_optics import phase_advances
+from ip_acquisition import IPOpticsMeasurement, MultiMomentumCorrection, MultiMomentumMeasurement, rms
 from measurement import MultiMomentumAcquisition
 import ip_response_cache as cache
 from correction_quality import ip_metrics, target_issues, regressions, require_finite, warning_issues

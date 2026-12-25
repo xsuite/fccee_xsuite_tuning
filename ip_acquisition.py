@@ -5,7 +5,11 @@ import numpy as np
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from constraints import response_targets
-from measurement import Measurement, MultiMomentumAcquisition
+from corr_coupling import CouplingMeasurement
+from corr_optics import PhaseMeasurement
+from corr_orbit import OrbitMeasurement
+from corr_tune import TuneMeasurement
+from measurement import BetaMeasurement, DispersionMeasurement, Measurement, MultiMomentumAcquisition
 
 
 def rms(values):
@@ -117,6 +121,83 @@ class MultiMomentumCorrection(Correction):
         super().retain(measured)
         self.last_off = {d: state.twiss for d, state in measured.acquisition.items() if d != 0.}
         self.last_feedback = measured.feedback
+
+
+class IPOpticsMeasurement(Measurement):
+    """Compose retained IP and BPM readings in lattice order for one momentum.
+
+    Phase advances start at a BPM and end at the next BPM, including the wrap.
+    They are undefined at other elements. Local orbit readout uses the lattice
+    frame, consistent with the IP feedback and the nominal response.
+    """
+
+    def __init__(self, line, reference, *, observation_names):
+        super().__init__(line, reference=reference)
+        self.tune_measurement = TuneMeasurement(line)
+        self.dispersion_measurement = DispersionMeasurement(line)
+        self.beta_measurement = BetaMeasurement(line)
+        self.phase_measurement = PhaseMeasurement(line, reference,
+            observation_names=observation_names, noise_std=0., rng=None)
+        self.orbit_measurement = OrbitMeasurement(line,
+            observation_names=self.phase_measurement.bpm_names, apply_alignment=False)
+        self.coupling_measurement = CouplingMeasurement(line,
+            tune_measurement=self.tune_measurement, dispersion_measurement=self.dispersion_measurement)
+
+    def _extract(self, acquisition):
+        tw = acquisition.twiss
+        if not np.array_equal(tw.name, self.reference_twiss.name):
+            raise ValueError('IP observation ordering differs from the reference')
+        bpm = self.phase_measurement.indices
+        orbit = acquisition.get(self.orbit_measurement)
+        phase = acquisition.get(self.phase_measurement)
+        tunes = acquisition.get(self.tune_measurement)
+        beta = acquisition.get(self.beta_measurement)
+        dispersion = acquisition.get(self.dispersion_measurement)
+        data = dict(name=tw.name.copy(), qx=tunes.qx, qy=tunes.qy)
+        uncertainty = {**tunes.uncertainty, **beta.uncertainty, **dispersion.uncertainty}
+        columns = ['name']
+
+        def bpm_uncertainty(sigma):
+            # Per-monitor uncertainties use the same lattice indices as the readings.
+            if np.ndim(sigma) == 0:
+                return sigma
+            result = np.zeros(len(tw.name))
+            result[bpm] = sigma
+            return result
+
+        for plane in 'xy':
+            data[plane] = tw[plane].copy()
+            data[plane][bpm] = orbit['b'+plane]
+            uncertainty[plane] = bpm_uncertainty(orbit.uncertainty['b'+plane])
+            key = 'dmu'+plane
+            data[key] = np.full(len(tw.name), np.nan)
+            data[key][bpm] = phase[key]
+            uncertainty[key] = bpm_uncertainty(phase.uncertainty[key])
+            columns.extend([plane, key])
+        for key in ('betx', 'bety', 'alfx', 'alfy'):
+            data[key] = beta[key].copy()
+            columns.append(key)
+        for key in ('dx', 'dy'):
+            data[key] = dispersion[key].copy()
+            columns.append(key)
+        if 'f1001' in tw:
+            coupling = acquisition.get(self.coupling_measurement)
+            for key in ('f1001', 'f1010'):
+                data[key] = coupling[key].copy()
+                columns.append(key)
+            data['c_minus'] = coupling.c_minus
+            uncertainty.update(coupling.uncertainty)
+        # These quantities are currently exact in the IP model.
+        for key in ('px', 'py', 'dpx', 'dpy', 'mux', 'muy'):
+            if key in tw:
+                data[key] = tw[key].copy()
+                columns.append(key)
+        for key in ('qs', 'c_minus_re_0', 'c_minus_im_0'):
+            if key in tw:
+                data[key] = float(tw[key])
+                uncertainty[key] = 0.
+        data['uncertainty'] = {key: uncertainty.get(key, 0.) for key in data if key != 'name'}
+        return data, columns
 
 
 class MultiMomentumMeasurement(Measurement):

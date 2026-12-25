@@ -8,7 +8,8 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction import Correction
-from beam_measurements import ChromaticityMeasurement
+from measurement import Measurement
+from commissioning_radiation import correction_twiss
 from correction_knobs import install_correction_knob, nominal_family_probes
 
 
@@ -53,6 +54,30 @@ def build_chromaticity_correction(line, reference, *, settings, response=None):
 
 class ChromaticityCorrection(Correction):
     """Backtrack direct sextupole trials; the caller rechecks other observables."""
+
+
+class ChromaticityMeasurement(Measurement):
+    """Noise-free Q' readout, cached within the current machine acquisition.
+
+    A supplied on-momentum Twiss seeds a chromatic Twiss on first access.
+    Trials already computed with chrom=True reuse their chromaticities directly.
+    """
+
+    def __init__(self, line, *, delta_chrom=2e-4):
+        super().__init__(line, delta_chrom=delta_chrom)
+        self.twiss_kwargs['chrom'] = True
+
+    def _extract(self, acquisition):
+        twiss = acquisition.twiss
+        if not hasattr(twiss, 'dqx') or not hasattr(twiss, 'dqy'):
+            twiss = correction_twiss(self.line, reference=self.reference_twiss,
+                                     co_guess=twiss.particle_on_co, **self.twiss_kwargs)
+        return dict(name=np.array([], dtype=str), dqx=float(twiss.dqx), dqy=float(twiss.dqy),
+                    uncertainty=dict(dqx=0., dqy=0.)), ['name']
+
+    def _validate(self, data):
+        if not np.isfinite([data['dqx'], data['dqy']]).all():
+            raise ValueError('Non-finite chromaticity measurement')
 
 
 def build_chromaticity_targets(measurement, reference, settings):

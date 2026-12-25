@@ -15,12 +15,13 @@ from commissioning_settings import IPSettings, commissioning_joint_fit, make_com
 from corr_waist import build_waist_corr_optimizer, prepare_waist_matrix, waist_probe_sources
 from corr_orbit import (OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer,
                         build_orbit_targets, build_orbit_vary)
-from corr_tune import build_tune_corr_optimizer, build_tune_preservation_targets
+from corr_tune import TuneMeasurement, build_tune_corr_optimizer, build_tune_preservation_targets
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from correction_progress import IP_STAGES, ip_event
-from ip_acquisition import MultiMomentumCorrection, MultiMomentumMeasurement, ChromaticOpticsReading
+from ip_acquisition import (ChromaticOpticsReading, IPOpticsMeasurement, MultiMomentumCorrection,
+                            MultiMomentumMeasurement)
 from machine_preparation import prepare_nominal_machine
 from optics_scan import OpticsScan
 from radiation_tools import STEPS_R_MATRIX, save_json
@@ -87,9 +88,9 @@ RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Corre
 
 def probe_fingerprint(*sources):
     """Hash the physical readout and nominal probes. Live fits and reports are independent."""
-    from beam_measurements import (BetaMeasurement, CouplingMeasurement, DispersionMeasurement,
-                                   IPOpticsMeasurement, PhaseMeasurement, TuneMeasurement, phase_advances)
-    from measurement import Acquisition, Measurement
+    from corr_coupling import CouplingMeasurement
+    from corr_optics import PhaseMeasurement, phase_advances
+    from measurement import Acquisition, BetaMeasurement, DispersionMeasurement, Measurement
     common = (IPReference, ip_twiss, correction_kwargs, reference_twiss, nominal_ip_line,
               nominal_feedback, *FEEDBACK_SOURCES, *RETAINED_STATE_SOURCES,
               Acquisition, Measurement, IPOpticsMeasurement, BetaMeasurement, CouplingMeasurement,

@@ -10,7 +10,7 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction import Correction
-from beam_measurements import TuneMeasurement
+from measurement import Measurement
 from correction_knobs import install_correction_knob, nominal_family_probes
 from commissioning_radiation import correction_twiss
 
@@ -136,6 +136,13 @@ class TuneCorrection(Correction):
         if best_twiss is not None:
             self.retain(best_measurement)
         return SimpleNamespace(twiss=best_twiss, report=report)
+
+
+class TuneMeasurement(Measurement):
+    def _extract(self, acquisition):
+        twiss = acquisition.twiss
+        return dict(name=np.array([], dtype=str), qx=float(twiss.qx), qy=float(twiss.qy),
+                    uncertainty=dict(qx=0., qy=0.)), ['name']
 
 
 def build_tune_targets(measurement, reference, settings):

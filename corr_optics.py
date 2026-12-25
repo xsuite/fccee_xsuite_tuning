@@ -5,7 +5,8 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from correction import Correction
-from beam_measurements import PhaseOpticsMeasurement
+from measurement import DispersionMeasurement, Measurement
+from corr_tune import TuneMeasurement
 from response_builders import normal_quadrupole_response
 
 
@@ -67,6 +68,70 @@ class OpticsCorrection(Correction):
             before['objective_variance'] + after['objective_variance'])
         return dict(noise_margin=float(margin), accepted=bool(np.isfinite(margin)
             and before['objective'] - after['objective'] > margin))
+
+
+def phase_advances(tw, indices, plane):
+    """Adjacent phase advances, including the pair across the ring boundary."""
+    mu = tw['mu' + plane][indices]
+    return np.diff(mu, append=mu[0] + tw['q' + plane])
+
+
+class PhaseMeasurement(Measurement):
+    """Adjacent-BPM phase advances, with the existing independent pair noise."""
+
+    def __init__(self, line, reference, *, observation_names, noise_std, rng):
+        super().__init__(line, reference=reference, rng=rng)
+        self.indices = np.sort(reference.rows.indices[list(observation_names)])
+        self.bpm_names = list(reference.name[self.indices])
+        self.noise_std = noise_std
+
+    def _extract(self, acquisition):
+        twiss = acquisition.twiss
+        advances = [phase_advances(twiss, self.indices, plane) for plane in 'xy']
+        return dict(name=np.array(self.bpm_names), dmux=advances[0], dmuy=advances[1],
+                    noise_std=0.), ['name', 'dmux', 'dmuy']
+
+    def _apply_noise(self, data):
+        # Preserve the existing draw shape/order, including the closing BPM pair.
+        sigma = self.noise_std
+        if sigma:
+            noise = self.rng.normal(scale=sigma, size=(2, len(self.bpm_names)))
+            data['dmux'] += noise[0]
+            data['dmuy'] += noise[1]
+        data['noise_std'] = sigma
+        data['uncertainty'] = dict(dmux=sigma, dmuy=sigma)
+
+
+class PhaseOpticsMeasurement(Measurement):
+    """Compose phase advances, horizontal dispersion and shared tune readings."""
+
+    def __init__(self, line, reference, *, observation_names, noise_std, rng,
+                 dispersion_measurement=None, tune_measurement=None):
+        super().__init__(line, reference=reference, rng=rng)
+        self.phase_measurement = PhaseMeasurement(line, reference,
+            observation_names=observation_names, noise_std=noise_std, rng=rng)
+        self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(line, reference=reference)
+        self.tune_measurement = tune_measurement or TuneMeasurement(line, reference=reference)
+        self.indices = self.phase_measurement.indices
+        self.bpm_names = self.phase_measurement.bpm_names
+
+    @property
+    def noise_std(self):
+        return self.phase_measurement.noise_std
+
+    @noise_std.setter
+    def noise_std(self, value):
+        self.phase_measurement.noise_std = value
+
+    def _extract(self, acquisition):
+        phases = acquisition.get(self.phase_measurement)
+        dispersion = acquisition.get(self.dispersion_measurement)
+        tunes = acquisition.get(self.tune_measurement)
+        data = dict(name=phases.name.copy(), dmux=phases.dmux.copy(), dmuy=phases.dmuy.copy(),
+            dx=dispersion.dx[self.indices].copy(), qx=tunes.qx, qy=tunes.qy, noise_std=phases.noise_std,
+            uncertainty=dict(phases.uncertainty, dx=dispersion.uncertainty['dx'],
+                             qx=tunes.uncertainty['qx'], qy=tunes.uncertainty['qy']))
+        return data, ['name', 'dmux', 'dmuy', 'dx']
 
 
 def phase_pair_weights(measurement, interaction_points, settings):
