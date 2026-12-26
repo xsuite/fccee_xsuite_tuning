@@ -40,12 +40,14 @@ def recovery_improves(before, after):
             and not regressions(before, after))
 
 
-def target_issues(stage, metrics, ip, fit=None, waist=None):
+def target_issues(stage, metrics, ip, fit=None, waist=None, *, verify_c_minus=True):
     """Score the absolute targets independently of the skew preservation bounds."""
     require_finite(metrics, stage)
     issues = []
 
     def check(name, value, limit, delta=0., *, rtol=0., relative=False):
+        if name == 'c_minus' and not verify_c_minus:
+            return  # Gain trials use measured BPM RDTs. Verify C- on the retained point.
         if value > limit * (1 + rtol):
             issues.append(dict(stage=stage, observable=name, delta=delta,
                                value=float(value), limit=float(limit),
@@ -59,31 +61,23 @@ def target_issues(stage, metrics, ip, fit=None, waist=None):
         return issues
     for key, limit in ip.limits().items():
         check(key, metrics[key], limit, rtol=1e-7)
-    for name, d, value, limit, rtol, _ in joint_limits(metrics, waist, ip, fit):
-        # Off-momentum C- and beta error preserve the incoming waist.
-        relative = d != 0 and name in ('c_minus', 'betx_error_rms', 'bety_error_rms')
-        check(name, value, limit, d, rtol=rtol, relative=relative)
-    return issues
+    check('dy_rms_m', metrics['dy_rms_m'], fit.dy_limit_m)
 
-
-def joint_limits(metrics, waist, ip, fit):
-    """Yield the waist-relative and distributed constraints in physical units."""
-    yield 'dy_rms_m', 0., metrics['dy_rms_m'], fit.dy_limit_m, 0., 'On-momentum BPM Dy'
+    # BPM limits are absolute. Off-momentum C- and beta preserve the waist.
     bounds = {d: (a, b) for d, a, b in fit.bpm_rdt_limits}
     for d in (0., *ip.momentum_offsets):
         key = f'{d:+.4f}'
         row = metrics['off_momentum'][key] if d else metrics
         for rdt, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
-            yield (f'bpm_{rdt}_rms', d, row['bpm_rdt_rms'][rdt], limit, 1e-7,
-                   f'BPM {rdt} {key}')
+            check(f'bpm_{rdt}_rms', row['bpm_rdt_rms'][rdt], limit, d, rtol=1e-7)
         if d:
             start = waist['off_momentum'][key]
-            limit = max(ip.c_minus_tolerance, ip.off_coupling_growth * start['c_minus'])
-            yield 'c_minus', d, row['c_minus'], limit, 0., f'Waist C- {key}'
+            limit = ip.off_c_minus_limit(start['c_minus'])
+            check('c_minus', row['c_minus'], limit, d, relative=True)
             for plane in ('betx', 'bety'):
                 limit = start['beta_error_rms'][plane] + ip.off_beta_rms_tolerance
-                yield (plane + '_error_rms', d, row['beta_error_rms'][plane], limit, 0.,
-                       f'Waist {plane} {key}')
+                check(plane + '_error_rms', row['beta_error_rms'][plane], limit, d, relative=True)
+    return issues
 
 
 def regressions(incoming, trial):
@@ -105,15 +99,18 @@ def ip_metrics(tw, reference):
                     max(abs(tw[k][ip]/reference.twiss[k][ip]-1)) for k in ('betx', 'bety'))))
 
 
-def chromatic_metrics(measured, reference):
-    """Both chromatic fits check Dy and the two coupling RDTs at every momentum."""
+def chromatic_metrics(measured, reference, clean_off):
+    """Both fits check Dy, coupling and the off-momentum beta error against clean optics."""
     metrics = ip_metrics(measured[0.], reference)
     metrics['off_momentum'] = {}
     bpm = reference.bpm_indices
     for d, tw in measured.items():
         row = metrics
         if d:
-            row = metrics['off_momentum'][f'{d:+.4f}'] = dict(c_minus=float(tw.c_minus))
+            ref = clean_off[d]
+            row = metrics['off_momentum'][f'{d:+.4f}'] = dict(
+                c_minus=float(tw.c_minus),
+                beta_error_rms={k: rms(tw[k][bpm]/ref[k][bpm]-1) for k in ('betx', 'bety')})
         row['dy_rms_m'] = rms(tw.dy[bpm])
         row['bpm_rdt_rms'] = {k: rms(abs(tw[k][bpm])) for k in ('f1001', 'f1010')}
     return metrics

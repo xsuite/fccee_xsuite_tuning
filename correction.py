@@ -8,7 +8,7 @@ import numpy as np
 import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
-from measurement import MultiMomentumAcquisition
+from measurement import IPOpticsMeasurement, MultiMomentumAcquisition
 from optics import ip_twiss
 
 
@@ -184,12 +184,6 @@ class Correction:
             if largest > self.max_trim_change:
                 direction *= self.max_trim_change / largest
         return direction
-
-    def _constrained_step(self, measured, *, max_scaled_step, return_info):
-        return self.optimizer.compute_constrained_lstsq_step(
-            action_results=[measured],
-            max_scaled_step=max_scaled_step, return_info=return_info,
-            **self._fit_options(measured))
 
     def _reset_iterations(self):
         # Replace these objects so a parent snapshot still owns the old run.
@@ -512,6 +506,60 @@ class MultiMomentumCorrection(Correction):
     retry_set_errors = False
     error_format = staticmethod(repr)
 
+    def __init__(self, line, reference, feedback, settings, *, stage, measurement, vary, nominal, initial_off=None):
+        from ip_references import chromatic_response_spec
+
+        self.line, self.reference, self.orbit_tune_feedback = line, reference, feedback
+        self.settings, self.nominal = settings, nominal
+        self.vary = vary
+        self.knobs = [v.name for v in vary]
+        offsets = tuple(settings.momentum_offsets)
+        if initial_off is not None and tuple(initial_off) != offsets:
+            raise ValueError('Incoming off-momentum offsets differ')
+
+        # The incoming scan defines the optics to preserve and the origin of the trim penalty.
+        optics = IPOpticsMeasurement(line, reference.twiss,
+                                     observation_names=reference.twiss.name[reference.bpm_indices])
+        initial = self.scan(feedback.base, off=initial_off, ideal=nominal)
+        entrance = optics.read(initial)
+        self.base = entrance[0.]
+        self.base_off = {d: entrance[d] for d in offsets}
+
+        # Nominal probes have no errors. Live fits use the clean tables prepared by 100c.
+        if nominal:
+            reference.off_momentum = {d: initial[d].twiss for d in offsets}
+            self.clean_off = self.base_off
+        else:
+            if tuple(reference.off_momentum) != offsets:
+                raise ValueError('Nominal off-momentum reference offsets differ')
+            clean = optics.read(MultiMomentumAcquisition({0.: reference.twiss, **reference.off_momentum}, ideal=True))
+            self.clean_off = {d: clean[d] for d in offsets}
+
+        self.measurement = measurement(self, optics, entrance)
+        self.measurement.declare_fit(vary)
+        self.retain_entrance(initial)
+        self.spec = chromatic_response_spec(self, stage)
+
+    def correct(self, *, report=None):
+        """Minimize with measured gain trials, keeping the entrance as the trim reference."""
+        self._reset_iterations()
+        if self.refresh_at_start:
+            self.retain(self.measure())
+        return self._iterate(max_iterations=self.fit.max_iterations,
+                             initial_objective=self.objective(self.measured), report=report)
+
+    def correction_direction(self, measured, *, return_info=False):
+        """Return a physical step or let the iteration record an unsuccessful solve."""
+        step, info = self._propose(measured)
+        if step is None and not return_info:
+            raise RuntimeError(f'No feasible {self.optimizer.name} proposal')
+        return (step, info) if return_info else step
+
+    def _constrained_step(self, measured, bound):
+        return self.optimizer.compute_constrained_lstsq_step(
+            action_results=[measured], max_scaled_step=bound, return_info=True,
+            **self._fit_options(measured))
+
     def _scan_options(self, dk, current_cost):
         return {} if current_cost is None else dict(current_cost=current_cost)
 
@@ -519,13 +567,19 @@ class MultiMomentumCorrection(Correction):
         # The chromatic fits check the physical limits only after minimization.
         return False
 
-    def build_optimizer(self, response, *, name, reference_twiss, settings):
+    def check_spec(self, spec):
+        if spec != self.spec:
+            keys = sorted(k for k in set(spec) | set(self.spec) if spec.get(k) != self.spec.get(k))
+            raise ValueError(f'Chromatic response mismatch: {keys}')
+
+    def build_optimizer(self, response, spec, *, name, reference_twiss):
         """Bind the declared rows and nominal response to the retained reading."""
+        self.check_spec(spec)
         measurement = self.measurement
         if response['matrix'].shape != (len(measurement.readings), len(measurement.vary)):
             raise ValueError(f'Incompatible {name} response shape')
         optimizer = CorrectionOptimizer(
-            line=self.line, name=name, reference_twiss=reference_twiss, settings=settings,
+            line=self.line, name=name, reference_twiss=reference_twiss, settings=self.fit,
             vary=measurement.vary, targets=measurement.objectives, constraints=measurement.constraints,
             action_results={measurement: self.measured},
             goal=lambda opt, measured: not opt.correction.check_goals(measured),

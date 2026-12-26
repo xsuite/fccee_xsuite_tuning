@@ -49,7 +49,7 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     from commissioning_settings import commissioning_ip_settings
     from corr_chromatic_optics import ChromaticOpticsSettings
     from ip_references import (IPReference, ip_directory, load_ip_references, load_chromatic_optics_references,
-                               chromatic_optics_directory, save_chromatic_optics_references)
+                               chromatic_optics_directory)
     from response_cache import fingerprint, lattice_digest, save_ip_response
 
     lattice = tmp_path/'optics/fccee_z_lcc_nominal.json'
@@ -69,9 +69,10 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
 
     twiss = SimpleNamespace(name=np.array(['ipa', 'ipd', 'ipg', 'ipj', 'bpm']), delta=[.0017])
     clean = IPReference(twiss, tmp_path, dict.fromkeys(ip.momentum_offsets))
-    _, inputs = chromatic_optics_directory(tmp_path, normal, ip)
+    index, inputs = chromatic_optics_directory(tmp_path, normal, ip)
     spec = dict(inputs, knobs=['k'], delta0=.0017)
-    save_chromatic_optics_references(clean, spec, settings=normal, ip_settings=ip)
+    index.mkdir(parents=True)
+    (index/'references.json').write_text(json.dumps(dict(inputs=inputs, spec=spec)))
     matrix = np.array([[1.], [2.]])
     save_ip_response(tmp_path/'normal_off_momentum_responses'/fingerprint(spec)/'response.npz', spec, matrix)
     loaded, _, response, _ = load_chromatic_optics_references(tmp_path, normal, ip, clean)
@@ -164,10 +165,14 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
     for i, (module, name) in enumerate([
             (waist, 'build_waist_corr_optimizer'),
             (skew, 'build_chromatic_dy_and_coupling_vary'),
-            (refs, 'probe_chromatic_optics_column')]):
+            (refs, '_optics_columns')]):
         with monkeypatch.context() as patch:
             patch.setattr(module, name, changed)
             assert [j for j, key in enumerate(keys()) if key != baseline[j]] == [i]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(refs, 'measure_chromatic_columns', changed)
+        assert [i for i, key in enumerate(keys()) if key != baseline[i]] == [1, 2]
 
     monkeypatch.setattr(refs.MultiMomentumCorrection, 'off', changed)
     after = keys()

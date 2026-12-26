@@ -11,7 +11,7 @@ import corr_waist
 from corr_waist import build_waist_corr_optimizer
 from correction_optimizer import CorrectionOptimizer
 import response_cache as cache
-from ip_references import measure_response
+from ip_references import measure_chromatic_columns
 
 
 def waist_problem(monkeypatch, *, settings=None):
@@ -438,18 +438,17 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
     monkeypatch.setattr(ip_references, 'ip_directory',
                         lambda *_: (tmp_path, dict(reference_sha256='test')))
     nominal, _, scales, probes = waist_problem(monkeypatch)
-    def prepare(opt, build):
-        return ip_references.prepare_waist_response(opt, settings=opt.settings,
-            allow_build=build, event=lambda *a, **kw: None)
+    def prepare(opt):
+        return ip_references.prepare_waist_response(opt, settings=opt.settings)
 
-    response, spec = prepare(nominal, True)
+    response, spec = prepare(nominal)
     assert len(probes) == 4
     assert response['layout']['rows'][-1] == 'ip_px@ip'
     np.testing.assert_allclose(response['matrix'][-1]*scales, [2., 0.])
     with pytest.raises(ValueError, match='Response shape'):
         ordinary.set_response(response)
     opt, initial, _, readings = waist_problem(monkeypatch)
-    cached, loaded_spec = prepare(opt, False)
+    cached, loaded_spec = prepare(opt)
     assert not readings and loaded_spec == spec
     np.testing.assert_array_equal(cached['matrix'], response['matrix'])
     opt.correction.set(initial + scales * [.5, 0.])
@@ -478,17 +477,21 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
     a=rng.normal(size=(12,4));values=rng.normal(size=4);scales=np.array([.1,.2,.3,.4])
     state=values.copy()
     def setter(v):state[:]=v
-    def evaluate():return a@state
-    jac=measure_response(setter,evaluate,values,scales,report=lambda _:None)
+    vary = [SimpleNamespace(weight=w, step=.25*w) for w in scales]
+    ev = SimpleNamespace(line=SimpleNamespace(get=lambda names: values), knobs=list('abcd'),
+                         measurement=SimpleNamespace(vary=vary, readings=range(len(a))),
+                         set=setter, evaluate=lambda *, ideal: a@state)
+    jac=measure_chromatic_columns(ev, slice(None), report=lambda _:None)
     np.testing.assert_allclose(jac,a*scales)
     np.testing.assert_array_equal(state,values)
     path=tmp_path/'response.npz';spec=dict(reference='a',knobs=['a','b','c','d'])
     cache.save_ip_response(path,spec,jac);response=cache.load_ip_response(path,spec)
     with pytest.raises(ValueError,match='mismatch'):cache.load_ip_response(path,dict(spec,reference='b'))
     np.testing.assert_array_equal(response['matrix'],jac)
-    def fail():raise RuntimeError('Twiss failed')
+    def fail(*, ideal):raise RuntimeError('Twiss failed')
+    ev.evaluate = fail
     with pytest.raises(RuntimeError):
-        measure_response(setter,fail,values,scales)
+        measure_chromatic_columns(ev, slice(None))
     np.testing.assert_array_equal(state,values)
 
 
@@ -707,24 +710,19 @@ def test_off_momentum_offsets_follow_local_synchronous_momentum():
 def test_ip_acceptance_does_not_relax_global_coupling():
     metrics=dict(max_ip_alpha=.005,max_ip_beta_relative_error=.002,c_minus=3.4e-4,
                  max_ip_f1001=1e-5,max_ip_f1010=1e-5,max_ip_dy_m=1e-8)
-    assert any('c_minus' in failure for failure in IPSettings().acceptance_failures(metrics))
+    assert not IPSettings().targets_met('chromatic_dy_and_coupling', metrics)
     metrics['c_minus']=2.9e-4
-    assert IPSettings().acceptance_failures(metrics)==[]
+    assert IPSettings().targets_met('chromatic_dy_and_coupling', metrics)
     metrics['c_minus']=float('nan')
-    assert IPSettings().acceptance_failures(metrics)
+    assert not IPSettings().targets_met('chromatic_dy_and_coupling', metrics)
 
 
-def test_missing_cache_does_not_build_during_correction(tmp_path,monkeypatch):
+def test_missing_cache_does_not_build_during_correction(tmp_path, monkeypatch):
     import ip_references
-    opt, *_ = waist_problem(monkeypatch)
-    monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda *args: (opt.correction.line, opt.correction.reference))
-    monkeypatch.setattr(ip_references, 'orbit_response_data', lambda *a: {})
-    monkeypatch.setattr(ip_references, 'nominal_feedback', lambda *args: opt.correction.feedback)
-    monkeypatch.setattr(ip_references,'ip_directory',lambda *_:(tmp_path, dict(reference_sha256='test')))
-    def forbidden(*args,**kwargs):pytest.fail('Missing caches must not cause on-the-fly preparation')
-    monkeypatch.setattr(ip_references,'prepare_waist_matrix',forbidden)
-    with pytest.raises(FileNotFoundError,match='100c_prepare_ip_responses'):
-        ip_references.prepare_ip_responses(tmp_path,allow_build=False)
+    monkeypatch.setattr(ip_references, 'ip_directory', lambda *_: (tmp_path, {}))
+    monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda *a: pytest.fail('Unexpected nominal machine'))
+    with pytest.raises(FileNotFoundError, match='100c_prepare_ip_responses'):
+        ip_references.load_ip_references(tmp_path, IPSettings())
 
 
 def test_ip_response_preparation_requires_off_momentum_rows(tmp_path):

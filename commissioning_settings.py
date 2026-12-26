@@ -77,7 +77,8 @@ class IPSettings:
         if stage == 'waist':
             return (metrics['max_ip_alpha'] <= self.waist_alpha_tolerance
                     and metrics['max_ip_beta_relative_error'] <= self.waist_beta_relative_tolerance)
-        return not self.acceptance_failures(metrics)
+        return all(np.isfinite(metrics[key]) and metrics[key] <= limit * (1 + 1e-7)
+                   for key, limit in self.limits().items())
 
     def limits(self):
         return dict(max_ip_alpha=self.waist_alpha_tolerance,
@@ -85,10 +86,8 @@ class IPSettings:
             c_minus=self.c_minus_tolerance, max_ip_f1001=self.ip_rdt_tolerance,
             max_ip_f1010=self.ip_rdt_tolerance, max_ip_dy_m=self.ip_dy_tolerance)
 
-    def acceptance_failures(self, metrics):
-        limits = self.limits()
-        return [f'{key}={metrics[key]:.6g} exceeds {limit:.6g}'
-                for key,limit in limits.items() if not np.isfinite(metrics[key]) or metrics[key] > limit*(1+1e-7)]
+    def off_c_minus_limit(self, incoming):
+        return max(self.c_minus_tolerance, self.off_coupling_growth * incoming)
 
 
 def commissioning_ip_settings():

@@ -7,7 +7,7 @@ from pathlib import Path
 import logging
 from time import perf_counter
 from commissioning_settings import commissioning_ip_settings
-from ip_references import prepare_ip_responses, save_ip_references
+from ip_references import prepare_ip_responses
 
 REFERENCE_DIR = Path(__file__).resolve().parent/'experiments/minimal_reference'
 SETTINGS = commissioning_ip_settings()
@@ -16,7 +16,5 @@ if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(name)s: %(message)s')
     logging.getLogger('xdeps').setLevel(logging.WARNING)
     started = perf_counter()
-    clean, responses, definitions = prepare_ip_responses(
-        REFERENCE_DIR, settings=SETTINGS)
-    save_ip_references(clean, responses, definitions, settings=SETTINGS)
+    prepare_ip_responses(REFERENCE_DIR, settings=SETTINGS)
     logging.info('Shared IP responses ready in %.1f s',perf_counter()-started)

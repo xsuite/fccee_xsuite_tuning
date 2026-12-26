@@ -193,7 +193,7 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
         build(matrix[:-1])
     correction = build(matrix)
     failure = dict(success=False, rejected='Nonlinear C- constraints')
-    monkeypatch.setattr(skew, 'propose', lambda *args, **kwargs: (None, failure))
+    monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, '_search_endpoints', lambda *args, **kwargs: (None, failure))
     monkeypatch.setattr(correction, 'measure', lambda: pytest.fail('Unexpected trial'))
     rows = []
     result = correction.correct(report=rows.append)
@@ -373,7 +373,7 @@ def test_repair_restores_bpm_limits_even_after_failed_solve(skew_machine, monkey
             raise RuntimeError('solver failed')
         return np.array([-1.]), {}
 
-    monkeypatch.setattr(skew, 'propose', check)
+    monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, '_search_endpoints', check)
     def retry():
         return correction.repair_proposal(measured, {})
     if interrupted:

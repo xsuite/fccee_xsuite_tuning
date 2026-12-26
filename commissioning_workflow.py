@@ -103,10 +103,7 @@ class CommissioningWorkflow:
         # Keep the global machine as a fallback while fitting the IPs.
         self.save_global_checkpoint()
         if self.ready:
-            with ip_progress(self.output, self.ip_dir, self.ip_settings, self.joint_fit) as self.ip_report:
-                self.prepare_ip()
-                self.correct_waist()
-                self.correct_chromatic_dy_and_coupling()
+            self.correct_waist_and_skew()
             if self.ip_report['status'] != 'completed':
                 self._restore_global_checkpoint()
 
@@ -370,11 +367,19 @@ class CommissioningWorkflow:
     def ip_dir(self):
         return Path(self.config.output_dir) / 'ip_correction'
 
+    def correct_waist_and_skew(self, *, waist_reference=None):
+        """Use the same IP sequence on the first pass and after coupling recovery."""
+        with ip_progress(self.output, self.ip_dir, self.ip_settings, self.joint_fit,
+                         waist_reference=waist_reference) as self.ip_report:
+            self.prepare_ip()
+            self.correct_waist()
+            self.correct_chromatic_dy_and_coupling()
+
     @_timed
     def prepare_ip(self):
         """Keep the live machine at the septum or resume a recovery checkpoint."""
-        if not self.joint_fit.bpm_rdt_limits or not self.joint_fit.feedback.joint:
-            raise ValueError('Joint commissioning requires BPM RDT limits and joint orbit/tune checks')
+        if not self.joint_fit.feedback.joint:
+            raise ValueError('Joint commissioning requires joint orbit/tune checks')
         reference_dir = self.config.reference_dir
         if self.line is None:
             self.line = load_correction_line(self.output, reference_dir, start=self.ip_reference.twiss.name[0])
@@ -458,39 +463,37 @@ class CommissioningWorkflow:
                     status='not_run', message='Skipped: preceding correction incomplete', retained_input=True)})
             return
 
-        # The two fits share the incoming IP optics and momentum grid.
         settings = self.chromatic_optics_settings
-        settings.validate()
         waist = self.ip_report.get('waist_reference', self.ip_report['history'][-1]['before'])
-        if (self.joint_fit is None or waist is None
-                or tuple(settings.momentum_offsets) != tuple(self.ip_settings.momentum_offsets)):
-            raise ValueError('Chromatic optics requires the skew fit, waist metrics and matching IP momentum offsets')
         output = Path(self.config.output_dir)/'normal_optics'
 
         # Roll back even if construction fails before the first reading.
-        correction = None
+        self.chromatic_optics_correction = None
         accepted = False
         try:
             with chromatic_optics_progress(self.output, output, settings, self.ip_settings) as progress:
                 self.chromatic_optics_report = progress.report
-                reference, spec, response, path = self.chromatic_optics_prepared
-                progress.report['cache'] = str(path)
-                feedback = IPOrbitTuneFeedback(self.line, reference, self.accepted_twiss, self.ip_orbit_data,
-                                               settings=self.joint_fit.feedback)
-                correction = self.chromatic_optics_correction = build_chromatic_optics_correction(
-                    self.line, reference, feedback, settings, self.ip_settings, response=response, spec=spec,
-                    waist=waist, joint_fit=self.joint_fit, initial_off=self.accepted_off)
-                progress.report.update(joint_fit=asdict(self.joint_fit), taper_preserved=True)
-                accepted = self._fit_chromatic_optics(correction, output, progress)
+                accepted = self._fit_chromatic_optics(waist, output, progress)
         finally:
             if not accepted:
                 self.line.set(self.machine_knob_names, self.accepted_knob_values)
+                correction = self.chromatic_optics_correction
                 if correction is not None:
                     correction.retain(correction.entrance)
                     correction.restore()  # Include the orbit and tune correction snapshots.
 
-    def _fit_chromatic_optics(self, correction, output, progress):
-        """Keep a quadrupole change only if it still improves the saved machine."""
+    def _fit_chromatic_optics(self, waist, output, progress):
+        """Fit the incoming IP optics and independently check the saved candidate."""
+        reference, spec, response, path = self.chromatic_optics_prepared
+        progress.report['cache'] = str(path)
+        feedback = IPOrbitTuneFeedback(self.line, reference, self.accepted_twiss, self.ip_orbit_data,
+                                       settings=self.joint_fit.feedback)
+        correction = self.chromatic_optics_correction = build_chromatic_optics_correction(
+            self.line, reference, feedback, self.chromatic_optics_settings, self.ip_settings,
+            response=response, spec=spec, waist=waist, joint_fit=self.joint_fit, initial_off=self.accepted_off)
+
+        # Validate the fallback before trying any changes.
+        progress.report.update(joint_fit=asdict(self.joint_fit), taper_preserved=True)
         correction.validate_input(progress.report)
         progress.start_optics()
         fit = correction.correct(report=progress.record_iteration)
@@ -535,11 +538,7 @@ class CommissioningWorkflow:
         try:
             trial.output = trial.retry_chromatic_dy_and_coupling(
                 self.ip_dir/'after_waist.json.gz', directory/'initial_skew')
-            with ip_progress(trial.output, trial.ip_dir, trial.ip_settings, trial.joint_fit,
-                             waist_reference=self.ip_report['history'][-1]['before']) as trial.ip_report:
-                trial.prepare_ip()
-                trial.correct_waist()
-                trial.correct_chromatic_dy_and_coupling()
+            trial.correct_waist_and_skew(waist_reference=self.ip_report['history'][-1]['before'])
             if trial.ip_report['status'] != 'completed':
                 raise ValueError('Recovery IP correction incomplete')
             skew = trial.ip_report['history'][-1]

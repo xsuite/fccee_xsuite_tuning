@@ -6,7 +6,7 @@ from contextlib import contextmanager
 import numpy as np
 import xtrack as xt
 from optics import correction_twiss
-from constraints import response_targets
+from constraints import Constraint, response_targets
 
 
 class Acquisition:
@@ -361,6 +361,35 @@ class MultiMomentumMeasurement(Measurement):
                     def read(t, key=key, part=part, indices=indices):
                         return getattr(t[delta][key], part)[indices]
                     yield from self.targets(f'{prefix}{at}_{key}_{part}', read, value=value, scale=scale)
+
+    def ip_constraints(self, ip, *, optics=None):
+        """Common IP bounds. The normal fit also preserves BPM beta and global coupling."""
+        ev, rows = self.evaluation, self.rows
+        limits = ip.limits()
+        alpha = limits['max_ip_alpha']
+        bounds = [Constraint.bounds(rows(name), lower=-alpha, upper=alpha, tag=name)
+                  for name in ('ip_alfx', 'ip_alfy')]
+        tol = limits['max_ip_beta_relative_error']
+        for key in ('betx', 'bety'):
+            name = 'ip_log_'+key
+            beta = ev.reference.twiss[key][ev.reference.ip_indices]
+            # A large incoming waist error can leave no positive lower bound.
+            lower = np.log(beta) + np.log1p(-tol) if tol < 1 else np.log(np.finfo(float).tiny)
+            upper = np.log(beta) + np.log1p(tol)
+            bounds.append(Constraint.bounds(rows(name), lower=lower, upper=upper, tag=name))
+            if optics is not None:
+                name = 'bpm_log_'+key
+                bounds.append(Constraint.rms(rows(name), center=np.log(ev.base[key][ev.reference.bpm_indices]),
+                                             limit=optics.on_beta_change_rms, tag=name))
+
+        dy = limits['max_ip_dy_m']
+        bounds.append(Constraint.bounds(rows('ip_dy'), lower=-dy, upper=dy, tag='ip_dy'))
+        if optics is not None:
+            bounds.append(Constraint.norm(rows('global_cminus'), limit=limits['c_minus'], tag='global_cminus'))
+        for key in ('f1001', 'f1010'):
+            for real, imag in zip(rows('ip_'+key+'_real'), rows('ip_'+key+'_imag'), strict=True):
+                bounds.append(Constraint.norm([real, imag], limit=limits['max_ip_'+key], tag=key))
+        return bounds
 
     def on_momentum_targets(self, *, match_ip):
         """Preserve the incoming optics or match the IP waist and coupling to design."""

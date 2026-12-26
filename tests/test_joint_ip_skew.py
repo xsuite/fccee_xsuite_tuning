@@ -27,18 +27,19 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
     vary = [xt.Vary('right', step=.125, weight=.5), xt.Vary('left', step=.25, weight=2.)]
     knobs = [v.name for v in vary]
     readings = []
-    def evaluate():
+    def evaluate(*, ideal):
+        assert ideal
         right, left = line.get(knobs)
         readings.append((right, left))
         return np.array([right + 3*left])
     ev = SimpleNamespace(line=line, knobs=knobs,
-                         measurement=SimpleNamespace(vary=vary),
+                         measurement=SimpleNamespace(vary=vary, readings=[0]),
                          evaluate=evaluate, set=lambda values: line.set(knobs, values))
     matrix = measure_chromatic_columns(ev, slice(None), lambda message: None)
     np.testing.assert_array_equal(matrix, [[.5, 6.]])
     assert readings == [(2.125, 1.), (1.875, 1.), (2., 1.25), (2., .75)]
     np.testing.assert_array_equal(line.get(knobs), [2., 1.])
-    def fail():
+    def fail(*, ideal):
         raise RuntimeError('Probe failed')
     ev.evaluate = fail
     with pytest.raises(RuntimeError, match='Probe failed'):
@@ -61,17 +62,18 @@ def test_nonfinite_and_misassigned_modes_are_rejected():
 def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
     from commissioning_settings import IPSettings
 
-    ip = IPSettings()
+    ip = IPSettings(momentum_offsets=(-.006,))
     # The entrance has 10% beta error. A change to 3% is welcome even
     # though the absolute movement exceeds 1%. A change to 12% is rejected.
-    row = dict(c_minus=.001, beta_error_rms=dict(betx=.03, bety=.03))
-    metrics = dict(dy_rms_m=.002, c_minus=.0002, max_ip_f1001=.0001,
+    rdts = dict(f1001=0., f1010=0.)
+    row = dict(c_minus=.001, bpm_rdt_rms=rdts, beta_error_rms=dict(betx=.03, bety=.03))
+    metrics = dict(dy_rms_m=.002, bpm_rdt_rms=rdts, c_minus=.0002, max_ip_f1001=.0001,
                    max_ip_f1010=.0001, max_ip_dy_m=.5e-6, max_ip_alpha=.003,
                    max_ip_beta_relative_error=.002, off_momentum={'-0.0060': row})
-    ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(), settings=ip, metrics=lambda _: metrics,
-                         constraints=[], measured=SimpleNamespace(value=np.zeros(1)),
-                         base_off={-.006: SimpleNamespace(c_minus=.001)},
-                         beta_limits={(-.006, k): .11 for k in ('betx', 'bety')})
+    entrance = dict(off_momentum={'-0.0060': dict(c_minus=.001, beta_error_rms=dict(betx=.1, bety=.1))})
+    ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(), settings=ip,
+                         entrance=entrance, metrics=lambda reading: entrance if reading is entrance else metrics,
+                         measured=None)
     assert ChromaticDyAndCouplingCorrection.check_goals(ev) == []
     row['beta_error_rms']['bety'] = .12
     assert ChromaticDyAndCouplingCorrection.check_goals(ev) == ['Off-momentum bety error -0.0060']
@@ -192,20 +194,19 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
     from commissioning_settings import IPSettings
 
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
-    ev.settings = IPSettings(c_minus_tolerance=5e-4)
+    ev.settings = IPSettings(c_minus_tolerance=5e-4, momentum_offsets=(.003,))
     ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
-    ev.constraints = [dict(name='bpm_f1001', indices=np.array([0, 1]), center=np.zeros(2), radius=1.)]
-    ev.measured = SimpleNamespace(value=np.array([.6, .8]))
-    ev.base_off = {.003: SimpleNamespace(c_minus=.0006)}
-    ev.beta_limits = {(.003, 'betx'): .01}
-    row = dict(c_minus=.0009, beta_error_rms={'betx': 0.})
-    ev.metrics = lambda _: dict(c_minus=.0007, max_ip_alpha=0., max_ip_beta_relative_error=0.,
+    rdts = dict(f1001=.003, f1010=0.)
+    ev.entrance = dict(off_momentum={'+0.0030': dict(c_minus=.0006, beta_error_rms=dict(betx=0., bety=0.))})
+    row = dict(c_minus=.0009, bpm_rdt_rms=rdts, beta_error_rms=dict(betx=0., bety=0.))
+    ev.metrics = lambda m: ev.entrance if m is ev.entrance else dict(c_minus=.0007, bpm_rdt_rms=rdts,
+                             max_ip_alpha=0., max_ip_beta_relative_error=0.,
                              max_ip_f1001=0., max_ip_f1010=0., max_ip_dy_m=0., dy_rms_m=0.,
                              off_momentum={'+0.0030': row})
     assert ev.check_goals(verify_c_minus=False) == []
     assert len(ev.check_goals()) == 2
     assert 'Off-momentum C- +0.0030' in ev.check_goals()
-    ev.measured.value[0] = .7
+    rdts['f1001'] = .0031
     assert ev.check_goals(verify_c_minus=False) == ['BPM RDT=bpm_f1001']
     assert 'BPM RDT=bpm_f1001' in ev.check_goals()
     row['beta_error_rms']['betx'] = .011

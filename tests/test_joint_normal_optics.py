@@ -8,16 +8,11 @@ import pytest
 import corr_chromatic_optics as normal
 from commissioning_settings import make_commissioning_settings
 from commissioning_settings import commissioning_ip_settings, commissioning_joint_fit
-from correction_quality import joint_limits
+from correction_quality import target_issues
 
 
 IP = commissioning_ip_settings()
 FIT = commissioning_joint_fit(make_commissioning_settings())
-
-
-def failures(metrics, waist, settings):
-    return [label for _, _, value, limit, rtol, label in joint_limits(metrics, waist, settings, FIT)
-            if not value <= limit * (1 + rtol)]
 
 
 def test_joint_guards_stay_anchored_at_waist():
@@ -28,15 +23,43 @@ def test_joint_guards_stay_anchored_at_waist():
                    off_momentum={k: dict(c_minus=c, beta_error_rms=dict(betx=.05, bety=.03),
                                          bpm_rdt_rms=dict(f1001=.004, f1010=.0039))
                                  for k, c in [('-0.0030', .0006*1.2), ('+0.0030', .0005)]})
-    assert failures(metrics, waist, settings) == []
+    metrics.update(dict.fromkeys(settings.limits(), 0.))
+    assert target_issues('chromatic_optics', metrics, settings, FIT, waist) == []
     metrics['dy_rms_m'] = .00301
     metrics['off_momentum']['-0.0030']['c_minus'] = .00073
     metrics['off_momentum']['+0.0030']['c_minus'] = .00051
     metrics['off_momentum']['+0.0030']['beta_error_rms']['bety'] = .0301
+    metrics['off_momentum']['-0.0030']['bpm_rdt_rms']['f1010'] = .0041
+    issues = target_issues('chromatic_optics', metrics, settings, FIT, waist)
+    assert {(issue['observable'], issue['delta']) for issue in issues} == {
+        ('dy_rms_m', 0.), ('bpm_f1010_rms', -.003), ('c_minus', -.003),
+        ('c_minus', .003), ('bety_error_rms', .003)}
+
     metrics['off_momentum']['-0.0030']['bpm_rdt_rms']['f1010'] = np.nan
-    assert set(failures(metrics, waist, settings)) == {
-        'On-momentum BPM Dy', 'BPM f1010 -0.0030', 'Waist C- -0.0030', 'Waist C- +0.0030',
-        'Waist bety +0.0030'}
+    with pytest.raises(ValueError, match='f1010'):
+        target_issues('chromatic_optics', metrics, settings, FIT, waist)
+
+
+def test_optics_growth_limits_stay_at_entrance_after_accepting_a_step():
+    correction = object.__new__(normal.ChromaticOpticsCorrection)
+    correction.settings = normal.ChromaticOpticsSettings()
+    correction.ip_settings = IP
+    correction.base_off = {.003: object()}
+    correction.optimizer = SimpleNamespace(constraints={
+        'off_+0.0030_cminus': SimpleNamespace(limit=.0005),
+        'off_+0.0030_dy': SimpleNamespace(limit=.006)})
+
+    def metrics(dy, beta):
+        row = dict(c_minus=.0001, dy_rms_m=dy, beta_error_rms=dict(betx=beta, bety=0.))
+        return dict(tune_change=0., beta_change_rms=dict(x=0.), dx_change_rms_m=0.,
+                    phase_change_rms=dict(x=0.), orbit_change_rms_m=dict(x=0.),
+                    off_momentum={'+0.0030': row})
+
+    correction.entrance = SimpleNamespace(metrics=metrics(.005, .04))
+    correction.measured = SimpleNamespace(metrics=metrics(.0059, .043))
+    assert correction.change_failures(correction.measured.metrics) == []
+    # Both values would pass if the last accepted step had moved the limits.
+    assert correction.change_failures(metrics(.0061, .045)) == ['Dy 0.003', 'betx 0.003']
 
 
 def test_validation_reuses_fitted_momenta_and_records_invalid_modes():

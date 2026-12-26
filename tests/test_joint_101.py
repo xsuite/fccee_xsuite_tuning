@@ -51,41 +51,42 @@ def test_ip_progress_formats_trials_without_changing_history(tmp_path):
 
 
 def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_path, monkeypatch):
+    import json
     import ip_references
     ref = object()
     reference = SimpleNamespace(twiss=ref, reference_dir=tmp_path)
     monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda *args: (None, reference))
     monkeypatch.setattr(ip_references, 'orbit_response_data', lambda *a: {})
     monkeypatch.setattr(ip_references, 'nominal_feedback', lambda *args: SimpleNamespace(base=ref))
-    stages = []
+    reference.twiss_kwargs = {}
+    ip = replace(commissioning_ip_settings(), response_workers=1)
+    monkeypatch.setattr(ip_references, 'ip_directory', lambda *_: (tmp_path, {}))
     monkeypatch.setattr(ip_references, 'build_waist_corr_optimizer', lambda *a, **kw: object())
-    def cached_waist(optimizer, **kwargs):
-        assert not kwargs['allow_build']
-        stages.append('waist')
-        return {}, dict(stage='waist')
-    monkeypatch.setattr(ip_references, 'prepare_waist_response', cached_waist)
-    def evaluation(line, reference, feedback, settings):
-        stage = 'chromatic_dy_and_coupling'
-        stages.append(stage)
-        return SimpleNamespace(spec=dict(stage=stage), base_off={.003: ref},
-            entrance=SimpleNamespace(acquisition={.003: SimpleNamespace(twiss=ref)}))
-    monkeypatch.setattr(ip_references, 'nominal_chromatic_evaluation', evaluation)
-    def forbidden(*args, **kwargs):
-        pytest.fail('Correction must use the prepared matrices')
-    monkeypatch.setattr(ip_references, 'measure_chromatic_columns', forbidden)
-    matrix = np.arange(8.).reshape(4, 2)
+    monkeypatch.setattr(ip_references, 'prepare_waist_response', lambda *a, **kw: ({}, dict(stage='waist')))
     name = 'chromatic_dy_and_coupling'
     spec = dict(stage=name)
-    path = tmp_path/'ip_responses'/cache.fingerprint(spec)/f'{name}.npz'
-    cache.save_ip_response(path, spec, matrix)
-    _, responses, definitions = ip_references.prepare_ip_responses(tmp_path, allow_build=False)
-    assert stages == ['waist', 'chromatic_dy_and_coupling']
-    np.testing.assert_array_equal(responses['chromatic_dy_and_coupling']['matrix'], matrix)
-    assert reference.off_momentum[.003] is ref
-    assert definitions['chromatic_dy_and_coupling']['stage'] == 'chromatic_dy_and_coupling'
-    path.unlink()
-    with pytest.raises(FileNotFoundError, match='chromatic_dy_and_coupling.npz'):
-        ip_references.prepare_ip_responses(tmp_path, allow_build=False)
+    def evaluation(line, reference, feedback, settings):
+        reference.off_momentum = dict.fromkeys(settings.momentum_offsets, ref)
+        return SimpleNamespace(spec=spec, knobs=['skew'])
+    monkeypatch.setattr(ip_references, 'nominal_chromatic_evaluation', evaluation)
+    saved = []
+    monkeypatch.setattr(ip_references, 'save_twiss', lambda path, tw, **kw: saved.append(tw))
+    matrix = np.arange(8.).reshape(4, 2)
+    path = tmp_path/f'{name}.npz'
+    monkeypatch.setattr(ip_references, 'measure_chromatic_columns', lambda *a: matrix)
+    ip_references.prepare_ip_responses(tmp_path, settings=ip)
+    definitions = json.loads((tmp_path/'references.json').read_text())['definitions']
+    assert definitions == {'waist': dict(stage='waist'), name: spec}
+    assert saved == [ref] * (1 + len(ip.momentum_offsets))
+    assert list(tmp_path.rglob('*.npz')) == [path]
+    np.testing.assert_array_equal(cache.load_ip_response(path, spec)['matrix'], matrix)
+
+    # Repeat preparation without remeasuring. Reject a stale matrix in place.
+    monkeypatch.setattr(ip_references, 'measure_chromatic_columns', lambda *a: pytest.fail('Unexpected probes'))
+    ip_references.prepare_ip_responses(tmp_path, settings=ip)
+    spec['knobs'] = ['different_skew']
+    with pytest.raises(ValueError, match='metadata mismatch'):
+        ip_references.prepare_ip_responses(tmp_path, settings=ip)
 
 
 @pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'incomplete', 'warning', 'polish_failed',
@@ -628,11 +629,15 @@ def test_skew_preservation_is_independent_of_absolute_quality(alpha, beta, expec
     assert (guard.waist_alpha_tolerance, guard.waist_beta_relative_tolerance) == pytest.approx(expected)
     assert (ip.waist_alpha_tolerance, ip.waist_beta_relative_tolerance) == (.03, .005)
     trial = dict(joint_metrics(ip), max_ip_alpha=expected[0], max_ip_beta_relative_error=expected[1])
-    assert not guard.acceptance_failures(trial)
-    assert len(ip.acceptance_failures(trial)) == 2
+    from correction_quality import target_issues
+    fit = commissioning_joint_fit(make_commissioning_settings())
+    def missed(settings):
+        return {i['observable'] for i in target_issues('chromatic_dy_and_coupling', trial, settings, fit, trial)}
+    assert not missed(guard)
+    assert missed(ip) == {'max_ip_alpha', 'max_ip_beta_relative_error'}
     trial['max_ip_alpha'] += .0001
     trial['max_ip_beta_relative_error'] += .00001
-    assert len(guard.acceptance_failures(trial)) == 2
+    assert missed(guard) == {'max_ip_alpha', 'max_ip_beta_relative_error'}
     with pytest.raises(ValueError, match='incoming waist'):
         skew_preservation_settings(ip, dict(incoming, max_ip_alpha=np.nan))
 
@@ -682,7 +687,7 @@ def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
             'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
     ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
-    ev.baseline = SimpleNamespace(qx=170.13, qy=138.2)
+    ev.base = SimpleNamespace(qx=170.13, qy=138.2)
     ev.reference.bpm_norm = 1.
     keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
     with np.errstate(all='raise'):
