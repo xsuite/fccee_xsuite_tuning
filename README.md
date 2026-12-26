@@ -92,7 +92,7 @@ Start with the selected machine and the **final** warnings.
 quality['tracking_ready'], quality['targets_met'], quality['final_warnings']
 output                          # selected file
 line, twiss                     # retained machine and its synchronous optics
-global_twiss                    # before cycling the line for the IP stages
+global_twiss                    # before the IP stages, also at the septum
 workflow.stage_seconds
 workflow.squeeze_history        # each proposal, decision and correction report
 workflow.recovery               # None unless a retry ran
@@ -210,6 +210,19 @@ error, 1 µm for |Dy|, 0.0005 for C⁻ and 0.0003 for each IP coupling RDT
 magnitude. [The distributed limits](correction_quality.py) also cover BPM
 RDTs and off-momentum changes relative to the waist. A missed waist goal
 can still proceed to the skew fit.
+
+Both chromatic corrections expose the same three checks.
+
+- `is_accepted(candidate, measured)` decides whether to keep a gain trial.
+- `check_goals(measured)` lists unmet limits. An empty list means the
+  reading passes. The skew fit uses BPM RDTs during gain trials and checks
+  measured C⁻ after the fit. Chromatic optics rejects new or worsening
+  violations of the incoming IP limits.
+- `validate_checkpoint(path)` reloads the saved machine and measures it
+  without feedback or noise. The skew correction checks the absolute IP
+  goals again, even if it allowed a larger incoming waist error during the
+  fit. Chromatic optics also requires a lower objective and a valid scan
+  over the wider momentum grid.
 
 For the validation points at ±0.8% and ±0.9%, the closed-orbit search
 starts from the measured orbit at ±0.6% on the same side of nominal.

@@ -111,6 +111,17 @@ class CorrectionProgress:
                        else 'Chromatic Dy and coupling targets unmet')
         ip_event(self.stage, 'completed' if reached else 'incomplete', message, **data)
 
+    def finish_ip(self, result, *, reference_qx):
+        """Report absolute limits separately from successful completion of the fit."""
+        metrics = self.row['metrics']
+        failures = self.row['acceptance_failures']
+        accepted = not failures and not self.report['issues'] and all(
+            step['target_met'] for step in self.report['history'])
+        residual = metrics['qx'] - int(reference_qx) - 2.2*abs(metrics['qs'])
+        self.report.update(status='completed', accepted=accepted, targets_met=accepted,
+                           after=metrics, output=str(result), acceptance_failures=failures,
+                           synchrobetatron_tune_residual=float(residual))
+
     def finish_retry(self, result, joint_fit, source, candidate):
         save_json(self.path, report_json(dict(result, iterations=self.row['iterations'],
             joint_fit=asdict(joint_fit), input=str(source), output=str(candidate))))

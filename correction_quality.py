@@ -1,6 +1,8 @@
 """Quality of a finite, evaluated checkpoint, independent of execution status."""
 from math import isfinite
 
+from corr_orbit import rms
+
 
 def require_finite(value, name='optics'):
     if isinstance(value, dict):
@@ -101,6 +103,20 @@ def ip_metrics(tw, reference):
                 max_ip_alpha=float(max(max(abs(tw[k][ip])) for k in ('alfx', 'alfy'))),
                 max_ip_beta_relative_error=float(max(
                     max(abs(tw[k][ip]/reference.twiss[k][ip]-1)) for k in ('betx', 'bety'))))
+
+
+def chromatic_metrics(measured, reference):
+    """Both chromatic fits check Dy and the two coupling RDTs at every momentum."""
+    metrics = ip_metrics(measured[0.], reference)
+    metrics['off_momentum'] = {}
+    bpm = reference.bpm_indices
+    for d, tw in measured.items():
+        row = metrics
+        if d:
+            row = metrics['off_momentum'][f'{d:+.4f}'] = dict(c_minus=float(tw.c_minus))
+        row['dy_rms_m'] = rms(tw.dy[bpm])
+        row['bpm_rdt_rms'] = {k: rms(abs(tw[k][bpm])) for k in ('f1001', 'f1010')}
+    return metrics
 
 
 def reloaded_feedback_issues(skew):

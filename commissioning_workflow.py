@@ -20,10 +20,8 @@ from corr_threading import thread_trajectory, close_trajectory
 from orbit_tune_feedback import IPOrbitTuneFeedback
 from ip_references import orbit_response_data
 from corr_waist import build_waist_correction
-from corr_chromatic_dy_and_coupling import (build_chromatic_dy_and_coupling_correction,
-                                           skew_preservation_settings, validate_skew_checkpoint)
-from corr_chromatic_optics import (build_chromatic_optics_correction,
-                                   validate_chromatic_optics_input, validate_chromatic_optics_checkpoint)
+from corr_chromatic_dy_and_coupling import build_chromatic_dy_and_coupling_correction
+from corr_chromatic_optics import build_chromatic_optics_correction
 from correction_progress import CorrectionProgress, ip_progress, chromatic_optics_progress
 from response_cache import fingerprint
 from correction_quality import (ip_metrics, record_joint_quality, reloaded_feedback_issues,
@@ -409,22 +407,18 @@ class CommissioningWorkflow:
         require_finite(waist['metrics'], 'waist')
         require_finite(waist['objective'], 'waist objective')
         progress = CorrectionProgress('chromatic_dy_and_coupling', self.ip_dir, self.ip_report)
-        self.chromatic_dy_and_coupling_correction, candidate, outcome = self._fit_chromatic_dy_and_coupling(
+        correction, candidate, outcome = self._fit_chromatic_dy_and_coupling(
             self.line, self.ip_dir, progress.record_iteration, baseline=self.waist_correction.last_twiss)
+        self.chromatic_dy_and_coupling_correction = correction
         row = progress.record_result(outcome)
         record_joint_quality(self.ip_report, self.ip_settings, self.joint_fit)
         progress.finish_ip_stage()
+
+        # Keep the finite checkpoint even when absolute targets were missed.
         result = self.ip_dir/'corrected_machine.json.gz'
         shutil.copy2(candidate, result)
-        metrics = row['metrics']
-        failures = row['acceptance_failures']
-        accepted = not failures and not self.ip_report['issues'] and all(
-            step['target_met'] for step in self.ip_report['history'])
-        self.ip_report.update(status='completed', accepted=accepted, targets_met=accepted, after=metrics,
-                              output=str(result), acceptance_failures=failures,
-                              synchrobetatron_tune_residual=float(
-                                  metrics['qx'] - int(self.ip_reference.twiss.qx) - 2.2*abs(metrics['qs'])))
-        self._accept_ip_checkpoint(result, metrics, self.chromatic_dy_and_coupling_correction)
+        progress.finish_ip(result, reference_qx=self.ip_reference.twiss.qx)
+        self._accept_ip_checkpoint(result, row['metrics'], correction)
 
     def _fit_chromatic_dy_and_coupling(self, line, output, report, *, baseline):
         """Use the same fit and checkpoint checks for commissioning and the recovery retry."""
@@ -433,18 +427,18 @@ class CommissioningWorkflow:
         stage = 'chromatic_dy_and_coupling'
         feedback = IPOrbitTuneFeedback(line, reference, baseline, self.ip_orbit_data,
                                        settings=self.joint_fit.feedback)
-        guard = skew_preservation_settings(self.ip_settings, ip_metrics(baseline, reference))
         correction = build_chromatic_dy_and_coupling_correction(
-            line, reference, feedback, guard, self.joint_fit, response=responses[stage], spec=specs[stage])
+            line, reference, feedback, self.ip_settings, self.joint_fit, response=responses[stage], spec=specs[stage])
+
         before = correction.metrics()
         result = correction.correct(report=report).copy()
+
+        # Reload with the absolute limits, independent of the incoming waist.
         candidate = output/'after_joint_skew.json.gz'
         line.to_json(candidate)
         save_json(output/'joint_skew_trims.json', correction.trim_report())
-        result.update(validate_skew_checkpoint(correction, candidate, self.ip_settings))
-        result.update(before=before, response=fingerprint(specs[stage]), elapsed_s=perf_counter()-started,
-                      waist_preservation_limits=dict(max_ip_alpha=guard.waist_alpha_tolerance,
-                          max_ip_beta_relative_error=guard.waist_beta_relative_tolerance))
+        result.update(correction.validate_checkpoint(candidate))
+        result.update(before=before, response=fingerprint(specs[stage]), elapsed_s=perf_counter()-started)
         require_finite(result['metrics'], stage)
         require_finite(result['objective'], 'chromatic Dy and coupling objective')
         return correction, candidate, result
@@ -463,6 +457,8 @@ class CommissioningWorkflow:
                 'event': 'chromatic_optics_finished', 'progress': dict(
                     status='not_run', message='Skipped: preceding correction incomplete', retained_input=True)})
             return
+
+        # The two fits share the incoming IP optics and momentum grid.
         settings = self.chromatic_optics_settings
         settings.validate()
         waist = self.ip_report.get('waist_reference', self.ip_report['history'][-1]['before'])
@@ -470,50 +466,57 @@ class CommissioningWorkflow:
                 or tuple(settings.momentum_offsets) != tuple(self.ip_settings.momentum_offsets)):
             raise ValueError('Chromatic optics requires the skew fit, waist metrics and matching IP momentum offsets')
         output = Path(self.config.output_dir)/'normal_optics'
+
+        # Roll back even if construction fails before the first reading.
         correction = None
-        retained = True
+        accepted = False
         try:
             with chromatic_optics_progress(self.output, output, settings, self.ip_settings) as progress:
-                report = self.chromatic_optics_report = progress.report
+                self.chromatic_optics_report = progress.report
                 reference, spec, response, path = self.chromatic_optics_prepared
-                report['cache'] = str(path)
+                progress.report['cache'] = str(path)
                 feedback = IPOrbitTuneFeedback(self.line, reference, self.accepted_twiss, self.ip_orbit_data,
                                                settings=self.joint_fit.feedback)
                 correction = self.chromatic_optics_correction = build_chromatic_optics_correction(
                     self.line, reference, feedback, settings, self.ip_settings, response=response, spec=spec,
                     waist=waist, joint_fit=self.joint_fit, initial_off=self.accepted_off)
-                report.update(joint_fit=asdict(self.joint_fit), taper_preserved=True)
-                validate_chromatic_optics_input(correction, report)
-                progress.start_optics()
-                fit = correction.correct(report=progress.record_iteration)
-                progress.record_result(fit)
-                require_finite(fit['objective'], 'chromatic optics objective')
-                if not fit['accepted_steps']:
-                    progress.retain_input()
-                    return
-                candidate = output/'normal_candidate.json.gz'
-                self.line.to_json(candidate)
-                save_json(output/'normal_trims.json', correction.trim_report())
-                progress.validating_optics()
-                check = validate_chromatic_optics_checkpoint(correction, candidate)
-                progress.checked_optics(check)
-                if check['failures']:
-                    progress.retain_input(candidate, check['failures'])
-                    return
-
-                result = output/'corrected_machine.json.gz'
-                issues = correction.issues(check['metrics'])
-                shutil.copy2(candidate, result)
-                progress.finish_optics(result, check, issues)
-                self._accept_ip_checkpoint(result, check['metrics'], correction)
-                retained = False
+                progress.report.update(joint_fit=asdict(self.joint_fit), taper_preserved=True)
+                accepted = self._fit_chromatic_optics(correction, output, progress)
         finally:
-            if retained:
-                # Restore the full machine, even if construction failed before the first reading.
+            if not accepted:
                 self.line.set(self.machine_knob_names, self.accepted_knob_values)
                 if correction is not None:
                     correction.retain(correction.entrance)
                     correction.restore()  # Include the orbit and tune correction snapshots.
+
+    def _fit_chromatic_optics(self, correction, output, progress):
+        """Keep a quadrupole change only if it still improves the saved machine."""
+        correction.validate_input(progress.report)
+        progress.start_optics()
+        fit = correction.correct(report=progress.record_iteration)
+        progress.record_result(fit)
+        require_finite(fit['objective'], 'chromatic optics objective')
+        if not fit['accepted_steps']:
+            progress.retain_input()
+            return False
+
+        # Independently check the saved optics, including the wider momentum grid.
+        candidate = output/'normal_candidate.json.gz'
+        self.line.to_json(candidate)
+        save_json(output/'normal_trims.json', correction.trim_report())
+        progress.validating_optics()
+        check = correction.validate_checkpoint(candidate)
+        progress.checked_optics(check)
+        if check['failures']:
+            progress.retain_input(candidate, check['failures'])
+            return False
+
+        result = output/'corrected_machine.json.gz'
+        issues = correction.issues(check['metrics'])
+        shutil.copy2(candidate, result)
+        progress.finish_optics(result, check, issues)
+        self._accept_ip_checkpoint(result, check['metrics'], correction)
+        return True
 
     @_timed
     def recover_coupling(self, warnings):

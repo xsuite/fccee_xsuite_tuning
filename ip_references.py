@@ -1,7 +1,8 @@
 """Offline radiating reference optics and the response definitions used by 101."""
 
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from dataclasses import dataclass
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import asdict, dataclass
 import inspect
 import json
 from multiprocessing import get_context
@@ -12,16 +13,18 @@ import numpy as np
 import xtrack as xt
 
 import response_cache as cache
-from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
+from commissioning_settings import (IPSettings, commissioning_ip_settings, commissioning_joint_fit,
+                                    make_commissioning_settings)
+from corr_chromatic_optics import ChromaticOpticsCorrection, ChromaticOpticsSettings
 from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_probe_sources
 from corr_orbit import OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer
 from corr_tune import TuneMeasurement, build_tune_corr_optimizer
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
 from correction import Correction, MultiMomentumCorrection
 from correction_optimizer import CorrectionOptimizer
-from correction_progress import IP_STAGES, ip_event
+from correction_progress import IP_STAGES, ip_event, optics_event
 from measurement import ChromaticOpticsReading, IPOpticsMeasurement, MultiMomentumMeasurement
-from machine_preparation import apply_fixed_taper, prepare_nominal_machine
+from machine_preparation import apply_fixed_taper, enable_mean_radiation, prepare_nominal_machine
 from optics import (COMMISSIONING_START, OpticsScan, RADIATION_METHOD, STEPS_R_MATRIX, correction_kwargs,
                     ip_twiss, load_twiss, reference_twiss, save_twiss)
 from progress_log import save_json
@@ -123,6 +126,16 @@ def skew_implementation():
     from corr_chromatic_dy_and_coupling import skew_probe_sources
     return chromatic_probe_fingerprint(*skew_probe_sources(), measure_response, nominal_chromatic_evaluation,
                                        measure_chromatic_columns, _chromatic_columns)
+
+
+def chromatic_optics_implementation():
+    """Check probe definitions before starting a seed and the actual layout at binding."""
+    from corr_chromatic_optics import (ChromaticOpticsMeasurement, build_chromatic_optics_targets,
+                                       build_chromatic_optics_vary, build_chromatic_optics_constraints)
+    return chromatic_probe_fingerprint(
+        ChromaticOpticsCorrection.__init__, ChromaticOpticsMeasurement, probe_chromatic_optics_column,
+        _optics_columns,
+        build_chromatic_optics_targets, build_chromatic_optics_vary, build_chromatic_optics_constraints)
 
 
 def ip_directory(directory, settings):
@@ -373,7 +386,6 @@ def load_ip_references(reference_dir, settings):
 
 
 def chromatic_optics_directory(directory, settings, ip_settings):
-    from corr_chromatic_optics import chromatic_optics_implementation
     inputs = reference_inputs(directory, ip_settings)
     inputs['offsets'] = list(settings.momentum_offsets)
     inputs['implementation_sha256'] = chromatic_optics_implementation()
@@ -456,3 +468,96 @@ def skew_response_spec(ev):
         knobs=ev.knobs, scales=scales, projection_sha256=cache.fingerprint(layout),
         n_objectives=len(measurement.objectives), probe_steps=steps, blocks=measurement.layout,
         magnets=[magnets[k][0] if k in magnets else None for k in ev.knobs])
+
+
+def prepare_chromatic_optics_responses(reference_dir, *, settings=None, ip_settings=None, allow_build=True):
+    """Prepare once, or strictly load the compatible nominal response."""
+    settings = settings or ChromaticOpticsSettings()
+    settings.validate()
+    ip_settings = ip_settings or commissioning_ip_settings()
+    reference_dir = Path(reference_dir)
+    line, clean = nominal_ip_line(reference_dir, ip_settings)
+    evaluation = ChromaticOpticsCorrection(line, clean, nominal_feedback(line, clean),
+                                          settings, ip_settings, nominal=True)
+    spec = evaluation.spec
+    directory = reference_dir/'normal_off_momentum_responses'/cache.fingerprint(spec)
+    path = directory/'response.npz'
+    if path.exists():
+        response = cache.load_ip_response(path, spec)
+        optics_event('cached', 'Loaded nominal normal-quadrupole response', cache=str(path), columns=len(evaluation.knobs))
+        return clean, spec, response, path
+    if not allow_build:
+        raise FileNotFoundError(f'Missing compatible chromatic optics cache: {path}. Run 100d_prepare_off_momentum_responses.py first; correction never builds responses.')
+
+    import fcntl
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory/'prepare.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        matrix = _prepare_optics_matrix(evaluation, directory)
+        response = cache.save_ip_response(path, spec, matrix)
+    optics_event('cached', 'Normal-quadrupole response ready', cache=str(path), columns=len(evaluation.knobs))
+    return clean, spec, response, path
+
+
+def _prepare_optics_matrix(evaluation, directory):
+    """Keep the parent's exact local momentum and a checkpoint for each worker."""
+    settings, ip_settings = evaluation.settings, evaluation.ip_settings
+    reference = evaluation.reference
+    evaluation.line.to_json(directory/'nominal.json.gz')
+    save_json(directory/'spec.json', evaluation.spec)
+    save_json(directory/'job.json', dict(reference_dir=str(reference.reference_dir.resolve()),
+        twiss_kwargs=reference.twiss_kwargs, settings=asdict(settings), ip_settings=asdict(ip_settings)))
+    total = len(evaluation.knobs)
+    progress_files = []
+    for i in range(min(settings.response_workers, total)):
+        path = directory/f'worker_{i}.json'
+        path.unlink(missing_ok=True)
+        path.with_suffix('.npz').unlink(missing_ok=True)
+        progress_files.append(path)
+
+    def report(done):
+        optics_event('preparing_response', f'Chromatic optics response: {done}/{total}',
+                     completed=done, total=total)
+
+    report(0)
+    return parallel_response(_optics_columns, directory, settings, ip_settings,
+                             shape=(len(evaluation.measurement.readings), total),
+                             workers=settings.response_workers, report=report,
+                             progress_files=progress_files)
+
+
+def _optics_columns(columns, directory, settings, ip_settings):
+    worker = directory/f'worker_{columns.start}'
+    with worker.with_suffix('.log').open('w') as stream, redirect_stdout(stream), redirect_stderr(stream):
+        job = json.loads((directory/'job.json').read_text())
+        spec = json.loads((directory/'spec.json').read_text())
+        line = xt.load(directory/'nominal.json.gz', with_progress=False)
+        enable_mean_radiation(line)
+        reference = IPReference(reference_twiss(line), Path(job['reference_dir']))
+        reference.twiss_kwargs = job['twiss_kwargs']
+        evaluation = ChromaticOpticsCorrection(line, reference, nominal_feedback(line, reference),
+                                               settings, ip_settings, spec, nominal=True)
+        values = np.array(line.get(evaluation.knobs), float)
+        indices = range(len(values))[columns]
+        matrix = np.empty((len(evaluation.measurement.readings), len(indices)))
+        for i, j in enumerate(indices, 1):
+            matrix[:, i-1] = probe_chromatic_optics_column(evaluation, values, j)
+            np.savez_compressed(worker.with_suffix('.npz'), indices=indices[:i], matrix=matrix[:, :i])
+            save_json(worker.with_suffix('.json'), dict(completed=i, last_column=j))
+            print(f'Column {j+1}/{len(values)}', flush=True)
+        return matrix
+
+
+def probe_chromatic_optics_column(evaluation, values, index):
+    """Centered physical Vary step, per unit scaled knob change."""
+    vary = evaluation.vary[index]
+    dv = np.zeros(len(values))
+    dv[index] = vary.step
+    try:
+        evaluation.set(values+dv)
+        plus = evaluation.evaluate(ideal=True)
+        evaluation.set(values-dv)
+        minus = evaluation.evaluate(ideal=True)
+        return (plus-minus) / (2 * vary.step / vary.weight)
+    finally:
+        evaluation.set(values)

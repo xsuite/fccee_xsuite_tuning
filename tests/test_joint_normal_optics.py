@@ -52,9 +52,9 @@ def test_validation_reuses_fitted_momenta_and_records_invalid_modes():
         return {offsets[0]: Twiss(qx=170.13, qy=139.2)}
 
     ev = SimpleNamespace(settings=SimpleNamespace(validation_offsets=(0., -.006, .009)),
-                         last=good, last_off={-.006: good}, off=off,
+                         last_twiss=good, last_off={-.006: good}, off=off,
                          reference=SimpleNamespace(bpm_indices=np.array([0])))
-    rows = normal.validation(ev)
+    rows = normal.ChromaticOpticsCorrection.validation_grid(ev)
     assert calls == [(.009,)]
     assert rows['-0.0060']['dy_rms_m'] == pytest.approx(.002)
     assert 'Inconsistent tunes' in rows['+0.0090']['error']

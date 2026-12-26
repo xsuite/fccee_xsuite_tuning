@@ -223,7 +223,10 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
             return dict(objective=.5, accepted_steps=int(case != 'retained'))
         correction = SimpleNamespace(line=current, correct=correct, trim_report=lambda: {}, last_off={},
                                issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
-                               entrance=object(), retain=lambda reading: None, restore=lambda: None)
+                               entrance=object(), retain=lambda reading: None, restore=lambda: None,
+                               validate_input=lambda report: report.update(before={}),
+                               validate_checkpoint=lambda path: dict(
+                                   validation=[], ip_targets_met={}, metrics={}, objective=.5, failures=[]))
         return correction
 
     cls = workflow.CommissioningWorkflow
@@ -234,9 +237,6 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
     monkeypatch.setattr(cls, 'correct_chromatic_dy_and_coupling', correct_chromatic_dy_and_coupling)
     monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', lambda *a, **kw: None)
     monkeypatch.setattr(workflow, 'build_chromatic_optics_correction', build_optics)
-    monkeypatch.setattr(workflow, 'validate_chromatic_optics_input', lambda c, r: r.update(before={}))
-    monkeypatch.setattr(workflow, 'validate_chromatic_optics_checkpoint', lambda *a:
-                        dict(validation=[], ip_targets_met={}, metrics={}, objective=.5, failures=[]))
     entry = Path(runner.__file__).with_name('101_correct.py')
     script = tmp_path/entry.name
     script.write_text(entry.read_text())
@@ -330,13 +330,29 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     line.twiss = lambda: pytest.fail('Unexpected live Twiss')
     retained = []
     line.set = lambda *args: None
-    ev=SimpleNamespace(line=line, reference=reference, ip_settings=ip, retain=retained.append,
+
+    class Fit(normal.ChromaticOpticsCorrection):
+        def __init__(self, **fields):
+            self.__dict__.update(fields)
+
+        def validation_grid(self):
+            row = dict(error='mode') if next(validations) else dict(qx=170.13)
+            return {'+0.0090': row}
+
+        def retain(self, reading):
+            if self is ev:
+                retained.append(reading)
+            else:
+                assert reading == ('reloaded', True)
+
+    ev = Fit(line=line, reference=reference, ip_settings=ip,
         restore=lambda: retained.append('restored'), knobs=['q'],scales=np.ones(1),
-        last_twiss=object(),last_off={},off=lambda tw:{},metrics=lambda:metrics,
-        entrance=1., measured=2. if case=='objective' else .1,
-        objective=lambda reading: reading**2, readback=lambda: None)
+        last_off={}, metrics=lambda: metrics,
+        entrance=SimpleNamespace(value=1.), measured=SimpleNamespace(twiss=object(), value=2. if case=='objective' else .1),
+        objective=lambda reading: reading.value**2,
+        scan=lambda tw, *, ideal: (tw, ideal), measurement=SimpleNamespace(read=lambda acquisition: acquisition))
     checks=iter([[], ['Waist C-'] if case=='guard' else []])
-    ev.failures=lambda:next(checks)
+    ev.check_goals=lambda:next(checks)
     ev.incoming_issues=[]
     ev.issues=lambda actual:[]
     run = ip_workflow(line, tmp_path, ip, fit)
@@ -357,7 +373,8 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         assert directory == tmp_path and start == 'septum.p'
         assert path.read_bytes() == b'trial'
         return line
-    monkeypatch.setattr(normal, 'load_correction_line', reload_candidate)
+    monkeypatch.setattr('machine_preparation.load_correction_line', reload_candidate)
+    monkeypatch.setattr('correction.ip_twiss', lambda line, ref: 'reloaded')
     def optimize(*, report):
         report(dict(iteration=0, accepted=case!='no_step', objective=.5,
                     trials=[dict(gain=1., predicted=np.array([.5, np.nan]))]))
@@ -371,7 +388,6 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev.correct = optimize
     ev.trim_report = lambda: dict(q=dict(before=0., after=.125))
     validations=iter([case=='invalid_input',case=='grid'])
-    monkeypatch.setattr(normal,'validation',lambda ev:{'+0.0090':dict(error='mode') if next(validations) else dict(qx=170.13)})
     if case in ('exception','invalid_input','interrupt'):
         error = KeyboardInterrupt if case == 'interrupt' else (RuntimeError, ValueError)
         with pytest.raises(error, match=None if case == 'interrupt' else 'unstable|Invalid input optics'):
@@ -481,9 +497,9 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     correction = SimpleNamespace(correct=skew, last_twiss=object(), last_off={.003: object()},
                                  metrics=lambda: joint_metrics(ip), trim_report=lambda: {})
     monkeypatch.setattr(workflow, 'build_chromatic_dy_and_coupling_correction', lambda *a, **kw: correction)
-    monkeypatch.setattr(workflow, 'validate_skew_checkpoint', lambda *a: dict(
+    correction.validate_checkpoint = lambda path: dict(
         metrics=joint_metrics(ip), reload_checked=True, reloaded_orbit_rms_m={'x':0.,'y':0.},
-        reloaded_tune_errors=[0.,0.], acceptance_failures=[], target_met=True))
+        reloaded_tune_errors=[0.,0.], acceptance_failures=[], target_met=True)
     with workflow.ip_progress(tmp_path/'global', run.ip_dir, ip, fit) as run.ip_report:
         run.prepare_ip()
         assert run.line is line
@@ -579,7 +595,7 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
     fit=commissioning_joint_fit(make_commissioning_settings())
     metrics=joint_metrics(ip)
     metrics.update(max_ip_alpha=.045,tune_change=0.)
-    ev=object.__new__(normal.ChromaticOpticsEvaluation)
+    ev=object.__new__(normal.ChromaticOpticsCorrection)
     ev.ip_settings,ev.joint_fit,ev.waist=ip,fit,joint_metrics(ip)
     ev.metrics=lambda measured:metrics
     ev.clean_off,ev.measured={},{0.:None}
@@ -589,13 +605,13 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
     extra=[]
     monkeypatch.setattr(normal.ChromaticOpticsCorrection,'change_failures',
                         lambda self, metrics:list(extra))
-    assert ev.failures()==[]
+    assert ev.check_goals()==[]
     metrics['max_ip_alpha']=.04
-    assert ev.failures()==[]
+    assert ev.check_goals()==[]
     extra.append('On-momentum Dx change')
-    assert ev.failures()==extra
+    assert ev.check_goals()==extra
     metrics['max_ip_alpha']=.05
-    assert ev.failures()==extra+['max_ip_alpha +0.0000']
+    assert ev.check_goals()==extra+['max_ip_alpha +0.0000']
 
 
 def test_unverified_skew_cannot_be_downgraded_to_warning():

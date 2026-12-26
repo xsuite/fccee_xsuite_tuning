@@ -52,10 +52,10 @@ def test_nonfinite_and_misassigned_modes_are_rejected():
     ev = SimpleNamespace(clean_off={-.006: dict(qx=170.1, qy=138.2)},
                          measured=Reading({-.006: dict(qx=-44., qy=-.88)}))
     with pytest.raises(ValueError, match='modes'):
-        ChromaticDyAndCouplingCorrection.validate(ev)
+        ChromaticDyAndCouplingCorrection.validate_measurement(ev)
     ev.measured.value[:] = np.nan
     with pytest.raises(ValueError, match='Nonfinite'):
-        ChromaticDyAndCouplingCorrection.validate(ev)
+        ChromaticDyAndCouplingCorrection.validate_measurement(ev)
 
 
 def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
@@ -72,15 +72,15 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
                          constraints=[], measured=SimpleNamespace(value=np.zeros(1)),
                          base_off={-.006: SimpleNamespace(c_minus=.001)},
                          beta_limits={(-.006, k): .11 for k in ('betx', 'bety')})
-    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == []
+    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == []
     row['beta_error_rms']['bety'] = .12
-    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == ['Off-momentum bety error -0.0060']
+    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == ['Off-momentum bety error -0.0060']
     row['beta_error_rms']['bety'] = .03
     metrics['dy_rms_m'] = .0031
-    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == ['On-momentum BPM Dy']
+    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == ['On-momentum BPM Dy']
     metrics['dy_rms_m'] = .002
     row['c_minus'] = .00121
-    assert ChromaticDyAndCouplingCorrection.acceptance(ev) == ['Off-momentum C- -0.0060']
+    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == ['Off-momentum C- -0.0060']
 
 
 def test_joint_repair_only_trades_skew_violations_before_feasibility():
@@ -202,11 +202,11 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
     ev.metrics = lambda _: dict(c_minus=.0007, max_ip_alpha=0., max_ip_beta_relative_error=0.,
                              max_ip_f1001=0., max_ip_f1010=0., max_ip_dy_m=0., dy_rms_m=0.,
                              off_momentum={'+0.0030': row})
-    assert ev.acceptance(verify_c_minus=False) == []
-    assert len(ev.acceptance()) == 2
-    assert 'Off-momentum C- +0.0030' in ev.acceptance()
+    assert ev.check_goals(verify_c_minus=False) == []
+    assert len(ev.check_goals()) == 2
+    assert 'Off-momentum C- +0.0030' in ev.check_goals()
     ev.measured.value[0] = .7
-    assert ev.acceptance(verify_c_minus=False) == ['BPM RDT=bpm_f1001']
-    assert 'BPM RDT=bpm_f1001' in ev.acceptance()
+    assert ev.check_goals(verify_c_minus=False) == ['BPM RDT=bpm_f1001']
+    assert 'BPM RDT=bpm_f1001' in ev.check_goals()
     row['beta_error_rms']['betx'] = .011
-    assert 'Off-momentum betx error +0.0030' in ev.acceptance(verify_c_minus=False)
+    assert 'Off-momentum betx error +0.0030' in ev.check_goals(verify_c_minus=False)

@@ -102,7 +102,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     correction.correction_direction(other)
     assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.02)
     assert not opt.goal(other)
-    assert correction.acceptance(other, verify_c_minus=False) == []
+    assert correction.check_goals(other, verify_c_minus=False) == []
 
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
     monkeypatch.setattr(opt.vary[0], 'container', {})
@@ -114,7 +114,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     assert correction.is_accepted(other, measured) is False
     # A feasible point can replace an infeasible one even at higher cost.
     with monkeypatch.context() as patch:
-        patch.setattr(correction, 'trial_failures', lambda m: ['ip_dy'] if m is measured else [])
+        patch.setattr(correction, 'check_goals', lambda m, **kw: ['ip_dy'] if m is measured else [])
         keep, info = correction.is_accepted(other, measured, return_info=True)
         assert keep and info['failures'] == []
         assert info['metrics'] is other.metrics is opt.compute_metrics(other)
@@ -256,6 +256,35 @@ def skew_problem(machine, *, initial, **options):
         line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
 
 
+def test_skew_reload_uses_absolute_waist_limits_without_changing_fit(skew_machine, monkeypatch):
+    line, reference, feedback, ip, _, _ = skew_machine
+    twiss = line.twiss
+    incoming = ip.waist_alpha_tolerance + .01
+
+    def missed_waist(**kwargs):
+        tw = twiss(**kwargs)
+        tw.alfx[reference.ip_indices] = incoming
+        return tw
+
+    monkeypatch.setattr(line, 'twiss', missed_waist)
+    feedback.errors = lambda tw: dict(x=0., y=0.)
+    correction = skew_problem(skew_machine, initial=0.)
+    original = correction.measured
+    assert correction.check_goals() == []
+    correction.result = dict(failures=[])
+
+    # The same waist passes the preservation bound but misses the absolute target.
+    reloaded = SimpleNamespace(twiss=missed_waist, get=line.get)
+    monkeypatch.setattr('machine_preparation.load_correction_line', lambda *a, **kw: reloaded)
+    check = correction.validate_checkpoint('candidate.json.gz')
+    assert check['waist_preservation_limits']['max_ip_alpha'] == pytest.approx(incoming + .001)
+    assert not check['target_met']
+    assert len(check['acceptance_failures']) == 1
+    assert check['acceptance_failures'][0].startswith('max_ip_alpha=')
+    assert correction.line is line and correction.measured is original
+    assert correction.check_goals() == []
+
+
 def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):
     correction = skew_problem(skew_machine, initial=.00027, skew_margin=.2)
     opt = correction.optimizer
@@ -265,7 +294,7 @@ def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):
     # The incoming f1001 is within the measured limit but outside the prediction margin.
     assert .8 * correction.settings.ip_rdt_tolerance < .00027 < correction.settings.ip_rdt_tolerance
     assert not correction.violations(correction.measured).any()
-    assert not correction.trial_failures(correction.measured)
+    assert not correction.check_goals(correction.measured, verify_c_minus=False)
 
 
 def test_skew_warning_requires_feasible_descent(skew_machine, monkeypatch):

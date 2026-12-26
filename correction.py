@@ -1,5 +1,6 @@
 """Iteration and gain selection for corrections with a retained measurement."""
 
+from copy import copy
 import logging
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ import xtrack as xt
 
 from correction_optimizer import CorrectionOptimizer
 from measurement import MultiMomentumAcquisition
+from optics import ip_twiss
 
 
 logger = logging.getLogger(__name__)
@@ -517,7 +519,7 @@ class MultiMomentumCorrection(Correction):
         # The chromatic fits check the physical limits only after minimization.
         return False
 
-    def build_optimizer(self, response, *, name, reference_twiss, settings, goal):
+    def build_optimizer(self, response, *, name, reference_twiss, settings):
         """Bind the declared rows and nominal response to the retained reading."""
         measurement = self.measurement
         if response['matrix'].shape != (len(measurement.readings), len(measurement.vary)):
@@ -525,7 +527,8 @@ class MultiMomentumCorrection(Correction):
         optimizer = CorrectionOptimizer(
             line=self.line, name=name, reference_twiss=reference_twiss, settings=settings,
             vary=measurement.vary, targets=measurement.objectives, constraints=measurement.constraints,
-            action_results={measurement: self.measured}, goal=goal,
+            action_results={measurement: self.measured},
+            goal=lambda opt, measured: not opt.correction.check_goals(measured),
             compute_metrics=lambda opt, measured: opt.correction.metrics(measured))
         optimizer.correction = self
 
@@ -537,6 +540,17 @@ class MultiMomentumCorrection(Correction):
         optimizer.set_response(matrix)
         self.optimizer = optimizer
         return optimizer
+
+    def _read_checkpoint(self, candidate):
+        """Measure the saved machine without feedback, noise or changes to the live fit."""
+        from machine_preparation import load_correction_line
+
+        ref = self.reference
+        check = copy(self)
+        check.line = load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0])
+        acquisition = check.scan(ip_twiss(check.line, ref), ideal=True)
+        check.retain(check.measurement.read(acquisition))
+        return check
 
     def evaluate(self, *, ideal=False):
         """Return normalized rows for a finite-difference response probe."""

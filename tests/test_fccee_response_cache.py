@@ -149,7 +149,7 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
 
     def keys():
         return (refs.waist_implementation(), refs.skew_implementation(),
-                optics.chromatic_optics_implementation())
+                refs.chromatic_optics_implementation())
 
     def changed(*args):
         raise AssertionError("Fingerprinting must not run a probe")
@@ -164,7 +164,7 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
     for i, (module, name) in enumerate([
             (waist, 'build_waist_corr_optimizer'),
             (skew, 'build_chromatic_dy_and_coupling_vary'),
-            (optics, 'probe_chromatic_optics_column')]):
+            (refs, 'probe_chromatic_optics_column')]):
         with monkeypatch.context() as patch:
             patch.setattr(module, name, changed)
             assert [j for j, key in enumerate(keys()) if key != baseline[j]] == [i]
