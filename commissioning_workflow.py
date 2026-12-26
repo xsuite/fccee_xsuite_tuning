@@ -5,6 +5,7 @@ import gc
 import shutil
 from copy import copy
 from dataclasses import asdict, replace
+from functools import wraps
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -40,15 +41,24 @@ class SqueezeIncomplete(RuntimeError):
     """The minimum squeeze step was reached before nominal beta star."""
 
 
+def _timed(stage):
+    """Record the elapsed time even if a stage fails or is interrupted."""
+    @wraps(stage)
+    def timed_stage(self, *args, **kwargs):
+        started = perf_counter()
+        try:
+            return stage(self, *args, **kwargs)
+        finally:
+            self.stage_seconds[stage.__name__] = perf_counter() - started
+
+    return timed_stage
+
+
 class CommissioningWorkflow(GlobalWorkflow):
-    """Correct each optics point, including Q' at the end of squeeze steps.
+    """Commission a prepared line from first turn through the final IP corrections."""
 
-    Choose beta steps from correction performance, optionally snapping each
-    proposal to an untried cached point within 10% of its target.
-    """
-
-    def __init__(self, line, *, optics_scan, measurement_rngs, settings, response_cache=None,
-                 config=None, ip_settings=None, joint_fit=None, chromatic_optics_settings=None,
+    def __init__(self, line, *, config, optics_scan, measurement_rngs, settings, response_cache=None,
+                 ip_settings=None, joint_fit=None, chromatic_optics_settings=None,
                  ip_prepared=None, chromatic_optics_prepared=None):
         super().__init__(line, measurement_rngs=measurement_rngs, settings=settings)
         self.config = config
@@ -57,92 +67,98 @@ class CommissioningWorkflow(GlobalWorkflow):
         self.chromatic_optics_settings = chromatic_optics_settings
         self.ip_prepared = ip_prepared
         self.chromatic_optics_prepared = chromatic_optics_prepared
+
+        # Express relative reductions as steps in log(beta*) for the adaptive squeeze.
         self.optics_scan = optics_scan
         self.response_cache = response_cache
         self.initial_log_beta_step, self.max_log_beta_step, self.min_log_beta_step = -np.log1p(-np.array(
             [settings.initial_reduction, settings.max_reduction, settings.min_reduction]))
+        self.stage_seconds = {}
         self.combined_correction = None
         self.machine_knob_names = optics_scan.knob_names + self.correction_knob_names
 
     def run(self, *, beta_star_scale, co_guess):
-        """Run all configured stages. With no run config, use the global stages alone.
+        """Run commissioning from threading through final machine selection.
 
         Startup failures propagate. Squeeze attempts restore the accepted
         machine before retrying expected failures or propagating other errors.
         """
+        self._initialize_run(beta_star_scale)
+
+        # Establish a circulating beam at the starting optics.
+        self.thread_trajectory()
+        self.close_trajectory()
+
+        # Correct the starting point, squeeze to nominal beta* and tighten coupling.
+        self.initial_correction(co_guess)
+        self.squeeze()
+        self.polish()
+        self.global_twiss = self.accepted_twiss
+        self.global_metrics = self.accepted_metrics
+
+        # Keep the global machine as a fallback while fitting the IPs.
+        self.save_global_checkpoint()
+        if self.ready:
+            with ip_progress(self.output, self.ip_dir, self.ip_settings, self.joint_fit) as self.ip_report:
+                self.prepare_ip()
+                self.correct_waist()
+                self.correct_chromatic_dy_and_coupling()
+            if self.ip_report['status'] != 'completed':
+                self._restore_global_checkpoint()
+
+        # Chromatic optics also reports a skipped stage if the input is incomplete.
+        self.correct_chromatic_optics()
+
+        # Retry coupling only for warnings on the final retained machine.
+        if self.ready:
+            warnings = warning_issues(final_issues(self.ip_report, self.chromatic_optics_report))
+            if needs_coupling_recovery(warnings):
+                self.recover_coupling(warnings)
+
+        self.export_machine()
+        return self._finish_run()
+
+    def _initialize_run(self, beta_star_scale):
+        """Install the starting optics and reset the results of the previous run."""
         self.run_started = perf_counter()
+        self.stage_seconds = {}
+        self.status = 'running'
+        self.ready = False
+        self.output = None
+
+        # Set the initial squeeze step and start a fresh history of attempted points.
         self.beta_star_scale = float(beta_star_scale)
         self.next_log_beta_step = self.initial_log_beta_step
         self.squeeze_history = []
-        self.status = 'running'
-        self.accepted_knob_values = None
-        self.accepted_twiss = self.accepted_off = self.accepted_metrics = None
-        self.initial_correction_result = None
-        self.orbit_cleanup_result = self.initial_twiss_result = None
-        self.polishing_result = None
-        self.stage_seconds = {}
         self.report = dict(initial_beta_factor=self.beta_star_scale, initial={}, attempts=self.squeeze_history,
                            stage_seconds=self.stage_seconds)
 
-        self.threading_result = self.closure_result = self.reference_twiss = None
+        # The last accepted point supplies the rollback settings for each new trial.
+        self.accepted_knob_values = None
+        self.accepted_twiss = self.accepted_off = self.accepted_metrics = None
+        self.global_twiss = self.global_metrics = None
+        self.threading_result = self.closure_result = None
+        self.orbit_cleanup_result = self.initial_twiss_result = None
+        self.initial_correction_result = self.polishing_result = None
+
+        # Keep the IP corrections and their reports available after the run.
         self.ip_orbit_data = None
         self.waist_correction = self.chromatic_dy_and_coupling_correction = None
         self.chromatic_optics_correction = self.ip_report = self.chromatic_optics_report = None
         self.recovery = None
-        self.output = None
+
         self.line.set(self.optics_scan.strengths(self.beta_star_scale))
-        if self.config is not None:
-            self.reference_twiss = self.response_cache.references[self.beta_star_scale]
-            self._timed(self.thread_trajectory)
-            self._timed(self.close_trajectory)
-            if getattr(self.line, '_radiation_model', None) == 'mean':
-                self.report['one_turn_change'] = dict(threading=self.threading_result.longitudinal,
-                                                      closure=self.closure_result.longitudinal)
 
-        self._timed(self.initial_correction, co_guess)
-        self._timed(self.squeeze)
-        self._timed(self.polish)
-        self.global_twiss = self.accepted_twiss
-        self.global_metrics = self.accepted_metrics
-        if self.config is not None:
-            self._timed(self.save_global_checkpoint)
-            if self.ready:
-                with ip_progress(self.output, self.ip_dir, self.ip_settings, self.joint_fit) as self.ip_report:
-                    self._timed(self.prepare_ip)
-                    self._timed(self.correct_waist)
-                    self._timed(self.correct_chromatic_dy_and_coupling)
-                if self.ip_report['status'] != 'completed':
-                    # The checkpoint still has the global origin and the last accepted trims.
-                    self.ready = False
-                    self.line = xt.load(self.output, with_progress=False)
-                    self.accepted_twiss = self.global_twiss
-            self._timed(self.correct_chromatic_optics)
-            if self.ready and self.ip_report:
-                warnings = warning_issues(final_issues(self.ip_report, self.chromatic_optics_report))
-                if needs_coupling_recovery(warnings):
-                    self._timed(self.recover_coupling, warnings)
-            self._timed(self.export_machine)
-        self.report['total_seconds'] = perf_counter() - self.run_started
-        logger.info('Workflow timing [s]: %s', ', '.join(
-            f'{name} {elapsed:.1f}' for name, elapsed in self.stage_seconds.items()))
-        return SimpleNamespace(twiss=self.accepted_twiss, beta_star_scale=self.beta_star_scale,
-            report=self.report, ip_report=self.ip_report, chromatic_optics_report=self.chromatic_optics_report,
-            output=self.output)
-
-    def _timed(self, stage, *args):
-        started = perf_counter()
-        try:
-            stage(*args)
-        finally:
-            self.stage_seconds[stage.__name__] = perf_counter() - started
-
+    @_timed
     def thread_trajectory(self):
         cfg = self.config
+        self.reference_twiss = self.response_cache.references[self.beta_star_scale]
         self.threading_result = thread_trajectory(
             self.line, self.reference_twiss, section_length=cfg.section_length, bpm_tol=cfg.bpm_tol,
             max_iterations=cfg.threading_max_iterations, max_backtracks=cfg.threading_max_backtracks,
             noise_std=self.settings.orbit.noise_std, rng=self.measurement_rngs.orbit)
 
+    @_timed
     def close_trajectory(self):
         cfg = self.config
         self.closure_result = close_trajectory(
@@ -151,20 +167,11 @@ class CommissioningWorkflow(GlobalWorkflow):
             rcond=cfg.boundary_rcond, enable_apertures=True,
             noise_std=self.settings.orbit.noise_std, rng=self.measurement_rngs.orbit)
 
-    def _build_correction(self, responses, *, chromaticity):
-        """Release the previous response matrices before preparing the current optics."""
-        self.combined_correction = None
-        gc.collect()
-        if responses is None:
-            with nominal_reference(self.line, delta_chrom=self.settings.chromaticity.delta_chrom) as reference:
-                self.combined_correction = CommissioningCorrection(
-                    self.line, reference, measurement_rngs=self.measurement_rngs, settings=self.settings)
-        else:
-            self.combined_correction = CommissioningCorrection(
-                self.line, responses.reference, measurement_rngs=self.measurement_rngs,
-                settings=self.settings, responses=responses)
-        self.combined_correction.enabled.chromaticity = chromaticity
+        if getattr(self.line, '_radiation_model', None) == 'mean':
+            self.report['one_turn_change'] = dict(threading=self.threading_result.longitudinal,
+                                                  closure=self.closure_result.longitudinal)
 
+    @_timed
     def initial_correction(self, co_guess):
         """Find stable optics and meet the on-momentum goals before squeezing."""
         logger.info('Starting global correction at beta scale %g.', self.beta_star_scale,
@@ -186,22 +193,21 @@ class CommissioningWorkflow(GlobalWorkflow):
             raise ValueError('Initial correction did not meet the on-momentum goals')
         self._retain_machine(result.twiss, result.metrics)
 
-    def _destination_twiss(self, co_guess):
-        return correction_twiss(self.line, reference=self.combined_correction.reference_twiss,
-                                chrom=False, co_guess=co_guess)
+    def _build_correction(self, responses, *, chromaticity):
+        """Release the previous response matrices before preparing the current optics."""
+        self.combined_correction = None
+        gc.collect()
+        if responses is None:
+            with nominal_reference(self.line, delta_chrom=self.settings.chromaticity.delta_chrom) as reference:
+                self.combined_correction = CommissioningCorrection(
+                    self.line, reference, measurement_rngs=self.measurement_rngs, settings=self.settings)
+        else:
+            self.combined_correction = CommissioningCorrection(
+                self.line, responses.reference, measurement_rngs=self.measurement_rngs,
+                settings=self.settings, responses=responses)
+        self.combined_correction.enabled.chromaticity = chromaticity
 
-    def _propose_squeeze_step(self, attempted):
-        """Snap to an untried cached point when available, then use the actual log step."""
-        log_beta = np.log(self.beta_star_scale)
-        log_step = min(self.next_log_beta_step, log_beta)
-        target = np.exp(log_beta - log_step)
-        responses = None
-        if self.response_cache is not None:
-            target, responses = self.response_cache.snap(
-                target, current_beta_star_scale=self.beta_star_scale, exclude=attempted)
-            log_step = log_beta - np.log(target)
-        return float(target), float(log_step), responses
-
+    @_timed
     def squeeze(self):
         """Try smaller beta stars, retrying failed steps from the retained machine."""
         attempted = set()
@@ -222,6 +228,22 @@ class CommissioningWorkflow(GlobalWorkflow):
             self._adapt_squeeze_step(step)
         self.status = 'completed'
 
+    def _propose_squeeze_step(self, attempted):
+        """Snap to an untried cached point when available, then use the actual log step."""
+        log_beta = np.log(self.beta_star_scale)
+        log_step = min(self.next_log_beta_step, log_beta)
+        target = np.exp(log_beta - log_step)
+        responses = None
+        if self.response_cache is not None:
+            target, responses = self.response_cache.snap(
+                target, current_beta_star_scale=self.beta_star_scale, exclude=attempted)
+            log_step = log_beta - np.log(target)
+        return float(target), float(log_step), responses
+
+    def _destination_twiss(self, co_guess):
+        return correction_twiss(self.line, reference=self.combined_correction.reference_twiss,
+                                chrom=False, co_guess=co_guess)
+
     def _adapt_squeeze_step(self, step):
         log_step = step['log_step']
         if step['accepted']:
@@ -240,7 +262,9 @@ class CommissioningWorkflow(GlobalWorkflow):
                 raise RuntimeError(message + 'destination correction failed')
             raise SqueezeIncomplete(message + 'the next step would be below the minimum allowed')
 
+    @_timed
     def polish(self):
+        """Run the same final refinement as the error ramp and summarize the squeeze."""
         super().polish()
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,
@@ -256,6 +280,7 @@ class CommissioningWorkflow(GlobalWorkflow):
                     self.status, self.beta_star_scale, self.report['total_seconds'],
                     extra={'event': 'run_finished', 'progress': self.report})
 
+    @_timed
     def save_global_checkpoint(self):
         for key in ('orbit', 'coupling', 'phase_optics', 'chromaticity'):
             values = self.global_metrics.get(key)
@@ -267,6 +292,12 @@ class CommissioningWorkflow(GlobalWorkflow):
         self.line.to_json(self.output)
         logger.info('Saved %s (%s)', self.output, self.report['status'])
 
+    def _restore_global_checkpoint(self):
+        """Return to the global origin and trims after an incomplete IP fit."""
+        self.ready = False
+        self.line = xt.load(self.output, with_progress=False)
+        self.accepted_twiss = self.global_twiss
+
     @property
     def ip_reference(self):
         return self.ip_prepared[0] if self.ip_prepared is not None else None
@@ -275,6 +306,7 @@ class CommissioningWorkflow(GlobalWorkflow):
     def ip_dir(self):
         return Path(self.config.output_dir) / 'ip_correction'
 
+    @_timed
     def prepare_ip(self):
         """Cycle the live machine without changing its taper, or resume a recovery checkpoint."""
         if not self.joint_fit.bpm_rdt_limits or not self.joint_fit.feedback.joint:
@@ -288,6 +320,7 @@ class CommissioningWorkflow(GlobalWorkflow):
             enable_mean_radiation(self.line)
         self.ip_orbit_data = orbit_response_data(reference_dir)
 
+    @_timed
     def correct_waist(self):
         """Fit the waist and keep its finite checkpoint even when a target is missed."""
         settings = self.ip_settings
@@ -306,6 +339,30 @@ class CommissioningWorkflow(GlobalWorkflow):
         self.line.to_json(self.ip_dir/'after_waist.json.gz')
         save_json(self.ip_dir/'waist_trims.json', correction.trim_report())
         progress.finish_ip_stage()
+
+    @_timed
+    def correct_chromatic_dy_and_coupling(self):
+        """Finish the IP checkpoint and report absolute limits after reloading it."""
+        waist = self.ip_report['history'][0]
+        require_finite(waist['metrics'], 'waist')
+        require_finite(waist['objective'], 'waist objective')
+        progress = CorrectionProgress('chromatic_dy_and_coupling', self.ip_dir, self.ip_report)
+        self.chromatic_dy_and_coupling_correction, candidate, outcome = self._fit_chromatic_dy_and_coupling(
+            self.line, self.ip_dir, progress.record_iteration, baseline=self.waist_correction.last_twiss)
+        row = progress.record_result(outcome)
+        record_joint_quality(self.ip_report, self.ip_settings, self.joint_fit)
+        progress.finish_ip_stage()
+        result = self.ip_dir/'corrected_machine.json.gz'
+        shutil.copy2(candidate, result)
+        metrics = row['metrics']
+        failures = row['acceptance_failures']
+        accepted = not failures and not self.ip_report['issues'] and all(
+            step['target_met'] for step in self.ip_report['history'])
+        self.ip_report.update(status='completed', accepted=accepted, targets_met=accepted, after=metrics,
+                              output=str(result), acceptance_failures=failures,
+                              synchrobetatron_tune_residual=float(
+                                  metrics['qx'] - int(self.ip_reference.twiss.qx) - 2.2*abs(metrics['qs'])))
+        self._accept_ip_checkpoint(result, metrics, self.chromatic_dy_and_coupling_correction)
 
     def _fit_chromatic_dy_and_coupling(self, line, output, report, *, baseline):
         """Use the same fit and checkpoint checks for commissioning and the recovery retry."""
@@ -330,35 +387,13 @@ class CommissioningWorkflow(GlobalWorkflow):
         require_finite(result['objective'], 'chromatic Dy and coupling objective')
         return correction, candidate, result
 
-    def correct_chromatic_dy_and_coupling(self):
-        """Finish the IP checkpoint and report absolute limits after reloading it."""
-        waist = self.ip_report['history'][0]
-        require_finite(waist['metrics'], 'waist')
-        require_finite(waist['objective'], 'waist objective')
-        progress = CorrectionProgress('chromatic_dy_and_coupling', self.ip_dir, self.ip_report)
-        self.chromatic_dy_and_coupling_correction, candidate, outcome = self._fit_chromatic_dy_and_coupling(
-            self.line, self.ip_dir, progress.record_iteration, baseline=self.waist_correction.last_twiss)
-        row = progress.record_result(outcome)
-        record_joint_quality(self.ip_report, self.ip_settings, self.joint_fit)
-        progress.finish_ip_stage()
-        result = self.ip_dir/'corrected_machine.json.gz'
-        shutil.copy2(candidate, result)
-        metrics = row['metrics']
-        failures = row['acceptance_failures']
-        accepted = not failures and not self.ip_report['issues'] and all(
-            step['target_met'] for step in self.ip_report['history'])
-        self.ip_report.update(status='completed', accepted=accepted, targets_met=accepted, after=metrics,
-                              output=str(result), acceptance_failures=failures,
-                              synchrobetatron_tune_residual=float(
-                                  metrics['qx'] - int(self.ip_reference.twiss.qx) - 2.2*abs(metrics['qs'])))
-        self._accept_ip_checkpoint(result, metrics, self.chromatic_dy_and_coupling_correction)
-
     def _accept_ip_checkpoint(self, path, metrics, correction):
         """Keep the live scan together with the quality metrics from the reload."""
         self._retain_machine(correction.last_twiss, metrics)
         self.output = path
         self.accepted_off = correction.last_off
 
+    @_timed
     def correct_chromatic_optics(self):
         """Keep the accepted IP machine unless the serialized candidate passes validation."""
         if not self.ready:
@@ -418,26 +453,17 @@ class CommissioningWorkflow(GlobalWorkflow):
                     correction.retain(correction.entrance)
                     correction.restore()  # Include the orbit and tune correction snapshots.
 
-    def retry_chromatic_dy_and_coupling(self, waist, output):
-        """Retry from the saved waist on a separate machine before refitting the IP."""
-        progress = CorrectionProgress.retry(output)
-        reference = self.ip_reference
-        line = load_correction_line(waist, reference.reference_dir, start=reference.twiss.name[0])
-        _, candidate, row = self._fit_chromatic_dy_and_coupling(
-            line, output, progress.record_iteration, baseline=ip_twiss(line, reference))
-        progress.finish_retry(row, self.joint_fit, waist, candidate)
-        if reloaded_feedback_issues(row):
-            raise ValueError('Recovery chromatic Dy and coupling failed orbit or tune validation after reload')
-        return candidate
-
+    @_timed
     def recover_coupling(self, warnings):
         """Retry coupling, refit the IP and repeat chromatic optics if enabled."""
         directory = Path(self.config.output_dir)/'recovery'
         recovery = self.recovery = SimpleNamespace(before=warnings, after=None, accepted=False)
         logger.info('Retrying chromatic Dy and coupling from the saved waist with %d final warnings.', len(warnings),
                     extra={'event': 'recovery_started'})
-        # Share prepared responses, but never use the retained line for a trial.
+
+        # Share prepared responses. Keep the trial machine and stage timings separate.
         trial = copy(self)
+        trial.stage_seconds = {}
         trial.config = replace(self.config, output_dir=directory)
         trial.joint_fit = replace(self.joint_fit, bpm_repair_fractions=(.5, .75, 1.))
         trial.line = trial.chromatic_optics_correction = trial.chromatic_optics_report = None
@@ -471,6 +497,19 @@ class CommissioningWorkflow(GlobalWorkflow):
         logger.info('Coupling recovery %s.', 'accepted' if recovery.accepted else 'discarded',
                     extra={'event': 'recovery_finished', 'progress': self.report['recovery']})
 
+    def retry_chromatic_dy_and_coupling(self, waist, output):
+        """Retry from the saved waist on a separate machine before refitting the IP."""
+        progress = CorrectionProgress.retry(output)
+        reference = self.ip_reference
+        line = load_correction_line(waist, reference.reference_dir, start=reference.twiss.name[0])
+        _, candidate, row = self._fit_chromatic_dy_and_coupling(
+            line, output, progress.record_iteration, baseline=ip_twiss(line, reference))
+        progress.finish_retry(row, self.joint_fit, waist, candidate)
+        if reloaded_feedback_issues(row):
+            raise ValueError('Recovery chromatic Dy and coupling failed orbit or tune validation after reload')
+        return candidate
+
+    @_timed
     def export_machine(self):
         final = Path(self.config.output_dir)/'final_machine.json.gz'
         if self.ready:
@@ -478,6 +517,14 @@ class CommissioningWorkflow(GlobalWorkflow):
             self.output = final
         else:
             final.unlink(missing_ok=True)
+
+    def _finish_run(self):
+        self.report['total_seconds'] = perf_counter() - self.run_started
+        logger.info('Workflow timing [s]: %s', ', '.join(
+            f'{name} {elapsed:.1f}' for name, elapsed in self.stage_seconds.items()))
+        return SimpleNamespace(twiss=self.accepted_twiss, beta_star_scale=self.beta_star_scale,
+            report=self.report, ip_report=self.ip_report, chromatic_optics_report=self.chromatic_optics_report,
+            output=self.output)
 
 
 def global_ready(report):

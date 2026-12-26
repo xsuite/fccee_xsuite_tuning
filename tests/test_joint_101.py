@@ -88,9 +88,10 @@ def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_pa
         ip_references.prepare_ip_responses(tmp_path, allow_build=False)
 
 
-@pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'incomplete', 'warning',
+@pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'incomplete', 'warning', 'polish_failed',
                                   'resolved', 'recovered', 'rejected', 'recovery_failed', 'retry_bad_orbit'])
-def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
+def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
+    caplog.set_level('INFO', logger=workflow.__name__)
     calls = []
     waist = {'off_momentum': {}}
     retry = case in ('recovered', 'rejected', 'recovery_failed', 'retry_bad_orbit')
@@ -119,12 +120,23 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
     monkeypatch.setattr(runner, 'load_ip_references', lambda *a, **kw: (clean, {}, {}))
     monkeypatch.setattr(runner, 'load_chromatic_optics_references', lambda *a: (clean, {}, 'response', 'preloaded'))
     monkeypatch.setattr(workflow.xt, 'load', lambda *a, **kw: machine)
-    for name in ('thread_trajectory','close_trajectory'):
-        monkeypatch.setattr(workflow, name, lambda *a, **kw: None)
-    monkeypatch.setattr(workflow.CommissioningWorkflow, 'initial_correction', lambda *a: None)
+    machine._radiation_model = 'mean'
+    monkeypatch.setattr(workflow, 'thread_trajectory', lambda *a, **kw: SimpleNamespace(longitudinal=.01))
+    monkeypatch.setattr(workflow, 'close_trajectory', lambda *a, **kw: SimpleNamespace(longitudinal=.02))
+
+    @workflow._timed
+    def initial_correction(self, co_guess):
+        assert self.report['one_turn_change'] == dict(threading=.01, closure=.02)
+
+    @workflow._timed
     def polish(self):
-        self.report['status'] = 'completed'
+        if case == 'polish_failed':
+            self.report.update(status='polishing_incomplete', polishing=dict(status='failed'))
+        else:
+            self.report['status'] = 'completed'
         self.accepted_twiss, self.accepted_metrics = machine.twiss(), {}
+
+    monkeypatch.setattr(workflow.CommissioningWorkflow, 'initial_correction', initial_correction)
     monkeypatch.setattr(workflow.CommissioningWorkflow, 'polish', polish)
     retry_twiss = reference
     retry_model = SimpleNamespace(twiss=lambda: retry_twiss)
@@ -144,10 +156,12 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
             reloaded_orbit_rms_m=dict(x=2e-6 if case=='retry_bad_orbit' else 0., y=0.),
             orbit_tolerance_m=1e-6)
 
+    @workflow._timed
     def prepare_ip(self):
         self.ip_orbit_data = {}
         if 'waist_reference' in self.ip_report:
             calls.append('refit')
+            assert not self.stage_seconds  # A retry must not overwrite the original stage timings.
             assert self.line is None and self.output.read_bytes() == b'retry'
             assert self.ip_report['waist_reference'] is waist
             assert self.joint_fit.bpm_repair_fractions
@@ -161,12 +175,14 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
             assert self.ip_settings == commissioning_ip_settings()
             assert self.joint_fit == commissioning_joint_fit(make_commissioning_settings())
 
+    @workflow._timed
     def correct_waist(self):
         calls.append('waist')
         self.waist_correction = 'original' if self.line is machine else 'recovered'
         (self.ip_dir/'after_waist.json.gz').write_bytes(b'waist')
         self.ip_report['history'].append(dict(stage='waist'))
 
+    @workflow._timed
     def correct_chromatic_dy_and_coupling(self):
         calls.append('skew')
         assert self.waist_correction
@@ -240,9 +256,22 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         return
     ns = runpy.run_path(str(script))
     final = ns['OUTPUT_DIR']/'final_machine.json.gz'
-    if case == 'incomplete':
-        assert calls == ['ip', 'waist', 'skew'] and not final.exists()
+    timed = ['thread_trajectory', 'close_trajectory', 'initial_correction', 'squeeze', 'polish',
+             'save_global_checkpoint']
+    if case != 'polish_failed':
+        timed.extend(['prepare_ip', 'correct_waist', 'correct_chromatic_dy_and_coupling'])
+    timed.append('correct_chromatic_optics')
+    if retry:
+        timed.append('recover_coupling')
+    timed.append('export_machine')
+    assert list(ns['workflow'].stage_seconds) == timed
+    if case in ('incomplete', 'polish_failed'):
+        assert calls == ([] if case == 'polish_failed' else ['ip', 'waist', 'skew'])
+        assert not final.exists() and not ns['quality']['tracking_ready']
+        assert ns['output'].name == ('partial_machine.json.gz' if case == 'polish_failed' else 'global_machine.json.gz')
         assert ns['output'].read_bytes() == b'global' and ns['twiss'] is ns['global_twiss']
+        assert [r.progress['status'] for r in caplog.records
+                if getattr(r, 'event', None) == 'chromatic_optics_finished'] == ['not_run']
         return
     stages = ['waist', 'skew', 'normal']
     expected = ['ip', *stages]
@@ -255,8 +284,6 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case):
         else:
             expected.extend(['refit', *stages])
     assert calls == expected
-    assert {'prepare_ip', 'correct_waist', 'correct_chromatic_dy_and_coupling',
-            'correct_chromatic_optics'} <= ns['workflow'].stage_seconds.keys()
     assert ns['chromatic_optics_correction'].line is ns['line']
     assert ns['output']==final
     assert ns['quality']['tracking_ready']
@@ -338,6 +365,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         error = KeyboardInterrupt if case == 'interrupt' else (RuntimeError, ValueError)
         with pytest.raises(error, match=None if case == 'interrupt' else 'unstable|Invalid input optics'):
             run.correct_chromatic_optics()
+        assert list(run.stage_seconds) == ['correct_chromatic_optics']
         assert retained == [ev.entrance, 'restored']
         status = 'interrupted' if case == 'interrupt' else 'failed'
         assert json.loads((out/'progress.json').read_text())['status'] == status
@@ -450,6 +478,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         run.prepare_ip()
         run.correct_waist()
         run.correct_chromatic_dy_and_coupling()
+    assert list(run.stage_seconds) == ['prepare_ip', 'correct_waist', 'correct_chromatic_dy_and_coupling']
     candidate, report = run.output, run.ip_report
     assert feedback_settings == [(initial, ip.waist_feedback), (waist.last_twiss, fit.feedback)]
     assert run.accepted_twiss is correction.last_twiss and run.accepted_off is correction.last_off

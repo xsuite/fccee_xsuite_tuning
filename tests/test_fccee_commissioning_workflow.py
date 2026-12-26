@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from commissioning_run import CommissioningRunConfig
 from correction import Correction
 from machine_preparation import nominal_reference
 
@@ -60,8 +61,9 @@ def problem(monkeypatch, tmp_path):
         initial_reduction=.30, max_reduction=.50, min_reduction=.01,
         max_orbit_failures=6, max_consecutive_orbit_failures=3,
         polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40))
-    squeeze = module.CommissioningWorkflow(line, optics_scan=scan, measurement_rngs=rng,
-        settings=settings)
+    config = CommissioningRunConfig(seed=123, reference_dir=tmp_path, output_dir=tmp_path)
+    squeeze = module.CommissioningWorkflow(line, config=config, optics_scan=scan,
+                                           measurement_rngs=rng, settings=settings)
     p.squeeze = squeeze
 
     def find_stable(correction, **kwargs):
@@ -152,6 +154,15 @@ def problem(monkeypatch, tmp_path):
     return p
 
 
+def run_global_stages(workflow, *, beta_star_scale=5., co_guess=None):
+    """The synthetic line already has a circulating beam and has no IP stages."""
+    workflow._initialize_run(beta_star_scale)
+    workflow.initial_correction(co_guess)
+    workflow.squeeze()
+    workflow.polish()
+    return workflow._finish_run()
+
+
 def test_interpolation_and_exact_endpoint(problem):
     p = problem
     assert p.scan.strengths(3.5) == pytest.approx(dict(nominal=3.5, betx=.315))
@@ -163,8 +174,10 @@ def test_interpolation_and_exact_endpoint(problem):
 def test_squeeze_adapts_steps_and_reaches_nominal(problem):
     p = problem
     co_guess = object()
-    result = p.squeeze.run(beta_star_scale=5., co_guess=co_guess)
+    result = run_global_stages(p.squeeze, co_guess=co_guess)
     assert p.initial_co_guess is co_guess
+    assert list(result.report['stage_seconds']) == ['initial_correction', 'squeeze', 'polish']
+    assert result.report['stage_seconds'] is p.squeeze.stage_seconds
     assert result.report['status'] == 'completed' and result.beta_star_scale == 1.
     first, second, *rest = result.report['attempts']
     assert first['to_factor'] == pytest.approx(3.5)
@@ -181,7 +194,7 @@ def test_rejection_halves_log_step_without_rewinding_noise(problem):
     p = problem
     p.mode = 'first_reject'
     before = p.rng.phase.bit_generator.state
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     first, second, *rest = result.report['attempts']
     assert not first['accepted'] and second['accepted']
     assert second['from_factor'] == 5.
@@ -198,7 +211,7 @@ def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, error):
     p = problem
     p.mode = mode
     with pytest.raises(error):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        run_global_stages(p.squeeze)
     assert p.line.values == p.input_values
     assert p.squeeze.beta_star_scale == 5.
 
@@ -214,10 +227,10 @@ def test_model_failure_after_changing_optics_restores_accepted_machine(problem, 
     monkeypatch.setattr(p.module, 'CommissioningCorrection', fail_at_destination)
     if failure is RuntimeError:
         with pytest.raises(RuntimeError, match='Beta squeeze failed'):
-            p.squeeze.run(beta_star_scale=5., co_guess=None)
+            run_global_stages(p.squeeze)
     else:
         with pytest.raises(failure):
-            p.squeeze.run(beta_star_scale=5., co_guess=None)
+            run_global_stages(p.squeeze)
     assert p.line.values == p.input_values
     assert p.squeeze.beta_star_scale == p.squeeze.accepted_twiss.factor == 5.
     assert len(p.corrections) == 1
@@ -240,7 +253,7 @@ def test_failed_destination_baseline_rejects_before_combined_correction(problem)
     p = problem
     p.mode = 'bad_baseline'
     with pytest.raises(RuntimeError, match='Beta squeeze failed'):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        run_global_stages(p.squeeze)
     assert all('outside the BPM bounds' in t['error'] for t in p.squeeze.squeeze_history)
     assert len(p.corrections) == 1  # Only the initial optics point was corrected.
     assert p.line.values == p.input_values
@@ -469,7 +482,7 @@ def test_startup_reuses_models_and_correction_before_squeezing(problem, selected
     p = problem
     p.start_ready = False
     p.weight = selected_weight
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     assert result.report['status'] == 'completed'
     assert p.prepared[0] == 5. and p.prepared.count(5.) == 1
     assert p.cleanups == [p.corrections[0]['correction']]
@@ -493,9 +506,11 @@ def test_failed_initial_point_never_starts_squeeze(problem, mode, error):
     p = problem
     p.start_ready = False
     p.initial_mode = mode
+    p.squeeze._initialize_run(5.)
     with pytest.raises(error):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        p.squeeze.initial_correction(co_guess=None)
     assert p.prepared == [5.] and not p.squeeze.squeeze_history
+    assert list(p.squeeze.stage_seconds) == ['initial_correction']
     assert p.squeeze.accepted_knob_values is None
     if mode == 'no_twiss':
         assert not p.corrections
@@ -507,7 +522,7 @@ def test_rejection_restores_corrected_starting_point(problem):
     p.start_ready = False
     p.mode = 'reject'
     with pytest.raises(RuntimeError, match='Beta squeeze failed at scale 5'):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        run_global_stages(p.squeeze)
     assert p.squeeze.status == 'failed'
     assert p.squeeze.beta_star_scale == 5.
     assert p.line.values['quad'] == pytest.approx(p.input_values['quad'] + 5.)
@@ -527,7 +542,7 @@ def test_polishing_reuses_models_and_returns_correction_endpoint(problem, c_minu
     p = problem
     p.c_minus = .001
     p.polished_c_minus, p.polished_ready, p.polishing_status = c_minus, ready, status
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     endpoint, polishing = p.corrections[-2:]
     assert endpoint['factor'] == polishing['factor'] == 1.
     assert endpoint['correction'] is polishing['correction']
@@ -554,7 +569,7 @@ def test_polishing_exception_propagates_without_workflow_rollback(problem, error
     p.c_minus = .001
     p.polishing_error = error
     with pytest.raises(error):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        run_global_stages(p.squeeze)
     assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
     assert p.squeeze.combined_correction.coupling_optimizer.c_minus_tol == 3e-4
     assert p.squeeze.beta_star_scale == 1.
@@ -565,14 +580,14 @@ def test_polishing_interruption_report_propagates(problem):
     p.c_minus = .001
     p.polishing_status = 'interrupted'
     with pytest.raises(KeyboardInterrupt):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        run_global_stages(p.squeeze)
     assert p.squeeze.accepted_twiss is p.squeeze.polishing_result.twiss
     assert p.line.values['skew'] == p.before_polishing['skew'] + 1.
 
 
 def test_polishing_uses_combined_correction_even_when_already_at_target(problem):
     p = problem
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     assert result.report['polishing']['status'] == 'converged'
     assert p.squeeze.polishing_result is not None
     assert p.corrections[-1]['active_c_minus_tol'] == 3e-4
@@ -582,7 +597,7 @@ def test_polishing_uses_combined_correction_even_when_already_at_target(problem)
 @pytest.mark.parametrize('beta_star_scale', [5., 1.])
 def test_chromaticity_enabled_for_squeeze_and_final_refinement(problem, beta_star_scale):
     p = problem
-    p.squeeze.run(beta_star_scale=beta_star_scale, co_guess=None)
+    run_global_stages(p.squeeze, beta_star_scale=beta_star_scale)
     assert not p.corrections[0]['chromaticity_enabled']
     assert all(c['chromaticity_enabled'] for c in p.corrections[1:])
     assert p.squeeze.report['chromaticity_checked']
@@ -592,7 +607,7 @@ def test_chromaticity_enabled_for_squeeze_and_final_refinement(problem, beta_sta
 def test_final_refinement_requires_chromaticity_too(problem):
     p = problem
     p.final_chromaticity_target_met = False
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     assert result.report['status'] == 'polishing_incomplete'
     assert result.report['metrics']['on_momentum_ready']
     assert not result.report['metrics']['chromaticity_target_met']
@@ -603,7 +618,7 @@ def test_failed_chromaticity_rejects_destination_and_restores_family_trims(probl
     p = problem
     p.mode = 'reject_chromaticity'
     with pytest.raises(RuntimeError, match='Beta squeeze failed'):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        run_global_stages(p.squeeze)
     assert p.line.values == p.input_values
     assert all(not attempt['accepted'] for attempt in p.squeeze.squeeze_history)
     assert all(attempt['correction']['on_momentum_ready'] for attempt in p.squeeze.squeeze_history)
@@ -625,7 +640,7 @@ def attach_cache(problem, points):
 def test_cache_snaps_adaptive_proposals_instead_of_visiting_every_point(problem):
     p = problem
     requested = attach_cache(p, [5., 4.4, 3.6, 2.7, 2.2, 1.])
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     attempts = result.report['attempts']
     assert [t['to_factor'] for t in attempts] == [3.6, 2.2, 1.]
     assert requested == [5., 3.6, 2.2, 1.]
@@ -637,7 +652,7 @@ def test_failed_cached_destination_is_eligible_after_intermediate_acceptance(pro
     p = problem
     p.mode = 'first_reject'
     requested = attach_cache(p, [5., 4.4, 3.6, 2.7, 2.2, 1.])
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     first, second, third, *rest = result.report['attempts']
     assert not first['accepted'] and second['accepted'] and third['accepted']
     assert [t['to_factor'] for t in (first, second, third)] == [3.6, 4.4, 3.6]
@@ -649,7 +664,7 @@ def test_failed_cached_destination_is_eligible_after_intermediate_acceptance(pro
 def test_cache_miss_keeps_the_continuous_target_including_at_startup(problem):
     p = problem
     requested = attach_cache(p, [2., 1.])
-    result = p.squeeze.run(beta_star_scale=5., co_guess=None)
+    result = run_global_stages(p.squeeze)
     assert requested[0] == 5.
     assert result.report['attempts'][0]['to_factor'] == pytest.approx(3.5)
     assert result.report['status'] == 'completed'
@@ -660,7 +675,7 @@ def test_cache_does_not_repeat_failed_snap_and_still_obeys_minimum_step(problem)
     p.mode = 'reject'
     attach_cache(p, [5., 4.5, 1.])
     with pytest.raises(RuntimeError, match='below the minimum'):
-        p.squeeze.run(beta_star_scale=5., co_guess=None)
+        run_global_stages(p.squeeze)
     attempts = p.squeeze.squeeze_history
     targets = [t['to_factor'] for t in attempts]
     assert targets[0] == pytest.approx(3.5)
