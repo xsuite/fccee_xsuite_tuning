@@ -94,8 +94,8 @@ class ChromaticDyAndCouplingMeasurement(MultiMomentumMeasurement):
         yield (build_chromatic_dy_and_coupling_targets(self),
                build_chromatic_dy_and_coupling_constraints(self))
 
-    def read(self, acquisition):
-        measured = super().read(acquisition)
+    def read_optics(self, acquisition):
+        measured = super().read_optics(acquisition)
         rows = acquisition.iterations
         measured.feedback = rows[-1] if rows else None
         if rows and self.evaluation.feedback.settings.joint:
@@ -124,7 +124,8 @@ def build_chromatic_dy_and_coupling_targets(measurement):
     emittance = ev.ip_settings.vertical_reference_emittance
     targets = measurement.targets
     objective = measurement.on_momentum_targets(match_ip=True)
-    for d, clean in ev.clean_off.items():
+    for d in ev.momentum_offsets:
+        clean = ev.reference_optics[d]
         prefix = f'off_{d:+.4f}_'
         objective.extend(targets(prefix+'dy', lambda t, d=d: t[d].dy[bpm], value=0., scale=.003*norm))
         # IP displacements relative to the synchronous orbit, in half beam sizes.
@@ -149,7 +150,7 @@ def build_chromatic_dy_and_coupling_constraints(measurement):
     limits.append(Constraint.rms(rows('bpm_dy'), limit=settings.dy_limit_m, tag='bpm_dy'))
 
     bounds = {d: (a, b) for d, a, b in settings.bpm_rdt_limits}
-    for d, tw in [(0., ev.base), *ev.base_off.items()]:
+    for d, tw in ev.initial.items():
         prefix = f'off_{d:+.4f}_' if d else ''
         if abs(d) not in bounds:
             raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
@@ -211,7 +212,7 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         """Return measured issues against the incoming waist or the absolute IP limits."""
         limits = self.ip_settings if absolute else self.preservation_limits
         return target_issues('chromatic_dy_and_coupling', self.metrics(measured), limits,
-                             self.settings, self.metrics(self.entrance), verify_c_minus=verify_c_minus)
+                             self.settings, self.metrics(self.initial), verify_c_minus=verify_c_minus)
 
     def is_accepted(self, candidate, measured, *, current_cost=None, current_issues=None,
                     return_info=False):
@@ -237,19 +238,19 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
             raise ValueError('Nonfinite optics or coupling')
         # Discontinuous mode assignment has produced implausible tunes on
         # some full-radiation maps. Never score such a trial as an improvement.
-        for d, ref in self.clean_off.items():
-            tw = measured[d]
+        for d in self.momentum_offsets:
+            tw, ref = measured[d], self.reference_optics[d]
             if not all(abs(tw[k] - ref[k]) < .5 for k in ('qx', 'qy')):
                 raise ValueError(f'Inconsistent off-momentum modes at {d:+.4f}')
 
     def validate_checkpoint(self, candidate):
         """Check the saved skew machine without disturbing the retained optimizer or line."""
-        check = self._read_checkpoint(candidate)
-        check.validate_measurement()
-        failures = self.result['failures'] + check.check_goals(absolute=True)
+        measured = self.measure_checkpoint(candidate)
+        self.validate_measurement(measured)
+        failures = self.result['failures'] + self.check_goals(measured, absolute=True)
 
         # Use the same feedback check for acceptance, final warnings and recovery.
-        tw, base = check.last_twiss, self.feedback.base
+        tw, base = measured.twiss, self.feedback.base
         feedback = dict(reload_checked=True, reloaded_orbit_rms_m=self.feedback.errors(tw),
                         reloaded_tune_errors=[tw.qx - base.qx, tw.qy - base.qy],
                         orbit_tolerance_m=self.settings.feedback.orbit_tolerance_m,
@@ -257,15 +258,15 @@ class ChromaticDyAndCouplingCorrection(MultiMomentumCorrection):
         failures.extend(reloaded_feedback_issues(feedback))
         limits = dict(max_ip_alpha=self.preservation_limits.waist_alpha_tolerance,
                       max_ip_beta_relative_error=self.preservation_limits.waist_beta_relative_tolerance)
-        return dict(metrics=check.metrics(), target_met=not failures, acceptance_failures=failures,
+        return dict(metrics=self.metrics(measured), target_met=not failures, acceptance_failures=failures,
                     waist_preservation_limits=limits, **feedback)
 
     def _compute_metrics(self, measured):
         sync = measured[0.]
         bpm, ip = self.reference.bpm_indices, self.reference.ip_indices
-        result = chromatic_metrics(measured, self.reference, self.clean_off)
-        for d, base in self.base_off.items():
-            tw = measured[d]
+        result = chromatic_metrics(measured, self.reference, self.reference_optics)
+        for d in self.momentum_offsets:
+            tw, base = measured[d], self.initial[d]
             result['off_momentum'][f'{d:+.4f}'].update(
                 before_c_minus=float(base.c_minus), before_dy_rms_m=rms(base.dy[bpm]),
                 max_ip_y_shift_m=float(max(abs(tw.y[ip]-sync.y[ip]))),

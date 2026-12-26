@@ -81,7 +81,7 @@ FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPO
 RETAINED_STATE_SOURCES = (Correction._capture_settings, Correction.retain, Correction.restore,
                           Correction.retained_knobs.fget, Correction.knob_names.fget,
                           Correction.feedback.fget, Correction.capture_settings,
-                          Correction.retain_entrance)
+                          Correction.retain_initial)
 
 
 def probe_fingerprint(*sources):
@@ -102,7 +102,7 @@ def chromatic_probe_fingerprint(*sources):
     return probe_fingerprint(MultiMomentumAcquisition, ChromaticOpticsReading, MultiMomentumMeasurement,
                              correction.__init__, IPSettings.limits, measure_chromatic_columns,
                              correction.off, correction.scan, correction.set, correction.acquire,
-                             correction.measure, correction.evaluate, correction.retain, *sources)
+                             correction.measure, correction.evaluate, *sources)
 
 
 def reference_inputs(directory, settings):

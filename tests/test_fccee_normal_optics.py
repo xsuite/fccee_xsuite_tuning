@@ -54,7 +54,8 @@ def test_validation_starts_from_nearest_fit_orbit_and_keeps_requested_offsets():
                              dy=np.array([0.]), delta=np.array([d])), col_names=['name', 'dy', 'delta'])
 
     calls = []
-    def off(guess, *, offsets):
+    def off(guess, *, offsets, line):
+        assert line is checkpoint
         d, = offsets
         calls.append((guess.delta[0], d))
         if d == .009:
@@ -62,10 +63,12 @@ def test_validation_starts_from_nearest_fit_orbit_and_keeps_requested_offsets():
         return {d: twiss(d)}
 
     settings = normal.ChromaticOpticsSettings()
-    ev = SimpleNamespace(last_twiss=twiss(0.), last_off={d: twiss(d) for d in settings.momentum_offsets},
-                         settings=settings, off=off,
-                         reference=SimpleNamespace(bpm_indices=[0]))
-    rows = normal.ChromaticOpticsCorrection.validation_grid(ev)
+    from measurement import MultiMomentumAcquisition
+    checkpoint = object()
+    tables = {d: twiss(d) for d in (0., *settings.momentum_offsets)}
+    measured = SimpleNamespace(twiss=tables[0.], acquisition=MultiMomentumAcquisition(tables, line=checkpoint))
+    ev = SimpleNamespace(line=object(), settings=settings, off=off, reference=SimpleNamespace(bpm_indices=[0]))
+    rows = normal.ChromaticOpticsCorrection.validation_grid(ev, measured)
     assert calls == [(-.006, -.009), (-.006, -.008), (.006, .008), (.006, .009)]
     assert len(rows) == 9
     assert [k for k, row in rows.items() if 'error' in row] == ['+0.0090']
@@ -127,14 +130,14 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     feedback.errors = lambda tw: dict(x=0., y=0.)
     ip = IPSettings(momentum_offsets=settings.momentum_offsets)
     with monkeypatch.context() as patch:
-        patch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected entrance Twiss'))
+        patch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected initial Twiss'))
         with pytest.raises(ValueError, match='Incoming off-momentum offsets'):
             normal.ChromaticOpticsCorrection(line, reference, feedback, settings, IPSettings(), initial_off={})
         correction = normal.ChromaticOpticsCorrection(
             line, reference, feedback, settings, IPSettings(), initial_off=off)
-    assert correction.entrance.twiss is feedback.base
-    assert correction.entrance.acquisition[.003].twiss is off[.003]
-    np.testing.assert_array_equal(correction.entrance.acquisition.knob_values, [0.])
+    assert correction.initial.twiss is feedback.base
+    assert correction.initial.acquisition[.003].twiss is off[.003]
+    np.testing.assert_array_equal(correction.initial.acquisition.knob_values, [0.])
     measurement = correction.measurement
     calls = []
 
@@ -151,9 +154,30 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert not calls
     correction = normal.build_chromatic_optics_correction(
         line, reference, feedback, settings, ip, response=dict(matrix=column[:, None]), spec=correction.spec,
-        waist=correction.metrics(correction.entrance), skew_settings=fit, initial_off=off)
+        waist=correction.metrics(correction.initial), skew_settings=fit, initial_off=off)
     measurement, opt = correction.measurement, correction.optimizer
     monkeypatch.setattr(measurement.optics.phase_measurement, '_apply_noise', shift)
+
+    # Same optics, different trims. Only the checkpoint's knob penalty changes.
+    initial = correction.initial
+    checkpoint = xt.Line()
+    checkpoint.set(['trim', 'feedback'], [.75, .01])
+    with monkeypatch.context() as patch:
+        patch.setattr('machine_preparation.load_correction_line', lambda *a, **kw: checkpoint)
+        patch.setattr('correction.ip_twiss', lambda machine, ref: machine.twiss())
+        patch.setattr(checkpoint, 'twiss', twiss)
+        patch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected live Twiss'))
+        patch.setattr(feedback, 'correct', lambda: pytest.fail('Unexpected feedback'))
+        saved = correction.measure_checkpoint('candidate.json.gz')
+        grid = correction.validation_grid(saved)
+    assert len(grid) == len(settings.validation_offsets)
+    assert all('error' not in row for row in grid.values())
+    np.testing.assert_array_equal(saved.acquisition.knob_values, [.75])
+    np.testing.assert_array_equal(saved.acquisition.feedback_values, [.01])
+    assert correction.objective(saved) - correction.objective(initial) == pytest.approx(.03**2 * .75**2)
+    assert correction.measured is correction.initial is initial
+    assert not calls
+
     # Binding keeps each physical limit intact, including vector bounds and norms.
     for declared, bound in zip(measurement.constraints, opt.constraints, strict=True):
         assert (bound.tag, bound.kind) == (declared.tag, declared.kind)
@@ -193,7 +217,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
     r = np.array([(measured[t.tar] - t.value) * t.weight for t in measurement.objectives])
     weights = [v.weight for v in measurement.vary]
-    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / weights
+    total = (acquisition.knob_values - correction.initial.acquisition.knob_values) / weights
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
     other = correction.measured
     assert correction.is_accepted(measured, other) is True
@@ -211,6 +235,9 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert len(resets) == 3
     assert correction.measured is retained
     correction.retain(measured)
+    assert correction.initial is initial
+    assert correction.initial[.003]['dx', 'bpm1'] == 0.
+    assert correction.reference_optics[.003] is not initial[.003]
     assert correction.last_twiss is acquisition[0.].twiss
     assert correction.last_off[.003] is acquisition[.003].twiss
     assert correction.last_feedback is acquisition.iterations

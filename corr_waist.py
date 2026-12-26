@@ -105,10 +105,10 @@ class WaistCorrection(Correction):
             return accepted, dict(objective=cost, metrics=metrics, residual=residual)
         return accepted
 
-    def retain(self, measured):
-        super().retain(measured)
-        rows = measured.acquisition.iterations
-        self.last_feedback = rows[-1] if rows else None
+    @property
+    def last_feedback(self):
+        rows = self.measured.acquisition.iterations
+        return rows[-1] if rows else None
 
 
 def waist_goal(optimizer, measured, *, metrics=None):
@@ -122,7 +122,7 @@ def waist_metrics(optimizer, measured):
     optics = measurement.optics.read(measured.acquisition)
     metrics = ip_metrics(optics, measurement.reference)
     obs = measurement.reference.bpm_indices
-    base = measurement.entrance
+    base = measurement.optics.read(optimizer.correction.initial.acquisition)
     metrics['bpm_beta_change_rms'] = {
         k: float(np.sqrt(np.mean((optics[k][obs] / base[k][obs] - 1.)**2)))
         for k in ('betx', 'bety')}
@@ -208,8 +208,8 @@ def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, 
     # Read the incoming machine once for all preservation targets.
     measurement.knobs = [v.name for v in vary]
     correction = WaistCorrection(measurement)
-    entrance = correction.capture_settings(Acquisition(initial, ideal=ideal))
-    incoming = measurement.entrance = measurement.optics.read(entrance)
+    acquisition = correction.capture_settings(Acquisition(initial, ideal=ideal))
+    incoming = measurement.optics.read(acquisition)
 
     # Target the nominal waist while preserving the incoming BPM readings.
     ips, bpms, norm = reference.ip_indices, reference.bpm_indices, reference.bpm_norm
@@ -248,7 +248,7 @@ def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, 
     measurement.correction = correction
     optimizer.correction = correction
     correction.optimizer = optimizer
-    correction.retain_entrance(entrance)
+    correction.retain_initial(measurement.read(acquisition))
     return optimizer
 
 

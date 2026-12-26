@@ -108,7 +108,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     monkeypatch.setattr(opt.vary[0], 'container', {})
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
     r = np.array([(measured[t.tar] - t.value) * t.weight for t in correction.measurement.objectives])
-    total = (acquisition.knob_values - correction.entrance.acquisition.knob_values) / [v.weight for v in opt.vary]
+    total = (acquisition.knob_values - correction.initial.acquisition.knob_values) / [v.weight for v in opt.vary]
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
     assert correction.is_accepted(measured, other) is True
     assert correction.is_accepted(other, measured) is False
@@ -203,7 +203,7 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
     assert result['stop_reason'] == 'no_feasible_proposal'
     assert result['accepted_steps'] == 0
     assert rows[0]['trials'] == [] and rows[0]['solver'] == failure
-    assert correction.measured is correction.entrance
+    assert correction.measured is correction.initial
     with pytest.raises(RuntimeError, match='No feasible'):
         correction.correction_direction(correction.measured)
 
@@ -320,9 +320,9 @@ def test_skew_warning_requires_feasible_descent(skew_machine, monkeypatch):
     assert dk[0] == step and info['fallback'] == 'feasible descent'
 
 
-def test_skew_penalty_uses_entrance_even_with_a_nominal_response(skew_machine):
+def test_skew_penalty_uses_initial_even_with_a_nominal_response(skew_machine):
     correction = skew_problem(skew_machine, initial=.0001)
-    measured = correction.entrance
+    measured = correction.initial
     correction.knob_regularization_weight = 10.
     dk = correction.correction_direction(measured)
     prediction = correction.predicted_objective(measured, dk)
@@ -343,7 +343,7 @@ def test_wider_endpoint_is_scaled_and_next_proposal_remeasures(skew_machine):
     candidate = correction.measure()
     dk, info = correction.correction_direction(candidate, return_info=True)
     assert info['success'] and 'first_attempt' not in info
-    # The second step still penalizes the total change from the entrance.
+    # The second step still penalizes the total change from the initial setting.
     opt = correction.optimizer
     rows = correction.measurement.objectives
     residual = np.array([(candidate[t.tar] - t.value) * t.weight for t in rows])

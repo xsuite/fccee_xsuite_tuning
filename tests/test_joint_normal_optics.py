@@ -40,11 +40,11 @@ def test_joint_guards_stay_anchored_at_waist():
         target_issues('chromatic_optics', metrics, settings, FIT, waist)
 
 
-def test_optics_growth_limits_stay_at_entrance_after_accepting_a_step():
+def test_optics_growth_limits_stay_at_initial_after_accepting_a_step():
     correction = object.__new__(normal.ChromaticOpticsCorrection)
     correction.settings = normal.ChromaticOpticsSettings()
     correction.ip_settings = IP
-    correction.base_off = {.003: object()}
+    correction.momentum_offsets = (.003,)
     correction.optimizer = SimpleNamespace(constraints={
         'off_+0.0030_cminus': SimpleNamespace(limit=.0005),
         'off_+0.0030_dy': SimpleNamespace(limit=.006)})
@@ -55,7 +55,7 @@ def test_optics_growth_limits_stay_at_entrance_after_accepting_a_step():
                     phase_change_rms=dict(x=0.), orbit_change_rms_m=dict(x=0.),
                     off_momentum={'+0.0030': row})
 
-    correction.entrance = SimpleNamespace(metrics=metrics(.005, .04))
+    correction.initial = SimpleNamespace(metrics=metrics(.005, .04))
     correction.measured = SimpleNamespace(metrics=metrics(.0059, .043))
     assert correction.preservation_issues(correction.measured.metrics) == []
     # Both values would pass if the last accepted step had moved the limits.
@@ -71,14 +71,15 @@ def test_validation_reuses_fitted_momenta_and_records_invalid_modes():
     good = Twiss(qx=170.13, qy=138.2, c_minus=.0002, dy=np.array([.002, .003]))
     calls = []
 
-    def off(tw, offsets):
+    def off(tw, offsets, line):
         calls.append(offsets)
         return {offsets[0]: Twiss(qx=170.13, qy=139.2)}
 
-    ev = SimpleNamespace(settings=SimpleNamespace(validation_offsets=(0., -.006, .009)),
-                         last_twiss=good, last_off={-.006: good}, off=off,
+    from measurement import MultiMomentumAcquisition
+    ev = SimpleNamespace(settings=SimpleNamespace(validation_offsets=(0., -.006, .009)), off=off,
                          reference=SimpleNamespace(bpm_indices=np.array([0])))
-    rows = normal.ChromaticOpticsCorrection.validation_grid(ev)
+    measured = SimpleNamespace(twiss=good, acquisition=MultiMomentumAcquisition({0.: good, -.006: good}))
+    rows = normal.ChromaticOpticsCorrection.validation_grid(ev, measured)
     assert calls == [(.009,)]
     assert rows['-0.0060']['dy_rms_m'] == pytest.approx(.002)
     assert 'Inconsistent tunes' in rows['+0.0090']['error']

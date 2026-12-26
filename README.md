@@ -123,6 +123,15 @@ fb.orbit_correction.optimizers  # horizontal and vertical fits
 fb.tune_correction.optimizer
 ```
 
+Each IP correction keeps its first reading in `c.initial` and its retained
+reading in `c.measured`. For either chromatic fit, compare the same quantity
+at the same momentum offset across the ideal, initial and retained optics.
+
+```python
+d = .003
+c.reference_optics[d].dy, c.initial[d].dy, c.measured[d].dy
+```
+
 The global corrections are accessible through `combined_correction`.
 For example, inspect `combined_correction.optics_correction` and
 `combined_correction.orbit_correction`. A correction retains its own
@@ -198,8 +207,8 @@ preparation and correction. Each 5D Twiss uses the local synchronous
 momentum at the septum plus the requested momentum offset. Checkpoint
 reloads verify the origin and fixed taper before correction resumes.
 
-[IP feedback](orbit_tune_feedback.py) restores the orbit and tunes at the
-entrance to each fit. It uses the nominal global responses, lattice-frame
+[IP feedback](orbit_tune_feedback.py) restores the orbit and tunes measured
+at the start of each fit. It uses the nominal global responses, lattice-frame
 positions and no simulated BPM noise. Calibration and live waist correction
 rerun orbit correction after each tune change. The live chromatic stages
 can reuse the post-tune reading if both orbit RMS values are within 1 nm
@@ -225,11 +234,12 @@ Both chromatic corrections expose the same three checks.
   passes. The skew fit uses BPM RDTs during gain trials and checks
   measured C⁻ after the fit. Chromatic optics rejects new or worsening
   violations of the incoming IP limits.
-- `validate_checkpoint(path)` reloads the saved machine and measures it
-  without feedback or noise. The skew correction checks the absolute IP
-  goals again, even if it allowed a larger incoming waist error during the
-  fit. Chromatic optics also requires a lower objective and a valid scan
-  over the wider momentum grid.
+- `validate_checkpoint(path)` calls `measure_checkpoint(path)` to read the
+  saved machine without feedback or noise, leaving `c.measured` unchanged.
+  The skew correction checks the absolute IP goals again, even if it
+  allowed a larger incoming waist error during the fit. Chromatic optics
+  also requires a lower objective and a valid scan over the wider momentum
+  grid.
 
 To compare the two waist criteria on the same retained skew reading, run
 
@@ -364,9 +374,10 @@ J(\Delta k) = \| W(y + R\Delta k - y_{\rm target}) \|_2^2
 `Vary.weight`. The knob penalty uses `knob_regularization_weight` for λ
 and `knob_regularization_target` for the reference. Global orbit cleanup
 penalizes total kicks relative to zero, using the square root of
-`corrector_strength_weight` for λ. The IP fits penalize changes from their
-stage entrance. With no reference, the penalty applies to the proposed
-increment. Changing λ leaves the scaled response and its SVD unchanged.
+`corrector_strength_weight` for λ. The IP fits penalize changes from the
+initial knob values of each stage. With no reference, the penalty applies
+to the proposed increment. Changing λ leaves the scaled response and its
+SVD unchanged.
 
 A constraint bounds a predicted reading. For example, an RMS bound on
 a group of N rows limits the squared distance from its center to N times

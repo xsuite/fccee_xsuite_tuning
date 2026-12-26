@@ -265,7 +265,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
             return dict(objective=.5, accepted_steps=int(case != 'retained'))
         correction = SimpleNamespace(line=current, correct=correct, trim_report=lambda: {}, last_off={},
                                ip_issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
-                               entrance=object(), retain=lambda reading: None, restore=lambda: None,
+                               initial=object(), retain=lambda reading: None, restore=lambda: None,
                                validate_input=lambda report: report.update(before={}),
                                validate_checkpoint=lambda path: dict(
                                    validation=[], ip_targets_met={}, metrics={}, objective=.5, failures=[]))
@@ -377,24 +377,24 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         def __init__(self, **fields):
             self.__dict__.update(fields)
 
-        def validation_grid(self):
+        def validation_grid(self, measured):
             row = dict(error='mode') if next(validations) else dict(qx=170.13)
             return {'+0.0090': row}
 
         def retain(self, reading):
-            if self is ev:
-                retained.append(reading)
-            else:
-                assert reading == ('reloaded', True)
+            assert self is ev
+            retained.append(reading)
 
     ev = Fit(line=line, reference=reference, ip_settings=ip,
         restore=lambda: retained.append('restored'), knobs=['q'],scales=np.ones(1),
-        last_off={}, metrics=lambda: metrics,
-        entrance=SimpleNamespace(value=1.), measured=SimpleNamespace(twiss=object(), value=2. if case=='objective' else .1),
+        momentum_offsets=(), metrics=lambda reading=None: metrics,
+        initial=SimpleNamespace(value=1.), measured=SimpleNamespace(twiss=object(), value=.1),
         objective=lambda reading: reading.value**2,
-        scan=lambda tw, *, ideal: (tw, ideal), measurement=SimpleNamespace(read=lambda acquisition: acquisition))
+        scan=lambda tw, *, ideal, line: (tw, ideal, line),
+        measurement=SimpleNamespace(read=lambda acquisition: SimpleNamespace(
+            value=2. if case=='objective' else .1, acquisition=acquisition)))
     checks=iter([[], [dict(observable='c_minus', delta=0.)] if case=='guard' else []])
-    ev.check_goals=lambda:next(checks)
+    ev.check_goals=lambda measured=None:next(checks)
     ev.incoming_ip_issues=[]
     ev.ip_issues=lambda actual:[]
     run = ip_workflow(line, tmp_path, ip, fit)
@@ -435,7 +435,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         with pytest.raises(error, match=None if case == 'interrupt' else 'unstable|Invalid input optics'):
             run.correct_chromatic_optics()
         assert list(run.stage_seconds) == ['correct_chromatic_optics']
-        assert retained == [ev.entrance, 'restored']
+        assert retained == [ev.initial, 'restored']
         status = 'interrupted' if case == 'interrupt' else 'failed'
         assert json.loads((out/'progress.json').read_text())['status'] == status
         assert not (out/'corrected_machine.json.gz').exists()
@@ -446,13 +446,13 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     assert [update['iteration'] for update in updates if 'iteration' in update] == [0]
     assert all('iterations' not in update for update in updates)
     assert len(report['iterations']) == 1
-    assert retained == ([] if case == 'pass' else [ev.entrance, 'restored'])
+    assert retained == ([] if case == 'pass' else [ev.initial, 'restored'])
     assert source.read_bytes()==b'accepted skew'
     assert report['retained_input']==(case!='pass')
     assert report['status']==('completed' if case=='pass' else 'retained')
     assert (out/'corrected_machine.json.gz').exists()==(case=='pass')
     assert run.accepted_twiss is (ev.last_twiss if case == 'pass' else incoming)
-    assert run.accepted_off is (ev.last_off if case == 'pass' else incoming_off)
+    assert run.accepted_off == (ev.last_off if case == 'pass' else incoming_off)
     assert result.read_bytes()==(b'trial' if case=='pass' else b'accepted skew')
     if case != 'no_step':
         assert json.loads((out/'normal_trims.json').read_text()) == {'q': dict(before=0., after=.125)}
@@ -640,7 +640,7 @@ def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch)
     ev=object.__new__(normal.ChromaticOpticsCorrection)
     ev.ip_settings,ev.skew_settings,ev.waist=ip,fit,joint_metrics(ip)
     ev.metrics=lambda measured:metrics
-    ev.clean_off,ev.measured={},{0.:None}
+    ev.momentum_offsets,ev.measured=(),{0.:None}
     ev.orbit_tune_feedback=SimpleNamespace(settings=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9),
                                 errors=lambda tw:dict(x=0.,y=0.))
     ev.incoming_ip_issues=ev.ip_issues(metrics)
@@ -725,15 +725,14 @@ def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
     ev.line = None
     ev.reference = SimpleNamespace(ip_indices=np.array([0]), twiss=dict(betx=np.array([.4]), bety=np.array([.0008])))
-    ev.base_off = {}
     keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
             'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
     ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
-    ev.base = SimpleNamespace(qx=170.13, qy=138.2)
+    ev.initial = {0.: SimpleNamespace(qx=170.13, qy=138.2)}
     ev.reference.bpm_norm = 1.
     keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
     with np.errstate(all='raise'):
-        measurement = ChromaticDyAndCouplingMeasurement(ev, optics=None, entrance=None)
+        measurement = ChromaticDyAndCouplingMeasurement(ev, optics=None)
         for key in keys:
             measurement.rows(key, lambda t: 0., scale=.005)
         limits = {c.tag: c for c in build_chromatic_dy_and_coupling_constraints(measurement)}

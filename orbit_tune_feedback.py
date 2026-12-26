@@ -282,14 +282,14 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
         super().__init__(settings)
         self.line, self.reference, self.base = line, reference, baseline
         measurement = OrbitMeasurement(line, apply_alignment=False)
-        entrance = measurement.from_twiss(baseline, ideal=True)
+        initial = measurement.from_twiss(baseline, ideal=True)
         optimizers = []
         self.indices = {}
         for plane in 'xy':
             response = responses['orbit_' + plane]
             opt = build_orbit_corr_optimizer(
                 self.line, baseline, plane=plane, measurement=measurement,
-                orbit=entrance, target_orbit=entrance, response=response,
+                orbit=initial, target_orbit=initial, response=response,
                 use_response_weights=True)
             opt.rcond = settings.orbit_rcond
             optimizers.append(opt)
@@ -301,7 +301,7 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
         self.tune_correction = Correction(line, measurement=tune_measurement, optimizer=tunes)
         self.names = self.knob_names
         self.original = np.array(line.get(self.names), float)
-        self._retain(entrance.acquisition)
+        self._retain(initial.acquisition)
         self._initial_state = self.snapshot()
 
     def _retain(self, acquisition):

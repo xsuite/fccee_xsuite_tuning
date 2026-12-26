@@ -99,7 +99,7 @@ def ip_metrics(tw, reference):
                     max(abs(tw[k][ip]/reference.twiss[k][ip]-1)) for k in ('betx', 'bety'))))
 
 
-def chromatic_metrics(measured, reference, clean_off):
+def chromatic_metrics(measured, reference, reference_optics):
     """Both fits check Dy, coupling and the off-momentum beta error against clean optics."""
     metrics = ip_metrics(measured[0.], reference)
     metrics['off_momentum'] = {}
@@ -107,7 +107,7 @@ def chromatic_metrics(measured, reference, clean_off):
     for d, tw in measured.items():
         row = metrics
         if d:
-            ref = clean_off[d]
+            ref = reference_optics[d]
             row = metrics['off_momentum'][f'{d:+.4f}'] = dict(
                 c_minus=float(tw.c_minus),
                 beta_error_rms={k: rms(tw[k][bpm]/ref[k][bpm]-1) for k in ('betx', 'bety')})

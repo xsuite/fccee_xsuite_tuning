@@ -291,10 +291,10 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
 def test_waist_probes_reset_feedback_and_rollback_never_runs_it(monkeypatch):
     opt, initial, scales, readings = waist_problem(monkeypatch)
     correction = opt.correction
-    entrance = correction.entrance
-    assert correction.measured is entrance
+    initial_reading = correction.initial
+    assert correction.measured is initial_reading
     assert correction.last_feedback is None
-    np.testing.assert_array_equal(entrance.acquisition.knob_values, initial)
+    np.testing.assert_array_equal(initial_reading.acquisition.knob_values, initial)
     resets = []
     reset = correction.feedback.reset
 
@@ -310,11 +310,11 @@ def test_waist_probes_reset_feedback_and_rollback_never_runs_it(monkeypatch):
     second = correction.measure()
     assert resets == [0, 1]
     assert first.acquisition.ideal and not second.acquisition.ideal
-    assert correction.measured is entrance
+    assert correction.measured is initial_reading
     correction.retain(first)
     assert correction.last_twiss is first.twiss
     np.testing.assert_array_equal(correction.line.get(correction.feedback.names), [2., -2.])
-    correction.restore(entrance.acquisition)
+    correction.restore(initial_reading.acquisition)
     assert correction.measured is first
     np.testing.assert_array_equal(correction.line.get(correction.knobs), initial)
     np.testing.assert_array_equal(correction.line.get(correction.feedback.names), [0., 0.])
@@ -329,8 +329,8 @@ def test_waist_feedback_failure_leaves_retained_state_unchanged(monkeypatch, orb
     monkeypatch.setattr(correction.feedback, 'correct', lambda: (None, rows))
     with pytest.raises(RuntimeError, match='Inner correction failed'):
         correction.measure()
-    assert correction.measured is correction.entrance
-    assert correction.last_twiss is correction.entrance.twiss
+    assert correction.measured is correction.initial
+    assert correction.last_twiss is correction.initial.twiss
 
 
 def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch):

@@ -480,7 +480,7 @@ class CommissioningWorkflow:
                 self.line.set(self.machine_knob_names, self.accepted_knob_values)
                 correction = self.chromatic_optics_correction
                 if correction is not None:
-                    correction.retain(correction.entrance)
+                    correction.retain(correction.initial)
                     correction.restore()  # Include the orbit and tune correction snapshots.
 
     def _fit_chromatic_optics(self, waist, output, progress):

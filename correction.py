@@ -1,6 +1,5 @@
 """Iteration and gain selection for corrections with a retained measurement."""
 
-from copy import copy
 import logging
 from types import SimpleNamespace
 
@@ -88,7 +87,7 @@ class Correction:
         for name, value in state.items():
             setattr(self, name, value)
 
-    def _capture_settings(self, acquisition, *, knob_values=None):
+    def _capture_settings(self, acquisition, *, knob_values=None, line=None):
         """One Twiss can supply several corrections, each with its own trims."""
         if not hasattr(acquisition, '_correction_settings'):
             acquisition._correction_settings = {}
@@ -96,30 +95,32 @@ class Correction:
         knobs = self.knob_names
         names = tuple(knobs)
         if names not in snapshots:
+            if line is None:
+                line = self.line
             if knob_values is None:
-                knob_values = self.line.get(knobs)
+                knob_values = line.get(knobs)
             values = np.array(knob_values, dtype=float)
-            feedback = self.orbit_tune_feedback
+            feedback = self.orbit_tune_feedback if line is self.line else None
             snapshots[names] = values, feedback.snapshot() if feedback is not None else None
         return snapshots[names]
 
-    def capture_settings(self, acquisition, *, iterations=()):
+    def capture_settings(self, acquisition, *, iterations=(), line=None):
         """Expose the two groups separately for IP objectives and diagnostics."""
-        values, _ = self._capture_settings(acquisition)
+        values, _ = self._capture_settings(acquisition, line=line)
         acquisition.knob_values = values[:len(self.knobs)]
         acquisition.feedback_values = values[len(self.knobs):]
         acquisition.iterations = iterations
         return acquisition
 
-    def retain_entrance(self, acquisition):
-        """Project the entrance acquisition once the fit rows have been declared."""
-        self.entrance = self.measurement.read(acquisition)
-        self.knob_regularization_target = acquisition.knob_values
-        self.retain(self.entrance)
+    def retain_initial(self, measured):
+        """Keep the first reading and its trims as the fixed reference for the fit."""
+        self.initial = measured
+        self.knob_regularization_target = measured.acquisition.knob_values
+        self.retain(measured)
 
     def trim_report(self):
         """Record the physical settings at stage entry and on the line being saved."""
-        before = self.entrance.acquisition.knob_values
+        before = self.initial.acquisition.knob_values
         after = self.line.get(self.knobs)
         return {name: dict(before=float(start), after=float(end))
                 for name, start, end in zip(self.knobs, before, after, strict=True)}
@@ -519,31 +520,30 @@ class MultiMomentumCorrection(Correction):
         if initial_off is not None and tuple(initial_off) != offsets:
             raise ValueError('Incoming off-momentum offsets differ')
 
-        # The incoming scan defines the optics to preserve and the origin of the trim penalty.
+        # Read the incoming machine once. Its optics define the preservation targets.
         optics = IPOpticsMeasurement(line, reference.twiss,
                                      observation_names=reference.twiss.name[reference.bpm_indices])
-        initial = self.scan(feedback.base, off=initial_off, ideal=nominal)
-        entrance = optics.read(initial)
-        self.base = entrance[0.]
-        self.base_off = {d: entrance[d] for d in offsets}
+        self.measurement = measurement(self, optics)
+        acquisition = self.scan(feedback.base, off=initial_off, ideal=nominal)
+        self.initial = self.measurement.read_optics(acquisition)
 
-        # Nominal probes have no errors. Live fits use the clean tables prepared by 100c.
+        # The ideal optics include the synchronous point and every fitted offset.
         if nominal:
-            reference.off_momentum = {d: initial[d].twiss for d in offsets}
-            self.clean_off = self.base_off
+            reference.off_momentum = {d: acquisition[d].twiss for d in offsets}
+            self.reference_optics = self.initial
         else:
             if tuple(reference.off_momentum) != offsets:
                 raise ValueError('Nominal off-momentum reference offsets differ')
-            clean = optics.read(MultiMomentumAcquisition({0.: reference.twiss, **reference.off_momentum}, ideal=True))
-            self.clean_off = {d: clean[d] for d in offsets}
+            clean = MultiMomentumAcquisition({0.: reference.twiss, **reference.off_momentum}, ideal=True)
+            self.reference_optics = optics.read(clean)
 
-        self.measurement = measurement(self, optics, entrance)
+        # Only now are the target and constraint rows known.
         self.measurement.declare_fit(vary)
-        self.retain_entrance(initial)
+        self.retain_initial(self.measurement.project(self.initial))
         self.spec = chromatic_response_spec(self, stage)
 
     def correct(self, *, report=None):
-        """Minimize with measured gain trials, keeping the entrance as the trim reference."""
+        """Minimize with measured gain trials, keeping the initial trims as the reference."""
         self._reset_iterations()
         if self.refresh_at_start:
             self.retain(self.measure())
@@ -597,16 +597,14 @@ class MultiMomentumCorrection(Correction):
         self.optimizer = optimizer
         return optimizer
 
-    def _read_checkpoint(self, candidate):
-        """Measure the saved machine without feedback, noise or changes to the live fit."""
+    def measure_checkpoint(self, candidate):
+        """Read the saved machine without feedback, noise or changes to the live fit."""
         from machine_preparation import load_correction_line
 
         ref = self.reference
-        check = copy(self)
-        check.line = load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0])
-        acquisition = check.scan(ip_twiss(check.line, ref), ideal=True)
-        check.retain(check.measurement.read(acquisition))
-        return check
+        line = load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0])
+        acquisition = self.scan(ip_twiss(line, ref), line=line, ideal=True)
+        return self.measurement.read(acquisition)
 
     def evaluate(self, *, ideal=False):
         """Return normalized rows for a finite-difference response probe."""
@@ -620,19 +618,21 @@ class MultiMomentumCorrection(Correction):
             measured.metrics = self._compute_metrics(measured)
         return measured.metrics
 
-    def off(self, sync, *, offsets=None):
+    def off(self, sync, *, offsets=None, line=None):
+        line = self.line if line is None else line
         offsets = self.momentum_offsets if offsets is None else offsets
         kw = self.reference.twiss_kwargs
-        return {d: self.line.twiss(method='5d', delta0=kw['delta0'] + d,
+        return {d: line.twiss(method='5d', delta0=kw['delta0'] + d,
                     co_guess=sync.particle_on_co, radiation_method=kw['radiation_method'],
                     chrom=False, coupling_edw_teng=True, steps_R_matrix=kw['steps_R_matrix'])
                 for d in offsets}
 
-    def scan(self, sync, *, off=None, iterations=(), ideal=False):
+    def scan(self, sync, *, off=None, iterations=(), ideal=False, line=None):
+        line = self.line if line is None else line
         if off is None:
-            off = self.off(sync)
-        acquisition = MultiMomentumAcquisition({0.: sync, **off}, ideal=ideal)
-        return self.capture_settings(acquisition, iterations=iterations)
+            off = self.off(sync, line=line)
+        acquisition = MultiMomentumAcquisition({0.: sync, **off}, ideal=ideal, line=line)
+        return self.capture_settings(acquisition, iterations=iterations, line=line)
 
     def measure(self, *, ideal=False):
         return self.measurement.read(self.acquire(ideal=ideal))
@@ -645,7 +645,10 @@ class MultiMomentumCorrection(Correction):
         self.feedback.reset()
         self.line.set(self.knobs, values)
 
-    def retain(self, measured):
-        super().retain(measured)
-        self.last_off = {d: state.twiss for d, state in measured.acquisition.items() if d != 0.}
-        self.last_feedback = measured.feedback
+    @property
+    def last_off(self):
+        return {d: self.measured.acquisition[d].twiss for d in self.momentum_offsets}
+
+    @property
+    def last_feedback(self):
+        return self.measured.feedback

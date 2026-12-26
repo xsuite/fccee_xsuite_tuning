@@ -50,7 +50,7 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
 def test_nonfinite_and_misassigned_modes_are_rejected():
     class Reading(dict):
         value = np.array([1.])
-    ev = SimpleNamespace(clean_off={-.006: dict(qx=170.1, qy=138.2)},
+    ev = SimpleNamespace(momentum_offsets=(-.006,), reference_optics={-.006: dict(qx=170.1, qy=138.2)},
                          measured=Reading({-.006: dict(qx=-44., qy=-.88)}))
     with pytest.raises(ValueError, match='modes'):
         ChromaticDyAndCouplingCorrection.validate_measurement(ev)
@@ -63,16 +63,16 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
     from commissioning_settings import IPSettings
 
     ip = IPSettings(momentum_offsets=(-.006,))
-    # The entrance has 10% beta error. A change to 3% is welcome even
+    # The initial reading has 10% beta error. A change to 3% is welcome even
     # though the absolute movement exceeds 1%. A change to 12% is rejected.
     rdts = dict(f1001=0., f1010=0.)
     row = dict(c_minus=.001, bpm_rdt_rms=rdts, beta_error_rms=dict(betx=.03, bety=.03))
     metrics = dict(dy_rms_m=.002, bpm_rdt_rms=rdts, c_minus=.0002, max_ip_f1001=.0001,
                    max_ip_f1010=.0001, max_ip_dy_m=.5e-6, max_ip_alpha=.003,
                    max_ip_beta_relative_error=.002, off_momentum={'-0.0060': row})
-    entrance = dict(off_momentum={'-0.0060': dict(c_minus=.001, beta_error_rms=dict(betx=.1, bety=.1))})
+    initial = dict(off_momentum={'-0.0060': dict(c_minus=.001, beta_error_rms=dict(betx=.1, bety=.1))})
     ev = SimpleNamespace(settings=ChromaticDyAndCouplingSettings(), preservation_limits=ip,
-                         entrance=entrance, metrics=lambda reading: entrance if reading is entrance else metrics,
+                         initial=initial, metrics=lambda reading: initial if reading is initial else metrics,
                          measured=None)
     def failures():
         return [(i['observable'], i['delta']) for i in ChromaticDyAndCouplingCorrection.check_goals(ev)]
@@ -207,9 +207,9 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
     ev.preservation_limits = IPSettings(c_minus_tolerance=5e-4, momentum_offsets=(.003,))
     ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
     rdts = dict(f1001=.003, f1010=0.)
-    ev.entrance = dict(off_momentum={'+0.0030': dict(c_minus=.0006, beta_error_rms=dict(betx=0., bety=0.))})
+    ev.initial = dict(off_momentum={'+0.0030': dict(c_minus=.0006, beta_error_rms=dict(betx=0., bety=0.))})
     row = dict(c_minus=.0009, bpm_rdt_rms=rdts, beta_error_rms=dict(betx=0., bety=0.))
-    ev.metrics = lambda m: ev.entrance if m is ev.entrance else dict(c_minus=.0007, bpm_rdt_rms=rdts,
+    ev.metrics = lambda m: ev.initial if m is ev.initial else dict(c_minus=.0007, bpm_rdt_rms=rdts,
                              max_ip_alpha=0., max_ip_beta_relative_error=0.,
                              max_ip_f1001=0., max_ip_f1010=0., max_ip_dy_m=0., dy_rms_m=0.,
                              off_momentum={'+0.0030': row})

@@ -28,7 +28,8 @@ class Acquisition:
 class MultiMomentumAcquisition(Mapping):
     """One independent acquisition per local momentum offset, including zero."""
 
-    def __init__(self, twiss, *, ideal=False):
+    def __init__(self, twiss, *, ideal=False, line=None):
+        self.line = line
         if 0. not in twiss:
             raise ValueError('Missing synchronous Twiss at delta=0')
         self._states = {delta: Acquisition(tw, ideal=ideal) for delta, tw in twiss.items()}
@@ -192,12 +193,12 @@ def aligned_positions(trajectory, alignment_refs):
 class ChromaticOpticsReading(dict):
     """Tables by momentum, with the same data in the nominal response row order."""
 
-    def __init__(self, tables, acquisition, values):
+    def __init__(self, tables, acquisition):
         super().__init__(tables)
         self.acquisition = acquisition
         self.twiss = acquisition[0.].twiss
         self.feedback = acquisition.iterations
-        self.value = values
+        self.value = None
         self.metrics = None
 
     def __getitem__(self, key):
@@ -293,9 +294,9 @@ class IPOpticsMeasurement(Measurement):
 class MultiMomentumMeasurement(Measurement):
     """Declare each physical reading once for probes, objectives and constraints."""
 
-    def __init__(self, evaluation, optics, entrance):
+    def __init__(self, evaluation, optics):
         super().__init__(evaluation.line, reference=evaluation.reference.twiss)
-        self.evaluation, self.optics, self.entrance = evaluation, optics, entrance
+        self.evaluation, self.optics = evaluation, optics
         self.groups = {}
 
     def rows(self, name, read=None, *, scale=None):
@@ -310,7 +311,7 @@ class MultiMomentumMeasurement(Measurement):
         scale = 1. if scale is None else scale
         if not np.isfinite(scale) or scale <= 0:
             raise ValueError(f'Invalid scale for {name}')
-        values = np.atleast_1d(read(self.entrance))
+        values = np.atleast_1d(read(self.evaluation.initial))
         rows = [self.target(name, value=v, weight=1./scale, tag=f'{name}@{i}')
                 for i, v in enumerate(values)]
         self.groups[name] = rows, read, scale
@@ -344,10 +345,16 @@ class MultiMomentumMeasurement(Measurement):
         for i, row in enumerate(self.readings):
             row.tar = ('value', i)
 
+    def read_optics(self, acquisition):
+        return ChromaticOpticsReading(self.optics.read(acquisition), acquisition)
+
+    def project(self, measured):
+        """Fill the optimizer rows from the same physical readings used to declare them."""
+        measured.value = np.concatenate([np.atleast_1d(read(measured)) for read in self.readers])
+        return measured
+
     def read(self, acquisition):
-        tables = self.optics.read(acquisition)
-        values = np.concatenate([np.atleast_1d(read(tables)) for read in self.readers])
-        return ChromaticOpticsReading(tables, acquisition, values)
+        return self.project(self.read_optics(acquisition))
 
     def run(self, allow_failure=False):
         return self.evaluation.measure(ideal=self._probe_kwargs is not None)
@@ -379,7 +386,7 @@ class MultiMomentumMeasurement(Measurement):
             bounds.append(Constraint.bounds(rows(name), lower=lower, upper=upper, tag=name))
             if optics is not None:
                 name = 'bpm_log_'+key
-                bounds.append(Constraint.rms(rows(name), center=np.log(ev.base[key][ev.reference.bpm_indices]),
+                bounds.append(Constraint.rms(rows(name), center=np.log(ev.initial[0.][key][ev.reference.bpm_indices]),
                                              limit=optics.on_beta_change_rms, tag=name))
 
         dy = limits['max_ip_dy_m']
