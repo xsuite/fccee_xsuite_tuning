@@ -267,6 +267,8 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
             elif self.name == 'chromaticity':
                 assert state['c_minus'] < .003
                 assert 'orbit_tune_feedback' not in kwargs
+                assert 'max_orbit_failures' not in kwargs
+                assert 'max_consecutive_orbit_failures' not in kwargs
                 assert kwargs['max_iterations'] == 1
                 if abs(state['dqx']) > .1:
                     state.update(dqx=0., c_minus=.01)  # Q' improves but disturbs coupling.
@@ -296,7 +298,8 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True, feedback=FeedbackSettings(),
         tunes=SimpleNamespace(gains=(1.,)), chromaticity=SimpleNamespace(gains=(1.,)))
     result = correction.correct(twiss=twiss(), settings=settings, max_iterations=4,
-                                orbit_corrector_strength_weight=100.)
+                                orbit_corrector_strength_weight=100., max_orbit_failures=6,
+                                max_consecutive_orbit_failures=3)
     assert result.metrics['all_targets_met']
     assert calls[:4] == ['coupling', 'optics', 'coupling', 'optics']
     # Reuse the readiness check when Q' is skipped, recheck after each new reading.

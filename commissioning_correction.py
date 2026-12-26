@@ -138,18 +138,22 @@ class CommissioningCorrection:
 
         # Set the order for each pass through coupling, optics and optional Q'.
         stages = {}
+
+        def add_stage(name, correction, *, requires_on_momentum=False, **options):
+            stages[name] = correction, requires_on_momentum, options
+
         if self.enabled.coupling:
             coupling = self.coupling_correction
-            stages['coupling'] = coupling, dict(
-                gains=settings.coupling.gains, min_iterations=0,
-                orbit_tune_feedback=make_feedback(coupling.measurement))
+            add_stage('coupling', coupling, gains=settings.coupling.gains, min_iterations=0,
+                      orbit_tune_feedback=make_feedback(coupling.measurement))
         if self.enabled.optics:
             optics = self.optics_correction
-            stages['optics'] = optics, dict(
-                gains=settings.optics.gains, noise_margin_sigma=settings.optics.noise_margin_sigma,
-                orbit_tune_feedback=make_feedback(optics.measurement))
+            add_stage('optics', optics, gains=settings.optics.gains,
+                      noise_margin_sigma=settings.optics.noise_margin_sigma,
+                      orbit_tune_feedback=make_feedback(optics.measurement))
         if self.enabled.chromaticity:
-            stages['chromaticity'] = self.chromaticity_correction, dict(gains=settings.chromaticity.gains)
+            add_stage('chromaticity', self.chromaticity_correction, gains=settings.chromaticity.gains,
+                      requires_on_momentum=True)
 
         # Start from a single acquisition shared by all stages.
         phase_measurement = self.optics_correction.measurement
@@ -172,16 +176,18 @@ class CommissioningCorrection:
             checked_optics = None
 
             # Run at most one correction step per stage in this pass.
-            for stage, (correction, options) in stages.items():
-                if stage == 'chromaticity':
-                    # Apply Q' only to a machine that meets all on-momentum goals.
+            for stage, (correction, requires_on_momentum, options) in stages.items():
+                if requires_on_momentum:
                     checked_optics = measured_optics
                     metrics = self.check_goals(checked_optics)
                     if not metrics['on_momentum_ready']:
                         continue
-                    limits = {}
-                else:
-                    # Coupling and optics share the limit on failed orbit corrections.
+
+                # Only stages with orbit feedback share the limit on failed corrections.
+                feedback = options.get('orbit_tune_feedback')
+                uses_orbit_feedback = feedback is not None and feedback.orbit_correction is not None
+                limits = {}
+                if uses_orbit_feedback:
                     remaining = None if max_orbit_failures is None else max_orbit_failures - orbit_failures
                     limits = dict(max_orbit_failures=remaining,
                                   max_consecutive_orbit_failures=max_consecutive_orbit_failures)
@@ -190,8 +196,13 @@ class CommissioningCorrection:
                 logger.info('Correction stage: %s (iteration %d).', stage, iteration,
                             extra={'event': 'stage_started', 'progress': {'stage': stage, 'iteration': iteration}})
                 stage_started = perf_counter()
-                measured = (measured_optics if stage == 'optics' else
+                uses_phase_reading = correction.measurement is phase_measurement
+
+                # Measure the required quantities for this correction stage.
+                measured = (measured_optics if uses_phase_reading else
                             correction.measurement.read(measured_optics.acquisition))
+
+                # Apply correction based on the measured quantities.
                 stage_result = correction.correct(measured=measured, max_iterations=1, **options, **limits)
 
                 # Keep the latest result on the correction and every report in the history.
@@ -202,14 +213,15 @@ class CommissioningCorrection:
                             extra={'event': 'stage_finished', 'stage_name': stage, 'progress': stage_report})
 
                 # Stop at the orbit failure limit before taking another reading.
-                orbit_failures += stage_report['orbit_failures']
-                if max_orbit_failures is not None and orbit_failures >= max_orbit_failures:
-                    status, stop_reason = 'failed', 'orbit_failure_limit'
-                    break
+                if uses_orbit_feedback:
+                    orbit_failures += stage_report['orbit_failures']
+                    if max_orbit_failures is not None and orbit_failures >= max_orbit_failures:
+                        status, stop_reason = 'failed', 'orbit_failure_limit'
+                        break
 
                 # Reuse the phase reading until a stage changes the machine state.
                 twiss = stage_result.twiss
-                if stage == 'optics':
+                if uses_phase_reading:
                     measured_optics = stage_result.measurement
                 elif measured_optics.twiss is not twiss:
                     measured_optics = phase_measurement.read(stage_result.measurement.acquisition)
