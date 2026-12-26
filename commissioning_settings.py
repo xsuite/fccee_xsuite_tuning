@@ -94,6 +94,6 @@ def commissioning_ip_settings():
     return IPSettings(waist_alpha_tolerance=.03, c_minus_tolerance=5e-4)
 
 
-def commissioning_joint_fit(settings):
+def commissioning_skew_settings(settings):
     from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
     return ChromaticDyAndCouplingSettings(dy_limit_m=settings.coupling.dispersion_rms_tol)

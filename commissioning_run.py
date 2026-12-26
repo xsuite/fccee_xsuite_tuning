@@ -10,7 +10,7 @@ import numpy as np
 from machine_preparation import apply_fixed_taper, prepare_machine
 from optics import COMMISSIONING_START, OpticsScan
 from commissioning_settings import (make_commissioning_settings, make_measurement_rngs,
-                                    commissioning_ip_settings, commissioning_joint_fit)
+                                    commissioning_ip_settings, commissioning_skew_settings)
 from response_cache import GLOBAL_RESPONSES, OpticsResponseCache, lattice_digest
 from commissioning_workflow import CommissioningWorkflow, SqueezeIncomplete
 from correction_quality import final_issues, warning_issues
@@ -46,10 +46,10 @@ def run_commissioning(config, *, settings=None, ip_settings=None,
     """Run the same correction as 101, exposing retained intermediate objects."""
     settings = settings or make_commissioning_settings()
     ip_settings = ip_settings or commissioning_ip_settings()
-    joint_fit = commissioning_joint_fit(settings)
+    skew_settings = commissioning_skew_settings(settings)
     chromatic_optics_settings = chromatic_optics_settings or ChromaticOpticsSettings()
     offsets = ip_settings.momentum_offsets
-    bounds = {d for d, _, _ in joint_fit.bpm_rdt_limits}
+    bounds = {d for d, _, _ in skew_settings.bpm_rdt_limits}
     if not offsets or any(abs(d) not in bounds or d == 0 for d in offsets):
         raise ValueError('Joint IP requires nonzero offsets covered by the BPM RDT limits')
     if tuple(offsets) != tuple(chromatic_optics_settings.momentum_offsets):
@@ -105,7 +105,7 @@ def run_commissioning(config, *, settings=None, ip_settings=None,
         apply_fixed_taper(line, RESPONSE_DIR, response_cache.lattice_digest)
         workflow = CommissioningWorkflow(line, optics_scan=optics_scan,
             measurement_rngs=measurement_rngs, settings=settings, response_cache=response_cache,
-            config=config, ip_settings=ip_settings, joint_fit=joint_fit,
+            config=config, ip_settings=ip_settings, skew_settings=skew_settings,
             chromatic_optics_settings=chromatic_optics_settings,
             ip_prepared=ip_prepared, chromatic_optics_prepared=chromatic_optics_prepared)
         result = workflow.run(beta_star_scale=beta_star_scale, co_guess=None)

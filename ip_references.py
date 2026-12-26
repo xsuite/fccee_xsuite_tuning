@@ -13,7 +13,7 @@ import numpy as np
 import xtrack as xt
 
 import response_cache as cache
-from commissioning_settings import IPSettings, commissioning_joint_fit, make_commissioning_settings
+from commissioning_settings import IPSettings, commissioning_skew_settings, make_commissioning_settings
 from corr_chromatic_optics import ChromaticOpticsCorrection
 from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_probe_sources
 from corr_orbit import OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer
@@ -245,10 +245,10 @@ def prepare_waist_response(optimizer, *, settings):
     return response, waist_spec(response)
 
 
-def nominal_chromatic_evaluation(line, reference, feedback, settings):
+def nominal_chromatic_evaluation(line, reference, feedback, ip_settings):
     from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
-    return ChromaticDyAndCouplingCorrection(line, reference, feedback, settings,
-                                           commissioning_joint_fit(make_commissioning_settings()), nominal=True)
+    settings = commissioning_skew_settings(make_commissioning_settings())
+    return ChromaticDyAndCouplingCorrection(line, reference, feedback, ip_settings, settings, nominal=True)
 
 
 def measure_chromatic_columns(ev, columns, report=None, *, worker=None):
@@ -418,7 +418,7 @@ def chromatic_response_spec(ev, stage):
         xtrack_version=xt.__version__, radiation_method=kw['radiation_method'], delta0=kw['delta0'],
         inner_feedback='restore baseline BPM orbit and tunes',
         taper=ev.line.metadata['commissioning']['fixed_taper_sha256'],
-        bpm_names=list(tw.name[ref.bpm_indices]), offsets=list(ev.settings.momentum_offsets),
+        bpm_names=list(tw.name[ref.bpm_indices]), offsets=list(ev.momentum_offsets),
         knobs=ev.knobs, scales=scales, projection_sha256=cache.fingerprint(layout),
         n_objectives=len(measurement.objectives), probe_steps=steps, blocks=measurement.layout,
         magnets=[magnets.get(k) for k in ev.knobs])
@@ -426,7 +426,7 @@ def chromatic_response_spec(ev, stage):
         spec.update(version=3, radiation='mean', method='5d', ips=IPS, steps_R_matrix=kw['steps_R_matrix'],
                     reference_tunes=[float(tw.qx), float(tw.qy), float(tw.qs)],
                     delta='local synchronous momentum plus fixed offsets',
-                    vertical_reference_emittance=ev.settings.vertical_reference_emittance)
+                    vertical_reference_emittance=ev.ip_settings.vertical_reference_emittance)
     else:
         spec.update(version=1, start=tw.name[0], method='6d reference, 5d correction at nominal local delta plus offset')
     return spec

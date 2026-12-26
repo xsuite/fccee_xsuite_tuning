@@ -40,8 +40,8 @@ def recovery_improves(before, after):
             and not regressions(before, after))
 
 
-def target_issues(stage, metrics, ip, fit=None, waist=None, *, verify_c_minus=True):
-    """Score the absolute targets independently of the skew preservation bounds."""
+def target_issues(stage, metrics, ip, skew_settings=None, waist=None, *, verify_c_minus=True):
+    """Check the supplied IP limits and measure off-momentum changes from the waist."""
     require_finite(metrics, stage)
     issues = []
 
@@ -61,10 +61,10 @@ def target_issues(stage, metrics, ip, fit=None, waist=None, *, verify_c_minus=Tr
         return issues
     for key, limit in ip.limits().items():
         check(key, metrics[key], limit, rtol=1e-7)
-    check('dy_rms_m', metrics['dy_rms_m'], fit.dy_limit_m)
+    check('dy_rms_m', metrics['dy_rms_m'], skew_settings.dy_limit_m)
 
     # BPM limits are absolute. Off-momentum C- and beta preserve the waist.
-    bounds = {d: (a, b) for d, a, b in fit.bpm_rdt_limits}
+    bounds = {d: (a, b) for d, a, b in skew_settings.bpm_rdt_limits}
     for d in (0., *ip.momentum_offsets):
         key = f'{d:+.4f}'
         row = metrics['off_momentum'][key] if d else metrics
@@ -132,12 +132,12 @@ def reloaded_feedback_issues(skew):
     return issues
 
 
-def record_joint_quality(progress, settings, joint_fit):
+def record_joint_quality(progress, ip_settings, skew_settings):
     """Only a successfully reloaded, finite checkpoint can continue with misses."""
     waist, skew = progress['history']
     feedback = reloaded_feedback_issues(skew)
-    waist['issues'] = target_issues('waist', waist['metrics'], settings)
-    skew['issues'] = target_issues('chromatic_dy_and_coupling', skew['metrics'], settings, joint_fit,
+    waist['issues'] = target_issues('waist', waist['metrics'], ip_settings)
+    skew['issues'] = target_issues('chromatic_dy_and_coupling', skew['metrics'], ip_settings, skew_settings,
                                    progress.get('waist_reference', skew['before']))
     skew['issues'].extend(feedback)
     for row in (waist, skew):

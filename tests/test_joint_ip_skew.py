@@ -10,9 +10,9 @@ from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings,
 
 
 def test_feasibility_and_finite_objective():
-    old = ['ip_dy=4 exceeds 1']
-    assert improves(old, ['ip_dy=2 exceeds 1'], 3, 1, 10, 7)
-    assert not improves(old, ['On-momentum BPM Dy'], 3, 1, 10, 7)
+    old = [dict(observable='max_ip_dy_m', delta=0., value=4.)]
+    assert improves(old, [dict(old[0], value=2.)], 3, 1, 10, 7)
+    assert not improves(old, [dict(observable='dy_rms_m', delta=0.)], 3, 1, 10, 7)
     assert improves(old, [], 3, 0, 10, 11)
     assert not improves([], old, 0, 3, 10, 5)
     assert not improves(old, [], 3, 0, 10, np.nan)
@@ -71,29 +71,39 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
                    max_ip_f1010=.0001, max_ip_dy_m=.5e-6, max_ip_alpha=.003,
                    max_ip_beta_relative_error=.002, off_momentum={'-0.0060': row})
     entrance = dict(off_momentum={'-0.0060': dict(c_minus=.001, beta_error_rms=dict(betx=.1, bety=.1))})
-    ev = SimpleNamespace(fit=ChromaticDyAndCouplingSettings(), settings=ip,
+    ev = SimpleNamespace(settings=ChromaticDyAndCouplingSettings(), preservation_limits=ip,
                          entrance=entrance, metrics=lambda reading: entrance if reading is entrance else metrics,
                          measured=None)
-    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == []
+    def failures():
+        return [(i['observable'], i['delta']) for i in ChromaticDyAndCouplingCorrection.check_goals(ev)]
+
+    assert failures() == []
     row['beta_error_rms']['bety'] = .12
-    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == ['Off-momentum bety error -0.0060']
+    assert failures() == [('bety_error_rms', -.006)]
     row['beta_error_rms']['bety'] = .03
     metrics['dy_rms_m'] = .0031
-    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == ['On-momentum BPM Dy']
+    assert failures() == [('dy_rms_m', 0.)]
     metrics['dy_rms_m'] = .002
     row['c_minus'] = .00121
-    assert ChromaticDyAndCouplingCorrection.check_goals(ev) == ['Off-momentum C- -0.0060']
+    assert failures() == [('c_minus', -.006)]
 
 
 def test_joint_repair_only_trades_skew_violations_before_feasibility():
-    old = ['max_ip_f1001=0.001 exceeds 0.0003']
-    trial = ['c_minus=0.0006 exceeds 0.0005']
+    old = [dict(observable='max_ip_f1001', delta=0.)]
+    trial = [dict(observable='c_minus', delta=0.)]
     assert improves(old, trial, 5., 2., 10., 7.)
     assert not improves(old, trial, 5., 6., 10., 7.)
     assert not improves([], trial, 0., 2., 10., 7.)
-    for failure in ('max_ip_beta_relative_error=0.006 exceeds 0.005',
-                    'On-momentum BPM Dy', 'Off-momentum C- -0.0060'):
-        assert not improves(old, [failure], 5., 2., 10., 7.)
+    for name, delta in [('max_ip_beta_relative_error', 0.), ('dy_rms_m', 0.), ('c_minus', -.006)]:
+        assert not improves(old, [dict(observable=name, delta=delta)], 5., 2., 10., 7.)
+
+
+def test_skew_repair_respects_momentum_and_ignores_diagnostic_text():
+    old = [dict(observable='betx_error_rms', delta=-.003, message='same')]
+    for observable in ('bpm_f1001_rms', 'bpm_f1010_rms'):
+        assert improves(old, [dict(observable=observable, delta=.006)], 5., 2., 10., 7.)
+    assert improves(old, [dict(old[0], message='changed')], 5., 2., 10., 7.)
+    assert not improves(old, [dict(old[0], delta=.003)], 5., 2., 10., 7.)
 
 
 def feedback_example(drift):
@@ -194,8 +204,8 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
     from commissioning_settings import IPSettings
 
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
-    ev.settings = IPSettings(c_minus_tolerance=5e-4, momentum_offsets=(.003,))
-    ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
+    ev.preservation_limits = IPSettings(c_minus_tolerance=5e-4, momentum_offsets=(.003,))
+    ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
     rdts = dict(f1001=.003, f1010=0.)
     ev.entrance = dict(off_momentum={'+0.0030': dict(c_minus=.0006, beta_error_rms=dict(betx=0., bety=0.))})
     row = dict(c_minus=.0009, bpm_rdt_rms=rdts, beta_error_rms=dict(betx=0., bety=0.))
@@ -203,11 +213,13 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
                              max_ip_alpha=0., max_ip_beta_relative_error=0.,
                              max_ip_f1001=0., max_ip_f1010=0., max_ip_dy_m=0., dy_rms_m=0.,
                              off_momentum={'+0.0030': row})
-    assert ev.check_goals(verify_c_minus=False) == []
-    assert len(ev.check_goals()) == 2
-    assert 'Off-momentum C- +0.0030' in ev.check_goals()
+    def missed(verify=True):
+        return {(i['observable'], i['delta']) for i in ev.check_goals(verify_c_minus=verify)}
+
+    assert not missed(False)
+    assert missed() == {('c_minus', 0.), ('c_minus', .003)}
     rdts['f1001'] = .0031
-    assert ev.check_goals(verify_c_minus=False) == ['BPM RDT=bpm_f1001']
-    assert 'BPM RDT=bpm_f1001' in ev.check_goals()
+    assert missed(False) == {('bpm_f1001_rms', 0.)}
+    assert ('bpm_f1001_rms', 0.) in missed()
     row['beta_error_rms']['betx'] = .011
-    assert 'Off-momentum betx error +0.0030' in ev.check_goals(verify_c_minus=False)
+    assert ('betx_error_rms', .003) in missed(False)

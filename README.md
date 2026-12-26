@@ -211,11 +211,18 @@ magnitude. [The distributed limits](correction_quality.py) also cover BPM
 RDTs and off-momentum changes relative to the waist. A missed waist goal
 can still proceed to the skew fit.
 
+In both chromatic corrections, `settings` holds the stage parameters and
+`ip_settings` holds the absolute IP goals. During the skew fit,
+`preservation_limits` allows for the waist error measured at entry. The
+optics fit also uses `skew_settings` when checking inherited coupling and
+dispersion limits.
+
 Both chromatic corrections expose the same three checks.
 
 - `is_accepted(candidate, measured)` decides whether to keep a gain trial.
-- `check_goals(measured)` lists unmet limits. An empty list means the
-  reading passes. The skew fit uses BPM RDTs during gain trials and checks
+- `check_goals(measured)` returns one dictionary per unmet limit, with
+  `observable`, `delta`, `value` and `limit`. An empty list means the reading
+  passes. The skew fit uses BPM RDTs during gain trials and checks
   measured C⁻ after the fit. Chromatic optics rejects new or worsening
   violations of the incoming IP limits.
 - `validate_checkpoint(path)` reloads the saved machine and measures it
@@ -223,6 +230,17 @@ Both chromatic corrections expose the same three checks.
   goals again, even if it allowed a larger incoming waist error during the
   fit. Chromatic optics also requires a lower objective and a valid scan
   over the wider momentum grid.
+
+To compare the two waist criteria on the same retained skew reading, run
+
+```python
+c = chromatic_dy_and_coupling_correction
+c.check_goals()               # Preserve the incoming waist
+c.check_goals(absolute=True)  # Check the design tolerances
+```
+
+The progress viewer receives text labels for failures. The correction keeps
+the underlying dictionaries in its trial history.
 
 For the validation points at ±0.8% and ±0.9%, the closed-orbit search
 starts from the measured orbit at ±0.6% on the same side of nominal.

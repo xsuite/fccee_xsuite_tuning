@@ -7,12 +7,12 @@ import pytest
 
 import corr_chromatic_optics as normal
 from commissioning_settings import make_commissioning_settings
-from commissioning_settings import commissioning_ip_settings, commissioning_joint_fit
+from commissioning_settings import commissioning_ip_settings, commissioning_skew_settings
 from correction_quality import target_issues
 
 
 IP = commissioning_ip_settings()
-FIT = commissioning_joint_fit(make_commissioning_settings())
+FIT = commissioning_skew_settings(make_commissioning_settings())
 
 
 def test_joint_guards_stay_anchored_at_waist():
@@ -57,9 +57,10 @@ def test_optics_growth_limits_stay_at_entrance_after_accepting_a_step():
 
     correction.entrance = SimpleNamespace(metrics=metrics(.005, .04))
     correction.measured = SimpleNamespace(metrics=metrics(.0059, .043))
-    assert correction.change_failures(correction.measured.metrics) == []
+    assert correction.preservation_issues(correction.measured.metrics) == []
     # Both values would pass if the last accepted step had moved the limits.
-    assert correction.change_failures(metrics(.0061, .045)) == ['Dy 0.003', 'betx 0.003']
+    issues = correction.preservation_issues(metrics(.0061, .045))
+    assert [(i['observable'], i['delta']) for i in issues] == [('off_dy_growth', .003), ('off_betx_growth', .003)]
 
 
 def test_validation_reuses_fitted_momenta_and_records_invalid_modes():

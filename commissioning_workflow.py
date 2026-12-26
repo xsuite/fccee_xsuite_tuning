@@ -56,14 +56,14 @@ class CommissioningWorkflow:
     """Commission a prepared line from first turn through the final IP corrections."""
 
     def __init__(self, line, *, config, optics_scan, measurement_rngs, settings, response_cache,
-                 ip_settings=None, joint_fit=None, chromatic_optics_settings=None,
+                 ip_settings=None, skew_settings=None, chromatic_optics_settings=None,
                  ip_prepared=None, chromatic_optics_prepared=None):
         self.line = line
         self.settings = settings
         self.measurement_rngs = measurement_rngs
         self.config = config
         self.ip_settings = ip_settings
-        self.joint_fit = joint_fit
+        self.skew_settings = skew_settings
         self.chromatic_optics_settings = chromatic_optics_settings
         self.ip_prepared = ip_prepared
         self.chromatic_optics_prepared = chromatic_optics_prepared
@@ -369,7 +369,7 @@ class CommissioningWorkflow:
 
     def correct_waist_and_skew(self, *, waist_reference=None):
         """Use the same IP sequence on the first pass and after coupling recovery."""
-        with ip_progress(self.output, self.ip_dir, self.ip_settings, self.joint_fit,
+        with ip_progress(self.output, self.ip_dir, self.ip_settings, self.skew_settings,
                          waist_reference=waist_reference) as self.ip_report:
             self.prepare_ip()
             self.correct_waist()
@@ -378,7 +378,7 @@ class CommissioningWorkflow:
     @_timed
     def prepare_ip(self):
         """Keep the live machine at the septum or resume a recovery checkpoint."""
-        if not self.joint_fit.feedback.joint:
+        if not self.skew_settings.feedback.joint:
             raise ValueError('Joint commissioning requires joint orbit/tune checks')
         reference_dir = self.config.reference_dir
         if self.line is None:
@@ -416,7 +416,7 @@ class CommissioningWorkflow:
             self.line, self.ip_dir, progress.record_iteration, baseline=self.waist_correction.last_twiss)
         self.chromatic_dy_and_coupling_correction = correction
         row = progress.record_result(outcome)
-        record_joint_quality(self.ip_report, self.ip_settings, self.joint_fit)
+        record_joint_quality(self.ip_report, self.ip_settings, self.skew_settings)
         progress.finish_ip_stage()
 
         # Keep the finite checkpoint even when absolute targets were missed.
@@ -431,9 +431,10 @@ class CommissioningWorkflow:
         reference, responses, specs = self.ip_prepared
         stage = 'chromatic_dy_and_coupling'
         feedback = IPOrbitTuneFeedback(line, reference, baseline, self.ip_orbit_data,
-                                       settings=self.joint_fit.feedback)
+                                       settings=self.skew_settings.feedback)
         correction = build_chromatic_dy_and_coupling_correction(
-            line, reference, feedback, self.ip_settings, self.joint_fit, response=responses[stage], spec=specs[stage])
+            line, reference, feedback, settings=self.skew_settings, ip_settings=self.ip_settings,
+            response=responses[stage], spec=specs[stage])
 
         before = correction.metrics()
         result = correction.correct(report=report).copy()
@@ -487,19 +488,19 @@ class CommissioningWorkflow:
         reference, spec, response, path = self.chromatic_optics_prepared
         progress.report['cache'] = str(path)
         feedback = IPOrbitTuneFeedback(self.line, reference, self.accepted_twiss, self.ip_orbit_data,
-                                       settings=self.joint_fit.feedback)
+                                       settings=self.skew_settings.feedback)
         correction = self.chromatic_optics_correction = build_chromatic_optics_correction(
-            self.line, reference, feedback, self.chromatic_optics_settings, self.ip_settings,
-            response=response, spec=spec, waist=waist, joint_fit=self.joint_fit, initial_off=self.accepted_off)
+            self.line, reference, feedback, settings=self.chromatic_optics_settings, ip_settings=self.ip_settings,
+            response=response, spec=spec, waist=waist, skew_settings=self.skew_settings, initial_off=self.accepted_off)
 
         # Validate the fallback before trying any changes.
-        progress.report.update(joint_fit=asdict(self.joint_fit), taper_preserved=True)
+        progress.report.update(joint_fit=asdict(self.skew_settings), taper_preserved=True)
         correction.validate_input(progress.report)
         progress.start_optics()
-        fit = correction.correct(report=progress.record_iteration)
-        progress.record_result(fit)
-        require_finite(fit['objective'], 'chromatic optics objective')
-        if not fit['accepted_steps']:
+        outcome = correction.correct(report=progress.record_iteration)
+        progress.record_result(outcome)
+        require_finite(outcome['objective'], 'chromatic optics objective')
+        if not outcome['accepted_steps']:
             progress.retain_input()
             return False
 
@@ -515,7 +516,7 @@ class CommissioningWorkflow:
             return False
 
         result = output/'corrected_machine.json.gz'
-        issues = correction.issues(check['metrics'])
+        issues = correction.ip_issues(check['metrics'])
         shutil.copy2(candidate, result)
         progress.finish_optics(result, check, issues)
         self._accept_ip_checkpoint(result, check['metrics'], correction)
@@ -533,7 +534,7 @@ class CommissioningWorkflow:
         trial = copy(self)
         trial.stage_seconds = {}
         trial.config = replace(self.config, output_dir=directory)
-        trial.joint_fit = replace(self.joint_fit, bpm_repair_fractions=(.5, .75, 1.))
+        trial.skew_settings = replace(self.skew_settings, bpm_repair_fractions=(.5, .75, 1.))
         trial.line = trial.chromatic_optics_correction = trial.chromatic_optics_report = None
         try:
             trial.output = trial.retry_chromatic_dy_and_coupling(
@@ -568,7 +569,7 @@ class CommissioningWorkflow:
         line = load_correction_line(waist, reference.reference_dir, start=reference.twiss.name[0])
         _, candidate, row = self._fit_chromatic_dy_and_coupling(
             line, output, progress.record_iteration, baseline=ip_twiss(line, reference))
-        progress.finish_retry(row, self.joint_fit, waist, candidate)
+        progress.finish_retry(row, self.skew_settings, waist, candidate)
         if reloaded_feedback_issues(row):
             raise ValueError('Recovery chromatic Dy and coupling failed orbit or tune validation after reload')
         return candidate

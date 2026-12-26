@@ -41,7 +41,7 @@ def test_missing_normal_cache_never_builds_on_seed(tmp_path, monkeypatch):
 
 def test_normal_offsets_follow_sawtooth():
     evaluation=normal.ChromaticOpticsCorrection.__new__(normal.ChromaticOpticsCorrection)
-    evaluation.settings=normal.ChromaticOpticsSettings(momentum_offsets=(-.003,.003))
+    evaluation.momentum_offsets = (-.003, .003)
     evaluation.line=SimpleNamespace(twiss=lambda **kw:kw['delta0'])
     evaluation.reference=SimpleNamespace(twiss_kwargs=dict(steps_R_matrix={}, delta0=.0017, radiation_method='kick_as_co'))
     result=evaluation.off(SimpleNamespace(delta=[.0019],particle_on_co=None))
@@ -151,7 +151,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert not calls
     correction = normal.build_chromatic_optics_correction(
         line, reference, feedback, settings, ip, response=dict(matrix=column[:, None]), spec=correction.spec,
-        waist=correction.metrics(correction.entrance), joint_fit=fit, initial_off=off)
+        waist=correction.metrics(correction.entrance), skew_settings=fit, initial_off=off)
     measurement, opt = correction.measurement, correction.optimizer
     monkeypatch.setattr(measurement.optics.phase_measurement, '_apply_noise', shift)
     # Binding keeps each physical limit intact, including vector bounds and norms.
@@ -199,9 +199,9 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert correction.is_accepted(measured, other) is True
     assert correction.is_accepted(measured, measured) is False
     with monkeypatch.context() as patch:
-        patch.setattr(correction, 'check_goals', lambda candidate: ['dispersion'])
+        patch.setattr(correction, 'check_goals', lambda candidate: [dict(observable='dx_change_rms_m', delta=0.)])
         keep, info = correction.is_accepted(measured, other, return_info=True)
-        assert not keep and info['failures'] == ['dispersion']
+        assert not keep and info['failures'][0]['observable'] == 'dx_change_rms_m'
         assert info['metrics'] is metrics
         assert info['objective'] == correction.objective(measured)
     assert correction.measured is other
@@ -247,7 +247,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     monkeypatch.setattr(refs, 'nominal_feedback', lambda *args: feedback)
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'off', lambda *a, **kw: {.003: None})
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'metrics', lambda ev, measured=None: {})
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'issues', lambda ev, metrics: [])
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'ip_issues', lambda ev, metrics: [])
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'check_goals', lambda ev, measured=None: [])
 
     def measure(ev, *args, **kwargs):
@@ -269,7 +269,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     def correct(spec, response):
         ev = normal.build_chromatic_optics_correction(
             line, reference, feedback, settings, ip, response=response, spec=spec,
-            waist=None, joint_fit=None)
+            waist=None, skew_settings=None)
         result = ev.correct()
         assert result is ev.result
         assert result['attempts'] == ev.iterations_attempted == len(ev.history)
@@ -296,7 +296,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
 
         patch.setattr(feedback, 'correct', run_feedback)
         patch.setattr(normal.ChromaticOpticsCorrection, 'check_goals',
-                      lambda ev, measured: ['guard'] if measured[0.]['error'] != -2. else [])
+                      lambda ev, measured: [dict(observable='guard', delta=0.)] if measured[0.]['error'] != -2. else [])
         ev, rejected = correct(original, response)
         assert rejected['accepted_steps'] == 0 and len(acquisitions) == 6
         assert line['feedback'] == 1 and ev.last_feedback == [1]

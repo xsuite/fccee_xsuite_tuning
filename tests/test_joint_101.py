@@ -12,7 +12,7 @@ import commissioning_run as runner
 import commissioning_workflow as workflow
 from commissioning_settings import make_commissioning_settings
 from correction_quality import record_joint_quality
-from commissioning_settings import commissioning_ip_settings, commissioning_joint_fit
+from commissioning_settings import commissioning_ip_settings, commissioning_skew_settings
 from corr_chromatic_dy_and_coupling import skew_preservation_settings
 import corr_chromatic_optics as normal
 import response_cache as cache
@@ -26,7 +26,7 @@ def ip_workflow(line, directory, ip, fit):
     return workflow.CommissioningWorkflow(
         line, optics_scan=SimpleNamespace(knob_names=[]), measurement_rngs=None, response_cache=None,
         settings=make_commissioning_settings(), config=runner.CommissioningRunConfig(123, directory, directory),
-        ip_settings=ip, joint_fit=fit, chromatic_optics_settings=normal.ChromaticOpticsSettings())
+        ip_settings=ip, skew_settings=fit, chromatic_optics_settings=normal.ChromaticOpticsSettings())
 
 
 def test_ip_progress_formats_trials_without_changing_history(tmp_path):
@@ -48,6 +48,47 @@ def test_ip_progress_formats_trials_without_changing_history(tmp_path):
     assert step['trials'][1]['metrics'] == {'x': 2.}
     assert step['trials'][0]['objective'] is None
     assert 'trial_errors' not in step
+
+
+def test_skew_progress_formats_structured_issues_only_on_output(tmp_path):
+    from correction_progress import CorrectionProgress
+    import json
+
+    rdt = dict(observable='bpm_f1010_rms', delta=-.003, value=.006, limit=.004)
+    beta = dict(observable='betx_error_rms', delta=.006, value=.03, limit=.02)
+    coupling = dict(observable='c_minus', delta=0., value=.0007, limit=.0005)
+    trial = dict(gain=.5, accepted=True, objective=1., metrics={}, failures=[rdt, beta])
+    step = dict(iteration=0, accepted_steps=1, failures=trial['failures'], trials=[trial])
+    progress = CorrectionProgress('chromatic_dy_and_coupling', tmp_path, dict(history=[]))
+    progress.record_iteration(step)
+    saved = json.loads((tmp_path/'progress.json').read_text())['history'][0]['iterations'][0]
+    expected = ['BPM RDT=off_-0.0030_bpm_f1010', 'Off-momentum betx error +0.0060']
+    assert saved['failures'] == saved['trials'][0]['failures'] == expected
+    assert step['failures'] == trial['failures'] == [rdt, beta]
+
+    result = dict(fit_failures=[rdt], verification_failures=[rdt, coupling],
+                  failures=[rdt, coupling], acceptance_failures=[rdt, coupling, rdt])
+    row = progress.record_result(result)
+    assert row['fit_failures'] == [expected[0]]
+    assert row['failures'] == row['acceptance_failures'] == [expected[0], 'c_minus=0.0007 exceeds 0.0005']
+    assert result['acceptance_failures'] == [rdt, coupling, rdt]
+
+
+def test_chromatic_optics_progress_preserves_trial_and_checkpoint_labels(tmp_path):
+    from correction_progress import CorrectionProgress
+    import json
+
+    progress = CorrectionProgress('chromatic_optics', tmp_path, dict(settings={}, iterations=[], before={}))
+    change = dict(observable='off_dy_growth', delta=-.006, value=.005, limit=.003)
+    inherited = dict(observable='max_ip_alpha', delta=0., value=.05, limit=.03)
+    trial = dict(gain=.25, failures=[change, inherited])
+    progress.record_iteration(dict(iteration=2, trials=[trial], acceptance_failures=[change]))
+    progress.retain_input(tmp_path/'trial.json', [dict(observable='invalid_optics', delta=.009)])
+    saved = json.loads((tmp_path/'progress.json').read_text())
+    assert saved['iterations'][0]['acceptance_failures'] == ['Dy -0.006']
+    assert saved['iterations'][0]['trials'][0]['failures'] == ['Dy -0.006', 'max_ip_alpha +0.0000']
+    assert saved['acceptance_failures'] == ['Invalid optics at +0.0090']
+    assert trial['failures'] == [change, inherited]
 
 
 def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_path, monkeypatch):
@@ -149,7 +190,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
     def fit_retry(self, current, out, report, *, baseline):
         assert baseline is retry_twiss
         calls.append('retry')
-        assert self.joint_fit.bpm_repair_fractions == (.5, .75, 1.)
+        assert self.skew_settings.bpm_repair_fractions == (.5, .75, 1.)
         assert current is retry_model and self.line is None
         report(dict(iteration=0, accepted=True, objective=.2))
         target = out/'after_joint_skew.json.gz'
@@ -166,7 +207,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
             assert not self.stage_seconds  # A retry must not overwrite the original stage timings.
             assert self.line is None and self.output.read_bytes() == b'retry'
             assert self.ip_report['waist_reference'] is waist
-            assert self.joint_fit.bpm_repair_fractions
+            assert self.skew_settings.bpm_repair_fractions
             self.line = SimpleNamespace(get=lambda names: [6.]*len(names), set=lambda *a: None,
                                          to_json=lambda path: path.write_bytes(b'recovered'))
             self.line.twiss = lambda: dict(orbit=6.)
@@ -175,7 +216,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
             assert self.line is machine and self.ip_prepared[0] is clean
             assert self.output.read_bytes() == b'global'
             assert self.ip_settings == commissioning_ip_settings()
-            assert self.joint_fit == commissioning_joint_fit(make_commissioning_settings())
+            assert self.skew_settings == commissioning_skew_settings(make_commissioning_settings())
 
     @workflow._timed
     def correct_waist(self):
@@ -223,7 +264,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
             correction.last_twiss = current.twiss()
             return dict(objective=.5, accepted_steps=int(case != 'retained'))
         correction = SimpleNamespace(line=current, correct=correct, trim_report=lambda: {}, last_off={},
-                               issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
+                               ip_issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
                                entrance=object(), retain=lambda reading: None, restore=lambda: None,
                                validate_input=lambda report: report.update(before={}),
                                validate_checkpoint=lambda path: dict(
@@ -320,7 +361,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
 def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, case, caplog):
     caplog.set_level('INFO', logger=normal.__name__)
     ip = commissioning_ip_settings()
-    fit = commissioning_joint_fit(make_commissioning_settings())
+    fit = commissioning_skew_settings(make_commissioning_settings())
     source=tmp_path/'input.json.gz'
     source.write_bytes(b'accepted skew')
     out=tmp_path/'normal_optics'
@@ -352,10 +393,10 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         entrance=SimpleNamespace(value=1.), measured=SimpleNamespace(twiss=object(), value=2. if case=='objective' else .1),
         objective=lambda reading: reading.value**2,
         scan=lambda tw, *, ideal: (tw, ideal), measurement=SimpleNamespace(read=lambda acquisition: acquisition))
-    checks=iter([[], ['Waist C-'] if case=='guard' else []])
+    checks=iter([[], [dict(observable='c_minus', delta=0.)] if case=='guard' else []])
     ev.check_goals=lambda:next(checks)
-    ev.incoming_issues=[]
-    ev.issues=lambda actual:[]
+    ev.incoming_ip_issues=[]
+    ev.ip_issues=lambda actual:[]
     run = ip_workflow(line, tmp_path, ip, fit)
     run.ip_orbit_data = {}
     run.accepted_twiss = incoming = object()
@@ -434,7 +475,7 @@ def test_incompatible_joint_settings_fail_before_global_work(tmp_path, offsets, 
 
 def test_waist_checkpoint_failure_preserves_fit_and_progress(tmp_path, monkeypatch):
     ip = commissioning_ip_settings()
-    fit = commissioning_joint_fit(make_commissioning_settings())
+    fit = commissioning_skew_settings(make_commissioning_settings())
     def fail_save(path):
         raise OSError('Cannot write checkpoint')
 
@@ -467,7 +508,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     ip = commissioning_ip_settings()
     if custom_feedback:
         ip = replace(ip, waist_feedback=replace(ip.waist_feedback, max_tune_steps=3))
-    fit = commissioning_joint_fit(make_commissioning_settings())
+    fit = commissioning_skew_settings(make_commissioning_settings())
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
     line = SimpleNamespace(to_json=lambda p: p.write_bytes(b'waist' if 'waist' in p.name else b'skew'),
                            get=lambda names: [0.])
@@ -529,7 +570,7 @@ def joint_metrics(ip):
 def test_inherited_misses_do_not_allow_other_or_larger_misses():
     from correction_quality import target_issues, regressions
     ip=commissioning_ip_settings()
-    fit=commissioning_joint_fit(make_commissioning_settings())
+    fit=commissioning_skew_settings(make_commissioning_settings())
     waist=joint_metrics(ip)
     metrics=joint_metrics(ip)
     def issues():
@@ -563,7 +604,7 @@ def test_skew_recovery_requires_fewer_warnings_without_regression():
 
 def test_refit_cannot_move_the_original_waist_reference():
     ip = commissioning_ip_settings()
-    fit = commissioning_joint_fit(make_commissioning_settings())
+    fit = commissioning_skew_settings(make_commissioning_settings())
     original, refit = joint_metrics(ip), joint_metrics(ip)
     refit['off_momentum']['+0.0030']['c_minus'] = .002
     skew = dict(metrics=refit, before=refit, target_met=True, reload_checked=True,
@@ -593,26 +634,27 @@ def test_failure_removes_stale_final_and_keeps_checkpoint(tmp_path):
 
 def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch):
     ip=commissioning_ip_settings()
-    fit=commissioning_joint_fit(make_commissioning_settings())
+    fit=commissioning_skew_settings(make_commissioning_settings())
     metrics=joint_metrics(ip)
     metrics.update(max_ip_alpha=.045,tune_change=0.)
     ev=object.__new__(normal.ChromaticOpticsCorrection)
-    ev.ip_settings,ev.joint_fit,ev.waist=ip,fit,joint_metrics(ip)
+    ev.ip_settings,ev.skew_settings,ev.waist=ip,fit,joint_metrics(ip)
     ev.metrics=lambda measured:metrics
     ev.clean_off,ev.measured={},{0.:None}
     ev.orbit_tune_feedback=SimpleNamespace(settings=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9),
                                 errors=lambda tw:dict(x=0.,y=0.))
-    ev.incoming_issues=ev.issues(metrics)
+    ev.incoming_ip_issues=ev.ip_issues(metrics)
     extra=[]
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection,'change_failures',
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection,'preservation_issues',
                         lambda self, metrics:list(extra))
     assert ev.check_goals()==[]
     metrics['max_ip_alpha']=.04
     assert ev.check_goals()==[]
-    extra.append('On-momentum Dx change')
+    extra.append(dict(observable='dx_change_rms_m', delta=0.))
     assert ev.check_goals()==extra
     metrics['max_ip_alpha']=.05
-    assert ev.check_goals()==extra+['max_ip_alpha +0.0000']
+    assert [(i['observable'], i['delta']) for i in ev.check_goals()] == [
+        ('dx_change_rms_m', 0.), ('max_ip_alpha', 0.)]
 
 
 def test_unverified_skew_cannot_be_downgraded_to_warning():
@@ -630,7 +672,7 @@ def test_skew_preservation_is_independent_of_absolute_quality(alpha, beta, expec
     assert (ip.waist_alpha_tolerance, ip.waist_beta_relative_tolerance) == (.03, .005)
     trial = dict(joint_metrics(ip), max_ip_alpha=expected[0], max_ip_beta_relative_error=expected[1])
     from correction_quality import target_issues
-    fit = commissioning_joint_fit(make_commissioning_settings())
+    fit = commissioning_skew_settings(make_commissioning_settings())
     def missed(settings):
         return {i['observable'] for i in target_issues('chromatic_dy_and_coupling', trial, settings, fit, trial)}
     assert not missed(guard)
@@ -645,7 +687,7 @@ def test_skew_preservation_is_independent_of_absolute_quality(alpha, beta, expec
 def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
     from correction_quality import target_issues, warning_issues
     ip = commissioning_ip_settings()
-    fit = commissioning_joint_fit(make_commissioning_settings())
+    fit = commissioning_skew_settings(make_commissioning_settings())
     assert fit.bpm_rdt_limits == ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))
     waist, metrics = joint_metrics(ip), joint_metrics(ip)
     metrics.update(max_ip_beta_relative_error=.0056, max_ip_alpha=.06,
@@ -679,14 +721,14 @@ def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
         ChromaticDyAndCouplingMeasurement, ChromaticDyAndCouplingSettings,
         build_chromatic_dy_and_coupling_constraints)
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
-    ev.settings = skew_preservation_settings(commissioning_ip_settings(),
+    ev.preservation_limits = skew_preservation_settings(commissioning_ip_settings(),
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
     ev.line = None
     ev.reference = SimpleNamespace(ip_indices=np.array([0]), twiss=dict(betx=np.array([.4]), bety=np.array([.0008])))
     ev.base_off = {}
     keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
             'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
-    ev.fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
+    ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
     ev.base = SimpleNamespace(qx=170.13, qy=138.2)
     ev.reference.bpm_norm = 1.
     keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])

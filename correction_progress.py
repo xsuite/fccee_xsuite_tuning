@@ -35,6 +35,54 @@ def plan_chromatic_optics():
         'event': 'chromatic_optics_planned', 'progress': {}})
 
 
+def _skew_message(issue):
+    name, d = issue['observable'], issue['delta']
+    if name == 'orbit_rms_m':
+        return f"Reloaded orbit RMS exceeds {issue['limit'] * 1e9:g} nm"
+    if name == 'tune_error':
+        return f"Reloaded tune error exceeds {issue['limit']:g}"
+    if name in ('bpm_f1001_rms', 'bpm_f1010_rms'):
+        prefix = f'off_{d:+.4f}_' if d else ''
+        return 'BPM RDT=' + prefix + name.removesuffix('_rms')
+    if name == 'dy_rms_m':
+        return 'On-momentum BPM Dy'
+    if d:
+        label = 'C-' if name == 'c_minus' else name.removesuffix('_rms').replace('_', ' ')
+        return f'Off-momentum {label} {d:+.4f}'
+    return f"{name}={issue['value']:.6g} exceeds {issue['limit']:.6g}"
+
+
+def optics_failure_message(issue):
+    """Human-readable diagnostics for a rejected step, input or checkpoint."""
+    name, d = issue['observable'], issue['delta']
+    labels = {
+        'tune_change': 'On-momentum tune change',
+        'beta_change_rms': 'On-momentum beta RMS change',
+        'dx_change_rms_m': 'On-momentum Dx change',
+        'phase_change_rms': 'On-momentum phase change',
+        'orbit_change_rms_m': 'On-momentum orbit change',
+        'inner_tune_error': 'Inner tune tolerance',
+        'inner_orbit_rms_m': 'Inner orbit tolerance',
+        'mode_tune_change': f'Inconsistent modes {d:+.4f}',
+        'off_c_minus_growth': f'C- {d}',
+        'off_dy_growth': f'Dy {d}',
+        'off_betx_growth': f'betx {d}',
+        'off_bety_growth': f'bety {d}',
+        'objective': 'No objective improvement after reload',
+        'invalid_optics': f'Invalid optics at {d:+.4f}',
+    }
+    return labels.get(name, f'{name} {d:+.4f}')
+
+
+def _report_failures(row, message):
+    """Keep structured issues on the correction and the existing labels in progress files."""
+    data = row.copy()
+    for key in ('failures', 'fit_failures', 'verification_failures', 'acceptance_failures'):
+        if key in data:
+            data[key] = list(dict.fromkeys(message(issue) for issue in data[key]))
+    return data
+
+
 def _ip_trial(trial):
     """Save per-gain diagnostics without repeating the direction's metrics."""
     return {key: value for key, value in trial.items()
@@ -67,13 +115,14 @@ class CorrectionProgress:
 
     def record_iteration(self, item):
         """Callback for correction.correct. Publish only the new trial to the viewer."""
-        if 'trials' in item:
+        if self.stage == 'waist' and 'trials' in item:
             item = item.copy()
-            trials = item.pop('trials')
-            if self.stage == 'waist':
-                item['trial_errors'] = [_ip_trial(t) for t in trials if t['error'] is not None]
-            else:
-                item['trials'] = [_ip_trial(t) for t in trials]
+            item['trial_errors'] = [_ip_trial(t) for t in item.pop('trials') if t['error'] is not None]
+        elif self.stage != 'waist':
+            message = optics_failure_message if self.stage == 'chromatic_optics' else _skew_message
+            item = _report_failures(item, message)
+            if 'trials' in item:
+                item['trials'] = [_report_failures(_ip_trial(t), message) for t in item['trials']]
         if self.stage in ('chromatic_dy_and_coupling', 'retry'):
             item = report_json(item)
         self.row['iterations'].append(item)
@@ -95,7 +144,7 @@ class CorrectionProgress:
     def record_result(self, result, **fields):
         """Keep the fit result even if writing or checking the checkpoint fails."""
         if self.stage == 'chromatic_dy_and_coupling':
-            result = report_json(result)
+            result = report_json(_report_failures(result, _skew_message))
         self.row.update(result, **fields)
         return self.row
 
@@ -122,9 +171,10 @@ class CorrectionProgress:
                            after=metrics, output=str(result), acceptance_failures=failures,
                            synchrobetatron_tune_residual=float(residual))
 
-    def finish_retry(self, result, joint_fit, source, candidate):
+    def finish_retry(self, result, skew_settings, source, candidate):
+        result = _report_failures(result, _skew_message)
         save_json(self.path, report_json(dict(result, iterations=self.row['iterations'],
-            joint_fit=asdict(joint_fit), input=str(source), output=str(candidate))))
+            joint_fit=asdict(skew_settings), input=str(source), output=str(candidate))))
 
     def _publish_optics(self, status, message, **data):
         """Write the full chromatic optics report and emit the current update."""
@@ -151,7 +201,8 @@ class CorrectionProgress:
             self._publish_optics('retained', 'Input retained — no admissible improvement', after=self.report['before'])
         else:
             self._publish_optics('retained', 'Input retained: final validation failed', stop_reason='validation_failed',
-                         candidate=str(candidate), acceptance_failures=failures, after=self.report['before'])
+                         candidate=str(candidate), acceptance_failures=[optics_failure_message(i) for i in failures],
+                         after=self.report['before'])
 
     def finish_optics(self, result, check, issues):
         self._publish_optics('completed', 'Chromatic optics improvement accepted', output=str(result.resolve()),
@@ -160,13 +211,13 @@ class CorrectionProgress:
 
 
 @contextmanager
-def ip_progress(source, output, settings, joint_fit, *, waist_reference=None):
+def ip_progress(source, output, ip_settings, skew_settings, *, waist_reference=None):
     """Publish one progress file for the waist and chromatic Dy and coupling stages."""
     output.mkdir(parents=True, exist_ok=True)
     started = perf_counter()
-    progress = dict(status='running', input=str(source), history=[], settings=asdict(settings),
+    progress = dict(status='running', input=str(source), history=[], settings=asdict(ip_settings),
                     scope='Waist and simultaneous on- and off-momentum Dy and coupling correction',
-                    joint_fit=asdict(joint_fit))
+                    joint_fit=asdict(skew_settings))
     if waist_reference is not None:
         progress['waist_reference'] = waist_reference
     save_json(output/'progress.json', progress)

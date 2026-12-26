@@ -114,7 +114,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     assert correction.is_accepted(other, measured) is False
     # A feasible point can replace an infeasible one even at higher cost.
     with monkeypatch.context() as patch:
-        patch.setattr(correction, 'check_goals', lambda m, **kw: ['ip_dy'] if m is measured else [])
+        patch.setattr(correction, 'check_goals', lambda m, **kw: [dict(observable='max_ip_dy_m', delta=0.)] if m is measured else [])
         keep, info = correction.is_accepted(other, measured, return_info=True)
         assert keep and info['failures'] == []
         assert info['metrics'] is other.metrics is opt.compute_metrics(other)
@@ -271,6 +271,12 @@ def test_skew_reload_uses_absolute_waist_limits_without_changing_fit(skew_machin
     correction = skew_problem(skew_machine, initial=0.)
     original = correction.measured
     assert correction.check_goals() == []
+    assert correction.settings is correction.optimizer.settings
+    assert correction.ip_settings is ip
+    assert correction.preservation_limits.waist_alpha_tolerance == pytest.approx(incoming + .001)
+    absolute = correction.check_goals(absolute=True)
+    assert [issue['observable'] for issue in absolute] == ['max_ip_alpha']
+    assert absolute[0]['limit'] == ip.waist_alpha_tolerance
     correction.result = dict(failures=[])
 
     # The same waist passes the preservation bound but misses the absolute target.
@@ -280,7 +286,7 @@ def test_skew_reload_uses_absolute_waist_limits_without_changing_fit(skew_machin
     assert check['waist_preservation_limits']['max_ip_alpha'] == pytest.approx(incoming + .001)
     assert not check['target_met']
     assert len(check['acceptance_failures']) == 1
-    assert check['acceptance_failures'][0].startswith('max_ip_alpha=')
+    assert check['acceptance_failures'][0]['observable'] == 'max_ip_alpha'
     assert correction.line is line and correction.measured is original
     assert correction.check_goals() == []
 
@@ -292,7 +298,7 @@ def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):
         factor = .8 if declared.tag in ('ip_dy', 'f1001', 'f1010') else 1.
         np.testing.assert_array_equal(bound.limit, declared.limit * factor)
     # The incoming f1001 is within the measured limit but outside the prediction margin.
-    assert .8 * correction.settings.ip_rdt_tolerance < .00027 < correction.settings.ip_rdt_tolerance
+    assert .8 * correction.ip_settings.ip_rdt_tolerance < .00027 < correction.ip_settings.ip_rdt_tolerance
     assert not correction.violations(correction.measured).any()
     assert not correction.check_goals(correction.measured, verify_c_minus=False)
 

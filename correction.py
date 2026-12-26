@@ -506,14 +506,16 @@ class MultiMomentumCorrection(Correction):
     retry_set_errors = False
     error_format = staticmethod(repr)
 
-    def __init__(self, line, reference, feedback, settings, *, stage, measurement, vary, nominal, initial_off=None):
+    def __init__(self, line, reference, feedback, settings, ip_settings, *, momentum_offsets,
+                 stage, measurement, vary, nominal, initial_off=None):
         from ip_references import chromatic_response_spec
 
         self.line, self.reference, self.orbit_tune_feedback = line, reference, feedback
-        self.settings, self.nominal = settings, nominal
+        self.settings, self.ip_settings = settings, ip_settings
+        self.nominal = nominal
         self.vary = vary
         self.knobs = [v.name for v in vary]
-        offsets = tuple(settings.momentum_offsets)
+        self.momentum_offsets = offsets = tuple(momentum_offsets)
         if initial_off is not None and tuple(initial_off) != offsets:
             raise ValueError('Incoming off-momentum offsets differ')
 
@@ -545,7 +547,7 @@ class MultiMomentumCorrection(Correction):
         self._reset_iterations()
         if self.refresh_at_start:
             self.retain(self.measure())
-        return self._iterate(max_iterations=self.fit.max_iterations,
+        return self._iterate(max_iterations=self.settings.max_iterations,
                              initial_objective=self.objective(self.measured), report=report)
 
     def correction_direction(self, measured, *, return_info=False):
@@ -579,7 +581,7 @@ class MultiMomentumCorrection(Correction):
         if response['matrix'].shape != (len(measurement.readings), len(measurement.vary)):
             raise ValueError(f'Incompatible {name} response shape')
         optimizer = CorrectionOptimizer(
-            line=self.line, name=name, reference_twiss=reference_twiss, settings=self.fit,
+            line=self.line, name=name, reference_twiss=reference_twiss, settings=self.settings,
             vary=measurement.vary, targets=measurement.objectives, constraints=measurement.constraints,
             action_results={measurement: self.measured},
             goal=lambda opt, measured: not opt.correction.check_goals(measured),
@@ -619,7 +621,7 @@ class MultiMomentumCorrection(Correction):
         return measured.metrics
 
     def off(self, sync, *, offsets=None):
-        offsets = self.settings.momentum_offsets if offsets is None else offsets
+        offsets = self.momentum_offsets if offsets is None else offsets
         kw = self.reference.twiss_kwargs
         return {d: self.line.twiss(method='5d', delta0=kw['delta0'] + d,
                     co_guess=sync.particle_on_co, radiation_method=kw['radiation_method'],

@@ -699,10 +699,10 @@ def test_off_momentum_offsets_follow_local_synchronous_momentum():
     evaluation = object.__new__(MultiMomentumCorrection)
     evaluation.line = SimpleNamespace(twiss=twiss)
     evaluation.reference = SimpleNamespace(twiss_kwargs=dict(steps_R_matrix={'dx':1e-6}, delta0=.0017, radiation_method='kick_as_co'))
-    evaluation.settings=IPSettings()
+    evaluation.momentum_offsets = IPSettings().momentum_offsets
     sync=SimpleNamespace(delta=np.array([.0019]),particle_on_co=object())
     result=evaluation.off(sync)
-    np.testing.assert_allclose(list(result.values()),np.array(evaluation.settings.momentum_offsets)+.0017)
+    np.testing.assert_allclose(list(result.values()),np.array(evaluation.momentum_offsets)+.0017)
     assert all(call['method']=='5d' and call['co_guess'] is sync.particle_on_co for call in calls)
     assert all(call['radiation_method']=='kick_as_co' for call in calls)
 
