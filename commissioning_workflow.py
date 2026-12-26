@@ -30,7 +30,7 @@ from correction_quality import (ip_metrics, record_joint_quality, reloaded_feedb
                                 final_issues, needs_coupling_recovery, recovery_improves,
                                 require_finite, warning_issues)
 from progress_log import report_json, save_json
-from machine_preparation import enable_mean_radiation, load_correction_line, nominal_reference
+from machine_preparation import enable_mean_radiation, load_correction_line
 from optics import correction_twiss, ip_twiss
 
 
@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 
 class SqueezeIncomplete(RuntimeError):
-    """The minimum squeeze step was reached before nominal beta star."""
+    """The smallest available step missed its goals before reaching nominal beta*."""
 
 
 def _timed(stage):
@@ -57,7 +57,7 @@ def _timed(stage):
 class CommissioningWorkflow:
     """Commission a prepared line from first turn through the final IP corrections."""
 
-    def __init__(self, line, *, config, optics_scan, measurement_rngs, settings, response_cache=None,
+    def __init__(self, line, *, config, optics_scan, measurement_rngs, settings, response_cache,
                  ip_settings=None, joint_fit=None, chromatic_optics_settings=None,
                  ip_prepared=None, chromatic_optics_prepared=None):
         self.line = line
@@ -73,8 +73,8 @@ class CommissioningWorkflow:
         # Express relative reductions as steps in log(beta*) for the adaptive squeeze.
         self.optics_scan = optics_scan
         self.response_cache = response_cache
-        self.initial_log_beta_step, self.max_log_beta_step, self.min_log_beta_step = -np.log1p(-np.array(
-            [settings.initial_reduction, settings.max_reduction, settings.min_reduction]))
+        self.initial_log_beta_step = -np.log1p(-settings.initial_reduction)
+        self.max_log_beta_step = -np.log1p(-settings.max_reduction)
         self.stage_seconds = {}
         self.combined_correction = None
         self.orbit_corrector_strength_weight = settings.orbit.corrector_strength_weight
@@ -182,9 +182,12 @@ class CommissioningWorkflow:
         """Find stable optics and meet the on-momentum goals before squeezing."""
         logger.info('Starting global correction at beta scale %g.', self.beta_star_scale,
                     extra={'event': 'workflow_started', 'progress': {'value': self.beta_star_scale}})
-        responses = None if self.response_cache is None else self.response_cache.at(self.beta_star_scale)
-        self._build_correction(responses, chromaticity=False)
-        correction = self.combined_correction
+
+        # Start with on-momentum correction at the initial optics.
+        responses = self.response_cache.at(self.beta_star_scale)
+        correction = self.combined_correction = CommissioningCorrection(
+            self.line, responses.reference, measurement_rngs=self.measurement_rngs,
+            settings=self.settings, responses=responses)
 
         # Clean the orbit and keep the selected strength penalty throughout the squeeze.
         self.orbit_cleanup_result = correction.orbit_cleanup.run(co_guess=co_guess, require_ready=True)
@@ -209,20 +212,6 @@ class CommissioningWorkflow:
             raise ValueError('Initial correction did not meet the on-momentum goals')
         self._retain_machine(result.twiss, result.metrics)
 
-    def _build_correction(self, responses, *, chromaticity):
-        """Release the previous response matrices before preparing the current optics."""
-        self.combined_correction = None
-        gc.collect()
-        if responses is None:
-            with nominal_reference(self.line, delta_chrom=self.settings.chromaticity.delta_chrom) as reference:
-                self.combined_correction = CommissioningCorrection(
-                    self.line, reference, measurement_rngs=self.measurement_rngs, settings=self.settings)
-        else:
-            self.combined_correction = CommissioningCorrection(
-                self.line, responses.reference, measurement_rngs=self.measurement_rngs,
-                settings=self.settings, responses=responses)
-        self.combined_correction.enabled.chromaticity = chromaticity
-
     def _retain_machine(self, twiss, metrics):
         """Save the knob values and optics of the same accepted machine."""
         self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
@@ -233,11 +222,15 @@ class CommissioningWorkflow:
     def squeeze(self):
         """Lower beta* until nominal optics are reached, retrying rejected steps."""
         line, settings = self.line, self.settings
-        attempted = set()
+        grid = self.response_cache.beta_star_scales
+        candidates = grid[grid < self.beta_star_scale]
         while self.beta_star_scale > 1.:
-            # Propose a smaller beta* without retrying a rejected point from the same start.
-            target, log_step, responses = self._propose_squeeze_step(attempted)
-            attempted.add(target)
+            # Choose the nearest prepared point and record the actual step in log(beta*).
+            log_beta = np.log(self.beta_star_scale)
+            proposed = np.exp(max(0., log_beta - self.next_log_beta_step))
+            target = float(min(candidates, key=lambda beta: abs(beta - proposed)))
+            log_step = float(log_beta - np.log(target))
+            responses = self.response_cache.at(target)
             step = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
                         to_factor=target, log_step=log_step, accepted=False)
             self.squeeze_history.append(step)
@@ -246,9 +239,16 @@ class CommissioningWorkflow:
 
             started = perf_counter()
             try:
-                # Install the proposed optics and prepare the corresponding responses.
+                # Install the proposed optics and release the previous response matrices.
                 line.set(self.optics_scan.strengths(target))
-                self._build_correction(responses, chromaticity=True)
+                self.combined_correction = None
+                gc.collect()
+
+                # Build the correction at this point and enable chromaticity correction.
+                self.combined_correction = CommissioningCorrection(
+                    line, responses.reference, measurement_rngs=self.measurement_rngs,
+                    settings=settings, responses=responses)
+                self.combined_correction.enabled.chromaticity = True
 
                 # Start from the last accepted orbit. Use the new reference momentum for Twiss.
                 cleanup = self.combined_correction.orbit_correction.correct(
@@ -273,7 +273,6 @@ class CommissioningWorkflow:
                     self._retain_machine(result.twiss, result.metrics)
                     self.beta_star_scale = target
                     step['accepted'] = True
-                    attempted.clear()
             except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
                 step['error'] = str(error)
                 logger.info('Squeeze step failed: %s', error)
@@ -284,38 +283,31 @@ class CommissioningWorkflow:
 
             logger.info('  %s in %.1f s', 'ACCEPTED' if step['accepted'] else 'REJECTED',
                         step['seconds'], extra={'event': 'trial_finished', 'progress': step})
-            self._adapt_squeeze_step(step)
+
+            # Grow easy steps. After advancing, all lower prepared points are eligible again.
+            if step['accepted']:
+                candidates = grid[grid < target]
+                self.next_log_beta_step = log_step
+                if step['correction']['iterations_attempted'] <= 4:
+                    self.next_log_beta_step = min(1.5 * log_step, self.max_log_beta_step)
+            else:
+                # Retry midway in log(beta*), strictly between the accepted and rejected points.
+                candidates = candidates[candidates > target]
+                if candidates.size == 0:
+                    self._raise_squeeze_failure(step)
+                self.next_log_beta_step = log_step / 2
         self.status = 'completed'
 
-    def _propose_squeeze_step(self, attempted):
-        """Snap to an untried cached point when available, then use the actual log step."""
-        log_beta = np.log(self.beta_star_scale)
-        log_step = min(self.next_log_beta_step, log_beta)
-        target = np.exp(log_beta - log_step)
-        responses = None
-        if self.response_cache is not None:
-            target, responses = self.response_cache.snap(
-                target, current_beta_star_scale=self.beta_star_scale, exclude=attempted)
-            log_step = log_beta - np.log(target)
-        return float(target), float(log_step), responses
-
-    def _adapt_squeeze_step(self, step):
-        log_step = step['log_step']
-        if step['accepted']:
-            self.next_log_beta_step = log_step
-            if step['correction']['iterations_attempted'] <= 4:
-                self.next_log_beta_step = min(1.5 * log_step, self.max_log_beta_step)
-        elif log_step / 2 >= self.min_log_beta_step:
-            self.next_log_beta_step = log_step / 2
-        else:
-            self.status = 'failed'
-            logger.error('Minimum beta step reached.', extra={'event': 'run_failed'})
-            message = f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
-            if 'error' in step:
-                raise RuntimeError(message + step['error'])
-            if step['correction']['status'] in ('failed', 'not_ready'):
-                raise RuntimeError(message + 'destination correction failed')
-            raise SqueezeIncomplete(message + 'the next step would be below the minimum allowed')
+    def _raise_squeeze_failure(self, step):
+        self.status = 'failed'
+        message = (f'Beta squeeze failed at scale {self.beta_star_scale:g}: '
+                   f'no prepared point between {self.beta_star_scale:g} and {step["to_factor"]:g}')
+        logger.error(message, extra={'event': 'run_failed'})
+        if 'error' in step:
+            raise RuntimeError(f"{message}. {step['error']}")
+        if step['correction']['status'] in ('failed', 'not_ready'):
+            raise RuntimeError(message + '. Destination correction failed')
+        raise SqueezeIncomplete(message)
 
     @_timed
     def polish(self):

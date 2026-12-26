@@ -11,6 +11,7 @@ import pytest
 from commissioning_run import CommissioningRunConfig
 from correction import Correction
 from machine_preparation import nominal_reference
+from response_cache import CacheMismatchError, OpticsResponseCache
 
 
 @pytest.fixture
@@ -51,19 +52,26 @@ def problem(monkeypatch, tmp_path):
                           orbit=np.random.default_rng(124), coupling=np.random.default_rng(125))
     p = SimpleNamespace(line=line, scan=scan, rng=rng, prepared=[], mode='success',
                         input_values=line.values.copy(), module=module, start_ready=True,
-                        corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success',
+                        corrections=[], cleanups=[], scans=[], weight=100., initial_mode='success', iterations=2,
                         c_minus=2e-4, polished_c_minus=1e-4, polished_ready=True,
                         polishing_status='converged', polishing_error=None,
                         final_chromaticity_target_met=True)
     settings = SimpleNamespace(orbit=SimpleNamespace(corrector_strength_weight=100.),
         chromaticity=SimpleNamespace(delta_chrom=2e-4),
         tunes=SimpleNamespace(scan_step=.05), initial_max_iterations=40, max_iterations=10,
-        initial_reduction=.30, max_reduction=.50, min_reduction=.01,
+        initial_reduction=.30, max_reduction=.50,
         max_orbit_failures=6, max_consecutive_orbit_failures=3,
         polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40))
     config = CommissioningRunConfig(seed=123, reference_dir=tmp_path, output_dir=tmp_path)
+    # The fit is stubbed, but use the real grid lookup and one saved reference per point.
+    scales = [5., 4.97, 4.4, 4., 3.6, 2.7, 2.2, 1.14, 1.]
+    points = [dict(beta_star_scale=beta, directory='.') for beta in scales]
+    (tmp_path/'points.json').write_text(json.dumps(points))
+    (tmp_path/'responses.json').write_text('{}')
+    cache = OpticsResponseCache(tmp_path)
+    cache.references = {beta: SimpleNamespace(factor=beta, delta=[beta * 1e-4]) for beta in scales}
     squeeze = module.CommissioningWorkflow(line, config=config, optics_scan=scan,
-                                           measurement_rngs=rng, settings=settings)
+                                           measurement_rngs=rng, settings=settings, response_cache=cache)
     p.squeeze = squeeze
 
     def find_stable(correction, **kwargs):
@@ -81,8 +89,7 @@ def problem(monkeypatch, tmp_path):
         assert 'orbit_measurement' not in kwargs
         factor = line.values['nominal']
         assert reference.factor == factor
-        if kwargs.get('responses') is not None:
-            assert reference is kwargs['responses'].reference
+        assert reference is kwargs['responses'].reference
         p.prepared.append(factor)
         rng.phase.normal()
         def correct(**kwargs):
@@ -124,7 +131,8 @@ def problem(monkeypatch, tmp_path):
             tw = line.twiss4d()
             return SimpleNamespace(twiss=tw, measurement=tw, metrics=check_goals(tw),
                 report=dict(status='converged' if ready else 'stalled',
-                            on_momentum_ready=ready, all_targets_met=ready and mode != 'reject_chromaticity', iterations_attempted=2))
+                            on_momentum_ready=ready, all_targets_met=ready and mode != 'reject_chromaticity',
+                            iterations_attempted=p.iterations))
         def clean_initial(*, co_guess, require_ready):
             assert require_ready
             p.initial_co_guess = co_guess
@@ -174,18 +182,24 @@ def test_interpolation_and_exact_endpoint(problem):
         p.scan.strengths(.9)
 
 
-def test_squeeze_adapts_steps_and_reaches_nominal(problem):
+@pytest.mark.parametrize('iterations,expected', [
+    (4, [3.6, 2.2, 1.14, 1.]),
+    (5, [3.6, 2.7, 2.2, 1.14, 1.]),
+])
+def test_squeeze_adapts_steps_and_reaches_nominal(problem, iterations, expected):
     p = problem
+    p.iterations = iterations
     co_guess = object()
     result = run_global_stages(p.squeeze, co_guess=co_guess)
     assert p.initial_co_guess is co_guess
     assert list(result.report['stage_seconds']) == ['initial_correction', 'squeeze', 'polish']
     assert result.report['stage_seconds'] is p.squeeze.stage_seconds
     assert result.report['status'] == 'completed' and result.beta_star_scale == 1.
-    first, second, *rest = result.report['attempts']
-    assert first['to_factor'] == pytest.approx(3.5)
-    assert second['log_step'] == pytest.approx(1.5*first['log_step'])
-    assert max(t['log_step'] for t in result.report['attempts']) <= -np.log(.5)
+    attempts = result.report['attempts']
+    assert [step['to_factor'] for step in attempts] == expected
+    assert p.prepared == [5., *expected]
+    for step in attempts:
+        assert step['log_step'] == pytest.approx(np.log(step['from_factor'] / step['to_factor']))
     assert p.line.values['nominal'] == 1. and p.line.values['betx'] == .09
     assert result.report['nominal_reached']
     assert result.report['chromaticity_checked']
@@ -198,10 +212,12 @@ def test_rejection_halves_log_step_without_rewinding_noise(problem):
     p.mode = 'first_reject'
     before = p.rng.phase.bit_generator.state
     result = run_global_stages(p.squeeze)
-    first, second, *rest = result.report['attempts']
-    assert not first['accepted'] and second['accepted']
-    assert second['from_factor'] == 5.
-    assert second['log_step'] == pytest.approx(first['log_step']/2)
+    first, second, third, *rest = result.report['attempts']
+    assert not first['accepted'] and second['accepted'] and third['accepted']
+    # Half the rejected log step proposes sqrt(5 * 3.6). The nearest point is 4.4.
+    assert [t['to_factor'] for t in (first, second, third)] == [3.6, 4.4, 3.6]
+    assert second['from_factor'] == 5. and third['from_factor'] == 4.4
+    assert second['log_step'] == pytest.approx(np.log(5. / 4.4))
     assert p.rng.phase.bit_generator.state != before
     # Failed trial's trim increments are absent from the accepted machine.
     expected = sum(t['to_factor'] for t in result.report['attempts'] if t['accepted'])
@@ -248,14 +264,10 @@ def test_squeeze_uses_current_reference_and_cleaned_orbit(problem):
 
     def twiss(**kwargs):
         tw = p.line.twiss4d()
-        if kwargs['method'] == '6d':
-            # Each nominal reference has a distinct local momentum.
-            tw.delta = [tw.factor * 1e-4]
-        else:
-            assert kwargs['method'] == '5d' and not kwargs['chrom']
-            assert kwargs['delta0'] == tw.factor * 1e-4
-            assert kwargs['co_guess'] is p.cleaned_orbit.particle_on_co
-            corrected.append(tw.factor)
+        assert kwargs['method'] == '5d' and not kwargs['chrom']
+        assert kwargs['delta0'] == tw.factor * 1e-4
+        assert kwargs['co_guess'] is p.cleaned_orbit.particle_on_co
+        corrected.append(tw.factor)
         return tw
 
     p.line.twiss = twiss
@@ -274,7 +286,7 @@ def test_failed_destination_baseline_rejects_before_combined_correction(problem)
     assert p.line.values == p.input_values
 
 
-def test_failed_model_preparation_propagates(problem, monkeypatch):
+def test_failed_nominal_reference_restores_switches(problem, monkeypatch):
     p = problem
     line = p.line
     line.metadata['correction_knobs']['switches'] = dict(
@@ -288,7 +300,8 @@ def test_failed_model_preparation_propagates(problem, monkeypatch):
     monkeypatch.setattr(line, 'twiss4d', fail)
     expected = line.values.copy()
     with pytest.raises(RuntimeError, match='Unstable clean destination'):
-        p.squeeze._build_correction(None, chromaticity=True)
+        with nominal_reference(line, delta_chrom=p.squeeze.settings.chromaticity.delta_chrom):
+            pytest.fail('Unstable reference should have failed on entry')
     assert line.values == expected
 
 
@@ -302,18 +315,19 @@ def test_missing_reference_chromaticities_fail_before_any_probes(problem):
                                 measurement_rngs=problem.rng)
 
 
-def test_prepared_point_reuses_reference_without_touching_machine(problem, monkeypatch):
+def test_initial_correction_reuses_prepared_reference(problem, monkeypatch):
     p = problem
-    reference = p.line.twiss4d()
-    responses = SimpleNamespace(reference=reference)
+    p.squeeze._initialize_run(5.)
+    twiss4d = p.line.twiss4d
 
-    def unexpected(*args, **kwargs):
-        pytest.fail('Cached construction must not change switches or compute a Twiss')
+    def measure(**kwargs):
+        assert p.prepared, 'Construction must use the saved reference before taking measurements'
+        return twiss4d(**kwargs)
 
-    monkeypatch.setattr(p.line, 'set', unexpected)
-    monkeypatch.setattr(p.line, 'twiss4d', unexpected)
-    p.squeeze._build_correction(responses, chromaticity=True)
-    assert p.squeeze.combined_correction.reference_twiss is reference
+    monkeypatch.setattr(p.line, 'twiss4d', measure)
+    monkeypatch.setattr(p.line, 'set', lambda *args: pytest.fail('Unexpected machine change'))
+    p.squeeze.initial_correction(co_guess=None)
+    assert p.squeeze.combined_correction.reference_twiss is p.squeeze.response_cache.references[5.]
 
 
 @pytest.mark.parametrize('stage,family', [('tune', 'tunes'), ('chromaticity', 'chromaticity')])
@@ -639,62 +653,26 @@ def test_failed_chromaticity_rejects_destination_and_restores_family_trims(probl
     assert all(attempt['correction']['on_momentum_ready'] for attempt in p.squeeze.squeeze_history)
 
 
-def attach_cache(problem, points):
-    from response_cache import OpticsResponseCache
-    cache = OpticsResponseCache.__new__(OpticsResponseCache)
-    cache.beta_star_scales = np.array(points)
-    requested = []
-    def responses(beta):
-        requested.append(beta)
-        return SimpleNamespace(reference=SimpleNamespace(factor=beta)) if beta in points else None
-    cache.at = responses
-    problem.squeeze.response_cache = cache
-    return requested
-
-
-def test_cache_snaps_adaptive_proposals_instead_of_visiting_every_point(problem):
+def test_initial_correction_requires_a_prepared_point(problem):
     p = problem
-    requested = attach_cache(p, [5., 4.4, 3.6, 2.7, 2.2, 1.])
+    with pytest.raises(CacheMismatchError, match='No prepared responses'):
+        run_global_stages(p.squeeze, beta_star_scale=3.5)
+    assert not p.prepared and not p.squeeze.squeeze_history
+
+
+def test_sparse_grid_uses_nearest_point_even_outside_old_tolerance(problem):
+    p = problem
+    p.squeeze.response_cache.beta_star_scales = np.array([5., 2.7, 1.])
     result = run_global_stages(p.squeeze)
-    attempts = result.report['attempts']
-    assert [t['to_factor'] for t in attempts] == [3.6, 2.2, 1.]
-    assert requested == [5., 3.6, 2.2, 1.]
-    assert attempts[0]['log_step'] == pytest.approx(np.log(5./3.6))
+    assert p.prepared == [5., 2.7, 1.]
     assert result.report['status'] == 'completed'
 
 
-def test_failed_cached_destination_is_eligible_after_intermediate_acceptance(problem):
-    p = problem
-    p.mode = 'first_reject'
-    requested = attach_cache(p, [5., 4.4, 3.6, 2.7, 2.2, 1.])
-    result = run_global_stages(p.squeeze)
-    first, second, third, *rest = result.report['attempts']
-    assert not first['accepted'] and second['accepted'] and third['accepted']
-    assert [t['to_factor'] for t in (first, second, third)] == [3.6, 4.4, 3.6]
-    assert third['from_factor'] == 4.4
-    assert requested[:4] == [5., 3.6, 4.4, 3.6]
-    assert result.report['status'] == 'completed'
-
-
-def test_cache_miss_keeps_the_continuous_target_including_at_startup(problem):
-    p = problem
-    requested = attach_cache(p, [2., 1.])
-    result = run_global_stages(p.squeeze)
-    assert requested[0] == 5.
-    assert result.report['attempts'][0]['to_factor'] == pytest.approx(3.5)
-    assert result.report['status'] == 'completed'
-
-
-def test_cache_does_not_repeat_failed_snap_and_still_obeys_minimum_step(problem):
+def test_rejection_stops_at_smallest_prepared_step(problem):
     p = problem
     p.mode = 'reject'
-    attach_cache(p, [5., 4.5, 1.])
-    with pytest.raises(RuntimeError, match='below the minimum'):
+    with pytest.raises(p.module.SqueezeIncomplete, match='no prepared point between 5 and 4.97'):
         run_global_stages(p.squeeze)
-    attempts = p.squeeze.squeeze_history
-    targets = [t['to_factor'] for t in attempts]
-    assert targets[0] == pytest.approx(3.5)
-    assert targets[1] == 4.5
-    assert targets[2] == pytest.approx(np.sqrt(5.*4.5))
-    assert len(set(targets)) == len(targets)
+    assert p.prepared == [5., 3.6, 4.4, 4.97]
     assert p.line.values == p.input_values
+    assert p.squeeze.polishing_result is None

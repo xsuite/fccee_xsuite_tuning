@@ -24,7 +24,7 @@ def ip_workflow(line, directory, ip, fit):
         orbit=dict(x=dict(knobs=[]), y=dict(knobs=[])), optics=dict(knobs=['q']),
         coupling=dict(knobs=[]), tunes=dict(knobs=[]), chromaticity=dict(knobs=[])))
     return workflow.CommissioningWorkflow(
-        line, optics_scan=SimpleNamespace(knob_names=[]), measurement_rngs=None,
+        line, optics_scan=SimpleNamespace(knob_names=[]), measurement_rngs=None, response_cache=None,
         settings=make_commissioning_settings(), config=runner.CommissioningRunConfig(123, directory, directory),
         ip_settings=ip, joint_fit=fit, chromatic_optics_settings=normal.ChromaticOpticsSettings())
 
@@ -114,7 +114,8 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
     monkeypatch.setattr(runner, 'OpticsScan', lambda *a: SimpleNamespace(
         beta_star_scales=np.array([1.]), strengths=lambda *a: {}, knob_names=[]))
     monkeypatch.setattr(runner, 'OpticsResponseCache', lambda *a: SimpleNamespace(
-        load_references=lambda *a: None, references={1.: reference}, lattice_digest='test'))
+        load_references=lambda *a: None, references={1.: reference},
+        beta_star_scales=np.array([1.]), lattice_digest='test'))
     monkeypatch.setattr(runner, 'apply_fixed_taper', lambda line, *a: line.build_tracker())
     monkeypatch.setattr(runner, 'start_progress_log', lambda *a, **kw: None)
     monkeypatch.setattr(runner, 'load_ip_references', lambda *a, **kw: (clean, {}, {}))

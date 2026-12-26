@@ -69,7 +69,7 @@ class CachedResponses:
 
 
 class OpticsResponseCache:
-    """Snap beta proposals to saved points and load their responses."""
+    """Load nominal references and responses at prepared beta* scales."""
 
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -102,25 +102,12 @@ class OpticsResponseCache:
         self.references = references
 
     def at(self, beta_star_scale):
-        """After load_references(), return this exact point or None for an off-grid beta*."""
+        """Load responses for an exact point on the prepared grid."""
         for point in self.points:
             if beta_star_scale == point['beta_star_scale']:
                 return CachedResponses(self.directory / point['directory'],
                                        reference=self.references[beta_star_scale])
-        return None
-
-    def snap(self, target, *, current_beta_star_scale, exclude=(), relative_tolerance=.1):
-        """Return (beta_star_scale, responses); responses is None on a cache miss.
-
-        Only consider points below the current beta. exclude contains attempts
-        from that same accepted machine; clear it after accepting a new machine.
-        If no point qualifies, retain the proposed target and compute its models.
-        """
-        candidates = [float(beta) for beta in self.beta_star_scales
-                      if beta < current_beta_star_scale and beta not in exclude
-                      and abs(beta / target - 1) <= relative_tolerance]
-        selected = min(candidates, key=lambda beta: abs(beta / target - 1)) if candidates else target
-        return selected, self.at(selected)
+        raise CacheMismatchError(f'No prepared responses at beta* scale {beta_star_scale:g}. Run 100b.')
 
 
 def lattice_digest(path):

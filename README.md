@@ -137,7 +137,7 @@ workflow decisions. A skipped stage can have no correction object.
 | [Threading and closure](corr_threading.py) | Steer through successive 2 km sections, then correct across the turn boundary | Transmission and BPM residuals determine which monitors are usable |
 | [Initial orbit](orbit_cleanup.py) and [tunes](corr_tune.py) | Select a strength penalty, close the orbit and find stable periodic optics at high β* | Keep the chosen penalty for subsequent optics points |
 | [Global correction](commissioning_correction.py) | Alternate coupling and vertical dispersion, phase advances and horizontal dispersion, with orbit and tune feedback | Require the enabled goals before squeezing |
-| [Squeeze](commissioning_workflow.py) | Lower β* in logarithmic steps and enable chromaticity correction | Use the actual step to the selected optics point. Retry a rejected destination with half the step |
+| [Squeeze](commissioning_workflow.py) | Lower β* in logarithmic steps and enable chromaticity correction | Use the actual step to the selected optics point. Retry a rejected step at a closer prepared point |
 | [Polishing](commissioning_workflow.py) | Tighten the coupling limit and correct Q′ | Retain the endpoint and save `global_machine.json.gz` |
 | [IP waist](corr_waist.py) | Use normal quadrupoles to center the waist and restore β* at four IPs | Accept a lower measured cost and record the remaining mismatch |
 | [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) | Use skew trims on momentum and at Δp/p = ±0.003 and ±0.006 | Check coupling, dispersion and preservation of the waist on the saved machine |
@@ -157,12 +157,20 @@ applies the fixed taper. [optics.py](optics.py) defines the reference and
 correction Twiss calculations.
 
 [CommissioningCorrection](commissioning_correction.py) takes an explicit
-nominal Twiss table, including both chromaticities. At a prepared point,
-the workflow passes the saved reference and responses together. For 100b,
-off-grid squeeze points and the error ramp, the caller builds the responses
-inside the same [nominal_reference](machine_preparation.py) block that
-computes the Twiss table. This keeps errors and correction trims disabled
-throughout preparation and restores the switches on exit.
+nominal Twiss table, including both chromaticities. Commissioning uses only
+the β* points prepared by 100b. It loads the saved reference and responses
+together and chooses the nearest prepared point below the current β* for
+each proposal.
+
+After a rejection, the squeeze restores the accepted machine, halves the
+actual logarithmic step and selects the nearest prepared point strictly
+between the accepted and rejected β*. If there is no intermediate point,
+the squeeze stops at the last accepted machine. To allow smaller steps,
+add intermediate optics indices to `OPTICS_INDICES` in 100b and rerun it.
+
+Only 100b and the separate error ramp build global responses inside
+[nominal_reference](machine_preparation.py). This keeps errors and correction
+trims disabled throughout preparation and restores the switches on exit.
 
 `CommissioningCorrection.correct()` runs coupling and optics correction in order,
 then applies chromaticity correction when enabled and the on-momentum goals pass.

@@ -40,7 +40,7 @@ def make_commissioning_settings():
         chromaticity=SimpleNamespace(chromaticity_tol=.1, response_step=1e-4,
             delta_chrom=2e-4, rcond=1e-8, gains=tuple(2.**-i for i in range(9))),
         max_orbit_failures=6, max_consecutive_orbit_failures=3,  # Squeeze destinations only.
-        initial_reduction=.30, max_reduction=.50, min_reduction=.01)
+        initial_reduction=.30, max_reduction=.50)
     settings.orbit.corrector_strength_weight = 1e-3  # Fallback before initial cleanup selects a weight.
     settings.orbit.relative_tolerance = 1e-2  # Stop on orbit-objective changes below 1%.
     settings.orbit.noise_std = 1e-6  # metres RMS per BPM and plane, including threading.
