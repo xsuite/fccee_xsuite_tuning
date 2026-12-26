@@ -31,7 +31,10 @@ def test_taper_transfers_by_name_and_survives_reload(tmp_path, monkeypatch):
     apply_fixed_taper(other, grid, 'lattice')
     path = tmp_path/'global.json'
     other.to_json(path)
-    restored = load_correction_line(path, tmp_path, start='rf')
+    with pytest.raises(ValueError, match='Checkpoint starts at q2, expected rf'):
+        load_correction_line(path, tmp_path, start='rf')
+    restored = load_correction_line(path, tmp_path, start='q2')
+    assert restored.element_names == other.element_names
     configure_radiating_line(restored, start='q1')
     assert calls == [line]
     assert restored._radiation_model == 'mean'

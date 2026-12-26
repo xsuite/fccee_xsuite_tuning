@@ -11,6 +11,7 @@ import xtrack as xt
 from progress_log import save_json
 
 
+COMMISSIONING_START = 'septum.p'
 RADIATION_METHOD = 'kick_as_co'
 STEPS_R_MATRIX = dict(dx=1e-8, dpx=1e-9, dy=1e-8, dpy=1e-9, dzeta=1e-7, ddelta=1e-8)
 TUNE_KNOBS = ['kqf2.p', 'kqd1.p']
@@ -130,7 +131,7 @@ def prepare_reference(source_dir, output_dir, *, qx_over_qs=2.2):
             raise RuntimeError('Reference source changed; choose a new cache directory')
         print('Completed reference already exists', OUT, flush=True)
         return
-    line, original = prepare_radiating_line(source, start='septum.p')
+    line, original = prepare_radiating_line(source, start=COMMISSIONING_START)
     kw = dict(method='6d', radiation_method='full', chrom=False,
               steps_R_matrix=STEPS_R_MATRIX)
     evaluate = lambda: line.twiss(**kw)
@@ -152,7 +153,7 @@ def prepare_reference(source_dir, output_dir, *, qx_over_qs=2.2):
     bare = env.z_p
     bare.twiss_default.clear()
     bare.configure_radiation(model=None)
-    bare.cycle('septum.p')
+    bare.cycle(COMMISSIONING_START)
     nominal = json.loads((SOURCE / 'optics_000.json').read_text())
     bare.set(nominal)
     bare.set(nominal_values)

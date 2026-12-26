@@ -15,14 +15,14 @@ from types import SimpleNamespace
 from commissioning_correction import CommissioningCorrection
 from commissioning_settings import make_commissioning_settings
 from machine_preparation import nominal_reference, prepare_fixed_taper, prepare_nominal_machine
-from optics import OpticsScan, global_metadata, save_twiss
+from optics import COMMISSIONING_START, OpticsScan, global_metadata, save_twiss
 from response_cache import GLOBAL_RESPONSES, lattice_digest, save_responses
 
 
 HERE = Path(__file__).resolve().parent
 REFERENCE_DIR = HERE / 'experiments' / 'minimal_reference'
 INPUT = REFERENCE_DIR / 'optics' / 'fccee_z_lcc_nominal.json'
-START = 'septum.p'
+START = COMMISSIONING_START
 OPTICS_DIR = REFERENCE_DIR / 'optics'
 OUTPUT_DIR = REFERENCE_DIR / GLOBAL_RESPONSES
 OPTICS_INDICES = (49, 44, 39, 34, 29, 24, 19, 14, 9, 4, 0)  # Descending beta*, including both endpoints.

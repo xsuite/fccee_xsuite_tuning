@@ -12,14 +12,14 @@ from time import perf_counter
 from commissioning_settings import make_commissioning_settings, make_measurement_rngs
 from machine_preparation import prepare_machine
 from error_ramp_workflow import ErrorRampWorkflow
-from optics import OpticsScan
+from optics import COMMISSIONING_START, OpticsScan
 from progress_log import start_progress_log
 
 
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / 'large_beta_optics' / 'optics' / 'fccee_z_lcc_nominal.json'
 SEED = 12345
-START = 'septum.p'
+START = COMMISSIONING_START
 OPTICS_DIR = HERE / 'large_beta_optics' / 'optics'
 OUTPUT_DIR = HERE / 'experiments' / 'error_ramp'
 INITIAL_INCREMENT = .0125

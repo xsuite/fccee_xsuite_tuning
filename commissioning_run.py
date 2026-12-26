@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from machine_preparation import apply_fixed_taper, prepare_machine
-from optics import OpticsScan
+from optics import COMMISSIONING_START, OpticsScan
 from commissioning_settings import (make_commissioning_settings, make_measurement_rngs,
                                     commissioning_ip_settings, commissioning_joint_fit)
 from response_cache import GLOBAL_RESPONSES, OpticsResponseCache, lattice_digest
@@ -27,7 +27,7 @@ class CommissioningRunConfig:
     seed: int
     reference_dir: Path
     output_dir: Path
-    start: str = 'septum.p'
+    start: str = COMMISSIONING_START
     input_file: Path | None = None
     optics_dir: Path | None = None
     response_dir: Path | None = None
@@ -95,8 +95,12 @@ def run_commissioning(config, *, settings=None, ip_settings=None,
         if beta_star_scale not in response_cache.references:
             raise ValueError('Missing initial optics in the prepared response grid')
 
+        # Threading, global and IP correction all use the same traversal of the ring.
+        element_names = response_cache.references[beta_star_scale].name
+        if not np.array_equal(ip_prepared[0].twiss.name, element_names):
+            raise ValueError('Global and IP references have different element orders. Rerun 100c and 100d.')
         line = prepare_machine(INPUT, seed=SEED, start=START)
-        if not np.array_equal(line.get_table().name, response_cache.references[beta_star_scale].name):
+        if not np.array_equal(line.get_table().name, element_names):
             raise ValueError('Machine and prepared BPM/element order differ')
         apply_fixed_taper(line, RESPONSE_DIR, response_cache.lattice_digest)
         workflow = CommissioningWorkflow(line, optics_scan=optics_scan,

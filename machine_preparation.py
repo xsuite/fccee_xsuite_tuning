@@ -16,7 +16,7 @@ import corr_chromaticity
 from error_recipe import install_errors
 from machine_layout import magnet_inventory, set_multipole_orders, sextupole_groups
 from correction_knobs import install_nonlinear_switch
-from optics import STEPS_R_MATRIX, reference_twiss
+from optics import COMMISSIONING_START, STEPS_R_MATRIX, reference_twiss
 from progress_log import save_json
 from response_cache import GLOBAL_RESPONSES, lattice_digest
 
@@ -59,7 +59,7 @@ def install_correction_knobs(line):
         switches['errors'] = 'on_errors'
 
 
-def prepare_nominal_machine(input_file, *, start='septum.p'):
+def prepare_nominal_machine(input_file, *, start=COMMISSIONING_START):
     """Prepare a clean reference line with correction trims and ideal BPMs."""
     logger.info('Preparing nominal machine.')
     line = load_machine(input_file)
@@ -70,7 +70,7 @@ def prepare_nominal_machine(input_file, *, start='septum.p'):
     return line
 
 
-def prepare_machine(input_file, *, seed, start='septum.p'):
+def prepare_machine(input_file, *, seed, start=COMMISSIONING_START):
     """Prepare the commissioning line with seeded errors and zero trims."""
     logger.info('Preparing machine with error seed %d.', seed)
     line = load_machine(input_file)
@@ -139,18 +139,18 @@ def apply_fixed_taper(line, directory, digest):
 
 
 def load_correction_line(path, reference_dir, *, start):
-    """Resume a commissioned checkpoint without a synchronous solve or retaper."""
+    """Resume a checkpoint with the same taper and origin as the correction reference."""
     line = xt.load(path, with_progress=False)
     expected = lattice_digest(Path(reference_dir)/GLOBAL_RESPONSES/'taper.json')
     if line.metadata.get('commissioning', {}).get('fixed_taper_sha256') != expected:
         raise ValueError('Checkpoint and correction references need the same fixed taper')
     if line.element_names[0] != start:
-        line.cycle(name_first_element=start, inplace=True)
+        raise ValueError(f'Checkpoint starts at {line.element_names[0]}, expected {start}')
     enable_mean_radiation(line)
     return line
 
 
-def prepare_radiating_line(path, *, start="septum.p"):
+def prepare_radiating_line(path, *, start=COMMISSIONING_START):
     """Prepare a private reload, accepting a saved Line or the nominal Environment."""
     loaded = xt.load(path, with_progress=False)
     line = loaded if isinstance(loaded, xt.Line) else loaded.z_p

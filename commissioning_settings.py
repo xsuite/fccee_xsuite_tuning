@@ -57,7 +57,6 @@ def make_commissioning_settings():
 
 @dataclass(frozen=True)
 class IPSettings:
-    start: str = 'inj_kick1.1.p'
     max_iterations: int = 12
     minimum_relative_improvement: float = 1e-4
     # Live feedback only. Nominal calibration uses the fixed IPFeedbackSettings defaults.

@@ -585,7 +585,8 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         def load_references(self, *args):
             self.lattice_digest = 'test'
             self.references = {5.: line.twiss4d(chrom=False)}
-        monkeypatch.setattr(runner, 'load_ip_references', lambda *_: ('clean', {}, {}))
+        ip_reference = SimpleNamespace(twiss=line.get_table())
+        monkeypatch.setattr(runner, 'load_ip_references', lambda *_: (ip_reference, {}, {}))
         monkeypatch.setattr(runner, 'load_chromatic_optics_references', lambda *_: ())
         monkeypatch.setattr(runner, 'apply_fixed_taper', lambda line, *a: line.build_tracker())
         monkeypatch.setattr(OpticsResponseCache, 'load_references', load_references)

@@ -30,7 +30,7 @@ from correction_quality import (ip_metrics, record_joint_quality, reloaded_feedb
                                 final_issues, needs_coupling_recovery, recovery_improves,
                                 require_finite, warning_issues)
 from progress_log import report_json, save_json
-from machine_preparation import enable_mean_radiation, load_correction_line
+from machine_preparation import load_correction_line
 from optics import correction_twiss, ip_twiss
 
 
@@ -331,7 +331,7 @@ class CommissioningWorkflow:
             raise KeyboardInterrupt
         self.status = 'completed' if status == 'converged' else 'polishing_incomplete'
 
-        # Report the global result before cycling the line for the IP corrections.
+        # Report the global result before the IP corrections.
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,
             total_seconds=perf_counter()-self.run_started,
@@ -359,7 +359,7 @@ class CommissioningWorkflow:
         logger.info('Saved %s (%s)', self.output, self.report['status'])
 
     def _restore_global_checkpoint(self):
-        """Return to the global origin and trims after an incomplete IP fit."""
+        """Restore the global trims after an incomplete IP fit."""
         self.ready = False
         self.line = xt.load(self.output, with_progress=False)
         self.accepted_twiss = self.global_twiss
@@ -374,16 +374,12 @@ class CommissioningWorkflow:
 
     @_timed
     def prepare_ip(self):
-        """Cycle the live machine without changing its taper, or resume a recovery checkpoint."""
+        """Keep the live machine at the septum or resume a recovery checkpoint."""
         if not self.joint_fit.bpm_rdt_limits or not self.joint_fit.feedback.joint:
             raise ValueError('Joint commissioning requires BPM RDT limits and joint orbit/tune checks')
         reference_dir = self.config.reference_dir
-        start = self.ip_settings.start
         if self.line is None:
-            self.line = load_correction_line(self.output, reference_dir, start=start)
-        else:
-            self.line.cycle(name_first_element=start, inplace=True)
-            enable_mean_radiation(self.line)
+            self.line = load_correction_line(self.output, reference_dir, start=self.ip_reference.twiss.name[0])
         self.ip_orbit_data = orbit_response_data(reference_dir)
 
     @_timed

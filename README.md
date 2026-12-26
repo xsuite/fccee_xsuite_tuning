@@ -192,7 +192,12 @@ target, smaller total kick strength takes precedence over further RMS reduction.
 
 ### IP stages and recovery
 
-The workflow cycles the live line to `inj_kick1.1.p` for the IP stages.
+The commissioning line starts at `septum.p` and keeps that origin through
+the IP stages. [optics.py](optics.py) defines `COMMISSIONING_START` for both
+preparation and correction. Each 5D Twiss uses the local synchronous
+momentum at the septum plus the requested momentum offset. Checkpoint
+reloads verify the origin and fixed taper before correction resumes.
+
 [IP feedback](orbit_tune_feedback.py) restores the orbit and tunes at the
 entrance to each fit. It uses the nominal global responses, lattice-frame
 positions and no simulated BPM noise. Calibration and live waist correction
@@ -205,6 +210,11 @@ error, 1 µm for |Dy|, 0.0005 for C⁻ and 0.0003 for each IP coupling RDT
 magnitude. [The distributed limits](correction_quality.py) also cover BPM
 RDTs and off-momentum changes relative to the waist. A missed waist goal
 can still proceed to the skew fit.
+
+For the validation points at ±0.8% and ±0.9%, the closed-orbit search
+starts from the measured orbit at ±0.6% on the same side of nominal.
+This reduces the initial position error caused by dispersion at the septum.
+The solver still computes the orbit at each requested momentum.
 
 Chromatic optics keeps the verified incoming machine if it finds no
 improving step or its serialized candidate fails independent validation.

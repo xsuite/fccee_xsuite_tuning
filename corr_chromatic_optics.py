@@ -13,7 +13,7 @@ import re
 import numpy as np
 import xtrack as xt
 from commissioning_settings import commissioning_ip_settings
-from machine_preparation import enable_mean_radiation
+from machine_preparation import enable_mean_radiation, load_correction_line
 from optics import ip_twiss, reference_twiss
 from ip_references import (IPReference, chromatic_probe_fingerprint, nominal_ip_line,
                            nominal_feedback, parallel_response)
@@ -102,7 +102,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
             scales=scales.tolist(), reference_sha256=reference['reference_sha256'],
             implementation_sha256=chromatic_optics_implementation(),
             xtrack_version=xt.__version__, offsets=list(self.settings.momentum_offsets),
-            start=self.ip_settings.start, method='6d reference, 5d correction at nominal local delta plus offset',
+            start=ref.twiss.name[0], method='6d reference, 5d correction at nominal local delta plus offset',
             radiation_method=ref.twiss_kwargs['radiation_method'], delta0=ref.twiss_kwargs['delta0'],
             taper=self.line.metadata['commissioning']['fixed_taper_sha256'],
             inner_feedback='restore baseline BPM orbit and tunes', **probes,
@@ -294,10 +294,8 @@ def validate_chromatic_optics_input(correction, report):
 
 def validate_chromatic_optics_checkpoint(correction, candidate):
     """Check the serialized candidate on an independent line with its saved taper."""
-    line = xt.load(candidate, with_progress=False)
-    line.build_tracker()
-    line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
-    line.configure_radiation(model='mean')
+    ref = correction.reference
+    line = load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0])
     check = copy(correction)
     check.line = line
     check.readback()
@@ -442,21 +440,23 @@ class ChromaticOpticsEvaluation(ChromaticOpticsCorrection):
 def validation(ev):
     """Check the standard validation grid, including off-grid mode assignment."""
     rows = {}
+    measured = {0.: ev.last, **ev.last_off}
     for d in ev.settings.validation_offsets:
         try:
-            if d == 0:
-                tw = ev.last
-            elif d in ev.last_off:
-                tw = ev.last_off[d]
+            if d in measured:
+                tw = measured[d]
             else:
-                tw = ev.off(ev.last, offsets=(d,))[d]
+                # At the septum, dispersion puts the outer orbits far from the central orbit.
+                # Use the closest measured orbit as the guess, still solving at the requested d.
+                nearest = min(measured, key=lambda offset: abs(offset - d))
+                tw = ev.off(measured[nearest], offsets=(d,))[d]
             if not all(abs(tw[k] - ev.last[k]) < .5 for k in ('qx', 'qy')):
                 raise ValueError('Inconsistent tunes')
             if not np.isfinite([tw.c_minus, *tw.dy[ev.reference.bpm_indices]]).all():
                 raise ValueError('Nonfinite coupling or dispersion')
             rows[f'{d:+.4f}'] = dict(qx=tw.qx, qy=tw.qy, c_minus=tw.c_minus,
                                       dy_rms_m=rms(tw.dy[ev.reference.bpm_indices]))
-        except (RuntimeError, ValueError) as error:
+        except (RuntimeError, ValueError, xt.twiss.ClosedOrbitSearchError) as error:
             rows[f'{d:+.4f}'] = dict(error=repr(error))
     return rows
 

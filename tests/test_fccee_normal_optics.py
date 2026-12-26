@@ -48,6 +48,30 @@ def test_normal_offsets_follow_sawtooth():
     np.testing.assert_allclose(list(result.values()),[-.0013,.0047])
 
 
+def test_validation_starts_from_nearest_fit_orbit_and_keeps_requested_offsets():
+    def twiss(d):
+        return xt.Table(dict(name=np.array(['bpm']), qx=2., qy=3., c_minus=0.,
+                             dy=np.array([0.]), delta=np.array([d])), col_names=['name', 'dy', 'delta'])
+
+    calls = []
+    def off(guess, *, offsets):
+        d, = offsets
+        calls.append((guess.delta[0], d))
+        if d == .009:
+            raise xt.twiss.ClosedOrbitSearchError()
+        return {d: twiss(d)}
+
+    settings = normal.ChromaticOpticsSettings()
+    ev = SimpleNamespace(last=twiss(0.), last_off={d: twiss(d) for d in settings.momentum_offsets},
+                         settings=settings, off=off,
+                         reference=SimpleNamespace(bpm_indices=[0]))
+    rows = normal.validation(ev)
+    assert calls == [(-.006, -.009), (-.006, -.008), (.006, .008), (.006, .009)]
+    assert len(rows) == 9
+    assert [k for k, row in rows.items() if 'error' in row] == ['+0.0090']
+    assert 'ClosedOrbitSearchError' in rows['+0.0090']['error']
+
+
 def test_nonfinite_diagnostic_is_saved_without_losing_failure_details():
     import json
     data=report_json({'settings':{'bound':1.},'trials':[{'objective':np.inf}],

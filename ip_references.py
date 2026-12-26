@@ -22,7 +22,7 @@ from correction_optimizer import CorrectionOptimizer
 from correction_progress import IP_STAGES, ip_event
 from measurement import ChromaticOpticsReading, IPOpticsMeasurement, MultiMomentumMeasurement
 from machine_preparation import apply_fixed_taper, prepare_nominal_machine
-from optics import (OpticsScan, RADIATION_METHOD, STEPS_R_MATRIX, correction_kwargs,
+from optics import (COMMISSIONING_START, OpticsScan, RADIATION_METHOD, STEPS_R_MATRIX, correction_kwargs,
                     ip_twiss, load_twiss, reference_twiss, save_twiss)
 from progress_log import save_json
 from response_cache import GLOBAL_RESPONSES, lattice_digest
@@ -51,7 +51,7 @@ class IPReference:
 def nominal_ip_line(reference_dir, settings):
     directory = Path(reference_dir)
     inputs = reference_inputs(directory, settings)
-    line = prepare_nominal_machine(directory/'optics/fccee_z_lcc_nominal.json', start=settings.start)
+    line = prepare_nominal_machine(directory/'optics/fccee_z_lcc_nominal.json', start=COMMISSIONING_START)
     line.set(OpticsScan(directory/'optics').strengths(1.))
     apply_fixed_taper(line, directory/GLOBAL_RESPONSES, inputs['reference_sha256'])
     return line, IPReference(reference_twiss(line), directory)
@@ -110,7 +110,7 @@ def reference_inputs(directory, settings):
     taper = directory/GLOBAL_RESPONSES/'taper.json'
     if not taper.is_file():
         raise FileNotFoundError(f'Missing {taper}. Run 100b_prepare_responses.py first.')
-    return dict(reference_sha256=digest, start=settings.start, xtrack_version=xt.__version__,
+    return dict(reference_sha256=digest, start=COMMISSIONING_START, xtrack_version=xt.__version__,
                 taper=lattice_digest(taper), radiation_method=RADIATION_METHOD,
                 offsets=list(settings.momentum_offsets), steps_R_matrix=STEPS_R_MATRIX)
 

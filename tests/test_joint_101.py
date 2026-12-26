@@ -89,7 +89,7 @@ def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_pa
 
 
 @pytest.mark.parametrize('case', ['accepted', 'retained', 'normal_failed', 'skew_failed', 'incomplete', 'warning', 'polish_failed',
-                                  'resolved', 'recovered', 'rejected', 'recovery_failed', 'retry_bad_orbit'])
+                                  'resolved', 'recovered', 'rejected', 'recovery_failed', 'retry_bad_orbit', 'wrong_origin'])
 def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
     caplog.set_level('INFO', logger=workflow.__name__)
     calls = []
@@ -240,6 +240,12 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
     entry = Path(runner.__file__).with_name('101_correct.py')
     script = tmp_path/entry.name
     script.write_text(entry.read_text())
+    if case == 'wrong_origin':
+        clean.twiss = SimpleNamespace(name=np.array(['other']))
+        monkeypatch.setattr(runner, 'prepare_machine', lambda *a, **kw: pytest.fail('Seed started'))
+        with pytest.raises(ValueError, match='Global and IP references have different element orders'):
+            runpy.run_path(str(script))
+        return
     if case == 'skew_failed':
         with pytest.raises(ValueError, match='Skew validation failed'):
             runpy.run_path(str(script))
@@ -319,12 +325,12 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     out=tmp_path/'normal_optics'
     metrics=dict(max_ip_alpha=.01, max_ip_beta_relative_error=.001, max_ip_dy_m=1e-7,
                  c_minus=.0004, max_ip_f1001=.0001, max_ip_f1010=.0001)
-    line=SimpleNamespace(to_json=lambda p:p.write_bytes(b'trial'),get=lambda knobs:[.125],build_tracker=lambda:None,
-        tracker=SimpleNamespace(track_flags=SimpleNamespace()),configure_radiation=lambda **kw:None)
+    line = SimpleNamespace(to_json=lambda p: p.write_bytes(b'trial'), get=lambda knobs: [.125])
+    reference = SimpleNamespace(reference_dir=tmp_path, twiss=SimpleNamespace(name=['septum.p']))
     line.twiss = lambda: pytest.fail('Unexpected live Twiss')
     retained = []
     line.set = lambda *args: None
-    ev=SimpleNamespace(line=line, ip_settings=ip, retain=retained.append,
+    ev=SimpleNamespace(line=line, reference=reference, ip_settings=ip, retain=retained.append,
         restore=lambda: retained.append('restored'), knobs=['q'],scales=np.ones(1),
         last_twiss=object(),last_off={},off=lambda tw:{},metrics=lambda:metrics,
         entrance=1., measured=2. if case=='objective' else .1,
@@ -340,14 +346,18 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     run.output, run.ready = source, True
     run.accepted_knob_values = [0.]
     run.ip_report = dict(history=[dict(before={})])
-    run.chromatic_optics_prepared = (None, {}, {}, 'cache')
+    run.chromatic_optics_prepared = (reference, {}, {}, 'cache')
     def build(current, reference, feedback, *args, **kwargs):
         assert feedback is incoming
         assert kwargs['initial_off'] is incoming_off
         return ev
     monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', lambda line, reference, baseline, *a, **kw: baseline)
     monkeypatch.setattr(workflow, 'build_chromatic_optics_correction', build)
-    monkeypatch.setattr(normal.xt,'load',lambda *a,**kw:line)
+    def reload_candidate(path, directory, *, start):
+        assert directory == tmp_path and start == 'septum.p'
+        assert path.read_bytes() == b'trial'
+        return line
+    monkeypatch.setattr(normal, 'load_correction_line', reload_candidate)
     def optimize(*, report):
         report(dict(iteration=0, accepted=case!='no_step', objective=.5,
                     trials=[dict(gain=1., predicted=np.array([.5, np.nan]))]))
@@ -443,7 +453,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     fit = commissioning_joint_fit(make_commissioning_settings())
     metrics = dict(qx=170.12, qy=138.24, qs=.03, max_ip_alpha=.1, max_ip_beta_relative_error=.01)
     line = SimpleNamespace(to_json=lambda p: p.write_bytes(b'waist' if 'waist' in p.name else b'skew'),
-                           get=lambda names: [0.], cycle=lambda **kw: None)
+                           get=lambda names: [0.])
     initial = object()
     reference = SimpleNamespace(twiss=SimpleNamespace(qx=170.12))
     calls = iter([initial])
@@ -453,7 +463,6 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         correct=lambda *, report: dict(target_met=False, metrics=metrics, objective=1., stop_reason='stalled'),
         trim_report=lambda: {})
     monkeypatch.setattr(workflow, 'build_waist_correction', lambda *a, **kw: waist)
-    monkeypatch.setattr(workflow, 'enable_mean_radiation', lambda line: None)
     monkeypatch.setattr(workflow, 'orbit_response_data', lambda *a: {})
     feedback_settings = []
     def feedback(line, reference, baseline, data, *, settings):
@@ -477,6 +486,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         reloaded_tune_errors=[0.,0.], acceptance_failures=[], target_met=True))
     with workflow.ip_progress(tmp_path/'global', run.ip_dir, ip, fit) as run.ip_report:
         run.prepare_ip()
+        assert run.line is line
         run.correct_waist()
         run.correct_chromatic_dy_and_coupling()
     assert list(run.stage_seconds) == ['prepare_ip', 'correct_waist', 'correct_chromatic_dy_and_coupling']

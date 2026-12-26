@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 
 from commissioning_run import CommissioningRunConfig, run_commissioning
+from optics import COMMISSIONING_START
 from response_cache import GLOBAL_RESPONSES
 from commissioning_settings import make_commissioning_settings, commissioning_ip_settings
 from corr_chromatic_optics import ChromaticOpticsSettings
@@ -19,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 REFERENCE_DIR = HERE / 'experiments' / 'minimal_reference'
 INPUT = REFERENCE_DIR / 'optics' / 'fccee_z_lcc_nominal.json'
 SEED = 132504
-START = 'septum.p'
+START = COMMISSIONING_START
 OPTICS_DIR = REFERENCE_DIR / 'optics'
 RESPONSE_DIR = REFERENCE_DIR / GLOBAL_RESPONSES
 OUTPUT_DIR = HERE / 'experiments' / f'commissioning_{SEED}'
