@@ -18,7 +18,10 @@ class SyntheticCorrection(CommissioningCorrection):
     def __init__(self, line):
         self.line = line
         self.enabled = SimpleNamespace(coupling=True, optics=True, chromaticity=False)
-        self.knob_names = ['revision']
+
+    @property
+    def knob_names(self):
+        return ['revision']
 
 
 class SyntheticStage:

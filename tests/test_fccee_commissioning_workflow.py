@@ -451,7 +451,10 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.tune_correction.optimizer is correction.tune_optimizer
         for stage in (correction.coupling_correction, correction.optics_correction):
             assert stage.orbit_tune_feedback is None
-        assert set(correction.orbit_correction.knob_names + correction.tune_correction.knob_names) <= set(correction.knob_names)
+        names = ['skew', 'orbit_x', 'orbit_y', 'tune', 'quad', 'chrom']
+        assert correction.knob_names == names
+        correction.optics_correction.orbit_tune_feedback = SimpleNamespace(knob_names=['tune', 'extra'])
+        assert correction.knob_names == [*names[:-1], 'extra', 'chrom']
         assert correction.phase_measurement.rng is problem.rng.phase
         assert correction.coupling_measurement.rng is problem.rng.coupling
     builds = 1 if fail_svd else 2
