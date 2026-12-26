@@ -14,7 +14,7 @@ def problem(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     module = importlib.import_module('error_ramp_workflow')
     knobs = ['orbit_x', 'orbit_y', 'skew', 'quad', 'tune', 'chrom']
-    p = SimpleNamespace(builds=[], calls=[], cleanups=[], mode='success',
+    p = SimpleNamespace(builds=[], calls=[], cleanups=[], mode='success', selected_weight=None,
                         polishing_status='converged', rng=np.random.default_rng(42))
 
     class Line:
@@ -63,7 +63,7 @@ def problem(monkeypatch):
                 line.values['orbit_x'] = 1000.
                 raise ValueError('Orbit bounds failed')
             return SimpleNamespace(orbit=line.twiss4d(chrom=False),
-                                   corrector_strength_weight=None, report={})
+                                   corrector_strength_weight=p.selected_weight, report={})
 
         def correct(**kwargs):
             polishing = correction.enabled.chromaticity
@@ -72,7 +72,6 @@ def problem(monkeypatch):
             fraction = line.values['on_errors']
             assert line.values['on_nonlinear'] == fraction
             assert kwargs['twiss'].values == line.values
-            assert kwargs['orbit_corrector_strength_weight'] == .001
             line.set(knobs, np.arange(1., 7.) * fraction)
             if not polishing:
                 if p.mode == 'interrupt':
@@ -109,9 +108,13 @@ def problem(monkeypatch):
     return p
 
 
-def test_shared_models_extrapolation_and_final_polishing(problem):
+@pytest.mark.parametrize('selected_weight,expected', [(None, .001), (0., 0.), (.05, .05)])
+def test_shared_models_extrapolation_and_final_polishing(problem, selected_weight, expected):
     p = problem
+    p.selected_weight = selected_weight
     result = p.workflow.run(initial_increment=.2, max_increment=.4)
+    assert all(c['corrector_strength_weight'] == expected for c in p.cleanups[1:])
+    assert all(c['orbit_corrector_strength_weight'] == expected for c in p.calls)
     assert len(p.builds) == 1
     assert p.builds[0]['on_nonlinear'] == 1. and p.builds[0]['on_errors'] == 0.
     assert p.cleanups[0]['values']['on_nonlinear'] == 0.

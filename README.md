@@ -138,7 +138,7 @@ workflow decisions. A skipped stage can have no correction object.
 | [Initial orbit](orbit_cleanup.py) and [tunes](corr_tune.py) | Select a strength penalty, close the orbit and find stable periodic optics at high β* | Keep the chosen penalty for subsequent optics points |
 | [Global correction](commissioning_correction.py) | Alternate coupling and vertical dispersion, phase advances and horizontal dispersion, with orbit and tune feedback | Require the enabled goals before squeezing |
 | [Squeeze](commissioning_workflow.py) | Lower β* in logarithmic steps and enable chromaticity correction | Use the actual step to the selected optics point. Retry a rejected destination with half the step |
-| [Polishing](global_workflow.py) | Tighten the coupling limit and correct Q′ | Retain the endpoint and save `global_machine.json.gz` |
+| [Polishing](commissioning_workflow.py) | Tighten the coupling limit and correct Q′ | Retain the endpoint and save `global_machine.json.gz` |
 | [IP waist](corr_waist.py) | Use normal quadrupoles to center the waist and restore β* at four IPs | Accept a lower measured cost and record the remaining mismatch |
 | [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) | Use skew trims on momentum and at Δp/p = ±0.003 and ±0.006 | Check coupling, dispersion and preservation of the waist on the saved machine |
 | [Chromatic optics](corr_chromatic_optics.py) | Fit off-momentum phase advances, Dx and tunes with IR quadrupoles | Require improvement after reload and pass the independent validation grid |
@@ -361,9 +361,10 @@ strength, then starts at zero errors and nonlinear strength. Both increase
 together. Readout noise is disabled and BPM alignment errors remain.
 Chromaticity correction starts during polishing.
 
-[ErrorRampWorkflow](error_ramp_workflow.py) and the squeeze share
-[orbit cleanup, destination correction, rollback and polishing](global_workflow.py).
-Each chooses its own step size. The ramp writes `experiments/error_ramp/final_machine.json`
+[ErrorRampWorkflow](error_ramp_workflow.py) and
+[CommissioningWorkflow](commissioning_workflow.py) both use
+[CommissioningCorrection](commissioning_correction.py). Each workflow controls
+its own step size, rollback and polishing. The ramp writes `experiments/error_ramp/final_machine.json`
 on completion or `partial_machine.json` for an incomplete returned result.
 It ends after global polishing.
 

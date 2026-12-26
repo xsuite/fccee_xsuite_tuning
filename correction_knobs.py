@@ -5,6 +5,15 @@ import numpy as np
 import xtrack as xt
 
 
+def correction_knob_names(line):
+    """Return every installed trim to save and restore, including disabled families."""
+    circuits = line.metadata['correction_knobs']
+    knobs = circuits['orbit']['x']['knobs'] + circuits['orbit']['y']['knobs']
+    for family in ('coupling', 'optics', 'tunes', 'chromaticity'):
+        knobs.extend(circuits[family]['knobs'])
+    return list(dict.fromkeys(knobs))
+
+
 @contextmanager
 def nominal_family_probes(line, family, response):
     """Enable one zeroed trim family for numerical probes, leaving cached fits untouched."""

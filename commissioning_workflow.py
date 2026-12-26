@@ -14,7 +14,7 @@ import numpy as np
 import xtrack as xt
 
 from commissioning_correction import CommissioningCorrection
-from global_workflow import GlobalWorkflow
+from correction_knobs import correction_knob_names
 from corr_tune import find_stable_twiss
 from corr_threading import thread_trajectory, close_trajectory
 from orbit_tune_feedback import IPOrbitTuneFeedback
@@ -54,13 +54,15 @@ def _timed(stage):
     return timed_stage
 
 
-class CommissioningWorkflow(GlobalWorkflow):
+class CommissioningWorkflow:
     """Commission a prepared line from first turn through the final IP corrections."""
 
     def __init__(self, line, *, config, optics_scan, measurement_rngs, settings, response_cache=None,
                  ip_settings=None, joint_fit=None, chromatic_optics_settings=None,
                  ip_prepared=None, chromatic_optics_prepared=None):
-        super().__init__(line, measurement_rngs=measurement_rngs, settings=settings)
+        self.line = line
+        self.settings = settings
+        self.measurement_rngs = measurement_rngs
         self.config = config
         self.ip_settings = ip_settings
         self.joint_fit = joint_fit
@@ -75,6 +77,10 @@ class CommissioningWorkflow(GlobalWorkflow):
             [settings.initial_reduction, settings.max_reduction, settings.min_reduction]))
         self.stage_seconds = {}
         self.combined_correction = None
+        self.orbit_corrector_strength_weight = settings.orbit.corrector_strength_weight
+
+        # A rejected squeeze step must restore both nominal strengths and correction trims.
+        self.correction_knob_names = correction_knob_names(line)
         self.machine_knob_names = optics_scan.knob_names + self.correction_knob_names
 
     def run(self, *, beta_star_scale, co_guess):
@@ -178,14 +184,24 @@ class CommissioningWorkflow(GlobalWorkflow):
                     extra={'event': 'workflow_started', 'progress': {'value': self.beta_star_scale}})
         responses = None if self.response_cache is None else self.response_cache.at(self.beta_star_scale)
         self._build_correction(responses, chromaticity=False)
-        co_guess = self._clean_initial_orbit(co_guess)
+        correction = self.combined_correction
+
+        # Clean the orbit and keep the selected strength penalty throughout the squeeze.
+        self.orbit_cleanup_result = correction.orbit_cleanup.run(co_guess=co_guess, require_ready=True)
+        weight = self.orbit_cleanup_result.corrector_strength_weight
+        if weight is not None:
+            self.orbit_corrector_strength_weight = weight
+
+        # Find stable tunes from the cleaned orbit, then correct the on-momentum optics.
         self.initial_twiss_result = find_stable_twiss(
-            self.combined_correction.tune_correction, co_guess=co_guess,
+            correction.tune_correction, co_guess=self.orbit_cleanup_result.orbit.particle_on_co,
             tune_step=self.settings.tunes.scan_step, require_stable=True)
-        result = self.initial_correction_result = self.combined_correction.correct(
+        result = self.initial_correction_result = correction.correct(
             twiss=self.initial_twiss_result.twiss, settings=self.settings,
             max_iterations=self.settings.initial_max_iterations,
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+
+        # The first accepted point supplies the starting orbit and rollback settings.
         self.report['initial'].update(twiss=self.initial_twiss_result.report, correction=result.report)
         if result.report['status'] == 'interrupted':
             raise KeyboardInterrupt
@@ -207,11 +223,19 @@ class CommissioningWorkflow(GlobalWorkflow):
                 settings=self.settings, responses=responses)
         self.combined_correction.enabled.chromaticity = chromaticity
 
+    def _retain_machine(self, twiss, metrics):
+        """Save the knob values and optics of the same accepted machine."""
+        self.accepted_knob_values = np.array(self.line.get(self.machine_knob_names))
+        self.accepted_twiss = twiss
+        self.accepted_metrics = metrics
+
     @_timed
     def squeeze(self):
-        """Try smaller beta stars, retrying failed steps from the retained machine."""
+        """Lower beta* until nominal optics are reached, retrying rejected steps."""
+        line, settings = self.line, self.settings
         attempted = set()
         while self.beta_star_scale > 1.:
+            # Propose a smaller beta* without retrying a rejected point from the same start.
             target, log_step, responses = self._propose_squeeze_step(attempted)
             attempted.add(target)
             step = dict(index=len(self.squeeze_history)+1, from_factor=self.beta_star_scale,
@@ -219,12 +243,47 @@ class CommissioningWorkflow(GlobalWorkflow):
             self.squeeze_history.append(step)
             logger.info('SQUEEZE %d: %.8f -> %.8f', step['index'], self.beta_star_scale, target,
                         extra={'event': 'trial_started', 'progress': step})
-            with self._destination_trial(step):
-                self.line.set(self.optics_scan.strengths(target))
+
+            started = perf_counter()
+            try:
+                # Install the proposed optics and prepare the corresponding responses.
+                line.set(self.optics_scan.strengths(target))
                 self._build_correction(responses, chromaticity=True)
-                if self._correct_destination(step):
+
+                # Start from the last accepted orbit. Use the new reference momentum for Twiss.
+                cleanup = self.combined_correction.orbit_correction.correct(
+                    co_guess=self.accepted_twiss.particle_on_co, require_ready=True,
+                    corrector_strength_weight=self.orbit_corrector_strength_weight)
+                twiss = correction_twiss(line, reference=self.combined_correction.reference_twiss,
+                                         co_guess=cleanup.orbit.particle_on_co, chrom=False)
+
+                # Correct the proposed point, including Q' once the on-momentum goals pass.
+                result = self.combined_correction.correct(
+                    twiss=twiss, settings=settings, max_iterations=settings.max_iterations,
+                    orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,
+                    max_orbit_failures=settings.max_orbit_failures,
+                    max_consecutive_orbit_failures=settings.max_consecutive_orbit_failures)
+                step['correction'] = result.report
+                status = result.report['status']
+                if status == 'interrupted':
+                    raise KeyboardInterrupt
+
+                # Advance only when all enabled goals are met.
+                if status not in ('failed', 'not_ready') and result.report['all_targets_met']:
+                    self._retain_machine(result.twiss, result.metrics)
                     self.beta_star_scale = target
+                    step['accepted'] = True
                     attempted.clear()
+            except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
+                step['error'] = str(error)
+                logger.info('Squeeze step failed: %s', error)
+            finally:
+                # Restore the accepted optics and trims even on an interrupt or unexpected error.
+                line.set(self.machine_knob_names, self.accepted_knob_values)
+                step['seconds'] = perf_counter() - started
+
+            logger.info('  %s in %.1f s', 'ACCEPTED' if step['accepted'] else 'REJECTED',
+                        step['seconds'], extra={'event': 'trial_finished', 'progress': step})
             self._adapt_squeeze_step(step)
         self.status = 'completed'
 
@@ -239,10 +298,6 @@ class CommissioningWorkflow(GlobalWorkflow):
                 target, current_beta_star_scale=self.beta_star_scale, exclude=attempted)
             log_step = log_beta - np.log(target)
         return float(target), float(log_step), responses
-
-    def _destination_twiss(self, co_guess):
-        return correction_twiss(self.line, reference=self.combined_correction.reference_twiss,
-                                chrom=False, co_guess=co_guess)
 
     def _adapt_squeeze_step(self, step):
         log_step = step['log_step']
@@ -264,8 +319,27 @@ class CommissioningWorkflow(GlobalWorkflow):
 
     @_timed
     def polish(self):
-        """Run the same final refinement as the error ramp and summarize the squeeze."""
-        super().polish()
+        """Tighten coupling at nominal beta* and keep the final correction endpoint."""
+        logger.info('Polishing coupling with Q-prime correction.', extra={'event': 'polishing_started'})
+
+        # Reuse the final optics model, even when commissioning started at nominal beta*.
+        correction = self.combined_correction
+        correction.enabled.chromaticity = True
+        correction.coupling_optimizer.c_minus_tol = self.settings.polishing.c_minus_tol
+        self.polishing_result = correction.correct(
+            twiss=self.accepted_twiss, settings=self.settings,
+            max_iterations=self.settings.polishing.max_iterations, orbit_only_if_needed=True,
+            orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
+
+        # Keep the endpoint even when the tighter goals are missed.
+        self.report['polishing'] = self.polishing_result.report
+        self._retain_machine(self.polishing_result.twiss, self.polishing_result.metrics)
+        status = self.polishing_result.report['status']
+        if status == 'interrupted':
+            raise KeyboardInterrupt
+        self.status = 'completed' if status == 'converged' else 'polishing_incomplete'
+
+        # Report the global result before cycling the line for the IP corrections.
         self.report.update(status=self.status, beta_factor=self.beta_star_scale,
             next_log_step=self.next_log_beta_step, metrics=self.accepted_metrics,
             total_seconds=perf_counter()-self.run_started,

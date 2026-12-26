@@ -116,6 +116,8 @@ def problem(monkeypatch, tmp_path):
             line.set({name: line.values[name]+factor for name in squeeze.correction_knob_names})
             if mode == 'interrupt':
                 raise KeyboardInterrupt
+            if mode == 'reported_interrupt':
+                return SimpleNamespace(report=dict(status='interrupted'))
             if mode == 'unexpected':
                 raise KeyError('Injected failure')
             ready = mode != 'reject' and (mode != 'first_reject' or len(p.prepared) > 2)
@@ -135,7 +137,8 @@ def problem(monkeypatch, tmp_path):
             assert kwargs['require_ready']
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
-            return SimpleNamespace(report=dict(ready=True), orbit=line.twiss4d())
+            p.cleaned_orbit = line.twiss4d()
+            return SimpleNamespace(report=dict(ready=True), orbit=p.cleaned_orbit)
         def check_goals(measured):
             optimizer = squeeze.combined_correction.coupling_optimizer
             ready = measured.original_ready and abs(measured.c_minus) < optimizer.c_minus_tol
@@ -206,6 +209,7 @@ def test_rejection_halves_log_step_without_rewinding_noise(problem):
 
 
 @pytest.mark.parametrize('mode,error', [('reject', RuntimeError), ('interrupt', KeyboardInterrupt),
+                                       ('reported_interrupt', KeyboardInterrupt),
                                        ('unexpected', KeyError)])
 def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, error):
     p = problem
@@ -237,16 +241,27 @@ def test_model_failure_after_changing_optics_restores_accepted_machine(problem, 
     assert all(not trial['accepted'] for trial in p.squeeze.squeeze_history)
 
 
-def test_destination_twiss_uses_current_reference_and_cleaned_orbit(problem):
+def test_squeeze_uses_current_reference_and_cleaned_orbit(problem):
     p = problem
     p.line._radiation_model = 'mean'
-    p.line.twiss = lambda **kwargs: kwargs
-    guess = object()
-    for delta in (.001, -.002):
-        p.squeeze.combined_correction = SimpleNamespace(reference_twiss=SimpleNamespace(delta=[delta]))
-        options = p.squeeze._destination_twiss(guess)
-        assert options['method'] == '5d' and options['delta0'] == delta
-        assert options['co_guess'] is guess and not options['chrom']
+    corrected = []
+
+    def twiss(**kwargs):
+        tw = p.line.twiss4d()
+        if kwargs['method'] == '6d':
+            # Each nominal reference has a distinct local momentum.
+            tw.delta = [tw.factor * 1e-4]
+        else:
+            assert kwargs['method'] == '5d' and not kwargs['chrom']
+            assert kwargs['delta0'] == tw.factor * 1e-4
+            assert kwargs['co_guess'] is p.cleaned_orbit.particle_on_co
+            corrected.append(tw.factor)
+        return tw
+
+    p.line.twiss = twiss
+    result = run_global_stages(p.squeeze)
+    assert corrected == pytest.approx([step['to_factor'] for step in result.report['attempts']])
+    assert corrected[-1] == 1.
 
 
 def test_failed_destination_baseline_rejects_before_combined_correction(problem):
