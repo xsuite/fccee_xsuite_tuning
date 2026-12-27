@@ -115,9 +115,10 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     acquisition = measured.acquisition
     assert measured[0.]['f1001', 'bpm1'] == pytest.approx(.00011)
     assert measured[.003].uncertainty['f1001'] == 1e-5
-    assert measured.value[0] == measured[0.].qx
-    np.testing.assert_array_equal(correction.measurement.read(acquisition).value,
-                                  measured.value)
+    assert not hasattr(measured, 'value')
+    assert opt.response_values(measured)[0] == measured[0.].qx
+    np.testing.assert_array_equal(opt.response_values(correction.measurement.read(acquisition)),
+                                  opt.response_values(measured))
     assert len(calls) == 2
     metrics = opt.compute_metrics(measured)
     assert metrics['off_momentum']['+0.0030']['bpm_rdt_rms']['f1001'] == pytest.approx(.00011)
@@ -137,7 +138,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
     monkeypatch.setattr(opt.vary[0], 'container', {})
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
-    r = np.array([(t.tar(measured) - t.value) * t.weight for t in correction.targets])
+    r = np.concatenate([(np.asarray(t.tar(measured)) - t.value) * t.weight for t in opt.targets])
     total = (acquisition.knob_values - correction.initial.acquisition.knob_values) / [v.weight for v in opt.vary]
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
     assert correction.is_accepted(measured, other) is True
@@ -213,13 +214,13 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
     fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
     nominal = skew.ChromaticDyAndCouplingCorrection(
         line, reference, feedback, settings, fit, nominal=True)
-    matrix = np.zeros((len(nominal.measurement.readings), 1))
+    matrix = np.zeros((nominal.optimizer.n_rows, 1))
 
     def build(matrix):
         return skew.build_chromatic_dy_and_coupling_correction(
             line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
 
-    with pytest.raises(ValueError, match='response shape'):
+    with pytest.raises(ValueError, match='Response shape'):
         build(matrix[:-1])
     correction = build(matrix)
     failure = dict(success=False, rejected='Nonlinear C- constraints')
@@ -326,7 +327,7 @@ def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):
     opt = correction.optimizer
     for declared, bound in zip(correction.constraints, opt.constraints, strict=True):
         factor = .8 if declared.tag in ('ip_dy', 'f1001', 'f1010') else 1.
-        np.testing.assert_array_equal(bound.limit, declared.limit * factor)
+        np.testing.assert_array_equal(bound.limit, np.broadcast_to(declared.limit * factor, np.shape(bound.limit)))
     # The incoming f1001 is within the measured limit but outside the prediction margin.
     assert .8 * correction.ip_settings.ip_rdt_tolerance < .00027 < correction.ip_settings.ip_rdt_tolerance
     assert not correction.violations(correction.measured).any()
@@ -375,9 +376,9 @@ def test_wider_endpoint_is_scaled_and_next_proposal_remeasures(skew_machine):
     assert info['success'] and 'first_attempt' not in info
     # The second step still penalizes the total change from the initial setting.
     opt = correction.optimizer
-    rows = correction.targets
-    residual = np.array([(t.tar(candidate) - t.value) * t.weight for t in rows])
-    column = opt.response.matrix[:len(rows), 0] * opt.vary[0].weight * [t.weight for t in rows]
+    residual = np.concatenate([(np.asarray(t.tar(candidate)) - t.value) * t.weight for t in opt.targets])
+    weights = np.concatenate([np.broadcast_to(t.weight, np.shape(t.tar(candidate))) for t in opt.targets])
+    column = opt.response.matrix[:, 0] * opt.vary[0].weight * weights
     ridge = correction.knob_regularization_weight
     expected = -(column @ residual - 2.*ridge**2) / (column @ column + ridge**2)
     assert dk[0] == pytest.approx(expected * opt.vary[0].weight, abs=1e-11)
@@ -428,8 +429,8 @@ def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch
     original = skew_problem(skew_machine, initial=.0001)
     declare = skew.build_chromatic_dy_and_coupling_targets
     def with_extra_target(measurement, ip_settings):
-        return [*declare(measurement, ip_settings), *measurement.targets(
-            'global_cminus', lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0], value=.0001, scale=.0002)]
+        return [*declare(measurement, ip_settings), measurement.target(
+            lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0], .0001, weight=1/.0002, tag='global_cminus')]
     monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_targets', with_extra_target)
     changed = skew_problem(skew_machine, initial=.0001)
     assert changed.spec['projection_sha256'] != original.spec['projection_sha256']
@@ -447,8 +448,13 @@ def test_skew_predictions_follow_optimizer_row_order(skew_machine, monkeypatch):
                         lambda *args: declare(*args)[::-1])
     reordered = skew_problem(skew_machine, initial=.009)
 
-    # Physical probe order stays fixed when the optimizer consumes rows in reverse.
-    np.testing.assert_array_equal(reordered.measured.value, original.measured.value)
-    np.testing.assert_array_equal(reordered.optimizer.response.matrix, original.optimizer.response.matrix[::-1])
+    # Reorder whole blocks while keeping components within each block in physical order.
+    assert reordered.spec['projection_sha256'] != original.spec['projection_sha256']
+    first, second = original.optimizer, reordered.optimizer
+    indices = {name: i for i, name in enumerate(first.response.rows)}
+    order = [indices[name] for name in second.response.rows]
+    np.testing.assert_array_equal(second.response_values(reordered.measured),
+                                  first.response_values(original.measured)[order])
+    np.testing.assert_array_equal(second.response.matrix, first.response.matrix[order])
     assert original.violations(original.measured).any()
     np.testing.assert_array_equal(reordered.violations(reordered.measured), original.violations(original.measured))

@@ -28,17 +28,52 @@ def make_optimizer():
     return opt, {action: reading}
 
 
-def test_constraint_indices_cannot_silently_split_a_vector():
+def test_vector_constraints_share_rows_and_preserve_order():
     line = xt.Line()
     line['a'] = 0.
     action = xt.Action(lambda: pytest.fail('Unexpected measurement'))
-    orbit = action.target('x', value=0.)
-    tune = action.target('qx', value=0.)
-    with pytest.raises(ValueError, match='one row per target'):
+    real = action.target('r', value=2., weight=[2., 3.], tag='real')
+    imag = action.target('i', value=None, weight=[4., 5.], tag='imag')
+    tune = action.target('q', value=2., tag='q')
+    reading = dict(r=np.zeros(2), i=np.zeros(2), q=0.)
+    opt = CorrectionOptimizer(
+        line, reading, settings=None, compute_metrics=lambda *_: {}, goal=lambda *_: False,
+        targets=[real, tune], vary=[xt.Vary('a', weight=.5)],
+        constraints=[Constraint.norm([real, imag], limit=1., per_component=True, tag='pair'),
+                     Constraint.rms(imag, limit=1., tag='rms'),
+                     Constraint.bounds(real, lower=[-1., -2.], upper=2., tag='bounds'),
+                     Constraint.from_callable([imag, tune, real], function=lambda y: y[2],
+                                              gradient=lambda y: [0., 0., 1., 0., 0.],
+                                              upper=1., tag='ordered')])
+    opt.set_response([[1.], [0.], [1.], [0.], [1.]])
+    assert opt.n_objectives == 3 and opt.n_rows == 5
+    np.testing.assert_array_equal(opt.constraints['ordered'].indices, [3, 4, 2, 0, 1])
+    np.testing.assert_array_equal(opt.constraints['bounds'].limit, [1.5, 2.])
+    groups = list(opt.constraints['pair'].groups())
+    np.testing.assert_array_equal([g['indices'] for g in groups], [[0, 3], [1, 4]])
+    assert next(opt.constraints['rms'].groups())['radius'] == pytest.approx(np.sqrt(2))
+    assert opt.objective(dict(reading, i=np.ones(2))) == 4.*(4. + 9. + 1.)
+    # Both complex magnitudes can reach 1 independently, even if the shared
+    # real-part objective is disabled or its weights are changed.
+    for active in (True, False):
+        opt.targets['real'].active = active
+        opt.targets['real'].weight = [1., 7.]
+        step = opt.compute_constrained_lstsq_step(action_results=[reading])
+        np.testing.assert_allclose(step, [1.], atol=1e-6)
+
+
+def test_per_component_norm_rejects_inconsistent_lengths():
+    line = xt.Line()
+    line['a'] = 0.
+    action = xt.Action(lambda: pytest.fail('Unexpected measurement'))
+    real = action.target('r', value=0., tag='real')
+    imag = action.target('i', value=None, tag='imag')
+    with pytest.raises(ValueError, match='equal-length'):
         CorrectionOptimizer(
-            line, dict(x=np.zeros(2), qx=0.), settings=None, compute_metrics=None, goal=None,
-            targets=[orbit], vary=[xt.Vary('a')],
-            constraints=[Constraint.bounds(tune, lower=-1., upper=1.)])
+            line, dict(r=np.zeros(2), i=np.zeros(3)), settings=None,
+            compute_metrics=lambda *_: {}, goal=lambda *_: False,
+            targets=[real], vary=[xt.Vary('a', weight=1.)],
+            constraints=[Constraint.norm([real, imag], limit=1., per_component=True)])
 
 
 def test_objective_scores_active_targets_and_scaled_knobs(monkeypatch):

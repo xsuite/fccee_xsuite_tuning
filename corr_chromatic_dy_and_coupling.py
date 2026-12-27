@@ -8,13 +8,14 @@ from time import perf_counter
 import numpy as np
 import xtrack as xt
 
+from chromatic_targets import coupling_targets, ip_constraints, on_momentum_targets
 from constraints import Constraint
 from correction import Correction, IP_KNOB_REGULARIZATION_WEIGHT
 from correction_optimizer import CorrectionOptimizer
 from corr_orbit import rms
 from measurement import MultiMomentumMeasurement
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings, check_inner_feedback
-from ip_references import IPS, chromatic_response_spec
+from ip_references import chromatic_response_spec
 from correction_quality import chromatic_metrics, ip_metrics, reloaded_feedback_issues, require_finite, target_issues
 
 
@@ -73,15 +74,7 @@ def build_chromatic_dy_and_coupling_correction(line, reference, feedback, ip_set
     """Preserve the incoming waist during the fit and report against absolute IP goals."""
     correction = ChromaticDyAndCouplingCorrection(line, reference, feedback, ip_settings, settings, spec=spec)
 
-    # Use the same targets, constraints and knobs as the nominal probes.
-    correction.optimizer = CorrectionOptimizer(
-        line=line, name='Chromatic Dy and coupling', reference_twiss=correction.initial.twiss, settings=settings,
-        vary=correction.vary, targets=correction.targets, constraints=correction.constraints,
-        action_results={correction.measurement: correction.initial},
-        goal=lambda opt, measured: not correction.check_goals(measured),
-        compute_metrics=lambda opt, measured: correction.metrics(measured))
-    correction.optimizer.set_scaled_response(response['matrix'], correction.measurement.readings,
-                                             correction.measurement.scales)
+    correction.optimizer.set_response(response['matrix'])
 
     # Keep the measured limits, then tighten only the optimizer's bound copies.
     correction.constraint_groups = []
@@ -114,30 +107,29 @@ def build_chromatic_dy_and_coupling_targets(measurement, ip_settings):
     bpm, norm = ref.bpm_indices, ref.bpm_norm
     beta = ref.twiss.bety[ref.ip_indices]
     emittance = ip_settings.vertical_reference_emittance
-    targets = measurement.targets
-    objective = measurement.on_momentum_targets(match_ip=True)
+    target = measurement.target
+    objective = on_momentum_targets(measurement, match_ip=True)
+    ip = ref.ip_indices
     for d in measurement.momentum_offsets:
         clean = measurement.reference_optics[d]
         prefix = f'off_{d:+.4f}_'
-        objective.extend(targets(prefix+'dy', lambda t, d=d: t[d].dy[bpm], value=0., scale=.003*norm))
+        objective.append(target(lambda m, d=d: m[d].dy[bpm], 0., weight=1/(.003*norm), tag=prefix+'dy'))
         # IP displacements relative to the synchronous orbit, in half beam sizes.
         for key, scales in [('y', .5*np.sqrt(beta*emittance)), ('py', .5*np.sqrt(emittance/beta))]:
-            for name, i, scale in zip(IPS, ref.ip_indices, scales, strict=True):
-                def shift(t, d=d, key=key, i=i):
-                    return t[d][key][i] - t[0.][key][i]
-                objective.extend(targets(prefix+'ip_'+key+'_'+name, shift, value=0., scale=scale))
-        objective.extend(measurement.coupling_targets(d, .003, .003*norm, value=0.))
+            def shift(m, d=d, key=key):
+                return m[d][key][ip] - m[0.][key][ip]
+            objective.append(target(shift, 0., weight=1/scales, labels=ref.twiss.name[ip], tag=prefix+'ip_'+key))
+        objective.extend(coupling_targets(measurement, d, .003, .003*norm, 0.))
         for key in ('betx', 'bety'):
-            objective.extend(targets(prefix+'log_'+key, lambda t, d=d, k=key: np.log(t[d][k][bpm]),
-                                     value=np.log(clean[key][bpm]), scale=.01*norm))
+            objective.append(target(lambda m, d=d, k=key: np.log(m[d][k][bpm]),
+                                    np.log(clean[key][bpm]), weight=1/(.01*norm), tag=prefix+'log_'+key))
     return objective
 
 
-def build_chromatic_dy_and_coupling_constraints(measurement, settings, ip):
+def build_chromatic_dy_and_coupling_constraints(measurement, targets, settings, ip):
     """Physical bounds before applying prediction margins to the IP skew limits."""
-    rows = measurement.targets
-    limits = measurement.ip_constraints(ip)
-    limits.append(Constraint.rms(rows('bpm_dy'), limit=settings.dy_limit_m, tag='bpm_dy'))
+    limits = ip_constraints(measurement, targets, ip)
+    limits.append(Constraint.rms(targets['bpm_dy'], limit=settings.dy_limit_m, tag='bpm_dy'))
 
     bounds = {d: (a, b) for d, a, b in settings.bpm_rdt_limits}
     for d, tw in measurement.initial.items():
@@ -147,7 +139,7 @@ def build_chromatic_dy_and_coupling_constraints(measurement, settings, ip):
         components = []
         for key, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
             name = prefix+'bpm_'+key
-            pair = rows(name+'_real') + rows(name+'_imag')
+            pair = [targets[name+'_real'], targets[name+'_imag']]
             # RMS of a complex RDT divides by the number of BPMs.
             limits.append(Constraint.norm(pair, limit=limit*measurement.reference.bpm_norm, tag=name))
             components.extend(pair)
@@ -201,8 +193,15 @@ class ChromaticDyAndCouplingCorrection(Correction):
 
         # Declare the objective and physical bounds before applying solver margins.
         self.targets = build_chromatic_dy_and_coupling_targets(measurement, ip_settings)
-        self.constraints = build_chromatic_dy_and_coupling_constraints(measurement, settings, self.preservation_limits)
-        self.retain_initial(measurement.initial_reading())
+        self.constraints = build_chromatic_dy_and_coupling_constraints(
+            measurement, {t.tag: t for t in self.targets}, settings, self.preservation_limits)
+        self.retain_initial(measurement.initial)
+        self.optimizer = CorrectionOptimizer(
+            line=line, name='Chromatic Dy and coupling', reference_twiss=self.initial.twiss, settings=settings,
+            vary=self.vary, targets=self.targets, constraints=self.constraints,
+            action_results={measurement: self.initial},
+            goal=lambda opt, measured: not self.check_goals(measured),
+            compute_metrics=lambda opt, measured: self.metrics(measured))
         self.spec = chromatic_response_spec(self, 'chromatic_dy_and_coupling', spec)
 
     def set(self, values):
@@ -240,7 +239,7 @@ class ChromaticDyAndCouplingCorrection(Correction):
 
     def validate_measurement(self, measured=None):
         measured = self.measured if measured is None else measured
-        if not np.isfinite(measured.value).all():
+        if not np.isfinite(self.optimizer.response_values(measured)).all():
             raise ValueError('Nonfinite optics or coupling')
         # Discontinuous mode assignment has produced implausible tunes on
         # some full-radiation maps. Never score such a trial as an improvement.

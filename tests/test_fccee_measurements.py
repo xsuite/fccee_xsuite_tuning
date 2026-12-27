@@ -35,7 +35,7 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
 
     monkeypatch.setattr(optics.dispersion_measurement, '_apply_noise', offset)
     measurement = object.__new__(MultiMomentumMeasurement)
-    measurement.optics, measurement.groups = optics, {}
+    measurement.optics = optics
     acquisition = Acquisition(tables[0.])
     acquisition.offsets = {.003: Acquisition(tables[.003])}
     coupling = optics.coupling_measurement.read(acquisition.offsets[.003])

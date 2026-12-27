@@ -15,9 +15,9 @@ vertical dispersion and coupling, and chromatic optics.
 Run from this checkout in an environment with Xsuite, NumPy, SciPy and
 Matplotlib. Use editable installs of the `dev/vector-targets` branches of
 [Xdeps](https://github.com/xsuite/xdeps/tree/dev/vector-targets) and
-[Xtrack](https://github.com/xsuite/xtrack/tree/dev/vector-targets). The waist
-fit uses vector targets and portable responses. Use IPython for interactive
-inspection and `pytest` with `pytest-mock` for tests.
+[Xtrack](https://github.com/xsuite/xtrack/tree/dev/vector-targets). All three
+IP fits use vector targets. Use IPython for interactive inspection and
+`pytest` with `pytest-mock` for tests.
 
 Keep the numerical libraries single-threaded when preparing responses in
 multiple worker processes.
@@ -43,6 +43,10 @@ python 100d_prepare_off_momentum_responses.py
 | [100b](100b_prepare_responses.py) | Fixed taper, clean optics and six global responses with SVDs at eleven β* points | After changing the reference, radiation model, global targets, varies, weights or derivatives |
 | [100c](100c_prepare_ip_responses.py) | Synchronous and off-momentum optics, waist response with SVD and chromatic Dy and coupling response | After changing the IP reference, momentum grid, waist or skew probes, or inner feedback used during calibration |
 | [100d](100d_prepare_off_momentum_responses.py) | Chromatic optics response for normal quadrupoles | After changing the IP reference, momentum grid, chromatic optics probes or their inner feedback |
+
+When switching from scalar IP targets, rerun 100c and 100d before 101.
+The chromatic matrices now store physical derivatives in optimizer order.
+The new fingerprints keep the previous caches in separate directories.
 
 Rebuild dependent stages when upstream optics or responses change. For example,
 changing the global orbit response affects the nominal feedback in both 100c
@@ -142,11 +146,14 @@ For either chromatic fit, compare the same quantity
 at the same momentum offset across the ideal, initial and retained optics.
 
 ```python
+c = chromatic_dy_and_coupling_correction
 d = .003
 c.reference_optics[d].dy, c.initial[d].dy, c.measured[d].dy
 c.measured[d].twiss                 # Twiss table from the retained scan
 c.measured.acquisition.iterations   # Orbit and tune feedback for this scan
 c.optimizer.response_values(c.measured)  # Physical readings in optimizer row order
+c.optimizer.response['bpm_dy']           # Synchronous Dy derivatives at the BPMs
+c.optimizer.constraints['bpm_dy'].limit  # RMS limit in metres
 ```
 
 The global corrections are accessible through `combined_correction`.
@@ -316,10 +323,12 @@ for each probe and trial. Use `waist_correction.measured` to inspect the
 retained reading without changing the machine.
 
 Both chromatic corrections inherit directly from [Correction](correction.py).
-Their constructors define `vary`, `targets` and `constraints` for both nominal
-probes and live fits. The builders in [chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py)
-and [chromatic optics](corr_chromatic_optics.py) create the optimizer and
-attach the prepared response. The correction decides which trials to keep.
+Their constructors build the same optimizer for nominal probes and live
+fits. [Chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py) uses
+74 targets for 103,371 rows. [Chromatic optics](corr_chromatic_optics.py)
+uses 40 objective targets and 16 constraint-only targets for 95,352 rows.
+The live builders attach the prepared response. The correction decides
+which trials to keep.
 
 - **Installation.** [Machine preparation](machine_preparation.py) calls the
   five global `install_*_knobs` functions once per line. IP stages reuse
@@ -445,20 +454,36 @@ responses and check that a step from a saved reading follows the new fit.
   is illustrative. Rerun [100c](100c_prepare_ip_responses.py) after changing
   the fit or switching from the previous scalar waist layout. The source
   fingerprint selects a new cache directory.
-- **Chromatic probes** use the declared vary steps and read the declared
-  targets. Both chromatic fits use [MultiMomentumMeasurement](measurement.py).
-  Declare a group once with `measurement.targets(name, read, scale=..., value=...)`.
-  The callable `read` takes a dictionary of measured tables keyed by momentum
-  offset, including `0.` for the synchronous beam. Omitting `value` preserves
-  the initial reading. Pass the returned targets to the objective, a constraint
-  or both. Use `measurement.targets(name)` to reuse the group. The optimizer
-  puts objective rows first and appends distinct constraint-only rows.
+- **Chromatic probes** evaluate the targets on a dictionary of measured
+  tables keyed by momentum offset. Use `m[0.]` for the synchronous beam.
+  For example, a skew target reads the IP displacement at offset `d` as
+  `m[d].y[ip] - m[0.].y[ip]`. The optimizer puts objective rows first and
+  appends distinct constraint-only rows in first-use order.
 - **New observables** may need a [measurement](measurement.py) and
   a derivative. Add instrument effects in `_apply_systematics` or
   `_apply_noise`. Global defaults use 1 µm BPM noise, 0.0001 turns of
   phase noise and 0.00125 RMS complex RDT noise, with independent streams.
 - **Goals and guards** are explicit. Decide separately whether the new
   observable should stop a fit, reject a trial or produce a warning.
+
+For example, [the shared targets](chromatic_targets.py) preserve incoming
+BPM Dy. [The skew fit](corr_chromatic_dy_and_coupling.py) also limits the
+absolute RMS of that same reading. Both use the same target instance.
+
+```python
+bpm = measurement.reference.bpm_indices
+norm = measurement.reference.bpm_norm  # square root of the number of BPMs
+dy = measurement.target(lambda m: m[0.].dy[bpm], 'preserve',
+                        weight=1/(1e-4*norm), tag='bpm_dy')
+targets.append(dy)
+constraints.append(Constraint.rms(dy, limit=settings.dy_limit_m, tag='bpm_dy'))
+```
+
+For a constraint-only quantity, pass `value=None` and use the target only
+in the constraint. For a complex IP RDT, use
+`Constraint.norm([real, imag], limit=tol, per_component=True)` to bound
+the magnitude independently at each IP. Without `per_component`, one
+limit applies to the norm of the entire concatenated vector.
 
 [IP cache checks](ip_references.py) include the lattice, taper, momentum
 grid, readout, nominal feedback, probe and fit declarations. The binding

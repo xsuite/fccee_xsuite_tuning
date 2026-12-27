@@ -31,12 +31,13 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
         assert ideal
         right, left = line.get(knobs)
         readings.append((right, left))
-        return SimpleNamespace(value=np.array([right + 3*left]))
+        return np.array([right + 3*left])
     ev = SimpleNamespace(line=line, knobs=knobs,
                          vary=vary, set=lambda values: line.set(knobs, values),
-                         measurement=SimpleNamespace(measure=evaluate, readings=[0], scales=np.ones(1)))
+                         measurement=SimpleNamespace(measure=evaluate),
+                         optimizer=SimpleNamespace(n_rows=1, response_values=lambda m: m))
     matrix = measure_chromatic_columns(ev, slice(None), lambda message: None)
-    np.testing.assert_array_equal(matrix, [[.5, 6.]])
+    np.testing.assert_array_equal(matrix, [[1., 3.]])
     assert readings == [(2.125, 1.), (1.875, 1.), (2., 1.25), (2., .75)]
     np.testing.assert_array_equal(line.get(knobs), [2., 1.])
     def fail(*, ideal):
@@ -48,13 +49,12 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
 
 
 def test_nonfinite_and_misassigned_modes_are_rejected():
-    class Reading(dict):
-        value = np.array([1.])
     ev = SimpleNamespace(momentum_offsets=(-.006,), reference_optics={-.006: dict(qx=170.1, qy=138.2)},
-                         measured=Reading({-.006: dict(qx=-44., qy=-.88)}))
+                         measured={-.006: dict(qx=-44., qy=-.88)},
+                         optimizer=SimpleNamespace(response_values=lambda m: [m[-.006]['qx']]))
     with pytest.raises(ValueError, match='modes'):
         ChromaticDyAndCouplingCorrection.validate_measurement(ev)
-    ev.measured.value[:] = np.nan
+    ev.measured[-.006]['qx'] = np.nan
     with pytest.raises(ValueError, match='Nonfinite'):
         ChromaticDyAndCouplingCorrection.validate_measurement(ev)
 

@@ -739,10 +739,10 @@ def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
     with np.errstate(all='raise'):
         measurement = object.__new__(MultiMomentumMeasurement)
-        measurement.reference, measurement.initial, measurement.groups = ev.reference, ev.initial, {}
-        for key in keys:
-            measurement.targets(key, lambda t: 0., scale=.005)
-        limits = {c.tag: c for c in build_chromatic_dy_and_coupling_constraints(measurement, ev.settings, ev.preservation_limits)}
+        measurement.reference, measurement.initial = ev.reference, ev.initial
+        targets = {key: measurement.target(lambda t: 0., value=0., tag=key) for key in keys}
+        limits = {c.tag: c for c in build_chromatic_dy_and_coupling_constraints(
+            measurement, targets, ev.settings, ev.preservation_limits)}
     for name in ('ip_alfx', 'ip_alfy'):
         assert limits[name].limit[0] == pytest.approx(.039)
     for key in ('betx', 'bety'):

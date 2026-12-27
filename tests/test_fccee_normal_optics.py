@@ -186,12 +186,19 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     # Binding keeps each physical limit intact, including vector bounds and norms.
     for declared, bound in zip(correction.constraints, opt.constraints, strict=True):
         assert (bound.tag, bound.kind) == (declared.tag, declared.kind)
-        np.testing.assert_array_equal(bound.center, declared.center)
-        np.testing.assert_array_equal(bound.limit, declared.limit)
+        np.testing.assert_array_equal(bound.center, np.broadcast_to(declared.center, bound.indices.shape))
+        np.testing.assert_array_equal(bound.limit, np.broadcast_to(declared.limit, np.shape(bound.limit)))
         assert [t.tar for t in bound.targets] == [t.tar for t in declared.targets]
-    positions = {t.tag: i for i, t in enumerate(measurement.readings)}
-    order = [positions[t.tag] for t in opt.targets]
-    np.testing.assert_array_equal(opt.response.matrix[:, 0], column[order] * measurement.scales[order])
+    np.testing.assert_array_equal(opt.response.matrix[:, 0], column)
+    assert opt.n_rows > opt.n_objectives > len(correction.targets)
+    # Keep the guard scales reproducible even though these rows have no fit cost.
+    norm = reference.bpm_norm
+    for key, scale in [('cminus', .001), ('dy', .003*norm), ('log_betx', .01*norm), ('log_bety', .01*norm)]:
+        constraint = opt.constraints['off_+0.0030_'+key]
+        assert np.all(constraint.indices >= opt.n_objectives)
+        assert constraint.targets[0].weight == 1/scale
+    assert correction.spec['units'] == 'physical'
+    np.testing.assert_allclose(opt.response['off_+0.0030_dx'][:, 0], .003)
     line.set(['trim', 'feedback'], [.25, .02])
     measured = measurement.measure()
     acquisition = measured.acquisition
@@ -199,15 +206,11 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert measured[0.]['dmux', 'bpm1'] == 1e-5
     assert measurement.read(acquisition)[.003]['dmux', 'bpm1'] == 2e-5
     assert len(calls) == 2
-    assert measured.value[0] == measured[0.].qx
-    with pytest.raises(KeyError, match='Undefined chromatic reading'):
-        measurement.targets('unknown')
-    with pytest.raises(ValueError, match='Conflicting scales'):
-        measurement.targets('on_dx', scale=1.)
-    with pytest.raises(ValueError, match='Already declared'):
-        measurement.targets('on_dx', lambda t: t[0.].dx)
-    target = measurement.targets('off_+0.0030_phase_x')[0]
-    assert target.tar(measured) == pytest.approx(2e-5)
+    assert not hasattr(measured, 'value')
+    assert opt.response_values(measured)[0] == measured[0.].qx
+    target = opt.targets[r'off_\+0\.0030_phase_x']
+    np.testing.assert_allclose(target.tar(measured), [2e-5, 2. + 2e-5])
+    np.testing.assert_allclose(target.tar(measured) - target.value, 2e-5)
     metrics = opt.compute_metrics(measured)
     assert metrics['off_momentum']['+0.0030']['phase_error_rms']['x'] == pytest.approx(2e-5)
     assert opt.goal(measured)
@@ -223,7 +226,8 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert opt.compute_metrics(measured) is metrics
     assert opt.goal(measured)
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
-    r = np.array([(t.tar(measured) - t.value) * t.weight for t in correction.targets])
+    r = np.concatenate([(np.asarray(t.tar(measured)) - t.value) * t.weight
+                        for t in opt.targets[:len(correction.targets)]])
     weights = [v.weight for v in correction.vary]
     total = (acquisition.knob_values - correction.initial.acquisition.knob_values) / weights
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
@@ -292,7 +296,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     monkeypatch.setattr(normal, 'build_chromatic_optics_vary',
                         lambda *_: [xt.Vary('left', step=.125, weight=1.)])
     monkeypatch.setattr(normal, 'build_chromatic_optics_targets',
-                        lambda m, d: m.targets('error', lambda t: t[0.]['error'], value=0., scale=1.) if d else [])
+                        lambda m, d: [m.target(lambda t: t[0.]['error'], 0., tag='error')] if d else [])
     monkeypatch.setattr(normal, 'build_chromatic_optics_constraints', lambda m, d, *_: [])
 
     monkeypatch.setattr(refs, 'chromatic_optics_directory', lambda *a: (tmp_path, {}))
@@ -337,16 +341,15 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
         assert line['feedback'] == 1 and ev.measured.acquisition.iterations == [1]
         assert ev.measured[0.]['error'] == -2.
 
-    # Only the constraint declaration changes. Its row precedes the
-    # objective in the cache and follows it in the optimizer.
+    # A constraint-only reading follows the objective in both the cache and optimizer.
     monkeypatch.setattr(normal, 'build_chromatic_optics_constraints', lambda m, d, *_: [] if d else [
-        Constraint.norm(m.targets('guard', lambda t: t[0.]['guard']), center=10., limit=2., tag='guard')])
+        Constraint.norm(m.target(lambda t: t[0.]['guard'], None, tag='guard'), center=10., limit=2., tag='guard')])
     with pytest.raises(ValueError, match='blocks'):
         correct(original, response)
     guarded, response = prepare()
-    np.testing.assert_array_equal(response['matrix'], [[2.], [1.]])
+    np.testing.assert_array_equal(response['matrix'], [[1.], [2.]])
     ev, result = correct(guarded, response)
-    assert list(ev.optimizer.response.rows) == ['error@0', 'guard@0']
+    assert list(ev.optimizer.response.rows) == ['error', 'guard']
     assert ev.optimizer.n_objectives == 1
     np.testing.assert_array_equal(ev.optimizer.response_values(ev.initial), [-2., 10.])
     assert result['initial_objective'] == first['initial_objective'] == 4.
@@ -354,26 +357,26 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(tmp_path, mon
     assert result['objective'] == pytest.approx(1.0009)
 
     monkeypatch.setattr(normal, 'build_chromatic_optics_targets', lambda m, d: [] if not d else [
-        *m.targets('extra', lambda t: t[0.]['extra'], value=0., scale=.5),
-        *m.targets('error', lambda t: t[0.]['error'], value=0., scale=1.)])
+        m.target(lambda t: t[0.]['extra'], 0., weight=2., tag='extra'),
+        m.target(lambda t: t[0.]['error'], 0., tag='error')])
     expanded, response = prepare()
-    np.testing.assert_array_equal(response['matrix'], [[2.], [2.], [1.]])
+    np.testing.assert_array_equal(response['matrix'], [[1.], [1.], [2.]])
     ev, result = correct(expanded, response)
     assert result['initial_objective'] == 8.
     assert ev.retained_knobs[0] == pytest.approx(-2./5.0009)
 
     # Share an objective with its constraint and insert a second physical knob.
-    monkeypatch.setattr(normal, 'build_chromatic_optics_constraints', lambda m, d, *_: [] if d else [
-        Constraint.norm(m.targets('guard'), center=10., limit=2., tag='guard')])
+    monkeypatch.setattr(normal, 'build_chromatic_optics_constraints', lambda m, d, targets, *_: [] if d else [
+        Constraint.norm(targets['guard'], center=10., limit=2., tag='guard')])
     monkeypatch.setattr(normal, 'build_chromatic_optics_targets', lambda m, d:
-        m.targets('extra', lambda t: t[0.]['extra'], value=0., scale=.5) if d else
-        m.targets('guard', lambda t: t[0.]['guard'], value=10., scale=1.))
+        [m.target(lambda t: t[0.]['extra'], 0., weight=2., tag='extra')] if d else
+        [m.target(lambda t: t[0.]['guard'], 10., tag='guard')])
     monkeypatch.setattr(normal, 'build_chromatic_optics_vary', lambda *_: [
         xt.Vary('right', step=.25, weight=2.), xt.Vary('left', step=.125, weight=1.)])
     spec, response = prepare()
     assert spec['knobs'] == ['right', 'left']
     assert spec['probe_steps'] == [.25, .125]
-    np.testing.assert_array_equal(response['matrix'], [[0., 2.], [4., 2.]])
+    np.testing.assert_array_equal(response['matrix'], [[0., 2.], [1., 1.]])
     ev, _ = correct(spec, response)
     assert ev.optimizer.n_objectives == len(ev.optimizer.targets) == 2
     monkeypatch.setattr(refs, '_prepare_optics_matrix',
@@ -413,9 +416,10 @@ def test_optics_worker_keeps_reference_and_checkpoints_columns(tmp_path, monkeyp
         def evaluate(*, ideal):
             assert ideal
             v = state @ np.arange(len(vary))
-            return SimpleNamespace(value=np.array([v, -v]))
+            return np.array([v, -v])
         return SimpleNamespace(line=line, knobs=spec['knobs'], set=lambda v: np.copyto(state, v),
-                               vary=vary, measurement=SimpleNamespace(readings=[0, 1], scales=np.ones(2), measure=evaluate))
+                               vary=vary, measurement=SimpleNamespace(measure=evaluate),
+                               optimizer=SimpleNamespace(n_rows=2, response_values=lambda m: m))
 
     monkeypatch.setattr(refs, 'ChromaticOpticsCorrection', build)
     result = refs._optics_columns(slice(1, 5, 2), tmp_path, None, None)

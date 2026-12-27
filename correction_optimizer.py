@@ -4,6 +4,7 @@ from functools import partial, wraps
 
 import numpy as np
 from xtrack.match import OptimizeLine
+from xdeps.optimize._target_rows import flatten, row_sizes, row_weights
 
 from constraints import (CallablePrediction, Constraints,
                          constrained_step, response_targets, target_list)
@@ -50,17 +51,15 @@ class CorrectionOptimizer(OptimizeLine):
             action_results = [reference_twiss]
         super().__init__(line=line, action_results=action_results,
                          assert_within_tol=False, show_call_counter=False, **kwargs)
-        # The initial evaluation already has the full row count, including vectors.
-        n_rows = self._err.last_res_values.size
+        # Xdeps evaluates one scalar or vector per target on the supplied reading.
+        self.target_sizes = row_sizes(self._err._target_rows)
+        self.n_rows = sum(self.target_sizes)
+        self.n_objectives = self.n_rows
         if constraints:
-            # Constraint.bind uses target positions as numerical row indices.
-            if n_rows != len(self.targets):
-                raise ValueError('Constrained corrections require one row per target')
-            self.n_objectives = len(objectives)
+            starts = np.cumsum([0, *self.target_sizes])
+            self.n_objectives = int(starts[len(objectives)])
             positions = {target: i for i, target in enumerate(rows)}
-            self.constraints = Constraints(c.bind(positions, self.targets) for c in constraints)
-        else:
-            self.n_objectives = n_rows
+            self.constraints = Constraints(c.bind(positions, self.targets, starts) for c in constraints)
         self.reference = reference_twiss
         self.settings = settings
         self.compute_metrics = partial(compute_metrics, self)
@@ -68,21 +67,11 @@ class CorrectionOptimizer(OptimizeLine):
         if print_metrics is not None:
             self.print_metrics = partial(print_metrics, self)
 
-    def set_scaled_response(self, matrix, rows, scales):
-        """Convert normalized probe derivatives into physical units in optimizer order."""
-        if matrix.shape != (len(rows), len(self.vary)):
-            raise ValueError(f'Incompatible {self.name} response shape')
-        positions = {row.tag: i for i, row in enumerate(rows)}
-        order = np.array([positions[t.tag] for t in self.targets])
-        physical = matrix[order]
-        physical *= scales[order, None]
-        physical /= [v.weight for v in self.vary]
-        self.set_response(physical)
-        self._response_order = order
-
     def response_values(self, measured):
-        """Return the physical readings in the same order as the bound response matrix."""
-        return measured.value[self._response_order]
+        """Read physical response rows from a saved scan without touching the machine."""
+        action, = self.actions
+        data = {action: measured}
+        return flatten([t.eval(data) for t in self.targets], self._err._target_rows, 'reading')
 
     @_unconstrained
     def correction_direction(self, measured, *, knob_regularization_weight=0.,
@@ -249,7 +238,7 @@ class CorrectionOptimizer(OptimizeLine):
         matrix = self._err.get_jacobian(self._err._knobs_to_x(knobs), f0=residual)
         if not inputs.all():
             matrix = matrix[:, inputs]
-        weights = np.array([t.weight for t in self.targets])
+        weights = row_weights(self.targets, self._err._target_rows)
         groups, nonlinear = [], {}
         for i, constraint in enumerate(self.constraints):
             if not constraint.active:

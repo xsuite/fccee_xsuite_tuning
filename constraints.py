@@ -35,7 +35,7 @@ class Constraint:
     """Limits in observable units, independent of objective weights and activation.
 
     Reuse the same Target instance in the objective and any constraints on that
-    observable. Each distinct instance contributes one response row.
+    observable. Each target contributes its components once, in reading order.
     """
 
     def __init__(self, kind, targets, center, limit, *, tag='', active=True):
@@ -43,11 +43,11 @@ class Constraint:
         self.targets = tuple(target_list(targets))
         if not self.targets:
             raise ValueError('A constraint needs at least one target')
-        size = len(self.targets)
-        self.center = np.broadcast_to(np.asarray(center, float), (size,)).copy()
+        # Target lengths are known only after the first action result.
+        self.center = np.atleast_1d(np.array(center, dtype=float))
         if kind == 'bounds':
-            self.limit = np.broadcast_to(np.asarray(limit, float), (size,)).copy()
-        elif kind in ('norm', 'rms', 'callable'):
+            self.limit = np.atleast_1d(np.array(limit, dtype=float))
+        elif kind in ('norm', 'rms', 'callable', 'component_norm'):
             self.limit = float(limit)
         else:
             raise ValueError(f'Unknown constraint kind {kind}')
@@ -65,8 +65,13 @@ class Constraint:
         return cls('bounds', targets, (hi + lo)/2, (hi - lo)/2, **kwargs)
 
     @classmethod
-    def norm(cls, targets, *, limit, center=0., **kwargs):
-        return cls('norm', targets, center, limit, **kwargs)
+    def norm(cls, targets, *, limit, center=0., per_component=False, **kwargs):
+        """Bound one norm, or one norm per location across equal-length targets.
+
+        For example, [real, imag] with per_component=True bounds the complex
+        magnitude at each IP independently.
+        """
+        return cls('component_norm' if per_component else 'norm', targets, center, limit, **kwargs)
 
     @classmethod
     def rms(cls, targets, *, limit, center=0., **kwargs):
@@ -97,11 +102,18 @@ class Constraint:
             raise ValueError(f'Expected a finite scalar for constraint {self.tag!r}')
         return float(value)
 
-    def bind(self, positions, targets):
-        """Attach a copy to the optimizer's rows, preserving the user's order."""
+    def bind(self, positions, targets, starts):
+        """Attach the optimizer copies and their numerical rows in constraint order."""
         bound = copy(self)
-        bound.indices = np.array([positions[t] for t in self.targets])
-        bound.targets = tuple(targets[int(i)] for i in bound.indices)
+        ids = [positions[t] for t in self.targets]
+        bound.targets = tuple(targets[i] for i in ids)
+        rows = [np.arange(starts[i], starts[i+1]) for i in ids]
+        if self.kind == 'component_norm' and any(len(r) != len(rows[0]) for r in rows):
+            raise ValueError('Per-component norms require equal-length targets')
+        bound.indices = np.concatenate(rows)
+        bound.center = np.broadcast_to(self.center, bound.indices.shape).copy()
+        if self.kind == 'bounds':
+            bound.limit = np.broadcast_to(self.limit, bound.indices.shape).copy()
         if any(t.optimize_log or (not refs.is_ref(t.value) and hasattr(t.value, 'auxtarget'))
                for t in bound.targets):
             raise ValueError('Constraints require direct observable rows')
@@ -114,10 +126,14 @@ class Constraint:
         if self.kind == 'bounds':
             for i, radius in enumerate(self.limit):
                 yield dict(indices=self.indices[i:i+1], center=self.center[i:i+1], radius=radius)
+        elif self.kind == 'component_norm':
+            indices = self.indices.reshape(len(self.targets), -1)
+            for rows, center in zip(indices.T, self.center.reshape(indices.shape).T):
+                yield dict(indices=rows, center=center, radius=self.limit)
         else:
             radius = self.limit
             if self.kind == 'rms':
-                radius *= np.sqrt(len(self.targets))
+                radius *= np.sqrt(len(self.indices))
             yield dict(indices=self.indices, center=self.center, radius=radius)
 
 

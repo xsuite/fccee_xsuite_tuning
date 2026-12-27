@@ -19,7 +19,7 @@ from corr_waist import build_waist_correction, waist_probe_sources
 from corr_orbit import OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer
 from corr_tune import TuneMeasurement, build_tune_corr_optimizer
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
-from constraints import response_targets
+from chromatic_targets import coupling_targets, ip_constraints, on_momentum_targets
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from correction_progress import IP_STAGES, ip_event, optics_event
@@ -101,9 +101,9 @@ def chromatic_probe_fingerprint(*sources):
     """Fingerprint the common measurement and both stages' nominal declarations."""
     m = MultiMomentumMeasurement
     return probe_fingerprint(ChromaticOpticsReading, m.__init__, m.off_momentum_twiss, m.scan,
-                             m.read, m.measure, m.targets, m.initial_reading, m.values,
-                             m.coupling_targets, m.ip_constraints, m.on_momentum_targets,
-                             IPSettings.limits, measure_chromatic_columns, *sources)
+                             m.read, m.measure, coupling_targets, ip_constraints, on_momentum_targets,
+                             IPSettings.limits, CorrectionOptimizer.response_values,
+                             chromatic_response_spec, measure_chromatic_columns, *sources)
 
 
 def reference_inputs(directory, settings):
@@ -258,20 +258,21 @@ def nominal_chromatic_evaluation(line, reference, feedback, ip_settings):
 
 
 def measure_chromatic_columns(ev, columns, report=None, *, worker=None):
-    """Centered differences per unit scaled trim, in the declared response order."""
+    """Centered physical derivatives in optimizer order, including constraint-only rows."""
     values = np.array(ev.line.get(ev.knobs), float)
     indices = range(len(values))[columns]
-    matrix = np.empty((len(ev.measurement.scales), len(indices)))
+    opt = ev.optimizer
+    matrix = np.empty((opt.n_rows, len(indices)))
     try:
         for i, j in enumerate(indices, 1):
             vary = ev.vary[j]
             dv = np.zeros_like(values)
             dv[j] = vary.step
             ev.set(values + dv)
-            plus = ev.measurement.measure(ideal=True).value / ev.measurement.scales
+            plus = opt.response_values(ev.measurement.measure(ideal=True))
             ev.set(values - dv)
-            minus = ev.measurement.measure(ideal=True).value / ev.measurement.scales
-            matrix[:, i-1] = (plus - minus) / (2 * vary.step / vary.weight)
+            minus = opt.response_values(ev.measurement.measure(ideal=True))
+            matrix[:, i-1] = (plus - minus) / (2 * vary.step)
             if report is not None:
                 report(i)
             if worker is not None:
@@ -324,7 +325,7 @@ def prepare_ip_responses(reference_dir, *, settings):
             matrix = measure_chromatic_columns(ev, slice(None), progress)
         else:
             matrix = parallel_response(_chromatic_columns, clean.reference_dir, settings, ev.spec,
-                                       shape=(len(ev.measurement.scales), total),
+                                       shape=(ev.optimizer.n_rows, total),
                                        workers=settings.response_workers, report=progress)
         cache.save_ip_response(path, ev.spec, matrix)
     ip_event(stage, 'cached', 'Loaded nominal IP response', response_source='nominal cache')
@@ -406,18 +407,19 @@ def load_chromatic_optics_references(reference_dir, settings, ip_settings, clean
 
 def chromatic_response_spec(ev, stage, saved=None):
     """Identify the physical probes, including the row layout and actual Vary steps."""
-    ref, measurement = ev.reference, ev.measurement
+    ref, opt = ev.reference, ev.optimizer
     if not ev.targets or not ev.vary:
         raise ValueError('Chromatic correction needs objectives and varying knobs')
-    if set(response_targets(ev.targets, ev.constraints)) != set(measurement.readings):
-        raise ValueError('Every chromatic reading must be used in the objective or a constraint')
+    if len({t.tag for t in opt.targets}) != len(opt.targets):
+        raise ValueError('Chromatic response targets require distinct tags')
     reference = json.loads((ref.reference_dir/'reference.json').read_text())
     scales = [float(v.weight) for v in ev.vary]
     steps = [float(v.step) for v in ev.vary]
     if len(set(ev.knobs)) != len(ev.knobs) or not all(np.isfinite(s) and s > 0 for s in scales + steps):
         raise ValueError('Expected distinct knobs with positive finite weights and probe steps')
-    layout = dict(rows=[row.tag for row in measurement.readings], scales=measurement.scales.tolist(),
-                  objectives=len(ev.targets), steps=steps)
+    blocks = [dict(name=t.tag, length=n) for t, n in zip(opt.targets, opt.target_sizes, strict=True)]
+    layout = dict(blocks=blocks, labels=[t.labels for t in opt.targets],
+                  objectives=opt.n_objectives, steps=steps, units='physical')
     kw, tw = ref.twiss_kwargs, ref.twiss
     skew = stage == 'chromatic_dy_and_coupling'
     circuit = ev.line.metadata['correction_knobs']['coupling' if skew else 'optics']
@@ -430,15 +432,15 @@ def chromatic_response_spec(ev, stage, saved=None):
         taper=ev.line.metadata['commissioning']['fixed_taper_sha256'],
         bpm_names=list(tw.name[ref.bpm_indices]), offsets=list(ev.momentum_offsets),
         knobs=ev.knobs, scales=scales, projection_sha256=cache.fingerprint(layout),
-        n_objectives=len(ev.targets), probe_steps=steps, blocks=measurement.layout,
+        n_objectives=opt.n_objectives, probe_steps=steps, blocks=blocks, units='physical',
         magnets=[magnets.get(k) for k in ev.knobs])
     if skew:
-        spec.update(version=3, radiation='mean', method='5d', ips=IPS, steps_R_matrix=kw['steps_R_matrix'],
+        spec.update(version=4, radiation='mean', method='5d', ips=IPS, steps_R_matrix=kw['steps_R_matrix'],
                     reference_tunes=[float(tw.qx), float(tw.qy), float(tw.qs)],
                     delta='local synchronous momentum plus fixed offsets',
                     vertical_reference_emittance=ev.ip_settings.vertical_reference_emittance)
     else:
-        spec.update(version=1, start=tw.name[0], method='6d reference, 5d correction at nominal local delta plus offset')
+        spec.update(version=2, start=tw.name[0], method='6d reference, 5d correction at nominal local delta plus offset')
     if saved is not None and saved != spec:
         keys = sorted(k for k in set(spec) | set(saved) if spec.get(k) != saved.get(k))
         raise ValueError(f'Chromatic response mismatch: {keys}')
@@ -490,7 +492,7 @@ def _prepare_optics_matrix(evaluation, directory):
 
     report(0)
     return parallel_response(_optics_columns, directory, settings, ip_settings,
-                             shape=(len(evaluation.measurement.scales), total),
+                             shape=(evaluation.optimizer.n_rows, total),
                              workers=settings.response_workers, report=report,
                              progress_files=progress_files)
 

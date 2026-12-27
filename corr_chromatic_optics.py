@@ -9,6 +9,7 @@ import re
 import numpy as np
 import xtrack as xt
 
+from chromatic_targets import ip_constraints, on_momentum_targets
 from constraints import Constraint
 from correction import Correction, IP_KNOB_REGULARIZATION_WEIGHT, IP_GAINS
 from correction_optimizer import CorrectionOptimizer
@@ -64,15 +65,7 @@ def build_chromatic_optics_correction(line, reference, feedback, settings, ip_se
     correction.skew_settings = skew_settings
     correction.incoming_ip_issues = correction.ip_issues(correction.metrics())
 
-    # Use the same targets, constraints and knobs as the nominal probes.
-    correction.optimizer = CorrectionOptimizer(
-        line=line, name='Chromatic optics', reference_twiss=correction.initial[0.], settings=settings,
-        vary=correction.vary, targets=correction.targets, constraints=correction.constraints,
-        action_results={correction.measurement: correction.initial},
-        goal=lambda opt, measured: not correction.check_goals(measured),
-        compute_metrics=lambda opt, measured: correction.metrics(measured))
-    correction.optimizer.set_scaled_response(response['matrix'], correction.measurement.readings,
-                                             correction.measurement.scales)
+    correction.optimizer.set_response(response['matrix'])
     return correction
 
 
@@ -92,37 +85,38 @@ def build_chromatic_optics_vary(line, reference):
 
 def build_chromatic_optics_targets(measurement, delta):
     """Preserve the incoming machine on momentum and restore clean optics off momentum."""
-    targets = measurement.targets
+    target = measurement.target
     norm, bpm = measurement.reference.bpm_norm, measurement.reference.bpm_indices
     if delta:
         ref = measurement.reference_optics[delta]
         prefix = f'off_{delta:+.4f}_'
         return [
-            *targets(prefix+'phase_x', lambda t: t[delta].dmux[bpm], value=ref.dmux[bpm], scale=1e-3*norm),
-            *targets(prefix+'phase_y', lambda t: t[delta].dmuy[bpm], value=ref.dmuy[bpm], scale=1e-3*norm),
-            *targets(prefix+'dx', lambda t: t[delta].dx[bpm], value=ref.dx[bpm], scale=.01*norm),
-            *targets(prefix+'tunes', lambda t: [t[delta].qx, t[delta].qy],
-                     value=[ref.qx, ref.qy], scale=.003),
+            target(lambda m: m[delta].dmux[bpm], ref.dmux[bpm], weight=1/(1e-3*norm), tag=prefix+'phase_x'),
+            target(lambda m: m[delta].dmuy[bpm], ref.dmuy[bpm], weight=1/(1e-3*norm), tag=prefix+'phase_y'),
+            target(lambda m: m[delta].dx[bpm], ref.dx[bpm], weight=1/(.01*norm), tag=prefix+'dx'),
+            target(lambda m: [m[delta].qx, m[delta].qy], [ref.qx, ref.qy], weight=1/.003, tag=prefix+'tunes'),
         ]
     return [
-        *measurement.on_momentum_targets(match_ip=False),
-        *targets('global_cminus', lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0], scale=3e-4),
-        *targets('on_dx', lambda t: t[0.].dx[bpm], scale=.0002*norm),
+        *on_momentum_targets(measurement, match_ip=False),
+        target(lambda m: [m[0.].c_minus_re_0, m[0.].c_minus_im_0], 'preserve', weight=1/3e-4, tag='global_cminus'),
+        target(lambda m: m[0.].dx[bpm], 'preserve', weight=1/(.0002*norm), tag='on_dx'),
     ]
 
 
-def build_chromatic_optics_constraints(measurement, delta, cfg, ip):
+def build_chromatic_optics_constraints(measurement, delta, targets, cfg, ip):
     """Prediction limits in physical units. Actual Twiss checks remain independent."""
     bpm, norm = measurement.reference.bpm_indices, measurement.reference.bpm_norm
-    rows = measurement.targets
     if delta:
         limits = []
         tw, ref = measurement.initial[delta], measurement.reference_optics[delta]
         prefix = f'off_{delta:+.4f}_'
         c_limit = max(ip.c_minus_tolerance, cfg.off_coupling_growth * float(tw.c_minus))
         dy_limit = max(cfg.off_dy_floor_m, cfg.off_dy_growth * rms(tw.dy[bpm]))
-        cminus = rows(prefix+'cminus', lambda t: [t[delta].c_minus_re_0, t[delta].c_minus_im_0], scale=.001)
-        dy = rows(prefix+'dy', lambda t: t[delta].dy[bpm], scale=.003*norm)
+        # Keep the calibration scales in the weighted Jacobian. These rows
+        # contribute only to the physical predictions, never to the fit cost.
+        cminus = measurement.target(lambda m: [m[delta].c_minus_re_0, m[delta].c_minus_im_0],
+                                    value=None, weight=1/.001, tag=prefix+'cminus')
+        dy = measurement.target(lambda m: m[delta].dy[bpm], value=None, weight=1/(.003*norm), tag=prefix+'dy')
         limits.append(Constraint.norm(cminus, limit=c_limit, tag=prefix+'cminus'))
         limits.append(Constraint.rms(dy, limit=dy_limit, tag=prefix+'dy'))
         for key in ('betx', 'bety'):
@@ -130,16 +124,17 @@ def build_chromatic_optics_constraints(measurement, delta, cfg, ip):
             error = np.log(tw[key][bpm] / ref[key][bpm])
             radius = max(cfg.off_beta_error_floor * norm,
                          cfg.off_beta_error_growth * np.linalg.norm(error))
-            beta = rows(name, lambda t, k=key: np.log(t[delta][k][bpm]), scale=.01*norm)
+            beta = measurement.target(lambda m, k=key: np.log(m[delta][k][bpm]),
+                                      value=None, weight=1/(.01*norm), tag=name)
             limits.append(Constraint.norm(beta, center=np.log(ref[key][bpm]), limit=radius, tag=name))
         return limits
 
-    limits = measurement.ip_constraints(ip, optics=cfg)
-    limits.append(Constraint.rms(rows('on_dx'), center=measurement.initial[0.].dx[bpm],
+    limits = ip_constraints(measurement, targets, ip, optics=cfg)
+    limits.append(Constraint.rms(targets['on_dx'], center=measurement.initial[0.].dx[bpm],
                                  limit=cfg.on_dx_change_rms_m, tag='on_dx'))
     for key in ('mux', 'muy'):
         name = 'bpm_'+key
-        limits.append(Constraint.rms(rows(name), center=measurement.initial[0.][key][bpm],
+        limits.append(Constraint.rms(targets[name], center=measurement.initial[0.][key][bpm],
                                      limit=cfg.on_phase_change_rms, tag=name))
     return limits
 
@@ -169,12 +164,19 @@ class ChromaticOpticsCorrection(Correction):
             nominal=nominal, initial_off=initial_off)
         self.reference_optics = measurement.reference_optics
 
-        # Keep the response grouped by momentum, including constraint-only readings.
         self.targets, self.constraints = [], []
         for delta in (0., *self.momentum_offsets):
-            self.targets.extend(build_chromatic_optics_targets(measurement, delta))
-            self.constraints.extend(build_chromatic_optics_constraints(measurement, delta, settings, ip_settings))
-        self.retain_initial(measurement.initial_reading())
+            targets = build_chromatic_optics_targets(measurement, delta)
+            self.targets.extend(targets)
+            self.constraints.extend(build_chromatic_optics_constraints(
+                measurement, delta, {t.tag: t for t in targets}, settings, ip_settings))
+        self.retain_initial(measurement.initial)
+        self.optimizer = CorrectionOptimizer(
+            line=line, name='Chromatic optics', reference_twiss=self.initial[0.], settings=settings,
+            vary=self.vary, targets=self.targets, constraints=self.constraints,
+            action_results={measurement: self.initial},
+            goal=lambda opt, measured: not self.check_goals(measured),
+            compute_metrics=lambda opt, measured: self.metrics(measured))
         self.spec = chromatic_response_spec(self, 'chromatic_optics', spec)
 
     def set(self, values):

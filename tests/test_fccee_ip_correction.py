@@ -568,11 +568,10 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
     def setter(v):state[:]=v
     vary = [SimpleNamespace(weight=w, step=.25*w) for w in scales]
     ev = SimpleNamespace(line=SimpleNamespace(get=lambda names: values), knobs=list('abcd'),
-                         vary=vary, set=setter, measurement=SimpleNamespace(
-                             readings=range(len(a)), scales=np.ones(len(a)),
-                             measure=lambda *, ideal: SimpleNamespace(value=a@state)))
+                         vary=vary, set=setter, measurement=SimpleNamespace(measure=lambda *, ideal: a@state),
+                         optimizer=SimpleNamespace(n_rows=len(a), response_values=lambda m: m))
     jac=measure_chromatic_columns(ev, slice(None), report=lambda _:None)
-    np.testing.assert_allclose(jac,a*scales)
+    np.testing.assert_allclose(jac,a)
     np.testing.assert_array_equal(state,values)
     path=tmp_path/'response.npz';spec=dict(reference='a',knobs=['a','b','c','d'])
     cache.save_ip_response(path,spec,jac);response=cache.load_ip_response(path,spec)
