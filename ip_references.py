@@ -15,7 +15,7 @@ import xtrack as xt
 import response_cache as cache
 from commissioning_settings import IPSettings, commissioning_skew_settings, make_commissioning_settings
 from corr_chromatic_optics import ChromaticOpticsCorrection
-from corr_waist import build_waist_corr_optimizer, measure_waist_response, waist_probe_sources
+from corr_waist import build_waist_correction, waist_probe_sources
 from corr_orbit import OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer
 from corr_tune import TuneMeasurement, build_tune_corr_optimizer
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
@@ -201,26 +201,29 @@ def parallel_response(worker, *args, shape, workers, report, progress_files=None
 def _waist_columns(columns, reference_dir, settings, rows, probes):
     line, reference = nominal_ip_line(reference_dir, settings)
     feedback = nominal_feedback(line, reference)
-    opt = build_waist_corr_optimizer(line, reference, feedback, feedback.base,
-                                     settings=settings, columns=columns, ideal=True)
+    correction = build_waist_correction(line, reference, feedback, feedback.base,
+                                        settings=settings, columns=columns, nominal=True)
+    opt = correction.optimizer
     if tuple(t.tag for t in opt.targets) != rows or [(v.name, v.step) for v in opt.vary] != probes[columns]:
         raise ValueError('Waist worker targets or probes differ')
-    return measure_waist_response(opt)
+    return correction.measure_response()
 
 
-def prepare_waist_matrix(optimizer, settings, report):
+def prepare_waist_matrix(correction, settings, report):
+    optimizer = correction.optimizer
     if min(settings.response_workers, len(optimizer.vary)) == 1:
-        return measure_waist_response(optimizer)
+        return correction.measure_response()
     rows = tuple(t.tag for t in optimizer.targets)
     probes = [(v.name, v.step) for v in optimizer.vary]
-    return parallel_response(_waist_columns, optimizer.correction.reference.reference_dir,
+    return parallel_response(_waist_columns, correction.reference.reference_dir,
                              settings, rows, probes, shape=(len(rows), len(probes)),
                              workers=settings.response_workers, report=report)
 
 
-def prepare_waist_response(optimizer, *, settings):
+def prepare_waist_response(correction):
     """Prepare the actual Xdeps response, including the factors used during correction."""
-    reference = optimizer.correction.reference
+    reference, optimizer = correction.reference, correction.optimizer
+    settings = optimizer.settings
     directory, inputs = ip_directory(reference.reference_dir, settings)
     steps = [v.step for v in optimizer.vary]
     metadata = dict(steps=steps, reference_sha256=inputs['reference_sha256'],
@@ -238,7 +241,7 @@ def prepare_waist_response(optimizer, *, settings):
             ip_event('waist', 'calibrating', 'Preparing nominal IP waist response',
                   completed=completed, total=len(steps))
         report(0)
-        optimizer.set_response(prepare_waist_matrix(optimizer, settings, report))
+        optimizer.set_response(prepare_waist_matrix(correction, settings, report))
         optimizer.response.metadata.update(metadata)
         directory.mkdir(parents=True, exist_ok=True)
         cache.save_optimizer_responses(directory, {'waist': optimizer})
@@ -300,8 +303,8 @@ def prepare_ip_responses(reference_dir, *, settings):
 
     # The waist optimizer saves its matrix and SVD directly in this directory.
     feedback = nominal_feedback(line, clean, orbit_data)
-    optimizer = build_waist_corr_optimizer(line, clean, feedback, feedback.base, settings=settings, ideal=True)
-    _, waist = prepare_waist_response(optimizer, settings=settings)
+    correction = build_waist_correction(line, clean, feedback, feedback.base, settings=settings, nominal=True)
+    _, waist = prepare_waist_response(correction)
 
     # Probe the skew knobs against the same nominal machine and feedback.
     ev = nominal_chromatic_evaluation(line, clean, nominal_feedback(line, clean, orbit_data), settings)

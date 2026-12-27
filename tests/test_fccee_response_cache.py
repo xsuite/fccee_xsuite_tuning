@@ -157,6 +157,7 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
 
     baseline = keys()
     monkeypatch.setattr(waist.WaistCorrection, '_finish_step', changed)
+    monkeypatch.setattr(waist, 'waist_metrics', changed)
     monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, 'is_accepted', changed)
     monkeypatch.setattr(optics.ChromaticOpticsCorrection, 'metrics', changed)
     monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, 'metrics', changed)
@@ -164,10 +165,11 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
     monkeypatch.setattr(refs.MultiMomentumMeasurement, 'validation_twiss', changed)
     assert keys() == baseline
 
-    for i, (module, name) in enumerate([
-            (waist, 'build_waist_corr_optimizer'),
-            (skew, 'build_chromatic_dy_and_coupling_vary'),
-            (refs, '_optics_columns')]):
+    for i, module, name in [
+            (0, waist, 'build_waist_correction'),
+            (0, waist.WaistCorrection, 'measure_response'),
+            (1, skew, 'build_chromatic_dy_and_coupling_vary'),
+            (2, refs, '_optics_columns')]:
         with monkeypatch.context() as patch:
             patch.setattr(module, name, changed)
             assert [j for j, key in enumerate(keys()) if key != baseline[j]] == [i]

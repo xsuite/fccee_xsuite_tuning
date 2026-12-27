@@ -8,7 +8,6 @@ import xtrack as xt
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings, IPOrbitTuneFeedback
 from commissioning_settings import IPSettings
 import corr_waist
-from corr_waist import build_waist_corr_optimizer
 from correction_optimizer import CorrectionOptimizer
 import response_cache as cache
 from ip_references import measure_chromatic_columns
@@ -52,22 +51,44 @@ def waist_problem(monkeypatch, *, settings=None):
     feedback = SyntheticIPFeedback(base=base, names=['orbit', 'tune'],
                                reset=lambda: line.set(['orbit', 'tune'], [0., 0.]), correct=evaluate)
     settings = settings or IPSettings(waist_alpha_tolerance=1e-4, response_workers=1)
-    opt = build_waist_corr_optimizer(line, reference, feedback, base, settings=settings)
-    return opt, initial, scales, readings
+    correction = corr_waist.build_waist_correction(
+        line, reference, feedback, base, settings=settings, nominal=True)
+    return correction, initial, scales, readings
+
+
+def test_waist_probes_and_metrics_do_not_need_the_parent_correction(monkeypatch):
+    import weakref
+
+    correction, initial, scales, readings = waist_problem(monkeypatch)
+    measurement, optimizer = correction.measurement, correction.optimizer
+    parent = weakref.ref(correction)
+    del correction
+    assert parent() is None
+
+    measurement.line.set(measurement.knobs, initial + scales * [1., 0.])
+    with measurement.ideal_probes():
+        measured = measurement.run()
+    assert measured.acquisition.ideal
+    assert optimizer.goal(measured)
+    assert optimizer.compute_metrics(measured)['bpm_beta_change_rms']['betx'] == pytest.approx(.01)
+    assert len(readings) == 1
 
 
 def test_waist_builder_checks_cache_and_reports_physical_trims(monkeypatch):
     nominal, initial, _, readings = waist_problem(monkeypatch)
-    response = corr_waist.measure_waist_response(nominal)
+    response = nominal.measure_response()
     readings.clear()
-    reference, feedback = nominal.correction.reference, nominal.correction.feedback
-    spec = dict(steps=[v.step for v in nominal.vary], taper='fixed', **reference.twiss_kwargs)
+    reference, feedback = nominal.reference, nominal.feedback
+    spec = dict(steps=[v.step for v in nominal.optimizer.vary], taper='fixed', **reference.twiss_kwargs)
 
     def build(**overrides):
         return corr_waist.build_waist_correction(
-            nominal.correction.line, reference, feedback, feedback.base, settings=nominal.settings,
+            nominal.line, reference, feedback, feedback.base, settings=nominal.optimizer.settings,
             response=response, spec=dict(spec, **overrides))
 
+    with pytest.raises(ValueError, match='requires a prepared response'):
+        corr_waist.build_waist_correction(nominal.line, reference, feedback, feedback.base,
+                                          settings=nominal.optimizer.settings)
     for mismatch in [dict(steps=[.1, .2]), dict(taper='other'), dict(delta0=.01),
                      dict(radiation_method='full')]:
         with pytest.raises(ValueError, match='waist probe settings'):
@@ -82,8 +103,7 @@ def test_waist_builder_checks_cache_and_reports_physical_trims(monkeypatch):
 
 
 def test_gain_scan_retries_from_the_same_point_and_keeps_first_improvement(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    correction = opt.correction
+    correction, initial, scales, readings = waist_problem(monkeypatch)
     total = np.array([.25, 0.])
     correction.set(initial + scales * total)
     correction.retain(correction.measure())
@@ -124,8 +144,7 @@ def test_gain_scan_retries_from_the_same_point_and_keeps_first_improvement(monke
 
 
 def test_gain_scan_override_and_rollback_after_rejection(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    correction = opt.correction
+    correction, initial, scales, readings = waist_problem(monkeypatch)
     measured = correction.measure()
     correction.retain(measured)
 
@@ -140,31 +159,31 @@ def test_gain_scan_override_and_rollback_after_rejection(monkeypatch):
 
 
 def test_gain_scan_rejects_invalid_directions_before_setting_knobs(monkeypatch):
-    opt, initial, _, readings = waist_problem(monkeypatch)
+    correction, initial, _, readings = waist_problem(monkeypatch)
     for dk in ([.001], [.001, np.nan], [.001, np.inf]):
         with pytest.raises(ValueError, match='physical increment'):
-            opt.correction.scan_gains(dk)
+            correction.scan_gains(dk)
     assert not readings
-    np.testing.assert_array_equal(opt.correction.line.get(opt.correction.knobs), initial)
+    np.testing.assert_array_equal(correction.line.get(correction.knobs), initial)
 
 
 def test_waist_limits_the_physical_direction_before_trying_gains(monkeypatch):
     settings = IPSettings(max_iterations=1, waist_alpha_tolerance=1e-4)
-    opt, initial, scales, readings = waist_problem(monkeypatch, settings=settings)
+    correction, initial, scales, readings = waist_problem(monkeypatch, settings=settings)
+    opt = correction.optimizer
     dk = scales * np.array([40., -12.])
     monkeypatch.setattr(opt, 'correction_direction', lambda measured, **kwargs: dk)
-    np.testing.assert_allclose(opt.correction.correction_direction(opt.correction.measured), dk / 2)
-    result = opt.correction.correct()
+    np.testing.assert_allclose(correction.correction_direction(correction.measured), dk / 2)
+    result = correction.correct()
     gains = np.array([1., .5, .25, .125, .0625])
     np.testing.assert_allclose(readings[1:], gains[:, None] * [20., -6.])
     # Only the smallest gain lowers the objective, from 1 to about 0.627.
     assert result['accepted_steps'] == 1
-    np.testing.assert_array_equal(opt.correction.line.get(opt.correction.knobs), initial + dk / 32.)
+    np.testing.assert_array_equal(correction.line.get(correction.knobs), initial + dk / 32.)
 
 
 def test_ip_installation_failure_restores_trims_and_propagates(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    correction = opt.correction
+    correction, initial, scales, readings = waist_problem(monkeypatch)
     measured = correction.measure()
     correction.retain(measured)
 
@@ -183,8 +202,7 @@ def test_ip_installation_failure_restores_trims_and_propagates(monkeypatch):
 
 
 def test_gain_scan_restores_trims_on_interruption(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    correction = opt.correction
+    correction, initial, scales, readings = waist_problem(monkeypatch)
     measured = correction.measure()
     correction.retain(measured)
 
@@ -202,23 +220,24 @@ def test_gain_scan_restores_trims_on_interruption(monkeypatch):
 
 
 def test_waist_phase_advances_include_wrap_and_ignore_common_phase(monkeypatch):
-    opt, _, _, _ = waist_problem(monkeypatch)
-    tw = opt.correction.reference.twiss
+    correction, _, _, _ = waist_problem(monkeypatch)
+    tw = correction.reference.twiss
     tw.mux[:] = [3., 5., 9., 0.]
     tw.muy[:] = [6., 5., 9., 0.]
     for shift in (0., 7.):
         tw.mux[:] += shift
         tw.muy[:] -= shift
-        measured = opt.correction.measurement.from_twiss(tw, ideal=True).value
-        rows = dict(zip(opt.correction.measurement.names, measured, strict=True))
+        measured = correction.measurement.from_twiss(tw, ideal=True).value
+        rows = dict(zip(correction.measurement.names, measured, strict=True))
         for key, expected in [('dmux', [2., 4., -3.]), ('dmuy', [-1., 4., 1.])]:
             np.testing.assert_allclose([rows[f'bpm_{key}@{bpm}'] for bpm in tw.name[:3]], expected)
         assert rows['qx'] == 3. and rows['ip_alfx@ip'] == -.01
 
 
 def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
-    opt, _, _, readings = waist_problem(monkeypatch)
-    measurement = opt.correction.measurement
+    correction, _, _, readings = waist_problem(monkeypatch)
+    opt = correction.optimizer
+    measurement = correction.measurement
     beta = measurement.optics.beta_measurement
     calls = []
 
@@ -229,17 +248,17 @@ def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
         data['uncertainty']['betx'] = np.full(4, .02)
 
     monkeypatch.setattr(beta, '_apply_noise', offset)
-    opt.set_response(corr_waist.measure_waist_response(opt))
+    opt.set_response(correction.measure_response())
     assert not calls
     readings.clear()
-    measured = opt.correction.measure()
+    measured = correction.measure()
     assert measured.twiss.alfx[-1] == -.01
     assert measured['value', 'ip_alfx@ip'] == 0.
     assert measured.uncertainty['value'][measurement.names.index('ip_alfx@ip')] == .003
     assert measured.uncertainty['value'][measurement.names.index('ip_log_betx@ip')] == .02
     np.testing.assert_allclose(opt.correction_direction(measured), 0.)
     measured.twiss.alfx[-1] = 99.
-    opt.correction.measured = None
+    correction.measured = None
     assert opt.compute_metrics(measured)['max_ip_alpha'] == 0.
     assert opt.goal(measured)
     assert len(calls) == len(readings) == 1
@@ -247,12 +266,13 @@ def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
 
 
 def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    ev = opt.correction.measurement
+    correction, initial, scales, readings = waist_problem(monkeypatch)
+    opt = correction.optimizer
+    ev = correction.measurement
     assert isinstance(opt, CorrectionOptimizer)
     assert not readings
     start = opt.get_knob_values()
-    matrix = corr_waist.measure_waist_response(opt)
+    matrix = correction.measure_response()
     assert opt.get_knob_values() == start
     assert len(readings) == 4
     readings.clear()
@@ -263,7 +283,7 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
     weighted = matrix * np.array([t.weight for t in opt.targets])[:, None] * scales
     np.testing.assert_allclose(svd.matrix, weighted)
     for total in (np.zeros(2), np.array([0.5, -1.25])):
-        opt.correction.set(initial + total * scales)
+        correction.set(initial + total * scales)
         measured = ev.run()
         before = opt.get_knob_values()
         step = opt.correction_direction(measured, knob_regularization_weight=.03,
@@ -275,22 +295,21 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
     assert len(readings) == 2
 
     # Reject the full first step so the second solve starts away from the target.
-    accept = opt.correction.is_accepted
+    accept = correction.is_accepted
     def reject_first(*args, **kwargs):
         accepted, info = accept(*args, **kwargs)
         return accepted and len(readings) != 2, info
-    monkeypatch.setattr(opt.correction, 'is_accepted', reject_first)
+    monkeypatch.setattr(correction, 'is_accepted', reject_first)
     readings.clear()
-    result = opt.correction.correct()
+    result = correction.correct()
     assert result['accepted_steps'] == 2
-    assert result['objective'] == opt.correction.objective(opt.correction.measured)
+    assert result['objective'] == correction.objective(correction.measured)
     np.testing.assert_allclose(readings[2], .5 * readings[1], atol=1e-12)
     np.testing.assert_allclose(ev.line.get(ev.knobs), initial + readings[1] * scales)
 
 
 def test_waist_probes_reset_feedback_and_rollback_never_runs_it(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    correction = opt.correction
+    correction, initial, scales, readings = waist_problem(monkeypatch)
     initial_reading = correction.initial
     assert correction.measured is initial_reading
     assert correction.last_feedback is None
@@ -323,8 +342,7 @@ def test_waist_probes_reset_feedback_and_rollback_never_runs_it(monkeypatch):
 
 @pytest.mark.parametrize('orbit, tune', [(1.01e-9, 0.), (0., -1.01e-7)])
 def test_waist_feedback_failure_leaves_retained_state_unchanged(monkeypatch, orbit, tune):
-    opt, *_ = waist_problem(monkeypatch)
-    correction = opt.correction
+    correction, *_ = waist_problem(monkeypatch)
     rows = [dict(orbit=dict(after=dict(x=orbit, y=0.)), tune_error=[0., tune])]
     monkeypatch.setattr(correction.feedback, 'correct', lambda: (None, rows))
     with pytest.raises(RuntimeError, match='Inner correction failed'):
@@ -334,9 +352,9 @@ def test_waist_feedback_failure_leaves_retained_state_unchanged(monkeypatch, orb
 
 
 def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    opt.set_response(corr_waist.measure_waist_response(opt))
-    correction = opt.correction
+    correction, initial, scales, readings = waist_problem(monkeypatch)
+    opt = correction.optimizer
+    opt.set_response(correction.measure_response())
     svd = opt.response.svd
     total = np.array([.5, -1.25])
     correction.set(initial + total * scales)
@@ -383,16 +401,17 @@ def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch)
 
 def test_waist_beta_change_is_diagnostic(monkeypatch):
     settings = IPSettings(waist_alpha_tolerance=1e-4)
-    opt, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
-    opt.set_response(corr_waist.measure_waist_response(opt))
-    result = opt.correction.correct()
+    correction, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
+    opt = correction.optimizer
+    opt.set_response(correction.measure_response())
+    result = correction.correct()
     assert result['target_met']
     assert result['metrics']['bpm_beta_change_rms']['betx'] == pytest.approx(.01/(1+.03**2))
 
 
 def test_waist_rejection_skips_metrics(monkeypatch):
-    opt, _, _, readings = waist_problem(monkeypatch)
-    correction = opt.correction
+    correction, _, _, readings = waist_problem(monkeypatch)
+    opt = correction.optimizer
     measured = correction.measure()
     monkeypatch.setattr(opt, 'compute_metrics', lambda *_: pytest.fail('Rejected waist point'))
     keep, info = correction.is_accepted(measured, measured, return_info=True)
@@ -401,26 +420,27 @@ def test_waist_rejection_skips_metrics(monkeypatch):
 
 
 def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypatch):
-    opt, initial, scales, readings = waist_problem(monkeypatch)
-    matrix = corr_waist.measure_waist_response(opt)
+    correction, initial, scales, readings = waist_problem(monkeypatch)
+    opt = correction.optimizer
+    matrix = correction.measure_response()
     opt.set_response(-matrix)
     calls = []
     readings.clear()
     def noise(data):
         calls.append(data['alfx'][-1])
         data['alfx'][-1] += len(calls)*1e-6
-    monkeypatch.setattr(opt.correction.measurement.optics.beta_measurement, '_apply_noise', noise)
-    result = opt.correction.correct()
+    monkeypatch.setattr(correction.measurement.optics.beta_measurement, '_apply_noise', noise)
+    result = correction.correct()
     assert result['stop_reason'] == 'stalled'
     assert result['accepted_steps'] == 0
     assert len(calls) == 6  # Initial reading and five rejected trials.
     assert len(readings) == 6
-    np.testing.assert_array_equal(opt.correction.line.get(['orbit', 'tune']), [1., -1.])
-    assert opt.correction.last_twiss is opt.correction.measured.twiss
-    assert opt.correction.last_feedback is opt.correction.measured.acquisition.iterations[-1]
-    assert opt.correction.measured['value', 'ip_alfx@ip'] == pytest.approx(-.01+1e-6)
+    np.testing.assert_array_equal(correction.line.get(['orbit', 'tune']), [1., -1.])
+    assert correction.last_twiss is correction.measured.twiss
+    assert correction.last_feedback is correction.measured.acquisition.iterations[-1]
+    assert correction.measured['value', 'ip_alfx@ip'] == pytest.approx(-.01+1e-6)
     assert result['metrics']['max_ip_alpha'] == pytest.approx(.01-1e-6)
-    np.testing.assert_array_equal(opt.correction.line.get(opt.correction.knobs), initial)
+    np.testing.assert_array_equal(correction.line.get(correction.knobs), initial)
 
 
 def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tmp_path):
@@ -438,21 +458,19 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
     monkeypatch.setattr(ip_references, 'ip_directory',
                         lambda *_: (tmp_path, dict(reference_sha256='test')))
     nominal, _, scales, probes = waist_problem(monkeypatch)
-    def prepare(opt):
-        return ip_references.prepare_waist_response(opt, settings=opt.settings)
-
-    response, spec = prepare(nominal)
+    response, spec = ip_references.prepare_waist_response(nominal)
     assert len(probes) == 4
     assert response['layout']['rows'][-1] == 'ip_px@ip'
     np.testing.assert_allclose(response['matrix'][-1]*scales, [2., 0.])
     with pytest.raises(ValueError, match='Response shape'):
-        ordinary.set_response(response)
-    opt, initial, _, readings = waist_problem(monkeypatch)
-    cached, loaded_spec = prepare(opt)
+        ordinary.optimizer.set_response(response)
+    correction, initial, _, readings = waist_problem(monkeypatch)
+    opt = correction.optimizer
+    cached, loaded_spec = ip_references.prepare_waist_response(correction)
     assert not readings and loaded_spec == spec
     np.testing.assert_array_equal(cached['matrix'], response['matrix'])
-    opt.correction.set(initial + scales * [.5, 0.])
-    measured = opt.correction.measurement.run()
+    correction.set(initial + scales * [.5, 0.])
+    measured = correction.measurement.run()
     assert opt.weighted_residual(measured)[-1] == pytest.approx(1.)
     # Minimize (left - 1)^2 + (2 left)^2. The optimum moves from 1 to .2.
     step = opt.correction_direction(measured)
@@ -461,14 +479,15 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
 
 
 def test_waist_failed_probe_restores_knobs_and_feedback(monkeypatch):
-    opt, initial, _, _ = waist_problem(monkeypatch)
-    feedback = opt.correction.feedback
+    correction, initial, _, _ = waist_problem(monkeypatch)
+    opt = correction.optimizer
+    feedback = correction.feedback
     resets = []
     feedback.reset = lambda: resets.append(True)
     feedback.correct = lambda: (None, [dict(orbit=dict(after={'x': 1e-6}), tune_error=[0., 0.])])
     with pytest.raises(RuntimeError, match='Inner correction failed'):
-        corr_waist.measure_waist_response(opt)
-    assert opt.get_knob_values() == dict(zip(opt.correction.knobs, initial))
+        correction.measure_response()
+    assert opt.get_knob_values() == dict(zip(correction.knobs, initial))
     assert len(resets) == 2
 
 
@@ -580,7 +599,8 @@ def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
             assert feedback.orbit_correction.measured.orbit.twiss is candidate.twiss
             return False, {}
 
-    trial = Trial(SimpleNamespace(line=line, reference=None, feedback=feedback, knobs=['skew']))
+    trial = Trial(line, measurement=None, optimizer=SimpleNamespace(vary=[xt.Vary('skew')]))
+    trial.orbit_tune_feedback = feedback
     line['skew'] = .001
     trial.retain(trial.measure())
     start = line.get(trial.knob_names)
@@ -597,8 +617,9 @@ def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
 
 def test_waist_targets_stop_without_calibrating_residual_floor(monkeypatch):
     settings = IPSettings(waist_alpha_tolerance=1e-4)
-    opt, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
-    opt.set_response(corr_waist.measure_waist_response(opt))
+    correction, initial, scales, _ = waist_problem(monkeypatch, settings=settings)
+    opt = correction.optimizer
+    opt.set_response(correction.measure_response())
     evaluated = []
     compute = opt.compute_metrics
     def count_metrics(measured):
@@ -606,28 +627,28 @@ def test_waist_targets_stop_without_calibrating_residual_floor(monkeypatch):
         return compute(measured)
     monkeypatch.setattr(opt, 'compute_metrics', count_metrics)
     rows = []
-    result = opt.correction.correct(report=rows.append)
+    result = correction.correct(report=rows.append)
     assert len(evaluated) == 2  # Initial reading and one accepted step.
     assert result['metrics'] is rows[0]['metrics']
-    assert rows[0]['trials'][-1] is opt.correction.last_trial
-    assert opt.correction.last_trial['metrics'] is result['metrics']
-    assert not opt.correction._goal(evaluated[0])
+    assert rows[0]['trials'][-1] is correction.last_trial
+    assert correction.last_trial['metrics'] is result['metrics']
+    assert not correction._goal(evaluated[0])
     assert result['stop_reason'] == 'targets_met'
     assert result['accepted_steps'] == 1
     assert result['objective'] > 0.
     assert rows[-1]['target_met']
-    assert opt.correction.result is result
-    assert opt.correction.history == rows
-    assert result['attempts'] == opt.correction.iterations_attempted == len(rows) == 1
-    assert rows[0]['accepted_steps'] == opt.correction.accepted_steps == 1
+    assert correction.result is result
+    assert correction.history == rows
+    assert result['attempts'] == correction.iterations_attempted == len(rows) == 1
+    assert rows[0]['accepted_steps'] == correction.accepted_steps == 1
     assert rows[0]['objective'] == result['objective'] < result['initial_objective']
 
     # Repeating the call at the goal starts a fresh history at the retained knobs.
-    again = opt.correction.correct()
+    again = correction.correct()
     assert again['stop_reason'] == 'targets_met'
     assert again['attempts'] == again['accepted_steps'] == 0
     assert again['initial_objective'] == again['objective'] == result['objective']
-    assert opt.correction.history == [] and len(rows) == 1
+    assert correction.history == [] and len(rows) == 1
 
 
 def test_waist_targets_require_both_alpha_and_beta():

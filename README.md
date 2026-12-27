@@ -288,6 +288,13 @@ beta and dispersion readings live in [measurement.py](measurement.py).
 The three IP stages use [IPOpticsMeasurement](measurement.py) to combine
 the individual readings at each momentum.
 
+[build_waist_correction](corr_waist.py) defines the knobs and targets once.
+During calibration, `nominal=True` builds the correction for
+`correction.measure_response()`. On a seed, the builder checks and attaches
+the prepared response. `WaistMeasurement.measure()` resets and runs feedback
+for each probe and trial. Use `waist_correction.measured` to inspect the
+retained reading without changing the machine.
+
 Both chromatic corrections inherit directly from [Correction](correction.py).
 Their constructors define `vary`, `targets` and `constraints` for both nominal
 probes and live fits. The builders in [chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py)

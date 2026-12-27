@@ -102,7 +102,7 @@ def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_pa
     reference.twiss_kwargs = {}
     ip = replace(commissioning_ip_settings(), response_workers=1)
     monkeypatch.setattr(ip_references, 'ip_directory', lambda *_: (tmp_path, {}))
-    monkeypatch.setattr(ip_references, 'build_waist_corr_optimizer', lambda *a, **kw: object())
+    monkeypatch.setattr(ip_references, 'build_waist_correction', lambda *a, **kw: object())
     monkeypatch.setattr(ip_references, 'prepare_waist_response', lambda *a, **kw: ({}, dict(stage='waist')))
     name = 'chromatic_dy_and_coupling'
     spec = dict(stage=name)

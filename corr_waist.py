@@ -14,21 +14,86 @@ from orbit_tune_feedback import check_inner_feedback
 __all__ = ['build_waist_correction', 'WaistCorrection']
 
 
-def build_waist_correction(line, reference, feedback, initial, *, settings, response, spec):
-    """Bind the nominal response to the incoming waist and check the probe settings."""
-    optimizer = build_waist_corr_optimizer(line, reference, feedback, initial, settings=settings)
-    optimizer.set_response(response)
-    if ([v.step for v in optimizer.vary] != spec['steps']
-            or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
-            or reference.twiss_kwargs['delta0'] != spec['delta0']
-            or reference.twiss_kwargs['radiation_method'] != spec['radiation_method']):
-        raise ValueError('Actual waist probe settings differ from the cache')
-    optimizer.correction.spec = spec
-    return optimizer.correction
+def build_waist_correction(line, reference, feedback, initial, *, settings,
+                           response=None, spec=None, nominal=False, columns=slice(None)):
+    """Declare the same waist fit for nominal probes and live correction."""
+    if nominal and (response is not None or spec is not None):
+        raise ValueError('Nominal waist probes cannot use a prepared response')
+    if not nominal and (response is None or spec is None):
+        raise ValueError('Live waist correction requires a prepared response and specification')
+
+    # Vary final-focus quadrupoles, with probe steps scaled by length and beta.
+    twiss = reference.twiss
+    circuits = line.metadata['correction_knobs']['optics']
+    vary = []
+    for knob, magnet in zip(circuits['knobs'], circuits['quadrupoles'], strict=True):
+        if re.match(r'(qd0[ab]|qf1[abcd])[lr]\.', magnet):
+            beta = max(twiss['betx', magnet], twiss['bety', magnet])
+            scale = 1e-3 / (float(line[magnet].length) * beta)
+            vary.append(xt.Vary(knob, step=.25 * scale, weight=scale))
+    vary = vary[columns]
+
+    # Read the incoming machine once for all preservation targets.
+    measurement = WaistMeasurement(line, reference, feedback, knobs=[v.name for v in vary])
+    acquisition = Acquisition(initial, ideal=nominal)
+    acquisition.capture_settings(line, measurement.knobs, feedback, ())
+    incoming = measurement.optics.read(acquisition)
+
+    # Target the nominal waist while preserving the incoming BPM readings.
+    ips, bpms, norm = reference.ip_indices, reference.bpm_indices, reference.bpm_norm
+    rows = measurement.targets
+    targets = [
+        # Keep tunes and BPM orbit.
+        *rows('qx', value=incoming.qx, weight=1/1e-4),
+        *rows('qy', value=incoming.qy, weight=1/1e-4),
+        *rows('x', at=bpms, value=incoming.x[bpms], weight=1/(2e-6*norm)),
+        *rows('y', at=bpms, value=incoming.y[bpms], weight=1/(2e-6*norm)),
+
+        # Keep adjacent phase advances, including the pair across the ring boundary.
+        *rows('dmux', at=bpms, value=incoming.dmux[bpms], weight=1/(1e-3*norm)),
+        *rows('dmuy', at=bpms, value=incoming.dmuy[bpms], weight=1/(1e-3*norm)),
+
+        # Center the waist and restore nominal beta star in both planes.
+        *rows('alfx', at=ips, value=0., weight=1/.01),
+        *rows('alfy', at=ips, value=0., weight=1/.01),
+        *rows('log_betx', at=ips, value=np.log(twiss.betx[ips]), weight=1/.005),
+        *rows('log_bety', at=ips, value=np.log(twiss.bety[ips]), weight=1/.005),
+
+        # Keep BPM dispersion.
+        *rows('dx', at=bpms, value=incoming.dx[bpms], weight=1/(1e-4*norm)),
+        *rows('dy', at=bpms, value=incoming.dy[bpms], weight=1/(1e-4*norm)),
+    ]
+
+    # Give Xdeps the target table without running feedback during construction.
+    target_values = xt.Table(dict(name=np.array(measurement.names),
+                                  value=np.array([t.value for t in targets])))
+    optimizer = CorrectionOptimizer(
+        line=line, reference_twiss=twiss, settings=settings, name='IP waist',
+        vary=vary, targets=targets, action_results={measurement: target_values},
+        compute_metrics=lambda opt, measured: waist_metrics(measurement, incoming, measured),
+        goal=waist_goal)
+    optimizer.reference_measurement = target_values
+    optimizer.rcond = 0.
+
+    # Nominal workers probe their assigned knobs. Live fits use the prepared response.
+    if not nominal:
+        if ([v.step for v in optimizer.vary] != spec['steps']
+                or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
+                or reference.twiss_kwargs['delta0'] != spec['delta0']
+                or reference.twiss_kwargs['radiation_method'] != spec['radiation_method']):
+            raise ValueError('Actual waist probe settings differ from the cache')
+        optimizer.set_response(response)
+
+    correction = WaistCorrection(line, measurement=measurement, optimizer=optimizer)
+    correction.orbit_tune_feedback = feedback
+    correction.reference = reference
+    correction.spec = spec
+    correction.retain_initial(measurement.read(acquisition))
+    return correction
 
 
 class WaistCorrection(Correction):
-    """Own the feedback and acquire one machine state for each trial."""
+    """Fit the IP waist while preserving the incoming orbit, tunes and BPM optics."""
 
     stage = 'waist'
     default_gains = IP_GAINS
@@ -36,27 +101,19 @@ class WaistCorrection(Correction):
     trial_errors = (ValueError, RuntimeError)
     retry_set_errors = False
 
-    def __init__(self, measurement):
-        self.measurement = measurement
-        self.reference = measurement.reference
-        self.line = measurement.line
-        self.orbit_tune_feedback = measurement.feedback
-        self.knobs = measurement.knobs
-
-    def acquire(self, *, ideal=False):
-        # This reset must also happen for each of Xdeps' +/- response probes.
-        self.feedback.reset()
-        tw, iterations = self.feedback.correct()
-        check_inner_feedback(iterations)
-        acquisition = Acquisition(tw, ideal=ideal)
-        acquisition.capture_settings(self.line, self.knobs, self.feedback, iterations)
-        return acquisition
+    def measure_response(self):
+        """Use centered Xdeps probes in target order, with the declared knob steps."""
+        try:
+            with self.measurement.ideal_probes():
+                return self.optimizer.build_response().matrix
+        finally:
+            self.feedback.reset()
 
     def set(self, values):
         self.line.set(self.knobs, values)
 
     def measure(self, *, ideal=False):
-        return self.measurement.read(self.acquire(ideal=ideal))
+        return self.measurement.measure(ideal=ideal)
 
     def correct(self, *, report=None):
         """Fit the waist until the physical tolerances are met or improvement stalls."""
@@ -113,22 +170,21 @@ class WaistCorrection(Correction):
         return rows[-1] if rows else None
 
 
+def waist_metrics(measurement, incoming, measured):
+    """BPM beta change is diagnostic and always relative to the incoming machine."""
+    optics = measurement.optics.read(measured.acquisition)
+    metrics = ip_metrics(optics, measurement.reference)
+    bpms = measurement.reference.bpm_indices
+    metrics['bpm_beta_change_rms'] = {
+        k: float(np.sqrt(np.mean((optics[k][bpms] / incoming[k][bpms] - 1.)**2)))
+        for k in ('betx', 'bety')}
+    return metrics
+
+
 def waist_goal(optimizer, measured, *, metrics=None):
     if metrics is None:
         metrics = optimizer.compute_metrics(measured)
     return optimizer.settings.targets_met('waist', metrics)
-
-
-def waist_metrics(optimizer, measured):
-    measurement = optimizer.correction.measurement
-    optics = measurement.optics.read(measured.acquisition)
-    metrics = ip_metrics(optics, measurement.reference)
-    obs = measurement.reference.bpm_indices
-    base = measurement.optics.read(optimizer.correction.initial.acquisition)
-    metrics['bpm_beta_change_rms'] = {
-        k: float(np.sqrt(np.mean((optics[k][obs] / base[k][obs] - 1.)**2)))
-        for k in ('betx', 'bety')}
-    return metrics
 
 
 class WaistMeasurement(Measurement):
@@ -136,14 +192,24 @@ class WaistMeasurement(Measurement):
 
     stage = 'waist'
 
-    def __init__(self, line, reference, feedback, *, optics=None):
+    def __init__(self, line, reference, feedback, *, knobs):
         super().__init__(line, reference=reference.twiss)
         self.reference = reference
         self.feedback = feedback
-        self.optics = optics or IPOpticsMeasurement(line, reference.twiss,
+        self.knobs = knobs
+        self.optics = IPOpticsMeasurement(line, reference.twiss,
             observation_names=reference.twiss.name[reference.bpm_indices])
         self.groups = []
         self.names = []
+
+    def measure(self, *, ideal=False):
+        # Reset before each trial and each +/- probe, including knobs set directly by Xdeps.
+        self.feedback.reset()
+        twiss, iterations = self.feedback.correct()
+        check_inner_feedback(iterations)
+        acquisition = Acquisition(twiss, ideal=ideal)
+        acquisition.capture_settings(self.line, self.knobs, self.feedback, iterations)
+        return self.read(acquisition)
 
     def targets(self, quantity, *, at=None, value, weight):
         """Declare a scalar or one target per observation, in physical units."""
@@ -182,90 +248,16 @@ class WaistMeasurement(Measurement):
                 part = np.log(part)
             parts.append(part)
             errors.append(np.broadcast_to(sigma, part.shape))
-        data = dict(name=self.reference_measurement.name, value=np.concatenate(parts),
+        data = dict(name=np.asarray(self.names), value=np.concatenate(parts),
                     uncertainty=dict(value=np.concatenate(errors)))
         return xt.Table(data, col_names=['name', 'value'])
 
     def run(self, allow_failure=False):
         """Xdeps action entry point, including ideal finite-difference probes."""
-        return self.correction.measure(ideal=self._probe_kwargs is not None)
-
-
-def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, columns=slice(None),
-                               optics=None, ideal=False):
-    """Use identical targets and varies for clean probes and correction on a seed."""
-    measurement = WaistMeasurement(line, reference, feedback, optics=optics)
-
-    # Vary final-focus quadrupoles, with probe steps scaled by length and beta.
-    twiss = reference.twiss
-    circuits = line.metadata['correction_knobs']['optics']
-    vary = []
-    for knob, magnet in zip(circuits['knobs'], circuits['quadrupoles'], strict=True):
-        if re.match(r'(qd0[ab]|qf1[abcd])[lr]\.', magnet):
-            beta = max(twiss['betx', magnet], twiss['bety', magnet])
-            scale = 1e-3 / (float(line[magnet].length) * beta)
-            vary.append(xt.Vary(knob, step=.25 * scale, weight=scale))
-    vary = vary[columns]
-
-    # Read the incoming machine once for all preservation targets.
-    measurement.knobs = [v.name for v in vary]
-    correction = WaistCorrection(measurement)
-    acquisition = Acquisition(initial, ideal=ideal)
-    acquisition.capture_settings(line, correction.knobs, feedback, ())
-    incoming = measurement.optics.read(acquisition)
-
-    # Target the nominal waist while preserving the incoming BPM readings.
-    ips, bpms, norm = reference.ip_indices, reference.bpm_indices, reference.bpm_norm
-    rows = measurement.targets
-    targets = [
-        # Keep tunes and BPM orbit.
-        *rows('qx', value=incoming.qx, weight=1/1e-4),
-        *rows('qy', value=incoming.qy, weight=1/1e-4),
-        *rows('x', at=bpms, value=incoming.x[bpms], weight=1/(2e-6*norm)),
-        *rows('y', at=bpms, value=incoming.y[bpms], weight=1/(2e-6*norm)),
-
-        # Keep adjacent phase advances, including the pair across the ring boundary.
-        *rows('dmux', at=bpms, value=incoming.dmux[bpms], weight=1/(1e-3*norm)),
-        *rows('dmuy', at=bpms, value=incoming.dmuy[bpms], weight=1/(1e-3*norm)),
-
-        # Center the waist and restore nominal beta star in both planes.
-        *rows('alfx', at=ips, value=0., weight=1/.01),
-        *rows('alfy', at=ips, value=0., weight=1/.01),
-        *rows('log_betx', at=ips, value=np.log(twiss.betx[ips]), weight=1/.005),
-        *rows('log_bety', at=ips, value=np.log(twiss.bety[ips]), weight=1/.005),
-
-        # Keep BPM dispersion.
-        *rows('dx', at=bpms, value=incoming.dx[bpms], weight=1/(1e-4*norm)),
-        *rows('dy', at=bpms, value=incoming.dy[bpms], weight=1/(1e-4*norm)),
-    ]
-
-    # Build the optimizer in the same row order as the projected readings.
-    target_values = measurement.reference_measurement = xt.Table(dict(
-        name=np.array(measurement.names), value=np.array([t.value for t in targets])))
-    optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference.twiss, settings=settings, name='IP waist',
-        vary=vary, targets=targets, action_results={measurement: target_values},
-        compute_metrics=waist_metrics, goal=waist_goal)
-    optimizer.reference_measurement = target_values
-    optimizer.rcond = 0.
-    measurement.correction = correction
-    optimizer.correction = correction
-    correction.optimizer = optimizer
-    correction.retain_initial(measurement.read(acquisition))
-    return optimizer
-
-
-def measure_waist_response(optimizer):
-    """Xdeps uses Target order and physical Vary.step for centered differences."""
-    try:
-        with optimizer.correction.measurement.ideal_probes():
-            return optimizer.build_response().matrix
-    finally:
-        optimizer.correction.feedback.reset()
+        return self.measure(ideal=self._probe_kwargs is not None)
 
 
 def waist_probe_sources():
     """Identify the waist declarations and measurements used by nominal probes."""
-    return (WaistMeasurement, WaistCorrection.__init__, WaistCorrection.acquire,
-            WaistCorrection.measure, WaistCorrection.set, check_inner_feedback,
-            build_waist_corr_optimizer, measure_waist_response)
+    return (WaistMeasurement, WaistCorrection.measure_response, check_inner_feedback,
+            build_waist_correction)
