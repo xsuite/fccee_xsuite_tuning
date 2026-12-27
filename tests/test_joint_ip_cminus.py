@@ -196,6 +196,7 @@ def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, m
     assert result is correction.result
     assert correction.history == rows
     assert result['attempts'] == len(rows) == 2
+    assert result['stop_reason'] == 'iteration_limit'
     assert all(row['accepted'] for row in rows)
     assert result['accepted_steps'] == len(proposals) == 2
     assert result['objective'] == correction.objective(correction.measured)
@@ -285,6 +286,65 @@ def skew_problem(machine, *, initial, **options):
     feedback.base = line.twiss()
     return build_chromatic_dy_and_coupling_correction(
         line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
+
+
+def test_skew_continues_after_repair_then_checks_cminus(skew_machine, monkeypatch):
+    _, _, _, _, machine, _ = skew_machine
+    machine.c_minus = .0006
+    correction = skew_problem(skew_machine, initial=.0004, gains=(.5,))
+    # The first half step brings |f1001| below .0003 at higher cost.
+    # The second makes a small improvement from a feasible point.
+    def cost(measured):
+        return 9. if measured is correction.initial else 10. + measured.acquisition.knob_values[0]
+
+    monkeypatch.setattr(correction, 'objective', cost)
+    result = correction.correct()
+    first, second = correction.history
+    assert first['accepted'] and second['accepted']
+    assert first['objective'] > second['objective'] > result['initial_objective']
+    assert result['stop_reason'] == 'small_improvement'
+    assert result['fit_failures'] == []
+    assert result['failures'] == result['verification_failures']
+    assert [(f['observable'], f['delta']) for f in result['failures']] == [('c_minus', 0.)]
+
+
+def test_skew_rejected_gains_restore_trims_and_feedback(skew_machine, monkeypatch):
+    line, _, feedback, _, _, history = skew_machine
+    correction = skew_problem(skew_machine, initial=.0001)
+    trials = []
+
+    def correct_feedback():
+        trials.append(line['skew'])
+        line['feedback'] = len(trials)
+        return line.twiss(), history
+
+    monkeypatch.setattr(feedback, 'correct', correct_feedback)
+    monkeypatch.setattr(correction, '_search_endpoints', lambda m: (np.array([.0001]), dict(success=True)))
+    result = correction.correct()
+    assert result['stop_reason'] == 'stalled'
+    assert result['attempts'] == 1 and result['accepted_steps'] == 0
+    assert result['objective'] == result['initial_objective']
+    assert correction.measured is correction.initial
+    np.testing.assert_allclose(trials, [.0002, .00015, .000125])
+    np.testing.assert_array_equal(line.get(['skew', 'feedback']), [.0001, 0.])
+
+
+def test_skew_direction_checks_repaired_step(skew_machine, monkeypatch):
+    correction = skew_problem(skew_machine, initial=.009, bpm_repair_fractions=(.75,))
+    measured = correction.measured
+    failed = dict(success=False)
+    step = np.array([-.001])
+    info = dict(success=True, bpm_repair_fraction=.75)
+    monkeypatch.setattr(correction, '_search_endpoints', lambda m: (None, failed))
+    monkeypatch.setattr(correction, 'repair_proposal', lambda m, failure: (step, info))
+    np.testing.assert_array_equal(correction.correction_direction(measured), step)
+    dk, solver = correction.correction_direction(measured, return_info=True)
+    np.testing.assert_array_equal(dk, step)
+    assert solver == info
+    step[0] = np.inf
+    for return_info in (False, True):
+        with pytest.raises(ValueError, match='Non-finite correction direction'):
+            correction.correction_direction(measured, return_info=return_info)
 
 
 def test_skew_reload_uses_absolute_waist_limits_without_changing_fit(skew_machine, monkeypatch):
@@ -427,15 +487,21 @@ def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch
     import corr_chromatic_dy_and_coupling as skew
 
     original = skew_problem(skew_machine, initial=.0001)
-    declare = skew.build_chromatic_dy_and_coupling_targets
-    def with_extra_target(measurement, ip_settings):
-        return [*declare(measurement, ip_settings), measurement.target(
-            lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0], .0001, weight=1/.0002, tag='global_cminus')]
-    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_targets', with_extra_target)
+    cls = skew.ChromaticDyAndCouplingCorrection
+    declare = cls._targets_and_constraints_at_momentum
+
+    def with_extra_target(correction, d):
+        targets, constraints = declare(correction, d)
+        if d == 0.:
+            targets.insert(0, correction.measurement.target(
+                lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0], .0001, weight=1/.0002, tag='global_cminus'))
+        return targets, constraints
+
+    monkeypatch.setattr(cls, '_targets_and_constraints_at_momentum', with_extra_target)
     changed = skew_problem(skew_machine, initial=.0001)
     assert changed.spec['projection_sha256'] != original.spec['projection_sha256']
     assert changed.optimizer.n_objectives == original.optimizer.n_objectives + 2
-    np.testing.assert_array_equal(changed.optimizer.response.matrix[:-2], original.optimizer.response.matrix)
+    np.testing.assert_array_equal(changed.optimizer.response.matrix[2:], original.optimizer.response.matrix)
     assert changed.objective(changed.measured) == pytest.approx(original.objective(original.measured) + .5)
 
 
@@ -443,9 +509,14 @@ def test_skew_predictions_follow_optimizer_row_order(skew_machine, monkeypatch):
     import corr_chromatic_dy_and_coupling as skew
 
     original = skew_problem(skew_machine, initial=.009)
-    declare = skew.build_chromatic_dy_and_coupling_targets
-    monkeypatch.setattr(skew, 'build_chromatic_dy_and_coupling_targets',
-                        lambda *args: declare(*args)[::-1])
+    cls = skew.ChromaticDyAndCouplingCorrection
+    declare = cls._targets_and_constraints_at_momentum
+
+    def reverse_targets(correction, d):
+        targets, constraints = declare(correction, d)
+        return targets[::-1], constraints
+
+    monkeypatch.setattr(cls, '_targets_and_constraints_at_momentum', reverse_targets)
     reordered = skew_problem(skew_machine, initial=.009)
 
     # Reorder whole blocks while keeping components within each block in physical order.

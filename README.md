@@ -459,6 +459,19 @@ responses and check that a step from a saved reading follows the new fit.
   For example, a skew target reads the IP displacement at offset `d` as
   `m[d].y[ip] - m[0.].y[ip]`. The optimizer puts objective rows first and
   appends distinct constraint-only rows in first-use order.
+- **Skew quadrupoles** use `correct` and `is_accepted` at the top of
+  [corr_chromatic_dy_and_coupling.py](corr_chromatic_dy_and_coupling.py).
+  A gain that restores feasibility can increase the cost. In
+  `_targets_and_constraints_at_momentum`, the same four BPM RDT vectors
+  enter the objective, the two RMS limits and the C⁻ prediction. Rerun
+  [100c](100c_prepare_ip_responses.py) after changing these declarations.
+- **Normal quadrupoles** use `ChromaticOpticsCorrection.correct` and
+  `is_accepted` at the top of [corr_chromatic_optics.py](corr_chromatic_optics.py).
+  Edit `_targets_and_constraints_at_momentum` to change the fit at each
+  offset. For example, to also minimize off-momentum Dy, change the local
+  `dy` target from `value=None` to `value=0.` and add `targets.append(dy)`.
+  Its RMS constraint will share the same response rows. Rerun
+  [100d](100d_prepare_off_momentum_responses.py) after editing the fit.
 - **New observables** may need a [measurement](measurement.py) and
   a derivative. Add instrument effects in `_apply_systematics` or
   `_apply_noise`. Global defaults use 1 µm BPM noise, 0.0001 turns of

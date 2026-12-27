@@ -75,7 +75,7 @@ def orbit_response_data(reference_dir):
 # These declarations also affect every nominal IP response probe.
 FEEDBACK_SOURCES = (FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback,
                     Correction.apply_step, Correction.correction_direction, Correction._fit_options,
-                    Correction._propose, Correction._direction, CorrectionOptimizer.correction_direction,
+                    Correction._direction, CorrectionOptimizer.correction_direction,
                     *orbit_feedback_sources(),
                     orbit_response_data, build_orbit_corr_optimizer, build_tune_corr_optimizer)
 
@@ -131,12 +131,11 @@ def skew_implementation():
 
 def chromatic_optics_implementation():
     """Check probe definitions before starting a seed and the actual layout at binding."""
-    from corr_chromatic_optics import (build_chromatic_optics_targets,
-                                       build_chromatic_optics_vary, build_chromatic_optics_constraints)
+    from corr_chromatic_optics import build_chromatic_optics_vary
     return chromatic_probe_fingerprint(
         ChromaticOpticsCorrection.__init__, ChromaticOpticsCorrection.set,
-        _optics_columns,
-        build_chromatic_optics_targets, build_chromatic_optics_vary, build_chromatic_optics_constraints)
+        build_chromatic_optics_vary, ChromaticOpticsCorrection._targets_and_constraints_at_momentum,
+        _optics_columns)
 
 
 def ip_directory(directory, settings):

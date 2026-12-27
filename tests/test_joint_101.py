@@ -723,26 +723,19 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
 def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     import xtrack as xt
     from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingCorrection,
-        MultiMomentumMeasurement, ChromaticDyAndCouplingSettings,
-        build_chromatic_dy_and_coupling_constraints)
+        MultiMomentumMeasurement, ChromaticDyAndCouplingSettings)
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.preservation_limits = skew_preservation_settings(commissioning_ip_settings(),
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
-    ev.line = None
-    ev.momentum_offsets = ()
     twiss = xt.Table(dict(name=np.array(['ip']), betx=np.array([.4]), bety=np.array([.0008])))
     ev.reference = SimpleNamespace(ip_indices=np.array([0]), bpm_indices=[0], twiss=twiss, bpm_norm=1.)
-    keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
-            'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
     ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
     ev.initial = {0.: SimpleNamespace(qx=170.13, qy=138.2)}
-    keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
+    ev.measurement = object.__new__(MultiMomentumMeasurement)
+    ev.measurement.reference, ev.measurement.initial = ev.reference, ev.initial
     with np.errstate(all='raise'):
-        measurement = object.__new__(MultiMomentumMeasurement)
-        measurement.reference, measurement.initial = ev.reference, ev.initial
-        targets = {key: measurement.target(lambda t: 0., value=0., tag=key) for key in keys}
-        limits = {c.tag: c for c in build_chromatic_dy_and_coupling_constraints(
-            measurement, targets, ev.settings, ev.preservation_limits)}
+        _, constraints = ev._targets_and_constraints_at_momentum(0.)
+    limits = {c.tag: c for c in constraints}
     for name in ('ip_alfx', 'ip_alfy'):
         assert limits[name].limit[0] == pytest.approx(.039)
     for key in ('betx', 'bety'):

@@ -6,16 +6,27 @@ import pytest
 
 from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPOrbitTuneFeedback
 from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings,
-                                             ChromaticDyAndCouplingCorrection, improves)
+                                             ChromaticDyAndCouplingCorrection)
+
+
+def accepts_trial(previous, trial, old_violation, violation, cost, trial_cost):
+    """Exercise the stage's decision with controlled measured failures and costs."""
+    current = SimpleNamespace(issues=previous, violation=old_violation, cost=cost)
+    candidate = SimpleNamespace(issues=trial, violation=violation, cost=trial_cost)
+    correction = SimpleNamespace(validate_measurement=lambda m: None,
+                                 check_goals=lambda m, **kw: m.issues,
+                                 violations=lambda m: [m.violation],
+                                 objective=lambda m: m.cost)
+    return ChromaticDyAndCouplingCorrection.is_accepted(correction, candidate, current)
 
 
 def test_feasibility_and_finite_objective():
     old = [dict(observable='max_ip_dy_m', delta=0., value=4.)]
-    assert improves(old, [dict(old[0], value=2.)], 3, 1, 10, 7)
-    assert not improves(old, [dict(observable='dy_rms_m', delta=0.)], 3, 1, 10, 7)
-    assert improves(old, [], 3, 0, 10, 11)
-    assert not improves([], old, 0, 3, 10, 5)
-    assert not improves(old, [], 3, 0, 10, np.nan)
+    assert accepts_trial(old, [dict(old[0], value=2.)], 3, 1, 10, 7)
+    assert not accepts_trial(old, [dict(observable='dy_rms_m', delta=0.)], 3, 1, 10, 7)
+    assert accepts_trial(old, [], 3, 0, 10, 11)
+    assert not accepts_trial([], old, 0, 3, 10, 5)
+    assert not accepts_trial(old, [], 3, 0, 10, np.nan)
 
 
 def test_chromatic_vary_controls_probe_order_steps_and_restoration():
@@ -91,19 +102,21 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
 def test_joint_repair_only_trades_skew_violations_before_feasibility():
     old = [dict(observable='max_ip_f1001', delta=0.)]
     trial = [dict(observable='c_minus', delta=0.)]
-    assert improves(old, trial, 5., 2., 10., 7.)
-    assert not improves(old, trial, 5., 6., 10., 7.)
-    assert not improves([], trial, 0., 2., 10., 7.)
+    assert accepts_trial(old, trial, 5., 2., 10., 7.)
+    assert not accepts_trial(old, trial, 5., 6., 10., 7.)
+    assert not accepts_trial(old, trial, 5., .999 * 5., 10., 7.)
+    assert not accepts_trial(old, trial, 5., 2., 10., 10.)
+    assert not accepts_trial([], trial, 0., 2., 10., 7.)
     for name, delta in [('max_ip_beta_relative_error', 0.), ('dy_rms_m', 0.), ('c_minus', -.006)]:
-        assert not improves(old, [dict(observable=name, delta=delta)], 5., 2., 10., 7.)
+        assert not accepts_trial(old, [dict(observable=name, delta=delta)], 5., 2., 10., 7.)
 
 
 def test_skew_repair_respects_momentum_and_ignores_diagnostic_text():
     old = [dict(observable='betx_error_rms', delta=-.003, message='same')]
     for observable in ('bpm_f1001_rms', 'bpm_f1010_rms'):
-        assert improves(old, [dict(observable=observable, delta=.006)], 5., 2., 10., 7.)
-    assert improves(old, [dict(old[0], message='changed')], 5., 2., 10., 7.)
-    assert not improves(old, [dict(old[0], delta=.003)], 5., 2., 10., 7.)
+        assert accepts_trial(old, [dict(observable=observable, delta=.006)], 5., 2., 10., 7.)
+    assert accepts_trial(old, [dict(old[0], message='changed')], 5., 2., 10., 7.)
+    assert not accepts_trial(old, [dict(old[0], delta=.003)], 5., 2., 10., 7.)
 
 
 def feedback_example(drift):

@@ -1,6 +1,8 @@
-"""Chromatic Dy and coupling correction starting at the IP waist checkpoint.
+"""Correct vertical dispersion and coupling with skew quadrupoles.
 
-100c and 101 share one set of target, vary and constraint declarations.
+Preserve the incoming waist and orbit. At each momentum, predict C- from
+the BPM RDTs and use their measured RMS limits to select a gain.
+Check C- on the retained scan and absolute IP goals on the reloaded machine.
 """
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -27,146 +29,6 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
-class ChromaticDyAndCouplingSettings:
-    max_iterations: int = 6
-    gains: tuple = (1., .5, .25)
-    step_limit: float = 20.
-    # Leave room for model errors at the active IP skew constraints.
-    skew_margin: float = .15
-    # (absolute momentum offset, BPM RMS |f1001| limit, BPM RMS |f1010| limit)
-    bpm_rdt_limits: tuple = ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))
-    phase_margin: float = .03
-    minimum_relative_improvement: float = .001
-    dy_limit_m: float = .003
-    feedback: IPFeedbackSettings = CHROMATIC_FEEDBACK
-    # Recovery only, after both standard endpoint searches fail.
-    bpm_repair_fractions: tuple = ()
-
-    def __post_init__(self):
-        if not all(0 < f <= 1 for f in self.bpm_repair_fractions):
-            raise ValueError('BPM repair requires fractions in (0, 1]')
-        if not self.bpm_rdt_limits or not 0 <= self.phase_margin < 1:
-            raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
-        offsets = set()
-        for d, a, b in self.bpm_rdt_limits:
-            if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
-                raise ValueError('Invalid BPM RDT limits')
-            offsets.add(d)
-        if (self.max_iterations < 1 or not self.gains
-                or not all(0 < g <= 1 for g in self.gains)
-                or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
-                or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
-            raise ValueError('Invalid chromatic Dy and coupling settings')
-
-
-def skew_preservation_settings(ip_settings, incoming):
-    """Freeze the skew guard at the measured waist, keeping the 101 targets intact."""
-    alpha = incoming['max_ip_alpha']
-    beta = incoming['max_ip_beta_relative_error']
-    require_finite([alpha, beta], 'incoming waist')
-    return replace(ip_settings,
-        waist_alpha_tolerance=max(ip_settings.waist_alpha_tolerance, alpha) + .001,
-        waist_beta_relative_tolerance=max(ip_settings.waist_beta_relative_tolerance, beta) + .0001)
-
-
-def build_chromatic_dy_and_coupling_correction(line, reference, feedback, ip_settings, settings, *, response, spec):
-    """Preserve the incoming waist during the fit and report against absolute IP goals."""
-    correction = ChromaticDyAndCouplingCorrection(line, reference, feedback, ip_settings, settings, spec=spec)
-
-    correction.optimizer.set_response(response['matrix'])
-
-    # Keep the measured limits, then tighten only the optimizer's bound copies.
-    correction.constraint_groups = []
-    for constraint in correction.optimizer.constraints:
-        if constraint.kind == 'callable':
-            continue
-        correction.constraint_groups.extend(dict(name=constraint.tag, **g) for g in constraint.groups())
-        if constraint.tag in ('ip_dy', 'f1001', 'f1010'):
-            constraint.limit = constraint.limit * (1 - settings.skew_margin)
-    return correction
-
-
-# Measurement and fit declarations shared by preparation and commissioning.
-
-def build_chromatic_dy_and_coupling_vary(line, reference):
-    """Scale each skew trim by the beta functions at its first magnet."""
-    coupling = line.metadata['correction_knobs']['coupling']
-    vary = []
-    for knob, group in zip(coupling['knobs'], coupling['magnet_groups'], strict=True):
-        magnet = group[0]
-        if magnet.startswith(('sdy', 'sdm', 'sfm', 'sfx', 'scrab')):
-            scale = 1e-3 / np.sqrt(reference['betx', magnet] * reference['bety', magnet])
-            vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
-    return vary
-
-
-def build_chromatic_dy_and_coupling_targets(measurement, ip_settings):
-    """Fit physical readings with weight 1/scale. Preserve the incoming BPM Dy."""
-    ref = measurement.reference
-    bpm, norm = ref.bpm_indices, ref.bpm_norm
-    beta = ref.twiss.bety[ref.ip_indices]
-    emittance = ip_settings.vertical_reference_emittance
-    target = measurement.target
-    objective = on_momentum_targets(measurement, match_ip=True)
-    ip = ref.ip_indices
-    for d in measurement.momentum_offsets:
-        clean = measurement.reference_optics[d]
-        prefix = f'off_{d:+.4f}_'
-        objective.append(target(lambda m, d=d: m[d].dy[bpm], 0., weight=1/(.003*norm), tag=prefix+'dy'))
-        # IP displacements relative to the synchronous orbit, in half beam sizes.
-        for key, scales in [('y', .5*np.sqrt(beta*emittance)), ('py', .5*np.sqrt(emittance/beta))]:
-            def shift(m, d=d, key=key):
-                return m[d][key][ip] - m[0.][key][ip]
-            objective.append(target(shift, 0., weight=1/scales, labels=ref.twiss.name[ip], tag=prefix+'ip_'+key))
-        objective.extend(coupling_targets(measurement, d, .003, .003*norm, 0.))
-        for key in ('betx', 'bety'):
-            objective.append(target(lambda m, d=d, k=key: np.log(m[d][k][bpm]),
-                                    np.log(clean[key][bpm]), weight=1/(.01*norm), tag=prefix+'log_'+key))
-    return objective
-
-
-def build_chromatic_dy_and_coupling_constraints(measurement, targets, settings, ip):
-    """Physical bounds before applying prediction margins to the IP skew limits."""
-    limits = ip_constraints(measurement, targets, ip)
-    limits.append(Constraint.rms(targets['bpm_dy'], limit=settings.dy_limit_m, tag='bpm_dy'))
-
-    bounds = {d: (a, b) for d, a, b in settings.bpm_rdt_limits}
-    for d, tw in measurement.initial.items():
-        prefix = f'off_{d:+.4f}_' if d else ''
-        if abs(d) not in bounds:
-            raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
-        components = []
-        for key, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
-            name = prefix+'bpm_'+key
-            pair = [targets[name+'_real'], targets[name+'_imag']]
-            # RMS of a complex RDT divides by the number of BPMs.
-            limits.append(Constraint.norm(pair, limit=limit*measurement.reference.bpm_norm, tag=name))
-            components.extend(pair)
-        limit = ip.off_c_minus_limit(tw.c_minus) if d else ip.c_minus_tolerance
-        phase = BPMCoupling(tw)
-        limits.append(Constraint.from_callable(components, function=phase,
-            gradient=phase.gradient, upper=limit*(1-settings.phase_margin), tag=f'{d:+.4f}'))
-    return limits
-
-
-def improves(previous, trial, old_violation, violation, cost, trial_cost):
-    """Prefer feasibility. During repair, require lower cost and less violation."""
-    if not np.isfinite(trial_cost):
-        return False
-    if not trial:
-        return bool(previous) or trial_cost < cost
-    if not previous or not (violation < .999 * old_violation and trial_cost < cost):
-        return False
-
-    # Skew errors can trade against each other. A new waist or optics miss
-    # is forbidden even if the same observable already failed at another offset.
-    allowed = {(issue['observable'], issue['delta']) for issue in previous}
-    allowed.update((name, 0.) for name in ('c_minus', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
-    return all(issue['observable'] in ('bpm_f1001_rms', 'bpm_f1010_rms')
-               or (issue['observable'], issue['delta']) in allowed for issue in trial)
-
-
 class ChromaticDyAndCouplingCorrection(Correction):
     """Use identical cached rows for the first IP fit and later refinement."""
 
@@ -190,12 +52,14 @@ class ChromaticDyAndCouplingCorrection(Correction):
             line, reference, feedback, offsets=self.momentum_offsets, knobs=self.knobs, nominal=nominal,
             check_feedback=None if feedback.settings.joint else check_inner_feedback)
         self.reference_optics = measurement.reference_optics
-
-        # Declare the objective and physical bounds before applying solver margins.
-        self.targets = build_chromatic_dy_and_coupling_targets(measurement, ip_settings)
-        self.constraints = build_chromatic_dy_and_coupling_constraints(
-            measurement, {t.tag: t for t in self.targets}, settings, self.preservation_limits)
         self.retain_initial(measurement.initial)
+
+        self.targets, self.constraints = [], []
+        for delta in (0., *self.momentum_offsets):
+            targets, constraints = self._targets_and_constraints_at_momentum(delta)
+            self.targets.extend(targets)
+            self.constraints.extend(constraints)
+
         self.optimizer = CorrectionOptimizer(
             line=line, name='Chromatic Dy and coupling', reference_twiss=self.initial.twiss, settings=settings,
             vary=self.vary, targets=self.targets, constraints=self.constraints,
@@ -204,20 +68,55 @@ class ChromaticDyAndCouplingCorrection(Correction):
             compute_metrics=lambda opt, measured: self.metrics(measured))
         self.spec = chromatic_response_spec(self, 'chromatic_dy_and_coupling', spec)
 
-    def set(self, values):
-        self.feedback.reset()
-        self.line.set(self.knobs, values)
+    def correct(self, *, report=None):
+        """Reuse the waist scan, which already includes orbit and tune feedback."""
+        started = perf_counter()
+        self.validate_measurement()
+        self.fit_issues = self.check_goals(verify_c_minus=False)
+        self._reset_iterations()
+        initial_cost = self.retained_objective = self.objective(self.measured)
+        self.retained_metrics = self.metrics(self.measured)
 
-    def measure(self, *, ideal=False):
-        return self.measurement.measure(ideal=ideal)
+        for iteration in range(self.settings.max_iterations):
+            previous = self.retained_objective
+            was_feasible = not self.fit_issues
+            self.iterations_attempted += 1
+            self.direction, solver = self.correction_direction(self.measured, return_info=True)
+            if self.direction is None:
+                accepted, trials = False, []
+            else:
+                # Keep the first gain passing is_accepted, or restore trims and feedback.
+                accepted, trials = self.scan_gains(self.direction, iteration_cost=previous)
 
-    # Measured goals and acceptance
+            if accepted:
+                self.accepted_steps += 1
+                self.fit_issues = trials[-1]['failures']
+            row = dict(iteration=iteration, accepted=accepted, accepted_steps=self.accepted_steps,
+                       objective=self.retained_objective, metrics=self.retained_metrics,
+                       solver=solver, trials=trials, failures=self.fit_issues,
+                       elapsed_s=perf_counter() - started)
+            self.history.append(row)
+            if report is not None:
+                report(row)
 
-    def check_goals(self, measured=None, *, verify_c_minus=True, absolute=False):
-        """Return measured issues against the incoming waist or the absolute IP limits."""
-        limits = self.ip_settings if absolute else self.preservation_limits
-        return target_issues('chromatic_dy_and_coupling', self.metrics(measured), limits,
-                             self.settings, self.metrics(self.initial), verify_c_minus=verify_c_minus)
+            if not accepted:
+                reason = 'no_feasible_proposal' if self.direction is None else 'stalled'
+                break
+            # A step that restores feasibility can increase the cost. Continue from it.
+            threshold = self.settings.minimum_relative_improvement * max(1., previous)
+            if was_feasible and previous - self.retained_objective < threshold:
+                reason = 'small_improvement'
+                break
+        else:
+            reason = 'iteration_limit'
+
+        # Gain decisions use the BPM RDTs. Now check measured C- independently.
+        result = self._result(initial_cost, reason)
+        verification = self.check_goals()
+        coupling = [issue for issue in verification if issue['observable'] == 'c_minus']
+        result.update(fit_failures=self.fit_issues, verification_failures=verification,
+                      failures=self.fit_issues + coupling, metrics=self.retained_metrics)
+        return result
 
     def is_accepted(self, candidate, measured, *, current_cost=None, current_issues=None,
                     return_info=False):
@@ -230,12 +129,107 @@ class ChromaticDyAndCouplingCorrection(Correction):
         cost = self.objective(candidate)
         failures = self.check_goals(candidate, verify_c_minus=False)
         violation = np.linalg.norm(self.violations(candidate))
-        previous = np.linalg.norm(self.violations(measured)) if current_issues else 0.
-        accepted = improves(current_issues, failures, previous, violation, current_cost, cost)
+
+        if not np.isfinite(cost):
+            accepted = False
+        elif not failures:
+            # Becoming feasible takes priority over reducing the objective.
+            accepted = bool(current_issues) or cost < current_cost
+        elif current_issues and cost < current_cost:
+            # During partial repair, skew errors may trade against each other.
+            # No new waist or optics miss is allowed at any momentum.
+            previous = np.linalg.norm(self.violations(measured))
+            allowed = {(issue['observable'], issue['delta']) for issue in current_issues}
+            allowed.update((name, 0.) for name in ('c_minus', 'max_ip_f1001', 'max_ip_f1010', 'max_ip_dy_m'))
+            accepted = violation < .999 * previous and all(
+                issue['observable'] in ('bpm_f1001_rms', 'bpm_f1010_rms')
+                or (issue['observable'], issue['delta']) in allowed for issue in failures)
+        else:
+            accepted = False
+
         if return_info:
             return bool(accepted), dict(objective=cost, metrics=self.metrics(candidate),
                                         failures=failures, violation=violation)
         return bool(accepted)
+
+    def correction_direction(self, measured, *, return_info=False):
+        """Freeze tune splits through both endpoint searches and all gain trials."""
+        for d, tw in measured.items():
+            self.optimizer.constraints[f'{d:+.4f}'].function.update_tunes(tw)
+        step, info = self._search_endpoints(measured)
+        if step is None and self.settings.bpm_repair_fractions:
+            step, info = self.repair_proposal(measured, info)
+        if step is None:
+            if return_info:
+                return None, info
+            raise RuntimeError(f'No feasible {self.optimizer.name} proposal')
+        if not np.all(np.isfinite(step)):
+            raise ValueError('Non-finite correction direction')
+        return (step, info) if return_info else step
+
+    # The same declarations drive 100c and 101.
+
+    def _targets_and_constraints_at_momentum(self, d):
+        """Use the same physical targets for nominal probes, correction and bounds."""
+        ref, cfg = self.reference, self.settings
+        ip, bpm, norm = ref.ip_indices, ref.bpm_indices, ref.bpm_norm
+        target = self.measurement.target
+        incoming = self.initial[d]
+        limits = self.preservation_limits
+        prefix = f'off_{d:+.4f}_' if d else ''
+
+        if d == 0.:
+            # Match the IP waist, Dy and coupling while preserving the incoming BPM Dy.
+            targets = on_momentum_targets(self.measurement, match_ip=True)
+        else:
+            # Measure IP shifts from the synchronous orbit in half beam sizes.
+            clean = self.reference_optics[d]
+            beta = ref.twiss.bety[ip]
+            emittance = self.ip_settings.vertical_reference_emittance
+            sigma_y = np.sqrt(beta * emittance)
+            sigma_py = np.sqrt(emittance / beta)
+            targets = [
+                target(lambda m: m[d].dy[bpm], 0., weight=1/(.003*norm), tag=prefix+'dy'),
+                target(lambda m: m[d].y[ip] - m[0.].y[ip], 0., weight=1/(.5*sigma_y),
+                       labels=ref.twiss.name[ip], tag=prefix+'ip_y'),
+                target(lambda m: m[d].py[ip] - m[0.].py[ip], 0., weight=1/(.5*sigma_py),
+                       labels=ref.twiss.name[ip], tag=prefix+'ip_py'),
+                *coupling_targets(self.measurement, d, .003, .003*norm, 0.),
+            ]
+            for key in ('betx', 'bety'):
+                targets.append(target(lambda m, k=key: np.log(m[d][k][bpm]), np.log(clean[key][bpm]),
+                                      weight=1/(.01*norm), tag=prefix+'log_'+key))
+
+        by_tag = {t.tag: t for t in targets}
+        constraints = []
+        if d == 0.:
+            constraints = ip_constraints(self.measurement, by_tag, limits)
+            constraints.append(Constraint.rms(by_tag['bpm_dy'], limit=cfg.dy_limit_m, tag='bpm_dy'))
+
+        # The same four BPM vectors give the two complex RMS bounds and the C- prediction.
+        bounds = {offset: (a, b) for offset, a, b in cfg.bpm_rdt_limits}
+        if abs(d) not in bounds:
+            raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
+        components = []
+        for key, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
+            name = prefix+'bpm_'+key
+            pair = [by_tag[name+'_real'], by_tag[name+'_imag']]
+            constraints.append(Constraint.norm(pair, limit=limit*norm, tag=name))
+            components.extend(pair)
+
+        limit = limits.off_c_minus_limit(incoming.c_minus) if d else limits.c_minus_tolerance
+        phase = BPMCoupling(incoming)
+        constraints.append(Constraint.from_callable(components, function=phase, gradient=phase.gradient,
+                           upper=limit*(1-cfg.phase_margin), tag=f'{d:+.4f}'))
+        return targets, constraints
+
+    # Measured limits and independent checkpoint validation
+
+    def check_goals(self, measured=None, *, verify_c_minus=True, absolute=False):
+        """Return measured issues against the incoming waist or the absolute IP limits."""
+        limits = self.ip_settings if absolute else self.preservation_limits
+        return target_issues('chromatic_dy_and_coupling', self.metrics(measured), limits,
+                             self.settings, self.metrics(self.initial), verify_c_minus=verify_c_minus)
 
     def validate_measurement(self, measured=None):
         measured = self.measured if measured is None else measured
@@ -286,35 +280,14 @@ class ChromaticDyAndCouplingCorrection(Correction):
         measured.metrics = result
         return result
 
-    # Iteration, stopping criteria and diagnostics
+    # Gain trials and prediction diagnostics
 
-    def correct(self, *, report=None):
-        """Use BPM RDTs for gain selection, then verify C- on the retained machine."""
-        self._started = perf_counter()
-        self.validate_measurement()
-        self.fit_issues = self.check_goals(verify_c_minus=False)
-        # The initial waist scan already includes feedback. Verify C- after minimization.
-        self._reset_iterations()
-        result = self._iterate(max_iterations=self.settings.max_iterations, stop_on_goal=False,
-                               initial_objective=self.objective(self.measured), report=report)
-        verification = self.check_goals()
-        # Report the gain checks first, followed by the independent C- check.
-        coupling = [issue for issue in verification if issue['observable'] == 'c_minus']
-        result.update(fit_failures=self.fit_issues, verification_failures=verification,
-                      failures=self.fit_issues + coupling, metrics=self.retained_metrics)
-        return result
+    def set(self, values):
+        self.feedback.reset()
+        self.line.set(self.knobs, values)
 
-    def _finish_step(self, row, solver, previous):
-        was_feasible = not self.fit_issues
-        if row['accepted']:
-            self.fit_issues = row['trials'][-1]['failures']
-        row.update(solver=solver, failures=self.fit_issues,
-                   elapsed_s=perf_counter() - self._started)
-        if self.direction is None:
-            return 'no_feasible_proposal'
-        threshold = self.settings.minimum_relative_improvement * max(1., previous)
-        if row['accepted'] and was_feasible and previous - row['objective'] < threshold:
-            return 'small_improvement'
+    def measure(self, *, ideal=False):
+        return self.measurement.measure(ideal=ideal)
 
     def _scan_options(self, dk, current_cost):
         """Compare the frozen model and measured coupling at each gain."""
@@ -342,15 +315,6 @@ class ChromaticDyAndCouplingCorrection(Correction):
 
     # Constrained step and skew recovery
 
-    def _propose(self, measured):
-        """Freeze tune splits through both endpoint searches and all gain trials."""
-        for d, tw in measured.items():
-            self.optimizer.constraints[f'{d:+.4f}'].function.update_tunes(tw)
-        step, info = self._search_endpoints(measured)
-        if step is None and self.settings.bpm_repair_fractions:
-            return self.repair_proposal(measured, info)
-        return step, info
-
     def _search_endpoints(self, measured):
         """Try a longer feasible step only if the standard bound blocks the solve."""
         limit = self.settings.step_limit
@@ -371,7 +335,9 @@ class ChromaticDyAndCouplingCorrection(Correction):
     def _solve_endpoint(self, measured, bound):
         """Solve at one bound, checking feasibility before accepting a warning."""
         optimizer = self.optimizer
-        dk, info = self._constrained_step(measured, bound)
+        dk, info = optimizer.compute_constrained_lstsq_step(
+            action_results=[measured], max_scaled_step=bound, return_info=True,
+            **self._fit_options(measured))
         info['active_offsets'] = info.pop('active_constraints')
         if info.get('rejected'):
             info['rejected'] = 'Nonlinear C- constraints'
@@ -416,6 +382,45 @@ class ChromaticDyAndCouplingCorrection(Correction):
         values = self.optimizer.response_values(measured)
         return np.array([max(0., _distance(values, g)/g['radius'] - 1.)
                          for g in self.constraint_groups])
+
+
+def skew_preservation_settings(ip_settings, incoming):
+    """Freeze the skew guard at the measured waist, keeping the 101 targets intact."""
+    alpha = incoming['max_ip_alpha']
+    beta = incoming['max_ip_beta_relative_error']
+    require_finite([alpha, beta], 'incoming waist')
+    return replace(ip_settings,
+        waist_alpha_tolerance=max(ip_settings.waist_alpha_tolerance, alpha) + .001,
+        waist_beta_relative_tolerance=max(ip_settings.waist_beta_relative_tolerance, beta) + .0001)
+
+
+def build_chromatic_dy_and_coupling_correction(line, reference, feedback, ip_settings, settings, *, response, spec):
+    """Preserve the incoming waist during the fit and report against absolute IP goals."""
+    correction = ChromaticDyAndCouplingCorrection(line, reference, feedback, ip_settings, settings, spec=spec)
+
+    correction.optimizer.set_response(response['matrix'])
+
+    # Keep the measured limits, then tighten only the optimizer's bound copies.
+    correction.constraint_groups = []
+    for constraint in correction.optimizer.constraints:
+        if constraint.kind == 'callable':
+            continue
+        correction.constraint_groups.extend(dict(name=constraint.tag, **g) for g in constraint.groups())
+        if constraint.tag in ('ip_dy', 'f1001', 'f1010'):
+            constraint.limit = constraint.limit * (1 - settings.skew_margin)
+    return correction
+
+
+def build_chromatic_dy_and_coupling_vary(line, reference):
+    """Scale each skew trim by the beta functions at its first magnet."""
+    coupling = line.metadata['correction_knobs']['coupling']
+    vary = []
+    for knob, group in zip(coupling['knobs'], coupling['magnet_groups'], strict=True):
+        magnet = group[0]
+        if magnet.startswith(('sdy', 'sdm', 'sfm', 'sfx', 'scrab')):
+            scale = 1e-3 / np.sqrt(reference['betx', magnet] * reference['bety', magnet])
+            vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
+    return vary
 
 
 def _distance(values, group):
@@ -468,9 +473,42 @@ class BPMCoupling:
         return np.concatenate([dx, dy + dz, -dx, dz - dy])
 
 
+@dataclass(frozen=True)
+class ChromaticDyAndCouplingSettings:
+    max_iterations: int = 6
+    gains: tuple = (1., .5, .25)
+    step_limit: float = 20.
+    # Leave room for model errors at the active IP skew constraints.
+    skew_margin: float = .15
+    # (absolute momentum offset, BPM RMS |f1001| limit, BPM RMS |f1010| limit)
+    bpm_rdt_limits: tuple = ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))
+    phase_margin: float = .03
+    minimum_relative_improvement: float = .001
+    dy_limit_m: float = .003
+    feedback: IPFeedbackSettings = CHROMATIC_FEEDBACK
+    # Recovery only, after both standard endpoint searches fail.
+    bpm_repair_fractions: tuple = ()
+
+    def __post_init__(self):
+        if not all(0 < f <= 1 for f in self.bpm_repair_fractions):
+            raise ValueError('BPM repair requires fractions in (0, 1]')
+        if not self.bpm_rdt_limits or not 0 <= self.phase_margin < 1:
+            raise ValueError('Phase prediction requires fixed RDT bounds and a margin in [0, 1)')
+        offsets = set()
+        for d, a, b in self.bpm_rdt_limits:
+            if not np.isfinite([d, a, b]).all() or d < 0 or min(a, b) <= 0 or d in offsets:
+                raise ValueError('Invalid BPM RDT limits')
+            offsets.add(d)
+        if (self.max_iterations < 1 or not self.gains
+                or not all(0 < g <= 1 for g in self.gains)
+                or not 0 <= self.skew_margin < 1 or self.step_limit <= 0
+                or self.minimum_relative_improvement < 0 or self.dy_limit_m <= 0):
+            raise ValueError('Invalid chromatic Dy and coupling settings')
+
+
 def skew_probe_sources():
     """Identify the chromatic Dy and coupling model used during calibration."""
-    return (ChromaticDyAndCouplingCorrection.__init__,
-            ChromaticDyAndCouplingCorrection.set, build_chromatic_dy_and_coupling_targets,
-            build_chromatic_dy_and_coupling_vary, build_chromatic_dy_and_coupling_constraints,
+    return (ChromaticDyAndCouplingCorrection.__init__, ChromaticDyAndCouplingCorrection.set,
+            build_chromatic_dy_and_coupling_vary,
+            ChromaticDyAndCouplingCorrection._targets_and_constraints_at_momentum,
             check_inner_feedback)

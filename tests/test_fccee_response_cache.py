@@ -158,8 +158,13 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
     baseline = keys()
     monkeypatch.setattr(waist.WaistCorrection, '_finish_step', changed)
     monkeypatch.setattr(waist, 'waist_metrics', changed)
+    monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, 'correct', changed)
+    monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, 'correction_direction', changed)
     monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, 'is_accepted', changed)
     monkeypatch.setattr(optics.ChromaticOpticsCorrection, 'metrics', changed)
+    monkeypatch.setattr(optics.ChromaticOpticsCorrection, 'correct', changed)
+    monkeypatch.setattr(optics.ChromaticOpticsCorrection, 'correction_direction', changed)
+    monkeypatch.setattr(optics.ChromaticOpticsCorrection, 'is_accepted', changed)
     monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, 'metrics', changed)
     monkeypatch.setattr(refs.MultiMomentumMeasurement, 'measure_checkpoint', changed)
     monkeypatch.setattr(refs.MultiMomentumMeasurement, 'validation_twiss', changed)
@@ -170,6 +175,9 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
             (0, waist, 'build_waist_targets'),
             (0, waist.WaistCorrection, 'measure_response'),
             (1, skew, 'build_chromatic_dy_and_coupling_vary'),
+            (1, skew.ChromaticDyAndCouplingCorrection, '_targets_and_constraints_at_momentum'),
+            (2, optics.ChromaticOpticsCorrection, '_targets_and_constraints_at_momentum'),
+            (2, optics, 'build_chromatic_optics_vary'),
             (2, refs, '_optics_columns')]:
         with monkeypatch.context() as patch:
             patch.setattr(module, name, changed)

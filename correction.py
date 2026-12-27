@@ -150,21 +150,13 @@ class Correction:
 
     def correction_direction(self, measured, *, return_info=False):
         """Propose physical increments without installing them on the line."""
-        dk, info = self._propose(measured)
+        dk = self._direction(measured)
         if dk is None:
             if not return_info:
                 raise RuntimeError(f'No feasible {self.optimizer.name} proposal')
         elif not np.all(np.isfinite(dk)):
             raise ValueError('Non-finite correction direction')
-        return (dk, info) if return_info else dk
-
-    def _propose(self, measured):
-        return self._direction(measured), None
-
-    def _constrained_step(self, measured, bound):
-        return self.optimizer.compute_constrained_lstsq_step(
-            action_results=[measured], max_scaled_step=bound, return_info=True,
-            **self._fit_options(measured))
+        return (dk, None) if return_info else dk
 
     def apply_step(self, measured):
         """Apply one full direction. The feedback loop owns readback and acceptance."""
