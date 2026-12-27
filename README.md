@@ -13,11 +13,11 @@ vertical dispersion and coupling, and chromatic optics.
 ## Run a seed
 
 Run from this checkout in an environment with Xsuite, NumPy, SciPy and
-Matplotlib. Use an editable install of the matching Xdeps branch
-`dev/knob-regularization-weight`. The optimizer requires portable responses
-and `compute_lstsq_step` with `knob_values`, `knob_regularization_weight` and
-`knob_regularization_target`. Use IPython for interactive inspection and
-`pytest` with `pytest-mock` for tests.
+Matplotlib. Use editable installs of the `dev/vector-targets` branches of
+[Xdeps](https://github.com/xsuite/xdeps/tree/dev/vector-targets) and
+[Xtrack](https://github.com/xsuite/xtrack/tree/dev/vector-targets). The waist
+fit uses vector targets and portable responses. Use IPython for interactive
+inspection and `pytest` with `pytest-mock` for tests.
 
 Keep the numerical libraries single-threaded when preparing responses in
 multiple worker processes.
@@ -124,7 +124,21 @@ fb.tune_correction.optimizer
 ```
 
 Each IP correction keeps its first reading in `c.initial` and its retained
-reading in `c.measured`. For either chromatic fit, compare the same quantity
+reading in `c.measured`. For the waist fit, inspect the physical optics,
+one block of the response and the weighted residuals from the same reading.
+
+```python
+c = waist_correction
+m = c.measured
+m['alfx', 'ipa'], m['betx', 'ipa']
+m.dmux[c.reference.bpm_indices]           # Includes the last-to-first pair
+m.uncertainty['betx']                     # In physical beta units
+c.optimizer.response['bpm_dmux']          # One row per BPM
+cost, residual = c.objective(m, return_residual=True)
+status = c.optimizer.target_status(ret=True, expand=True, action_results=[m])
+```
+
+For either chromatic fit, compare the same quantity
 at the same momentum offset across the ideal, initial and retained optics.
 
 ```python
@@ -288,7 +302,13 @@ beta and dispersion readings live in [measurement.py](measurement.py).
 The three IP stages use [IPOpticsMeasurement](measurement.py) to combine
 the individual readings at each momentum.
 
-[build_waist_correction](corr_waist.py) defines the knobs and targets once.
+[build_waist_correction](corr_waist.py) defines the knobs and calls
+`build_waist_targets` for the fit. Two tune targets and ten vector targets
+give 15,900 response rows on the reference ring. `WaistMeasurement` reads
+the physical optics independently of this list. For example, both the fit
+and diagnostics read `betx` in metres. Only the IP target takes its natural
+logarithm.
+
 During calibration, `nominal=True` builds the correction for
 `correction.measure_response()`. On a seed, the builder checks and attaches
 the prepared response. `WaistMeasurement.measure()` resets and runs feedback
@@ -418,7 +438,14 @@ responses and check that a step from a saved reading follows the new fit.
   to magnets by name. See [orbit](corr_orbit.py), [phase optics](corr_optics.py),
   [coupling](corr_coupling.py) and the [response equations](doc/response_matrices.pdf).
   Threading first selects causally reachable BPMs for each section.
-- **Numerical probes** use the declared vary steps and read the declared
+- **Waist targets** select physical columns by name or with a callable.
+  For example, to preserve horizontal momentum at the IPs, add
+  `target('px', at=ips, value=incoming['px', ips], weight=1/1e-6, tag='ip_px')`
+  to `build_waist_targets` in [corr_waist.py](corr_waist.py). The weight here
+  is illustrative. Rerun [100c](100c_prepare_ip_responses.py) after changing
+  the fit or switching from the previous scalar waist layout. The source
+  fingerprint selects a new cache directory.
+- **Chromatic probes** use the declared vary steps and read the declared
   targets. Both chromatic fits use [MultiMomentumMeasurement](measurement.py).
   Declare a group once with `measurement.targets(name, read, scale=..., value=...)`.
   The callable `read` takes a dictionary of measured tables keyed by momentum

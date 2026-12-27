@@ -167,6 +167,7 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
 
     for i, module, name in [
             (0, waist, 'build_waist_correction'),
+            (0, waist, 'build_waist_targets'),
             (0, waist.WaistCorrection, 'measure_response'),
             (1, skew, 'build_chromatic_dy_and_coupling_vary'),
             (2, refs, '_optics_columns')]:

@@ -50,11 +50,17 @@ class CorrectionOptimizer(OptimizeLine):
             action_results = [reference_twiss]
         super().__init__(line=line, action_results=action_results,
                          assert_within_tol=False, show_call_counter=False, **kwargs)
-        self.n_objectives = len(self.targets)
+        # The initial evaluation already has the full row count, including vectors.
+        n_rows = self._err.last_res_values.size
         if constraints:
+            # Constraint.bind uses target positions as numerical row indices.
+            if n_rows != len(self.targets):
+                raise ValueError('Constrained corrections require one row per target')
             self.n_objectives = len(objectives)
             positions = {target: i for i, target in enumerate(rows)}
             self.constraints = Constraints(c.bind(positions, self.targets) for c in constraints)
+        else:
+            self.n_objectives = n_rows
         self.reference = reference_twiss
         self.settings = settings
         self.compute_metrics = partial(compute_metrics, self)

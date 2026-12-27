@@ -28,6 +28,19 @@ def make_optimizer():
     return opt, {action: reading}
 
 
+def test_constraint_indices_cannot_silently_split_a_vector():
+    line = xt.Line()
+    line['a'] = 0.
+    action = xt.Action(lambda: pytest.fail('Unexpected measurement'))
+    orbit = action.target('x', value=0.)
+    tune = action.target('qx', value=0.)
+    with pytest.raises(ValueError, match='one row per target'):
+        CorrectionOptimizer(
+            line, dict(x=np.zeros(2), qx=0.), settings=None, compute_metrics=None, goal=None,
+            targets=[orbit], vary=[xt.Vary('a')],
+            constraints=[Constraint.bounds(tune, lower=-1., upper=1.)])
+
+
 def test_objective_scores_active_targets_and_scaled_knobs(monkeypatch):
     opt, data = make_optimizer()
     measured = dict(next(iter(data.values())), left=4., right=100.)

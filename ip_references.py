@@ -204,7 +204,8 @@ def _waist_columns(columns, reference_dir, settings, rows, probes):
     correction = build_waist_correction(line, reference, feedback, feedback.base,
                                         settings=settings, columns=columns, nominal=True)
     opt = correction.optimizer
-    if tuple(t.tag for t in opt.targets) != rows or [(v.name, v.step) for v in opt.vary] != probes[columns]:
+    if ([(t.tag, t.labels) for t in opt.targets] != rows
+            or [(v.name, v.step) for v in opt.vary] != probes[columns]):
         raise ValueError('Waist worker targets or probes differ')
     return correction.measure_response()
 
@@ -213,10 +214,10 @@ def prepare_waist_matrix(correction, settings, report):
     optimizer = correction.optimizer
     if min(settings.response_workers, len(optimizer.vary)) == 1:
         return correction.measure_response()
-    rows = tuple(t.tag for t in optimizer.targets)
+    rows = [(t.tag, t.labels) for t in optimizer.targets]
     probes = [(v.name, v.step) for v in optimizer.vary]
     return parallel_response(_waist_columns, correction.reference.reference_dir,
-                             settings, rows, probes, shape=(len(rows), len(probes)),
+                             settings, rows, probes, shape=(optimizer.n_objectives, len(probes)),
                              workers=settings.response_workers, report=report)
 
 

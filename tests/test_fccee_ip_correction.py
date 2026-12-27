@@ -227,18 +227,57 @@ def test_waist_phase_advances_include_wrap_and_ignore_common_phase(monkeypatch):
     for shift in (0., 7.):
         tw.mux[:] += shift
         tw.muy[:] -= shift
-        measured = correction.measurement.from_twiss(tw, ideal=True).value
-        rows = dict(zip(correction.measurement.names, measured, strict=True))
+        measured = correction.measurement.from_twiss(tw, ideal=True)
         for key, expected in [('dmux', [2., 4., -3.]), ('dmuy', [-1., 4., 1.])]:
-            np.testing.assert_allclose([rows[f'bpm_{key}@{bpm}'] for bpm in tw.name[:3]], expected)
-        assert rows['qx'] == 3. and rows['ip_alfx@ip'] == -.01
+            np.testing.assert_allclose(measured[key][:3], expected)
+        assert measured.qx == 3. and measured['alfx', 'ip'] == -.01
+
+
+def test_waist_targets_use_physical_columns_without_configuring_the_readout(monkeypatch):
+    correction, _, _, readings = waist_problem(monkeypatch)
+    m = correction.initial
+    opt = correction.optimizer
+    ref = correction.reference
+
+    # px and BPM beta are available even though the fit never requested them.
+    assert 'value' not in m and 'residual' not in m
+    assert m['px', 'ip'] == 0.
+    np.testing.assert_array_equal(m.betx[ref.bpm_indices], 1.)
+    columns = list(m.cols.names)
+    targets = corr_waist.build_waist_targets(correction.measurement, ref, m)
+    extra = correction.measurement.target('px', at=['ip'], value=0.)
+    assert len(targets) == len(opt.targets) == 12
+    again = correction.measurement.read(m.acquisition)
+    assert list(again.cols.names) == columns
+    assert np.shares_memory(m.betx, again.betx)
+    np.testing.assert_array_equal(extra.runeval(action_results=[again]), [0.])
+
+    # Exercise the natural log and the very last response row on a new acquisition.
+    def perturb_beta(data):
+        data.betx[-1] *= np.exp(.005)
+
+    def perturb_dispersion(data):
+        data.dy[2] += 2e-4 * ref.bpm_norm
+
+    monkeypatch.setattr(correction.measurement.beta_measurement, '_apply_noise', perturb_beta)
+    monkeypatch.setattr(correction.measurement.dispersion_measurement, '_apply_noise', perturb_dispersion)
+    other = correction.measurement.from_twiss(m.twiss)
+    residual = opt.weighted_residual(other)
+    expected = np.zeros(24)
+    expected[14] = -1.  # IP alpha x
+    expected[16] = 1.   # log(beta x)
+    expected[-1] = 2.   # last BPM Dy
+    np.testing.assert_allclose(residual, expected, atol=1e-12)
+    assert correction.objective(m) == pytest.approx(1.)
+    assert other['betx', 'ip'] == pytest.approx(np.exp(.005))
+    assert not readings
 
 
 def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
     correction, _, _, readings = waist_problem(monkeypatch)
     opt = correction.optimizer
     measurement = correction.measurement
-    beta = measurement.optics.beta_measurement
+    beta = measurement.beta_measurement
     calls = []
 
     def offset(data):
@@ -253,9 +292,9 @@ def test_waist_uses_the_same_retained_reading_for_fit_and_goal(monkeypatch):
     readings.clear()
     measured = correction.measure()
     assert measured.twiss.alfx[-1] == -.01
-    assert measured['value', 'ip_alfx@ip'] == 0.
-    assert measured.uncertainty['value'][measurement.names.index('ip_alfx@ip')] == .003
-    assert measured.uncertainty['value'][measurement.names.index('ip_log_betx@ip')] == .02
+    assert measured['alfx', 'ip'] == 0.
+    assert measured.uncertainty['alfx'] == .003
+    assert measured.uncertainty['betx'][-1] == .02
     np.testing.assert_allclose(opt.correction_direction(measured), 0.)
     measured.twiss.alfx[-1] = 99.
     correction.measured = None
@@ -277,10 +316,13 @@ def test_waist_optimizer_matches_total_trim_solve_after_partial_step(monkeypatch
     assert len(readings) == 4
     readings.clear()
     opt.set_response(matrix)
-    assert 'bpm_dmux@c' in opt.response.rows
-    assert 'bpm_log_betx@qd0al.1.p' not in opt.response.rows
+    assert len(opt.targets) == 12
+    assert opt.n_objectives == 24 == len(opt.response.rows)
+    assert 'bpm_dmux[c]' in opt.response.rows
+    assert 'bpm_log_betx[qd0al.1.p]' not in opt.response.rows
     svd = opt.response.svd
-    weighted = matrix * np.array([t.weight for t in opt.targets])[:, None] * scales
+    weights = np.repeat([t.weight for t in opt.targets], [1, 1, 3, 3, 3, 3, 1, 1, 1, 1, 3, 3])
+    weighted = matrix * weights[:, None] * scales
     np.testing.assert_allclose(svd.matrix, weighted)
     for total in (np.zeros(2), np.array([0.5, -1.25])):
         correction.set(initial + total * scales)
@@ -379,6 +421,10 @@ def test_waist_replays_a_partial_step_without_access_to_the_machine(monkeypatch)
         np.testing.assert_array_equal(correction.correction_direction(saved), step)
         assert correction.objective(saved) == pytest.approx(.5**2 + 2.5**2 + .03**2*(total @ total))
         assert correction.objective(other) == pytest.approx(.03**2)
+        prediction = correction.predicted_objective(saved, step)
+        assert prediction == pytest.approx(.03**2 / (1 + .03**2))
+        assert correction.predicted_objective(saved, step, return_change=True) == pytest.approx(
+            prediction - correction.objective(saved))
         assert correction.is_accepted(other, saved) is True
         assert correction.is_accepted(saved, other) is False
         assert correction.is_accepted(saved, saved) is False
@@ -429,7 +475,7 @@ def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypat
     def noise(data):
         calls.append(data['alfx'][-1])
         data['alfx'][-1] += len(calls)*1e-6
-    monkeypatch.setattr(correction.measurement.optics.beta_measurement, '_apply_noise', noise)
+    monkeypatch.setattr(correction.measurement.beta_measurement, '_apply_noise', noise)
     result = correction.correct()
     assert result['stop_reason'] == 'stalled'
     assert result['accepted_steps'] == 0
@@ -438,29 +484,29 @@ def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypat
     np.testing.assert_array_equal(correction.line.get(['orbit', 'tune']), [1., -1.])
     assert correction.last_twiss is correction.measured.twiss
     assert correction.last_feedback is correction.measured.acquisition.iterations[-1]
-    assert correction.measured['value', 'ip_alfx@ip'] == pytest.approx(-.01+1e-6)
+    assert correction.measured['alfx', 'ip'] == pytest.approx(-.01+1e-6)
     assert result['metrics']['max_ip_alpha'] == pytest.approx(.01-1e-6)
     np.testing.assert_array_equal(correction.line.get(correction.knobs), initial)
 
 
 def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tmp_path):
     import ip_references
-    original = corr_waist.WaistMeasurement.targets
+    original = corr_waist.build_waist_targets
 
-    def extra(self, quantity, **kwargs):
-        rows = original(self, quantity, **kwargs)
-        if quantity == 'dy':
-            rows.extend(original(self, 'px', at=self.reference.ip_indices, value=0., weight=1.))
-        return rows
+    def extra(measurement, reference, incoming):
+        targets = original(measurement, reference, incoming)
+        targets.append(measurement.target('px', at=['ip'], value=0., weight=1., tag='ip_px'))
+        return targets
 
     ordinary, *_ = waist_problem(monkeypatch)
-    monkeypatch.setattr(corr_waist.WaistMeasurement, 'targets', extra)
+    assert ordinary.initial['px', 'ip'] == 0.
+    monkeypatch.setattr(corr_waist, 'build_waist_targets', extra)
     monkeypatch.setattr(ip_references, 'ip_directory',
                         lambda *_: (tmp_path, dict(reference_sha256='test')))
     nominal, _, scales, probes = waist_problem(monkeypatch)
     response, spec = ip_references.prepare_waist_response(nominal)
     assert len(probes) == 4
-    assert response['layout']['rows'][-1] == 'ip_px@ip'
+    assert response['layout']['rows'][-1] == 'ip_px[ip]'
     np.testing.assert_allclose(response['matrix'][-1]*scales, [2., 0.])
     with pytest.raises(ValueError, match='Response shape'):
         ordinary.optimizer.set_response(response)
@@ -476,6 +522,30 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
     step = opt.correction_direction(measured)
     np.testing.assert_allclose(step / scales, [-.3, 0.], atol=1e-12)
     assert len(readings) == 1
+
+
+def test_waist_workers_check_component_order_and_use_full_row_count(monkeypatch):
+    import ip_references as refs
+
+    settings = IPSettings(response_workers=2)
+    c, *_ = waist_problem(monkeypatch, settings=settings)
+    expected = c.measure_response()
+    monkeypatch.setattr(refs, 'nominal_ip_line', lambda *_: (c.line, c.reference))
+    monkeypatch.setattr(refs, 'nominal_feedback', lambda *_: c.feedback)
+
+    def run_workers(worker, directory, settings, rows, probes, *, shape, workers, report):
+        assert shape == expected.shape == (24, 2)
+        blocks = [worker(slice(j, None, workers), directory, settings, rows, probes)
+                  for j in range(workers)]
+        # Same declarations, same matrix shape, but different BPM ordering.
+        reordered = [(tag, labels[::-1] if tag == 'bpm_x' else labels) for tag, labels in rows]
+        with pytest.raises(ValueError, match='Waist worker targets'):
+            worker(slice(0, 1), directory, settings, reordered, probes)
+        return np.column_stack(blocks)
+
+    monkeypatch.setattr(refs, 'parallel_response', run_workers)
+    matrix = refs.prepare_waist_matrix(c, settings, report=None)
+    np.testing.assert_allclose(matrix, expected)
 
 
 def test_waist_failed_probe_restores_knobs_and_feedback(monkeypatch):
