@@ -54,6 +54,7 @@ class ChromaticDyAndCouplingCorrection(Correction):
         self.reference_optics = measurement.reference_optics
         self.retain_initial(measurement.initial)
 
+        self.bpm_coupling = {d: BPMCoupling(tw) for d, tw in self.initial.items()}
         self.targets, self.constraints = [], []
         for delta in (0., *self.momentum_offsets):
             targets, constraints = self._targets_and_constraints_at_momentum(delta)
@@ -66,6 +67,14 @@ class ChromaticDyAndCouplingCorrection(Correction):
             action_results={measurement: self.initial},
             goal=lambda opt, measured: not self.check_goals(measured),
             compute_metrics=lambda opt, measured: self.metrics(measured))
+        # The optimizer binds each model to its response rows. Tags are only labels.
+        self.c_minus_constraints = {}
+        for c in self.optimizer.constraints:
+            if c.kind != 'callable':
+                continue
+            for d, model in self.bpm_coupling.items():
+                if c.function is model:
+                    self.c_minus_constraints[d] = c
         self.spec = chromatic_response_spec(self, 'chromatic_dy_and_coupling', spec)
 
     def correct(self, *, report=None):
@@ -154,8 +163,8 @@ class ChromaticDyAndCouplingCorrection(Correction):
 
     def correction_direction(self, measured, *, return_info=False):
         """Freeze tune splits through both endpoint searches and all gain trials."""
-        for d, tw in measured.items():
-            self.optimizer.constraints[f'{d:+.4f}'].function.update_tunes(tw)
+        for d, model in self.bpm_coupling.items():
+            model.update_tunes(measured[d])
         step, info = self._search_endpoints(measured)
         if step is None and self.settings.bpm_repair_fractions:
             step, info = self.repair_proposal(measured, info)
@@ -218,9 +227,9 @@ class ChromaticDyAndCouplingCorrection(Correction):
             components.extend(pair)
 
         limit = limits.off_c_minus_limit(incoming.c_minus) if d else limits.c_minus_tolerance
-        phase = BPMCoupling(incoming)
-        constraints.append(Constraint.from_callable(components, function=phase, gradient=phase.gradient,
-                           upper=limit*(1-cfg.phase_margin), tag=f'{d:+.4f}'))
+        model = self.bpm_coupling[d]
+        constraints.append(Constraint.from_callable(components, function=model, gradient=model.gradient,
+                           upper=limit*(1-cfg.phase_margin), tag=prefix+'c_minus'))
         return targets, constraints
 
     # Measured limits and independent checkpoint validation
@@ -296,14 +305,13 @@ class ChromaticDyAndCouplingCorrection(Correction):
         measured = self.measured
         values = self.optimizer.response_values(measured)
         prediction = self.optimizer.response.matrix @ dk
-        phase = {c.tag: c for c in self.optimizer.constraints if c.kind == 'callable'}
 
         def add_diagnostics(row, trial, candidate):
             gain = row['gain']
             predicted = values + gain * prediction
             row['predicted'] = self.predicted_objective(measured, gain * dk)
             row['predicted_c_minus'] = {
-                k: c.evaluate(predicted[c.indices]) for k, c in phase.items()}
+                f'{d:+.4f}': c.evaluate(predicted[c.indices]) for d, c in self.c_minus_constraints.items()}
             if candidate is not None:
                 history = candidate.acquisition.iterations
                 row['feedback'] = history[-1] if history else None
@@ -338,9 +346,7 @@ class ChromaticDyAndCouplingCorrection(Correction):
         dk, info = optimizer.compute_constrained_lstsq_step(
             action_results=[measured], max_scaled_step=bound, return_info=True,
             **self._fit_options(measured))
-        info['active_offsets'] = info.pop('active_constraints')
         if info.get('rejected'):
-            info['rejected'] = 'Nonlinear C- constraints'
             return None, info
         if info['success']:
             return dk, info

@@ -154,7 +154,14 @@ c.measured.acquisition.iterations   # Orbit and tune feedback for this scan
 c.optimizer.response_values(c.measured)  # Physical readings in optimizer row order
 c.optimizer.response['bpm_dy']           # Synchronous Dy derivatives at the BPMs
 c.optimizer.constraints['bpm_dy'].limit  # RMS limit in metres
+c.bpm_coupling[d].tune_split             # Tune split frozen for the last skew direction
+c.c_minus_constraints[d].limit           # C⁻ prediction limit including the margin
 ```
+
+The skew correction uses the numerical momentum offset to select each C⁻
+model. In `c.history`, the solver reports active nonlinear constraints by
+tag in `row['solver']['active_constraints']`. Each gain trial reports
+`predicted_c_minus` and `measured_c_minus` by momentum offset.
 
 The global corrections are accessible through `combined_correction`.
 For example, inspect `combined_correction.optics_correction` and

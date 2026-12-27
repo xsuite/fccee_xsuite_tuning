@@ -722,7 +722,7 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
 @pytest.mark.parametrize('incoming_beta', [.003, .00574, 1.2])
 def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     import xtrack as xt
-    from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingCorrection,
+    from corr_chromatic_dy_and_coupling import (BPMCoupling, ChromaticDyAndCouplingCorrection,
         MultiMomentumMeasurement, ChromaticDyAndCouplingSettings)
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.preservation_limits = skew_preservation_settings(commissioning_ip_settings(),
@@ -731,6 +731,7 @@ def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
     ev.reference = SimpleNamespace(ip_indices=np.array([0]), bpm_indices=[0], twiss=twiss, bpm_norm=1.)
     ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
     ev.initial = {0.: SimpleNamespace(qx=170.13, qy=138.2)}
+    ev.bpm_coupling = {0.: BPMCoupling(ev.initial[0.])}
     ev.measurement = object.__new__(MultiMomentumMeasurement)
     ev.measurement.reference, ev.measurement.initial = ev.reference, ev.initial
     with np.errstate(all='raise'):

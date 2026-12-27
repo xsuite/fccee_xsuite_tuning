@@ -131,7 +131,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     other = correction.measure()
     correction.retain(other)
     correction.correction_direction(other)
-    assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.02)
+    assert correction.bpm_coupling[.003].tune_split == pytest.approx(.02)
     assert not opt.goal(other)
     assert correction.check_goals(other, verify_c_minus=False) == []
 
@@ -152,7 +152,7 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
         assert info['objective'] > correction.objective(measured)
         assert correction.is_accepted(measured, other) is False
     assert correction.measured is other
-    assert opt.constraints['+0.0030'].function.tune_split == pytest.approx(.07)
+    assert correction.bpm_coupling[.003].tune_split == pytest.approx(.07)
     assert opt.compute_metrics(measured) is metrics
     assert opt.goal(measured) and len(calls) == 4
     monkeypatch.setattr(feedback, 'reset', lambda: pytest.fail('Unexpected feedback reset'))
@@ -224,7 +224,7 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
     with pytest.raises(ValueError, match='Response shape'):
         build(matrix[:-1])
     correction = build(matrix)
-    failure = dict(success=False, rejected='Nonlinear C- constraints')
+    failure = dict(success=False, rejected='Nonlinear constraints')
     monkeypatch.setattr(skew.ChromaticDyAndCouplingCorrection, '_search_endpoints', lambda *args, **kwargs: (None, failure))
     monkeypatch.setattr(correction, 'measure', lambda: pytest.fail('Unexpected trial'))
     rows = []
@@ -394,6 +394,52 @@ def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):
     assert not correction.check_goals(correction.measured, verify_c_minus=False)
 
 
+def test_skew_separates_cminus_from_other_nonlinear_constraints(skew_machine, monkeypatch):
+    from constraints import Constraint
+    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
+
+    line, reference, *_ = skew_machine
+    twiss = line.twiss
+    declare = ChromaticDyAndCouplingCorrection._targets_and_constraints_at_momentum
+
+    def with_dispersion(**kwargs):
+        tw = twiss(**kwargs)
+        if kwargs.get('delta0'):
+            tw.dy[reference.bpm_indices] = line['skew']
+        return tw
+
+    def with_dy_window(correction, d):
+        targets, constraints = declare(correction, d)
+        # A descriptive tag has no role in identifying or updating the C- model.
+        c_minus = next(c for c in constraints if c.tag.endswith('c_minus'))
+        c_minus.tag = 'synchronous' if d == 0. else 'off_momentum'
+        if d:
+            dy = next(t for t in targets if t.tag.endswith('_dy'))
+            constraints.insert(0, Constraint.from_callable(
+                dy, function=lambda v: (v.mean() - .0002)**2,
+                gradient=lambda v: np.full_like(v, 2*(v.mean() - .0002)/len(v)),
+                upper=.0001**2, tag='dy_window'))
+        return targets, constraints
+
+    monkeypatch.setattr(line, 'twiss', with_dispersion)
+    monkeypatch.setattr(ChromaticDyAndCouplingCorrection, '_targets_and_constraints_at_momentum', with_dy_window)
+    correction = skew_problem(skew_machine, initial=.0002, max_iterations=1)
+    result = correction.correct()
+    assert result['accepted_steps'] == 1
+    row, = correction.history
+    assert row['solver']['active_constraints'] == ['dy_window']
+    assert set(row['solver']['predicted_limits']) == {'synchronous', 'off_momentum', 'dy_window'}
+    assert 'active_offsets' not in row['solver']
+    # The Dy limit stops the step halfway to zero. Only C- appears in the gain diagnostics.
+    assert line['skew'] == pytest.approx(.0001, abs=1e-10)
+    trial, = row['trials']
+    assert set(trial['predicted_c_minus']) == set(trial['measured_c_minus']) == {'+0.0000', '+0.0030'}
+    for d, split in [(0., .1), (.003, .07)]:
+        assert correction.c_minus_constraints[d].function is correction.bpm_coupling[d]
+        expected = 4 * split * line['skew'] / (1 + 4 * line['skew']**2)
+        assert trial['predicted_c_minus'][f'{d:+.4f}'] == pytest.approx(expected)
+
+
 def test_skew_warning_requires_feasible_descent(skew_machine, monkeypatch):
     correction = skew_problem(skew_machine, initial=.00029, skew_margin=.2)
     opt = correction.optimizer
@@ -448,7 +494,7 @@ def test_infeasible_phase_constraint_rejects_both_endpoints(skew_machine):
     correction = skew_problem(skew_machine, initial=.003, step_limit=.5)
     dk, info = correction.correction_direction(correction.measured, return_info=True)
     assert dk is None
-    assert info['rejected'] == info['first_attempt']['rejected'] == 'Nonlinear C- constraints'
+    assert info['rejected'] == info['first_attempt']['rejected'] == 'Nonlinear constraints'
     assert info['search_bound'] == 1.
     assert correction.line['skew'] == .003
 
