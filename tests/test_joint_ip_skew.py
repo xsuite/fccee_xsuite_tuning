@@ -31,17 +31,17 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
         assert ideal
         right, left = line.get(knobs)
         readings.append((right, left))
-        return np.array([right + 3*left])
+        return SimpleNamespace(value=np.array([right + 3*left]))
     ev = SimpleNamespace(line=line, knobs=knobs,
-                         measurement=SimpleNamespace(vary=vary, readings=[0]),
-                         evaluate=evaluate, set=lambda values: line.set(knobs, values))
+                         vary=vary, set=lambda values: line.set(knobs, values),
+                         measurement=SimpleNamespace(measure=evaluate, readings=[0], scales=np.ones(1)))
     matrix = measure_chromatic_columns(ev, slice(None), lambda message: None)
     np.testing.assert_array_equal(matrix, [[.5, 6.]])
     assert readings == [(2.125, 1.), (1.875, 1.), (2., 1.25), (2., .75)]
     np.testing.assert_array_equal(line.get(knobs), [2., 1.])
     def fail(*, ideal):
         raise RuntimeError('Probe failed')
-    ev.evaluate = fail
+    ev.measurement.measure = fail
     with pytest.raises(RuntimeError, match='Probe failed'):
         measure_chromatic_columns(ev, slice(1, None, 2), lambda message: None)
     np.testing.assert_array_equal(line.get(knobs), [2., 1.])

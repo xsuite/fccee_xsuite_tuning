@@ -479,8 +479,9 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
     def setter(v):state[:]=v
     vary = [SimpleNamespace(weight=w, step=.25*w) for w in scales]
     ev = SimpleNamespace(line=SimpleNamespace(get=lambda names: values), knobs=list('abcd'),
-                         measurement=SimpleNamespace(vary=vary, readings=range(len(a))),
-                         set=setter, evaluate=lambda *, ideal: a@state)
+                         vary=vary, set=setter, measurement=SimpleNamespace(
+                             readings=range(len(a)), scales=np.ones(len(a)),
+                             measure=lambda *, ideal: SimpleNamespace(value=a@state)))
     jac=measure_chromatic_columns(ev, slice(None), report=lambda _:None)
     np.testing.assert_allclose(jac,a*scales)
     np.testing.assert_array_equal(state,values)
@@ -489,7 +490,7 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
     with pytest.raises(ValueError,match='mismatch'):cache.load_ip_response(path,dict(spec,reference='b'))
     np.testing.assert_array_equal(response['matrix'],jac)
     def fail(*, ideal):raise RuntimeError('Twiss failed')
-    ev.evaluate = fail
+    ev.measurement.measure = fail
     with pytest.raises(RuntimeError):
         measure_chromatic_columns(ev, slice(None))
     np.testing.assert_array_equal(state,values)
@@ -570,7 +571,8 @@ def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
         def measure(self):
             feedback.reset()
             tw, history = feedback.correct()
-            acquisition = self.capture_settings(Acquisition(tw), iterations=history)
+            acquisition = Acquisition(tw)
+            acquisition.capture_settings(line, self.knobs, feedback, history)
             return SimpleNamespace(twiss=tw, acquisition=acquisition)
 
         def is_accepted(self, candidate, measured, *, return_info):
@@ -691,17 +693,17 @@ def test_ip_reference_is_shared_by_independent_lines(tmp_path):
 
 
 def test_off_momentum_offsets_follow_local_synchronous_momentum():
-    from correction import MultiMomentumCorrection
+    from measurement import MultiMomentumMeasurement
     calls=[]
     def twiss(**kwargs):
         calls.append(kwargs)
         return kwargs['delta0']
-    evaluation = object.__new__(MultiMomentumCorrection)
+    evaluation = object.__new__(MultiMomentumMeasurement)
     evaluation.line = SimpleNamespace(twiss=twiss)
     evaluation.reference = SimpleNamespace(twiss_kwargs=dict(steps_R_matrix={'dx':1e-6}, delta0=.0017, radiation_method='kick_as_co'))
     evaluation.momentum_offsets = IPSettings().momentum_offsets
     sync=SimpleNamespace(delta=np.array([.0019]),particle_on_co=object())
-    result=evaluation.off(sync)
+    result=evaluation.off_momentum_twiss(sync)
     np.testing.assert_allclose(list(result.values()),np.array(evaluation.momentum_offsets)+.0017)
     assert all(call['method']=='5d' and call['co_guess'] is sync.particle_on_co for call in calls)
     assert all(call['radiation_method']=='kick_as_co' for call in calls)

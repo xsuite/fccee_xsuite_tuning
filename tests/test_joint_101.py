@@ -236,7 +236,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
             return
         first = self.line is machine
         self.chromatic_dy_and_coupling_correction = SimpleNamespace(
-            source=self.waist_correction, last_off={.003: self.line})
+            source=self.waist_correction, measured=SimpleNamespace(off_momentum={.003: self.line}))
         if first:
             trims.update(orbit=1., tune=2.)
             self.line.to_json = lambda p: p.write_bytes(b'normal')
@@ -263,7 +263,8 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
                 raise RuntimeError('Invalid trial')
             correction.last_twiss = current.twiss()
             return dict(objective=.5, accepted_steps=int(case != 'retained'))
-        correction = SimpleNamespace(line=current, correct=correct, trim_report=lambda: {}, last_off={},
+        correction = SimpleNamespace(line=current, correct=correct, trim_report=lambda: {},
+                               measured=SimpleNamespace(off_momentum={}),
                                ip_issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
                                initial=object(), retain=lambda reading: None, restore=lambda: None,
                                validate_input=lambda report: report.update(before={}),
@@ -388,11 +389,13 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev = Fit(line=line, reference=reference, ip_settings=ip,
         restore=lambda: retained.append('restored'), knobs=['q'],scales=np.ones(1),
         momentum_offsets=(), metrics=lambda reading=None: metrics,
-        initial=SimpleNamespace(value=1.), measured=SimpleNamespace(twiss=object(), value=.1),
+        initial=SimpleNamespace(value=1.), measured=SimpleNamespace(twiss=object(), value=.1, off_momentum={}),
         objective=lambda reading: reading.value**2,
-        scan=lambda tw, *, ideal, line: (tw, ideal, line),
-        measurement=SimpleNamespace(read=lambda acquisition: SimpleNamespace(
-            value=2. if case=='objective' else .1, acquisition=acquisition)))
+        measurement=object.__new__(normal.MultiMomentumMeasurement))
+    ev.measurement.reference = reference
+    ev.measurement.scan = lambda tw, *, ideal, line: (tw, ideal, line)
+    ev.measurement.read = lambda acquisition: SimpleNamespace(
+        value=2. if case=='objective' else .1, acquisition=acquisition)
     checks=iter([[], [dict(observable='c_minus', delta=0.)] if case=='guard' else []])
     ev.check_goals=lambda measured=None:next(checks)
     ev.incoming_ip_issues=[]
@@ -416,7 +419,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         assert path.read_bytes() == b'trial'
         return line
     monkeypatch.setattr('machine_preparation.load_correction_line', reload_candidate)
-    monkeypatch.setattr('correction.ip_twiss', lambda line, ref: 'reloaded')
+    monkeypatch.setattr('measurement.ip_twiss', lambda line, ref: 'reloaded')
     def optimize(*, report):
         report(dict(iteration=0, accepted=case!='no_step', objective=.5,
                     trials=[dict(gain=1., predicted=np.array([.5, np.nan]))]))
@@ -452,7 +455,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     assert report['status']==('completed' if case=='pass' else 'retained')
     assert (out/'corrected_machine.json.gz').exists()==(case=='pass')
     assert run.accepted_twiss is (ev.last_twiss if case == 'pass' else incoming)
-    assert run.accepted_off == (ev.last_off if case == 'pass' else incoming_off)
+    assert run.accepted_off == (ev.measured.off_momentum if case == 'pass' else incoming_off)
     assert result.read_bytes()==(b'trial' if case=='pass' else b'accepted skew')
     if case != 'no_step':
         assert json.loads((out/'normal_trims.json').read_text()) == {'q': dict(before=0., after=.125)}
@@ -536,7 +539,8 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
         assert stage['accepted_steps'] == 1
         assert stage['iterations'][0]['trials'] == [dict(cost=None)]
         return dict(objective=.5, accepted_steps=1)
-    correction = SimpleNamespace(correct=skew, last_twiss=object(), last_off={.003: object()},
+    correction = SimpleNamespace(correct=skew, last_twiss=object(),
+                                 measured=SimpleNamespace(off_momentum={.003: object()}),
                                  metrics=lambda: joint_metrics(ip), trim_report=lambda: {})
     monkeypatch.setattr(workflow, 'build_chromatic_dy_and_coupling_correction', lambda *a, **kw: correction)
     correction.validate_checkpoint = lambda path: dict(
@@ -550,7 +554,7 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     assert list(run.stage_seconds) == ['prepare_ip', 'correct_waist', 'correct_chromatic_dy_and_coupling']
     candidate, report = run.output, run.ip_report
     assert feedback_settings == [(initial, ip.waist_feedback), (waist.last_twiss, fit.feedback)]
-    assert run.accepted_twiss is correction.last_twiss and run.accepted_off is correction.last_off
+    assert run.accepted_twiss is correction.last_twiss and run.accepted_off is correction.measured.off_momentum
     assert run.chromatic_dy_and_coupling_correction is correction
     assert report['history'][1]['iterations'][0]['accepted']
     assert [row['stage'] for row in report['history']] == ['waist', 'chromatic_dy_and_coupling']
@@ -717,25 +721,28 @@ def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
 
 @pytest.mark.parametrize('incoming_beta', [.003, .00574, 1.2])
 def test_skew_proposal_uses_the_same_waist_limits_as_twiss(incoming_beta):
+    import xtrack as xt
     from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingCorrection,
-        ChromaticDyAndCouplingMeasurement, ChromaticDyAndCouplingSettings,
+        MultiMomentumMeasurement, ChromaticDyAndCouplingSettings,
         build_chromatic_dy_and_coupling_constraints)
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.preservation_limits = skew_preservation_settings(commissioning_ip_settings(),
         dict(max_ip_beta_relative_error=incoming_beta, max_ip_alpha=.038))
     ev.line = None
-    ev.reference = SimpleNamespace(ip_indices=np.array([0]), twiss=dict(betx=np.array([.4]), bety=np.array([.0008])))
+    ev.momentum_offsets = ()
+    twiss = xt.Table(dict(name=np.array(['ip']), betx=np.array([.4]), bety=np.array([.0008])))
+    ev.reference = SimpleNamespace(ip_indices=np.array([0]), bpm_indices=[0], twiss=twiss, bpm_norm=1.)
     keys = ['ip_alfx', 'ip_alfy', 'ip_log_betx', 'ip_log_bety', 'ip_dy',
             'ip_f1001_real', 'ip_f1001_imag', 'ip_f1010_real', 'ip_f1010_imag', 'global_cminus']
     ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003),))
     ev.initial = {0.: SimpleNamespace(qx=170.13, qy=138.2)}
-    ev.reference.bpm_norm = 1.
     keys.extend(['bpm_dy', 'bpm_f1001_real', 'bpm_f1001_imag', 'bpm_f1010_real', 'bpm_f1010_imag'])
     with np.errstate(all='raise'):
-        measurement = ChromaticDyAndCouplingMeasurement(ev, optics=None)
+        measurement = object.__new__(MultiMomentumMeasurement)
+        measurement.reference, measurement.initial, measurement.groups = ev.reference, ev.initial, {}
         for key in keys:
-            measurement.rows(key, lambda t: 0., scale=.005)
-        limits = {c.tag: c for c in build_chromatic_dy_and_coupling_constraints(measurement)}
+            measurement.targets(key, lambda t: 0., scale=.005)
+        limits = {c.tag: c for c in build_chromatic_dy_and_coupling_constraints(measurement, ev.settings, ev.preservation_limits)}
     for name in ('ip_alfx', 'ip_alfy'):
         assert limits[name].limit[0] == pytest.approx(.039)
     for key in ('betx', 'bety'):

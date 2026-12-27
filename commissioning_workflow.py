@@ -453,7 +453,7 @@ class CommissioningWorkflow:
         """Keep the live scan together with the quality metrics from the reload."""
         self._retain_machine(correction.last_twiss, metrics)
         self.output = path
-        self.accepted_off = correction.last_off
+        self.accepted_off = correction.measured.off_momentum
 
     @_timed
     def correct_chromatic_optics(self):

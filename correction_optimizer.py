@@ -62,6 +62,22 @@ class CorrectionOptimizer(OptimizeLine):
         if print_metrics is not None:
             self.print_metrics = partial(print_metrics, self)
 
+    def set_scaled_response(self, matrix, rows, scales):
+        """Convert normalized probe derivatives into physical units in optimizer order."""
+        if matrix.shape != (len(rows), len(self.vary)):
+            raise ValueError(f'Incompatible {self.name} response shape')
+        positions = {row.tag: i for i, row in enumerate(rows)}
+        order = np.array([positions[t.tag] for t in self.targets])
+        physical = matrix[order]
+        physical *= scales[order, None]
+        physical /= [v.weight for v in self.vary]
+        self.set_response(physical)
+        self._response_order = order
+
+    def response_values(self, measured):
+        """Return the physical readings in the same order as the bound response matrix."""
+        return measured.value[self._response_order]
+
     @_unconstrained
     def correction_direction(self, measured, *, knob_regularization_weight=0.,
                              knob_regularization_target=None, knob_values=None):

@@ -6,10 +6,6 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
-from correction_optimizer import CorrectionOptimizer
-from measurement import IPOpticsMeasurement, MultiMomentumAcquisition
-from optics import ip_twiss
-
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +83,7 @@ class Correction:
         for name, value in state.items():
             setattr(self, name, value)
 
-    def _capture_settings(self, acquisition, *, knob_values=None, line=None):
+    def _capture_settings(self, acquisition, *, knob_values=None):
         """One Twiss can supply several corrections, each with its own trims."""
         if not hasattr(acquisition, '_correction_settings'):
             acquisition._correction_settings = {}
@@ -95,22 +91,12 @@ class Correction:
         knobs = self.knob_names
         names = tuple(knobs)
         if names not in snapshots:
-            if line is None:
-                line = self.line
             if knob_values is None:
-                knob_values = line.get(knobs)
+                knob_values = self.line.get(knobs)
             values = np.array(knob_values, dtype=float)
-            feedback = self.orbit_tune_feedback if line is self.line else None
+            feedback = self.orbit_tune_feedback
             snapshots[names] = values, feedback.snapshot() if feedback is not None else None
         return snapshots[names]
-
-    def capture_settings(self, acquisition, *, iterations=(), line=None):
-        """Expose the two groups separately for IP objectives and diagnostics."""
-        values, _ = self._capture_settings(acquisition, line=line)
-        acquisition.knob_values = values[:len(self.knobs)]
-        acquisition.feedback_values = values[len(self.knobs):]
-        acquisition.iterations = iterations
-        return acquisition
 
     def retain_initial(self, measured):
         """Keep the first reading and its trims as the fixed reference for the fit."""
@@ -164,10 +150,21 @@ class Correction:
 
     def correction_direction(self, measured, *, return_info=False):
         """Propose physical increments without installing them on the line."""
-        dk = self._direction(measured)
-        if not np.all(np.isfinite(dk)):
+        dk, info = self._propose(measured)
+        if dk is None:
+            if not return_info:
+                raise RuntimeError(f'No feasible {self.optimizer.name} proposal')
+        elif not np.all(np.isfinite(dk)):
             raise ValueError('Non-finite correction direction')
-        return (dk, None) if return_info else dk
+        return (dk, info) if return_info else dk
+
+    def _propose(self, measured):
+        return self._direction(measured), None
+
+    def _constrained_step(self, measured, bound):
+        return self.optimizer.compute_constrained_lstsq_step(
+            action_results=[measured], max_scaled_step=bound, return_info=True,
+            **self._fit_options(measured))
 
     def apply_step(self, measured):
         """Apply one full direction. The feedback loop owns readback and acceptance."""
@@ -192,12 +189,12 @@ class Correction:
         self.result = self.direction = self.last_trial = self.scan_stop_reason = None
         self.iterations_attempted = self.accepted_steps = 0
 
-    def _iterate(self, *, max_iterations, initial_objective, min_iterations=0, report=None):
+    def _iterate(self, *, max_iterations, initial_objective, min_iterations=0, report=None, stop_on_goal=True):
         """Keep one history row per attempted direction, including declined solves."""
         self.retained_objective = initial_objective
         if self.retained_metrics is None:
             self.retained_metrics = self.optimizer.compute_metrics(self.measured)
-        if min_iterations == 0 and self._goal(self.measured):
+        if stop_on_goal and min_iterations == 0 and self._goal(self.measured):
             return self._result(initial_objective, 'targets_met')
 
         for index in range(max_iterations):
@@ -218,7 +215,7 @@ class Correction:
                 report(row)
             if reason:
                 break
-            if self.iterations_attempted >= min_iterations and self._goal(self.measured):
+            if stop_on_goal and self.iterations_attempted >= min_iterations and self._goal(self.measured):
                 reason = 'targets_met'
                 break
             if not accepted:
@@ -496,159 +493,3 @@ class Correction:
             raise ValueError('Full-Twiss orbit is outside the BPM bounds')
         if self.validate_reading is not None:
             self.validate_reading(measured)
-
-
-class MultiMomentumCorrection(Correction):
-    """Acquire the full scan with feedback applied only on momentum."""
-
-    default_gains = IP_GAINS
-    knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
-    trial_errors = (ValueError, RuntimeError)
-    retry_set_errors = False
-    error_format = staticmethod(repr)
-
-    def __init__(self, line, reference, feedback, settings, ip_settings, *, momentum_offsets,
-                 stage, measurement, vary, nominal, initial_off=None):
-        from ip_references import chromatic_response_spec
-
-        self.line, self.reference, self.orbit_tune_feedback = line, reference, feedback
-        self.settings, self.ip_settings = settings, ip_settings
-        self.nominal = nominal
-        self.vary = vary
-        self.knobs = [v.name for v in vary]
-        self.momentum_offsets = offsets = tuple(momentum_offsets)
-        if initial_off is not None and tuple(initial_off) != offsets:
-            raise ValueError('Incoming off-momentum offsets differ')
-
-        # Read the incoming machine once. Its optics define the preservation targets.
-        optics = IPOpticsMeasurement(line, reference.twiss,
-                                     observation_names=reference.twiss.name[reference.bpm_indices])
-        self.measurement = measurement(self, optics)
-        acquisition = self.scan(feedback.base, off=initial_off, ideal=nominal)
-        self.initial = self.measurement.read_optics(acquisition)
-
-        # The ideal optics include the synchronous point and every fitted offset.
-        if nominal:
-            reference.off_momentum = {d: acquisition[d].twiss for d in offsets}
-            self.reference_optics = self.initial
-        else:
-            if tuple(reference.off_momentum) != offsets:
-                raise ValueError('Nominal off-momentum reference offsets differ')
-            clean = MultiMomentumAcquisition({0.: reference.twiss, **reference.off_momentum}, ideal=True)
-            self.reference_optics = optics.read(clean)
-
-        # Only now are the target and constraint rows known.
-        self.measurement.declare_fit(vary)
-        self.retain_initial(self.measurement.project(self.initial))
-        self.spec = chromatic_response_spec(self, stage)
-
-    def correct(self, *, report=None):
-        """Minimize with measured gain trials, keeping the initial trims as the reference."""
-        self._reset_iterations()
-        if self.refresh_at_start:
-            self.retain(self.measure())
-        return self._iterate(max_iterations=self.settings.max_iterations,
-                             initial_objective=self.objective(self.measured), report=report)
-
-    def correction_direction(self, measured, *, return_info=False):
-        """Return a physical step or let the iteration record an unsuccessful solve."""
-        step, info = self._propose(measured)
-        if step is None and not return_info:
-            raise RuntimeError(f'No feasible {self.optimizer.name} proposal')
-        return (step, info) if return_info else step
-
-    def _constrained_step(self, measured, bound):
-        return self.optimizer.compute_constrained_lstsq_step(
-            action_results=[measured], max_scaled_step=bound, return_info=True,
-            **self._fit_options(measured))
-
-    def _scan_options(self, dk, current_cost):
-        return {} if current_cost is None else dict(current_cost=current_cost)
-
-    def _goal(self, measured):
-        # The chromatic fits check the physical limits only after minimization.
-        return False
-
-    def check_spec(self, spec):
-        if spec != self.spec:
-            keys = sorted(k for k in set(spec) | set(self.spec) if spec.get(k) != self.spec.get(k))
-            raise ValueError(f'Chromatic response mismatch: {keys}')
-
-    def build_optimizer(self, response, spec, *, name, reference_twiss):
-        """Bind the declared rows and nominal response to the retained reading."""
-        self.check_spec(spec)
-        measurement = self.measurement
-        if response['matrix'].shape != (len(measurement.readings), len(measurement.vary)):
-            raise ValueError(f'Incompatible {name} response shape')
-        optimizer = CorrectionOptimizer(
-            line=self.line, name=name, reference_twiss=reference_twiss, settings=self.settings,
-            vary=measurement.vary, targets=measurement.objectives, constraints=measurement.constraints,
-            action_results={measurement: self.measured},
-            goal=lambda opt, measured: not opt.correction.check_goals(measured),
-            compute_metrics=lambda opt, measured: opt.correction.metrics(measured))
-        optimizer.correction = self
-
-        # Restore physical derivatives in optimizer order before Xdeps applies weights.
-        order = [target.tar[1] for target in optimizer.targets]
-        matrix = response['matrix'][order]
-        matrix *= measurement.scales[order, None]
-        matrix /= [v.weight for v in measurement.vary]
-        optimizer.set_response(matrix)
-        self.optimizer = optimizer
-        return optimizer
-
-    def measure_checkpoint(self, candidate):
-        """Read the saved machine without feedback, noise or changes to the live fit."""
-        from machine_preparation import load_correction_line
-
-        ref = self.reference
-        line = load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0])
-        acquisition = self.scan(ip_twiss(line, ref), line=line, ideal=True)
-        return self.measurement.read(acquisition)
-
-    def evaluate(self, *, ideal=False):
-        """Return normalized rows for a finite-difference response probe."""
-        self.retain(self.measure(ideal=ideal))
-        return self.measured.value / self.measurement.scales
-
-    def metrics(self, measured=None):
-        """Share diagnostics across guards and reports for this stage's reading."""
-        measured = self.measured if measured is None else measured
-        if measured.metrics is None:
-            measured.metrics = self._compute_metrics(measured)
-        return measured.metrics
-
-    def off(self, sync, *, offsets=None, line=None):
-        line = self.line if line is None else line
-        offsets = self.momentum_offsets if offsets is None else offsets
-        kw = self.reference.twiss_kwargs
-        return {d: line.twiss(method='5d', delta0=kw['delta0'] + d,
-                    co_guess=sync.particle_on_co, radiation_method=kw['radiation_method'],
-                    chrom=False, coupling_edw_teng=True, steps_R_matrix=kw['steps_R_matrix'])
-                for d in offsets}
-
-    def scan(self, sync, *, off=None, iterations=(), ideal=False, line=None):
-        line = self.line if line is None else line
-        if off is None:
-            off = self.off(sync, line=line)
-        acquisition = MultiMomentumAcquisition({0.: sync, **off}, ideal=ideal, line=line)
-        return self.capture_settings(acquisition, iterations=iterations, line=line)
-
-    def measure(self, *, ideal=False):
-        return self.measurement.read(self.acquire(ideal=ideal))
-
-    def acquire(self, *, ideal=False):
-        sync, iterations = self.feedback.correct()
-        return self.scan(sync, iterations=iterations, ideal=ideal)
-
-    def set(self, values):
-        self.feedback.reset()
-        self.line.set(self.knobs, values)
-
-    @property
-    def last_off(self):
-        return {d: self.measured.acquisition[d].twiss for d in self.momentum_offsets}
-
-    @property
-    def last_feedback(self):
-        return self.measured.feedback

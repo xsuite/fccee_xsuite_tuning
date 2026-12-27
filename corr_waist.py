@@ -48,7 +48,9 @@ class WaistCorrection(Correction):
         self.feedback.reset()
         tw, iterations = self.feedback.correct()
         check_inner_feedback(iterations)
-        return self.capture_settings(Acquisition(tw, ideal=ideal), iterations=iterations)
+        acquisition = Acquisition(tw, ideal=ideal)
+        acquisition.capture_settings(self.line, self.knobs, self.feedback, iterations)
+        return acquisition
 
     def set(self, values):
         self.line.set(self.knobs, values)
@@ -208,7 +210,8 @@ def build_waist_corr_optimizer(line, reference, feedback, initial, *, settings, 
     # Read the incoming machine once for all preservation targets.
     measurement.knobs = [v.name for v in vary]
     correction = WaistCorrection(measurement)
-    acquisition = correction.capture_settings(Acquisition(initial, ideal=ideal))
+    acquisition = Acquisition(initial, ideal=ideal)
+    acquisition.capture_settings(line, correction.knobs, feedback, ())
     incoming = measurement.optics.read(acquisition)
 
     # Target the nominal waist while preserving the incoming BPM readings.

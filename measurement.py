@@ -1,12 +1,11 @@
 """Acquisitions, BPM readout and shared measurements at one or more momenta."""
 
-from collections.abc import Mapping
 from contextlib import contextmanager
 
 import numpy as np
 import xtrack as xt
-from optics import correction_twiss
-from constraints import Constraint, response_targets
+from optics import correction_twiss, ip_twiss
+from constraints import Constraint
 
 
 class Acquisition:
@@ -24,24 +23,13 @@ class Acquisition:
         self.ideal = ideal
         self._readings = {}
 
-
-class MultiMomentumAcquisition(Mapping):
-    """One independent acquisition per local momentum offset, including zero."""
-
-    def __init__(self, twiss, *, ideal=False, line=None):
-        self.line = line
-        if 0. not in twiss:
-            raise ValueError('Missing synchronous Twiss at delta=0')
-        self._states = {delta: Acquisition(tw, ideal=ideal) for delta, tw in twiss.items()}
-
-    def __getitem__(self, delta):
-        return self._states[delta]
-
-    def __iter__(self):
-        return iter(self._states)
-
-    def __len__(self):
-        return len(self._states)
+    def capture_settings(self, line, knobs, feedback, iterations, *, live=True):
+        """Record the stage and feedback trims together for replay and rollback."""
+        names = list(dict.fromkeys([*knobs, *feedback.knob_names]))
+        values = np.array(line.get(names), dtype=float)
+        self._correction_settings = {tuple(names): (values, feedback.snapshot() if live else None)}
+        self.knob_values, self.feedback_values = values[:len(knobs)], values[len(knobs):]
+        self.iterations = iterations
 
 
 class Measurement(xt.Action):
@@ -91,9 +79,6 @@ class Measurement(xt.Action):
 
     def read(self, acquisition):
         """Sample once per acquisition, independently at each momentum offset."""
-        if isinstance(acquisition, MultiMomentumAcquisition):
-            return {delta: self.read(state) for delta, state in acquisition.items()}
-
         if self not in acquisition._readings:
             acquisition._readings[self] = self._sample(acquisition)
         # Share the arrays, but keep the back-reference off the cached table.
@@ -190,24 +175,6 @@ def aligned_positions(trajectory, alignment_refs):
     return x * np.cos(roll) + y * np.sin(roll), -x * np.sin(roll) + y * np.cos(roll)
 
 
-class ChromaticOpticsReading(dict):
-    """Tables by momentum, with the same data in the nominal response row order."""
-
-    def __init__(self, tables, acquisition):
-        super().__init__(tables)
-        self.acquisition = acquisition
-        self.twiss = acquisition[0.].twiss
-        self.feedback = acquisition.iterations
-        self.value = None
-        self.metrics = None
-
-    def __getitem__(self, key):
-        # Keep the synchronous table at 0. distinct from response row zero.
-        if isinstance(key, tuple) and key[0] == 'value':
-            return self.value[key[1]]
-        return super().__getitem__(key)
-
-
 class IPOpticsMeasurement(Measurement):
     """Compose retained IP and BPM readings in lattice order for one momentum.
 
@@ -291,76 +258,143 @@ class IPOpticsMeasurement(Measurement):
         return xt.Table(data, col_names=columns)
 
 
-class MultiMomentumMeasurement(Measurement):
-    """Declare each physical reading once for probes, objectives and constraints."""
+class ChromaticOpticsReading(dict):
+    """Measured tables keyed by momentum, with one snapshot for the entire scan."""
 
-    def __init__(self, evaluation, optics):
-        super().__init__(evaluation.line, reference=evaluation.reference.twiss)
-        self.evaluation, self.optics = evaluation, optics
+    def __init__(self, acquisition, optics):
+        super().__init__({0.: optics.read(acquisition)})
+        self.update((d, optics.read(state)) for d, state in acquisition.offsets.items())
+        self.acquisition = acquisition
+        self.twiss = acquisition.twiss
+        self.metrics = None
+
+    @property
+    def off_momentum(self):
+        return {d: state.twiss for d, state in self.acquisition.offsets.items()}
+
+
+class MultiMomentumMeasurement(Measurement):
+    """Run feedback once and read the optics at each momentum with the same trims."""
+
+    def __init__(self, line, reference, feedback, *, offsets, knobs, nominal=False,
+                 initial_off=None, check_feedback=None):
+        super().__init__(line, reference=reference.twiss)
+        self.reference, self.feedback, self.knobs = reference, feedback, knobs
+        self.momentum_offsets = tuple(offsets)
+        self.check_feedback = check_feedback
+        self.optics = IPOpticsMeasurement(line, reference.twiss,
+            observation_names=reference.twiss.name[reference.bpm_indices])
         self.groups = {}
 
-    def rows(self, name, read=None, *, scale=None):
-        """Register a vector of readings or reuse the targets for an existing vector."""
+        # The incoming scan sets the preservation targets. Only nominal probes
+        # use that same scan as the error-free reference.
+        if initial_off is not None and tuple(initial_off) != self.momentum_offsets:
+            raise ValueError('Incoming off-momentum offsets differ')
+        self.initial = self.read(self.scan(feedback.base, off=initial_off, ideal=nominal))
+        if nominal:
+            reference.off_momentum = self.initial.off_momentum
+            self.reference_optics = self.initial
+        else:
+            if tuple(reference.off_momentum) != self.momentum_offsets:
+                raise ValueError('Nominal off-momentum reference offsets differ')
+            self.reference_optics = {d: self.optics.from_twiss(tw, ideal=True)
+                                     for d, tw in {0.: reference.twiss, **reference.off_momentum}.items()}
+
+    def off_momentum_twiss(self, sync, *, offsets=None, line=None):
+        """Solve 5D optics at offsets relative to the reference synchronous momentum."""
+        line = self.line if line is None else line
+        offsets = self.momentum_offsets if offsets is None else offsets
+        kw = self.reference.twiss_kwargs
+        return {d: line.twiss(method='5d', delta0=kw['delta0'] + d,
+                    co_guess=sync.particle_on_co, radiation_method=kw['radiation_method'],
+                    chrom=False, coupling_edw_teng=True, steps_R_matrix=kw['steps_R_matrix'])
+                for d in offsets}
+
+    def scan(self, sync, *, off=None, iterations=(), ideal=False, line=None):
+        line = self.line if line is None else line
+        scan = Acquisition(sync, ideal=ideal)
+        scan.line = line
+        if off is None:
+            off = self.off_momentum_twiss(sync, line=line)
+        scan.offsets = {d: Acquisition(tw, ideal=ideal) for d, tw in off.items()}
+        scan.capture_settings(line, self.knobs, self.feedback, iterations, live=line is self.line)
+        return scan
+
+    def read(self, acquisition):
+        """Keep one instrument cache per offset, even when replaying a scan."""
+        measured = ChromaticOpticsReading(acquisition, self.optics)
+        if self.groups:
+            measured.value = self.values(measured)
+        return measured
+
+    def measure(self, *, ideal=False):
+        sync, iterations = self.feedback.correct()
+        if self.check_feedback is not None:
+            self.check_feedback(iterations)
+        return self.read(self.scan(sync, iterations=iterations, ideal=ideal))
+
+    def validation_twiss(self, measured, offset):
+        """Start an extra momentum point from the nearest measured closed orbit."""
+        scan = measured.acquisition
+        if offset in measured:
+            return measured[offset].twiss
+        nearest = min(measured, key=lambda d: abs(d - offset))
+        return self.off_momentum_twiss(measured[nearest].twiss, offsets=(offset,), line=scan.line)[offset]
+
+    def measure_checkpoint(self, candidate):
+        """Read the saved machine without feedback, noise or changes to the live fit."""
+        from machine_preparation import load_correction_line
+
+        ref = self.reference
+        line = load_correction_line(candidate, ref.reference_dir, start=ref.twiss.name[0])
+        acquisition = self.scan(ip_twiss(line, ref), line=line, ideal=True)
+        return self.read(acquisition)
+
+    def run(self, allow_failure=False):
+        return self.measure(ideal=self._probe_kwargs is not None)
+
+    def targets(self, name, read=None, *, scale=None, value=None):
+        """Declare one vector in response order. Omit value to preserve the initial reading."""
         if name in self.groups:
-            rows, _, defined_scale = self.groups[name]
-            if scale is not None and scale != defined_scale:
+            rows, _, previous = self.groups[name]
+            if scale is not None and scale != previous:
                 raise ValueError(f'Conflicting scales for {name}')
+            if read is not None or value is not None:
+                raise ValueError(f'Already declared {name}. Reuse it by name.')
             return rows
         if read is None:
             raise KeyError(f'Undefined chromatic reading {name}')
         scale = 1. if scale is None else scale
         if not np.isfinite(scale) or scale <= 0:
             raise ValueError(f'Invalid scale for {name}')
-        values = np.atleast_1d(read(self.evaluation.initial))
-        rows = [self.target(name, value=v, weight=1./scale, tag=f'{name}@{i}')
-                for i, v in enumerate(values)]
+        initial = np.atleast_1d(read(self.initial))
+        goals = initial if value is None else np.broadcast_to(value, initial.shape)
+        start = sum(len(rows) for rows, _, _ in self.groups.values())
+        rows = [self.target(lambda m, i=start+j: m.value[i], value=goal, weight=1./scale, tag=f'{name}@{j}')
+                for j, goal in enumerate(goals)]
         self.groups[name] = rows, read, scale
         return rows
 
-    def targets(self, name, read, *, scale, value=None):
-        """Target the incoming reading unless an explicit value is supplied."""
-        rows = self.rows(name, read, scale=scale)
-        if value is not None:
-            for row, goal in zip(rows, np.broadcast_to(value, len(rows)), strict=True):
-                row.value = goal
-        return rows
+    def initial_reading(self):
+        """Use the declaration order for the probe vector and its persisted layout."""
+        self.readings = [t for rows, _, _ in self.groups.values() for t in rows]
+        self.layout = [dict(name=name, length=len(rows), scale=float(scale))
+                       for name, (rows, _, scale) in self.groups.items()]
+        self.scales = np.repeat([g['scale'] for g in self.layout], [g['length'] for g in self.layout])
+        self.initial.value = self.values(self.initial)
+        return self.initial
 
-    def declare_fit(self, vary):
-        """Keep response rows in declaration order within each momentum group."""
-        self.vary, self.objectives, self.readings = vary, [], []
-        self.readers, self.layout = [], []
-        self.constraints, scales = [], []
-        for targets, constraints in self.declarations():
-            self.objectives.extend(targets)
-            self.constraints.extend(constraints)
-            for name in dict.fromkeys(t.tar for t in response_targets(targets, constraints)):
-                rows, read, scale = self.groups[name]
-                self.readings.extend(rows)
-                self.readers.append(read)
-                scales.extend([scale] * len(rows))
-                self.layout.append(dict(name=name, length=len(rows), scale=float(scale)))
-        if not self.objectives or not vary:
-            raise ValueError('Chromatic correction needs objectives and varying knobs')
-        self.scales = np.asarray(scales, float)
-        for i, row in enumerate(self.readings):
-            row.tar = ('value', i)
-
-    def read_optics(self, acquisition):
-        return ChromaticOpticsReading(self.optics.read(acquisition), acquisition)
-
-    def project(self, measured):
-        """Fill the optimizer rows from the same physical readings used to declare them."""
-        measured.value = np.concatenate([np.atleast_1d(read(measured)) for read in self.readers])
-        return measured
-
-    def read(self, acquisition):
-        return self.project(self.read_optics(acquisition))
-
-    def run(self, allow_failure=False):
-        return self.evaluation.measure(ideal=self._probe_kwargs is not None)
+    def values(self, measured):
+        values = []
+        for name, (rows, read, _) in self.groups.items():
+            data = np.atleast_1d(read(measured))
+            if data.shape != (len(rows),):
+                raise ValueError(f'Unexpected shape for {name}: {data.shape}')
+            values.append(data)
+        return np.concatenate(values)
 
     def coupling_targets(self, delta, ip_scale, bpm_scale, value=None):
-        ref = self.evaluation.reference
+        ref = self.reference
         prefix = f'off_{delta:+.4f}_' if delta else ''
         for key in ('f1001', 'f1010'):
             for part in ('real', 'imag'):
@@ -371,7 +405,7 @@ class MultiMomentumMeasurement(Measurement):
 
     def ip_constraints(self, ip, *, optics=None):
         """Common IP bounds. The normal fit also preserves BPM beta and global coupling."""
-        ev, rows = self.evaluation, self.rows
+        ref, rows = self.reference, self.targets
         limits = ip.limits()
         alpha = limits['max_ip_alpha']
         bounds = [Constraint.bounds(rows(name), lower=-alpha, upper=alpha, tag=name)
@@ -379,14 +413,14 @@ class MultiMomentumMeasurement(Measurement):
         tol = limits['max_ip_beta_relative_error']
         for key in ('betx', 'bety'):
             name = 'ip_log_'+key
-            beta = ev.reference.twiss[key][ev.reference.ip_indices]
+            beta = ref.twiss[key][ref.ip_indices]
             # A large incoming waist error can leave no positive lower bound.
             lower = np.log(beta) + np.log1p(-tol) if tol < 1 else np.log(np.finfo(float).tiny)
             upper = np.log(beta) + np.log1p(tol)
             bounds.append(Constraint.bounds(rows(name), lower=lower, upper=upper, tag=name))
             if optics is not None:
                 name = 'bpm_log_'+key
-                bounds.append(Constraint.rms(rows(name), center=np.log(ev.initial[0.][key][ev.reference.bpm_indices]),
+                bounds.append(Constraint.rms(rows(name), center=np.log(self.initial[0.][key][ref.bpm_indices]),
                                              limit=optics.on_beta_change_rms, tag=name))
 
         dy = limits['max_ip_dy_m']
@@ -400,7 +434,7 @@ class MultiMomentumMeasurement(Measurement):
 
     def on_momentum_targets(self, *, match_ip):
         """Preserve the incoming optics or match the IP waist and coupling to design."""
-        ref = self.evaluation.reference
+        ref = self.reference
         ip, bpm, norm = ref.ip_indices, ref.bpm_indices, ref.bpm_norm
         target = self.targets
         zero = 0. if match_ip else None

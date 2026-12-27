@@ -10,7 +10,8 @@ import numpy as np
 import xtrack as xt
 
 from constraints import Constraint
-from correction import MultiMomentumCorrection
+from correction import Correction, IP_KNOB_REGULARIZATION_WEIGHT, IP_GAINS
+from correction_optimizer import CorrectionOptimizer
 from corr_orbit import rms
 from correction_progress import optics_failure_message
 from correction_quality import chromatic_metrics, regressions, target_issues, warning_issues
@@ -58,22 +59,24 @@ def build_chromatic_optics_correction(line, reference, feedback, settings, ip_se
                                      response, spec, waist, skew_settings, initial_off=None):
     """Bind the nominal response and the guards from the preceding IP stages."""
     correction = ChromaticOpticsCorrection(
-        line, reference, feedback, settings, ip_settings, initial_off=initial_off)
+        line, reference, feedback, settings, ip_settings, spec, initial_off=initial_off)
     correction.waist = waist
     correction.skew_settings = skew_settings
     correction.incoming_ip_issues = correction.ip_issues(correction.metrics())
 
-    correction.build_optimizer(response, spec, name='Chromatic optics', reference_twiss=correction.initial[0.])
+    # Use the same targets, constraints and knobs as the nominal probes.
+    correction.optimizer = CorrectionOptimizer(
+        line=line, name='Chromatic optics', reference_twiss=correction.initial[0.], settings=settings,
+        vary=correction.vary, targets=correction.targets, constraints=correction.constraints,
+        action_results={correction.measurement: correction.initial},
+        goal=lambda opt, measured: not correction.check_goals(measured),
+        compute_metrics=lambda opt, measured: correction.metrics(measured))
+    correction.optimizer.set_scaled_response(response['matrix'], correction.measurement.readings,
+                                             correction.measurement.scales)
     return correction
 
 
 # Measurement and fit declarations shared by preparation and commissioning.
-
-class ChromaticOpticsMeasurement(MultiMomentumMeasurement):
-    def declarations(self):
-        for delta in (0., *self.evaluation.momentum_offsets):
-            yield build_chromatic_optics_targets(self, delta), build_chromatic_optics_constraints(self, delta)
-
 
 def build_chromatic_optics_vary(line, reference):
     """Select IR quadrupoles and set their physical probe steps."""
@@ -89,11 +92,10 @@ def build_chromatic_optics_vary(line, reference):
 
 def build_chromatic_optics_targets(measurement, delta):
     """Preserve the incoming machine on momentum and restore clean optics off momentum."""
-    ev = measurement.evaluation
     targets = measurement.targets
-    norm, bpm = ev.reference.bpm_norm, ev.reference.bpm_indices
+    norm, bpm = measurement.reference.bpm_norm, measurement.reference.bpm_indices
     if delta:
-        ref = ev.reference_optics[delta]
+        ref = measurement.reference_optics[delta]
         prefix = f'off_{delta:+.4f}_'
         return [
             *targets(prefix+'phase_x', lambda t: t[delta].dmux[bpm], value=ref.dmux[bpm], scale=1e-3*norm),
@@ -109,54 +111,78 @@ def build_chromatic_optics_targets(measurement, delta):
     ]
 
 
-def build_chromatic_optics_constraints(measurement, delta):
+def build_chromatic_optics_constraints(measurement, delta, cfg, ip):
     """Prediction limits in physical units. Actual Twiss checks remain independent."""
-    ev = measurement.evaluation
-    cfg, ip = ev.settings, ev.ip_settings
-    bpm = ev.reference.bpm_indices
-    rows = measurement.rows
+    bpm, norm = measurement.reference.bpm_indices, measurement.reference.bpm_norm
+    rows = measurement.targets
     if delta:
         limits = []
-        tw, ref = ev.initial[delta], ev.reference_optics[delta]
+        tw, ref = measurement.initial[delta], measurement.reference_optics[delta]
         prefix = f'off_{delta:+.4f}_'
         c_limit = max(ip.c_minus_tolerance, cfg.off_coupling_growth * float(tw.c_minus))
         dy_limit = max(cfg.off_dy_floor_m, cfg.off_dy_growth * rms(tw.dy[bpm]))
         cminus = rows(prefix+'cminus', lambda t: [t[delta].c_minus_re_0, t[delta].c_minus_im_0], scale=.001)
-        dy = rows(prefix+'dy', lambda t: t[delta].dy[bpm], scale=.003*ev.reference.bpm_norm)
+        dy = rows(prefix+'dy', lambda t: t[delta].dy[bpm], scale=.003*norm)
         limits.append(Constraint.norm(cminus, limit=c_limit, tag=prefix+'cminus'))
         limits.append(Constraint.rms(dy, limit=dy_limit, tag=prefix+'dy'))
         for key in ('betx', 'bety'):
             name = prefix+'log_'+key
             error = np.log(tw[key][bpm] / ref[key][bpm])
-            radius = max(cfg.off_beta_error_floor * ev.reference.bpm_norm,
+            radius = max(cfg.off_beta_error_floor * norm,
                          cfg.off_beta_error_growth * np.linalg.norm(error))
-            beta = rows(name, lambda t, k=key: np.log(t[delta][k][bpm]), scale=.01*ev.reference.bpm_norm)
+            beta = rows(name, lambda t, k=key: np.log(t[delta][k][bpm]), scale=.01*norm)
             limits.append(Constraint.norm(beta, center=np.log(ref[key][bpm]), limit=radius, tag=name))
         return limits
 
     limits = measurement.ip_constraints(ip, optics=cfg)
-    limits.append(Constraint.rms(rows('on_dx'), center=ev.initial[0.].dx[bpm],
+    limits.append(Constraint.rms(rows('on_dx'), center=measurement.initial[0.].dx[bpm],
                                  limit=cfg.on_dx_change_rms_m, tag='on_dx'))
     for key in ('mux', 'muy'):
         name = 'bpm_'+key
-        limits.append(Constraint.rms(rows(name), center=ev.initial[0.][key][bpm],
+        limits.append(Constraint.rms(rows(name), center=measurement.initial[0.][key][bpm],
                                      limit=cfg.on_phase_change_rms, tag=name))
     return limits
 
 
-class ChromaticOpticsCorrection(MultiMomentumCorrection):
+class ChromaticOpticsCorrection(Correction):
     """Own the machine, entry conditions and retained chromatic optics reading."""
 
-    refresh_at_start = True  # Reapply feedback before the first quadrupole step.
+    knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
+    trial_errors = (ValueError, RuntimeError)
+    retry_set_errors = False
+    error_format = staticmethod(repr)
+    default_gains = IP_GAINS
 
     def __init__(self, line, reference, feedback, settings, ip_settings, spec=None, *,
                  initial_off=None, nominal=False):
-        super().__init__(line, reference, feedback, settings, ip_settings,
-                         momentum_offsets=settings.momentum_offsets, nominal=nominal, initial_off=initial_off,
-                         stage='chromatic_optics', measurement=ChromaticOpticsMeasurement,
-                         vary=build_chromatic_optics_vary(line, reference.twiss))
-        if spec is not None:
-            self.check_spec(spec)
+        from ip_references import chromatic_response_spec
+
+        self.line, self.reference, self.orbit_tune_feedback = line, reference, feedback
+        self.settings, self.ip_settings = settings, ip_settings
+        self.momentum_offsets = tuple(settings.momentum_offsets)
+
+        # Select the knobs before acquiring their initial values and optics.
+        self.vary = build_chromatic_optics_vary(line, reference.twiss)
+        self.knobs = [v.name for v in self.vary]
+        measurement = self.measurement = MultiMomentumMeasurement(
+            line, reference, feedback, offsets=self.momentum_offsets, knobs=self.knobs,
+            nominal=nominal, initial_off=initial_off)
+        self.reference_optics = measurement.reference_optics
+
+        # Keep the response grouped by momentum, including constraint-only readings.
+        self.targets, self.constraints = [], []
+        for delta in (0., *self.momentum_offsets):
+            self.targets.extend(build_chromatic_optics_targets(measurement, delta))
+            self.constraints.extend(build_chromatic_optics_constraints(measurement, delta, settings, ip_settings))
+        self.retain_initial(measurement.initial_reading())
+        self.spec = chromatic_response_spec(self, 'chromatic_optics', spec)
+
+    def set(self, values):
+        self.feedback.reset()
+        self.line.set(self.knobs, values)
+
+    def measure(self, *, ideal=False):
+        return self.measurement.measure(ideal=ideal)
 
     # Measured goals and acceptance
 
@@ -225,7 +251,11 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         """Absolute IP misses, including any already present at the start of this stage."""
         return target_issues('chromatic_optics', metrics, self.ip_settings, self.skew_settings, self.waist)
 
-    def _compute_metrics(self, measured):
+    def metrics(self, measured=None):
+        measured = self.measured if measured is None else measured
+        if measured.metrics is not None:
+            return measured.metrics
+
         sync, base, bpm = measured[0.], self.initial[0.], self.reference.bpm_indices
         metrics = chromatic_metrics(measured, self.reference, self.reference_optics)
         metrics.update(
@@ -241,6 +271,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
                 phase_error_rms={p: rms(tw['dmu'+p][bpm]-ref['dmu'+p][bpm]) for p in 'xy'},
                 dx_error_rms_m=rms(tw.dx[bpm]-ref.dx[bpm]),
                 tune_errors=[float(tw.qx-ref.qx), float(tw.qy-ref.qy)])
+        measured.metrics = metrics
         return metrics
 
     # Independent checks of the input and saved candidate
@@ -265,7 +296,7 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
 
     def validate_checkpoint(self, candidate):
         """Check the serialized candidate on an independent line with its saved taper."""
-        measured = self.measure_checkpoint(candidate)
+        measured = self.measurement.measure_checkpoint(candidate)
         failures = self.check_goals(measured)
         final = self.objective(measured)
         if not np.isfinite(final) or final >= self.result['initial_objective']:
@@ -283,16 +314,9 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         """Solve extra offsets while the source line is still at the measured settings."""
         measured = self.measured if measured is None else measured
         rows = {}
-        acquisition = measured.acquisition
         for d in self.settings.validation_offsets:
             try:
-                if d in acquisition:
-                    tw = acquisition[d].twiss
-                else:
-                    # At the septum, dispersion puts the outer orbits far from the central orbit.
-                    # Use the closest measured orbit as the guess, still solving at the requested d.
-                    nearest = min(acquisition, key=lambda offset: abs(offset - d))
-                    tw = self.off(acquisition[nearest].twiss, offsets=(d,), line=acquisition.line)[d]
+                tw = self.measurement.validation_twiss(measured, d)
                 if not all(abs(tw[k] - measured.twiss[k]) < .5 for k in ('qx', 'qy')):
                     raise ValueError('Inconsistent tunes')
                 if not np.isfinite([tw.c_minus, *tw.dy[self.reference.bpm_indices]]).all():
@@ -304,6 +328,16 @@ class ChromaticOpticsCorrection(MultiMomentumCorrection):
         return rows
 
     # Constrained step and stopping criteria
+
+    def correct(self, *, report=None):
+        """Refresh feedback before the first quadrupole step and minimize until stalled."""
+        self._reset_iterations()
+        self.retain(self.measure())
+        return self._iterate(max_iterations=self.settings.max_iterations, stop_on_goal=False,
+                             initial_objective=self.objective(self.measured), report=report)
+
+    def _scan_options(self, dk, current_cost):
+        return {} if current_cost is None else dict(current_cost=current_cost)
 
     def _propose(self, measured):
         step, info = self._constrained_step(measured, 20.)

@@ -130,6 +130,9 @@ at the same momentum offset across the ideal, initial and retained optics.
 ```python
 d = .003
 c.reference_optics[d].dy, c.initial[d].dy, c.measured[d].dy
+c.measured[d].twiss                 # Twiss table from the retained scan
+c.measured.acquisition.iterations   # Orbit and tune feedback for this scan
+c.optimizer.response_values(c.measured)  # Physical readings in optimizer row order
 ```
 
 The global corrections are accessible through `combined_correction`.
@@ -234,8 +237,8 @@ Both chromatic corrections expose the same three checks.
   passes. The skew fit uses BPM RDTs during gain trials and checks
   measured C⁻ after the fit. Chromatic optics rejects new or worsening
   violations of the incoming IP limits.
-- `validate_checkpoint(path)` calls `measure_checkpoint(path)` to read the
-  saved machine without feedback or noise, leaving `c.measured` unchanged.
+- `validate_checkpoint(path)` calls `c.measurement.measure_checkpoint(path)`
+  to read the saved machine without feedback or noise, leaving `c.measured` unchanged.
   The skew correction checks the absolute IP goals again, even if it
   allowed a larger incoming waist error during the fit. Chromatic optics
   also requires a lower objective and a valid scan over the wider momentum
@@ -285,6 +288,12 @@ beta and dispersion readings live in [measurement.py](measurement.py).
 The three IP stages use [IPOpticsMeasurement](measurement.py) to combine
 the individual readings at each momentum.
 
+Both chromatic corrections inherit directly from [Correction](correction.py).
+Their constructors define `vary`, `targets` and `constraints` for both nominal
+probes and live fits. The builders in [chromatic Dy and coupling](corr_chromatic_dy_and_coupling.py)
+and [chromatic optics](corr_chromatic_optics.py) create the optimizer and
+attach the prepared response. The correction decides which trials to keep.
+
 - **Installation.** [Machine preparation](machine_preparation.py) calls the
   five global `install_*_knobs` functions once per line. IP stages reuse
   installed trims.
@@ -323,7 +332,13 @@ skip both hooks. `_validate(measured)` runs in either case.
 Use `measurement.read(acquisition)` to read an existing machine state.
 Repeated calls on the same measurement and acquisition share the sampled
 arrays, so treat the returned tables as read-only. Each momentum offset
-has its own cache. Use `measurement.from_twiss(twiss)` for a fresh acquisition.
+has its own cache. For a single momentum, use `measurement.from_twiss(twiss)`
+for a fresh acquisition.
+
+For a chromatic fit, `c.measurement.measure()` runs orbit and tune feedback
+on momentum, then measures the off-momentum optics with those same trims.
+This can change the live line. To inspect the retained scan without running
+feedback again, use `c.measured` or `c.measurement.read(c.measured.acquisition)`.
 
 ## Follow one correction
 
@@ -398,8 +413,12 @@ responses and check that a step from a saved reading follows the new fit.
   Threading first selects causally reachable BPMs for each section.
 - **Numerical probes** use the declared vary steps and read the declared
   targets. Both chromatic fits use [MultiMomentumMeasurement](measurement.py).
-  Use `measurement.targets` for an objective and `measurement.rows` for a
-  constraint. Reuse a group name to share its readings.
+  Declare a group once with `measurement.targets(name, read, scale=..., value=...)`.
+  The callable `read` takes a dictionary of measured tables keyed by momentum
+  offset, including `0.` for the synchronous beam. Omitting `value` preserves
+  the initial reading. Pass the returned targets to the objective, a constraint
+  or both. Use `measurement.targets(name)` to reuse the group. The optimizer
+  puts objective rows first and appends distinct constraint-only rows.
 - **New observables** may need a [measurement](measurement.py) and
   a derivative. Add instrument effects in `_apply_systematics` or
   `_apply_noise`. Global defaults use 1 µm BPM noise, 0.0001 turns of

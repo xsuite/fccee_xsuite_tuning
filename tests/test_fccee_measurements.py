@@ -11,7 +11,7 @@ from commissioning_correction import CommissioningCorrection
 from corr_coupling import CouplingMeasurement
 from corr_optics import PhaseOpticsMeasurement
 from corr_tune import TuneMeasurement
-from measurement import Acquisition, DispersionMeasurement, IPOpticsMeasurement, MultiMomentumAcquisition
+from measurement import Acquisition, DispersionMeasurement, IPOpticsMeasurement, MultiMomentumMeasurement
 
 
 def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
@@ -34,18 +34,23 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
         data['uncertainty']['dy'] = .001
 
     monkeypatch.setattr(optics.dispersion_measurement, '_apply_noise', offset)
-    acquisition = MultiMomentumAcquisition(tables)
-    coupling = optics.coupling_measurement.read(acquisition[.003])
+    measurement = object.__new__(MultiMomentumMeasurement)
+    measurement.optics, measurement.groups = optics, {}
+    acquisition = Acquisition(tables[0.])
+    acquisition.offsets = {.003: Acquisition(tables[.003])}
+    coupling = optics.coupling_measurement.read(acquisition.offsets[.003])
     assert calls == [2.]
-    measured = optics.read(acquisition)
+    measured = measurement.read(acquisition)
     assert measured[.003]['dx', 'b'] == 2.05
     assert measured[.003]['dmux', 'b'] == 1.5
     assert measured[0.]['dy', 'ip'] == .002
     assert measured[.003].uncertainty['dy'] == .001
     np.testing.assert_array_equal(measured[.003].dy, coupling.dy)
-    np.testing.assert_array_equal(optics.read(acquisition)[0.].dy, .002)
+    np.testing.assert_array_equal(measurement.read(acquisition)[0.].dy, .002)
     assert calls == [2., 1.]
-    ideal = optics.read(MultiMomentumAcquisition(tables, ideal=True))
+    clean = Acquisition(tables[0.], ideal=True)
+    clean.offsets = {.003: Acquisition(tables[.003], ideal=True)}
+    ideal = measurement.read(clean)
     assert calls == [2., 1.]
     assert ideal[.003].uncertainty['dy'] == 0.
     np.testing.assert_array_equal(ideal[.003].dy, 0.)
