@@ -1,48 +1,66 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
-\usepackage[margin=25mm]{geometry}
+\usepackage[margin=25mm,headheight=14pt]{geometry}
 \usepackage{amsmath,amssymb,booktabs}
-\usepackage[hidelinks]{hyperref}
-\usepackage{microtype}
+\usepackage{microtype,fancyhdr,xcolor}
+\usepackage[titles]{tocloft}
+\definecolor{ink}{HTML}{174E63}
+\usepackage[colorlinks,allcolors=ink,bookmarksnumbered,bookmarksdepth=2]{hyperref}
+\hypersetup{pdftitle={FCC-ee response matrices and coupling},
+            pdfauthor={FCC-ee Xsuite tuning}}
 
 \newcommand{\dd}{\mathrm{d}}
 \newcommand{\ii}{\mathrm{i}}
+\newcommand{\ringavg}[1]{\left\langle #1\right\rangle_s}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \DeclareMathOperator{\sgn}{sgn}
 \DeclareMathOperator{\atanTwo}{atan2}
 \DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\adj}{adj}
 
-\title{Response matrices for the FCC-ee correction workflow}
-\author{FCC-ee Xsuite tuning}
-\date{2 December 2026}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{ink}FCC-ee Xsuite tuning}
+\fancyhead[R]{\small\sffamily\hyperlink{contents.0}{Contents}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setcounter{tocdepth}{2}
+\setlength{\cftbeforesecskip}{0.65em}
+\setlength{\cftbeforesubsecskip}{0.1em}
 
 \begin{document}
-\maketitle
+\thispagestyle{empty}
+\pdfbookmark[0]{Contents}{contents}
+\begin{flushleft}
+  {\small\sffamily FCC-ee Xsuite tuning \hfill 28 December 2026}\par\medskip
+  {\LARGE\sffamily\bfseries\color{ink}FCC-ee response matrices and coupling}
+\end{flushleft}
 
-\begin{abstract}
-This note describes the response matrices implemented in this repository:
-single-pass trajectory, closed orbit, normal optics and horizontal dispersion, coupling and vertical
-dispersion, tunes, and first- and second-order chromaticities. Equations use
-the same signs, coordinates, and knob units as the code. Analytical responses
-are local, uncoupled-optics approximations; numerical family responses are
-obtained from Twiss probes. The appendices explain the four-point
-Gauss--Legendre integration and the propagation of optics inside a quadrupole.
-\end{abstract}
+\noindent
+This note follows the correction from the first turn to the periodic machine.
+It derives the analytical responses, describes the numerical Twiss probes
+and gives the signs, units and knob conventions used in the code.
+Sections~\ref{sec:rdt-rescaling} and~\ref{sec:cminus} show how the global fit
+rescales the coupling RDTs with the tunes and how the measured RDTs give
+\(\lvert C^-\rvert\).
 
 \tableofcontents
+\clearpage
 
 \section{Reference machine and matrix convention}
 
-\code{CommissioningCorrection.build_optimizers} prepares a common reference
-with errors and correction switches off and nominal nonlinear strengths
-(\code{on_nonlinear=1}). It uses explicit \code{twiss4d()} calls, with a
-separate chromatic reference for the chromaticity optimizer. Correction is performed
-without radiation or tapering. The periodic correction builders use this clean reference;
-the resulting matrices remain fixed during correction, while residuals are
-evaluated on the current machine.
-The single-pass trajectory builder also accepts clean open-line optics,
-with the reference table ordered from the injection point and
-\code{chrom=False}; it needs no closed orbit on the erroneous machine.
+At each optics point, \code{100b_prepare_responses.py} builds the global
+responses on the ideal ring with mean radiation and a fixed taper.
+\code{nominal_reference} switches off errors and correction trims.
+All periodic corrections share one synchronous 6D Twiss table, including
+the chromaticities. During correction the matrices stay fixed at that
+optics point. The 5D Twiss calculation uses the nominal local momentum at
+the start of the line. For a line without radiation the code uses
+\code{twiss4d()}.
+
+The single-pass trajectory builder also accepts clean open-line optics
+ordered from the injection point, with \code{chrom=False}. This allows
+threading to start before a closed orbit exists on the erroneous machine.
 
 Let $\boldsymbol{u}$ be the physical correction knobs, $F_a$ an observable,
 and $T_a$ its target. The stored matrix is
@@ -82,16 +100,15 @@ Optics & $\beta_{x,y},\alpha_{x,y},D_x,Q_{x,y}$ & Thick-quadrupole integrals \\
 Coupling & $\Re f,\Im f,D_y$ & Skew-coil midpoint model \\
 Tune & $Q_x,Q_y$ & Forward Twiss probes \\
 Chromaticity & $Q'_x,Q'_y$ & Central Twiss probes \\
-Second order & $Q''_x,Q''_y$ & Central Twiss probes \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Throughout, $p\in\{x,y\}$ denotes a transverse plane,
+Throughout this note, $p\in\{x,y\}$ denotes a transverse plane,
 $\sigma_x=+1$, $\sigma_y=-1$, and $Q_p$ is its tune. The phase $\mu_p(s)$
 is measured in \emph{turns}, as in Twiss, so its radian value is $2\pi\mu_p$.
 All optics functions in the following kernels are reference quantities.
-The longitudinal coordinate is $s$; $\delta$ is the relative momentum deviation.
+The longitudinal coordinate is $s$ and $\delta$ is the relative momentum deviation.
 
 \section{Single-pass trajectory response}
 
@@ -434,6 +451,7 @@ its report. Otherwise save \code{not_ready.json} and stop. Full-Twiss success
 is reported separately; this example currently ends before coupling correction.
 \end{itemize}
 
+\clearpage
 \section{Normal-quadrupole response}
 \label{sec:normal}
 
@@ -510,7 +528,9 @@ The low-level helper also returns
 These auxiliary scales are currently discarded by \code{corr_optics.py};
 its standard optics varies use unit weights.
 
-\section{Skew-quadrupole response: coupling and vertical dispersion}
+\clearpage
+\section{Skew-quadrupole response for coupling and vertical dispersion}
+\label{sec:coupling}
 
 \subsection{Physical groups and midpoint optics}
 
@@ -542,13 +562,13 @@ with the ring wrap chosen by longitudinal ordering:
  \Delta\mu_p(i,g)=\mu_p(s_i)-\mu_{p,g}
                   +Q_p\,\mathbf{1}_{s_g>s_i}.
 \end{equation}
-The complex coupling derivatives implemented in \code{skew_quadrupole_response}
+The complex coupling derivatives implemented in \code{skew_quadrupole_derivatives}
 are
 \begin{align}
  \frac{\partial f_{1001}(s_i)}{\partial u_g}
  &=\frac{\sqrt{\beta_{x,g}\beta_{y,g}}
     e^{2\pi\ii[\Delta\mu_x(i,g)-\Delta\mu_y(i,g)]}}
-          {4[1-e^{2\pi\ii(Q_x-Q_y)}]},\\
+          {4[1-e^{2\pi\ii(Q_x-Q_y)}]},\label{eq:rdt-difference}\\
  \frac{\partial f_{1010}(s_i)}{\partial u_g}
  &=\frac{\sqrt{\beta_{x,g}\beta_{y,g}}
     e^{2\pi\ii[\Delta\mu_x(i,g)+\Delta\mu_y(i,g)]}}
@@ -566,20 +586,158 @@ dispersion response is
              {2\sin(\pi Q_y)}
    \cos[2\pi\Delta\mu_y(i,g)-\pi Q_y]\,D_{x,g}.
 \end{equation}
-The helper initially groups rows by quantity; \code{corr_coupling.py} reorders
-them into five rows per observation:
+The helper groups rows by quantity. In \code{corr_coupling.py},
+\code{coupling_response} selects them in target order, giving five rows per BPM,
 $(\Re f_{1001},\Im f_{1001},\Re f_{1010},\Im f_{1010},D_y)$.
 Targets are the corresponding reference values. Column scales are
-$s_g^{\rm skew}=1/\sqrt{\beta_{x,g}\beta_{y,g}}$ and are supplied through
-\code{Vary.weight}, rather than multiplied into the stored matrix.
+$s_g^{\rm skew}=1/\sqrt{\beta_{x,g}\beta_{y,g}}$. The solver applies them
+through \code{Vary.weight}. Building the analytical matrix requires no
+additional Twiss probes.
 
-During construction the code checks one distributed probe,
-$u_g=10^{-5}s_g^{\rm skew}\sin(g+0.3)$ with zero-based group index $g$.
-It compares the Twiss change with $R\boldsymbol{u}$, both for the full vector
-and for its $D_y$ block, and rejects relative norm discrepancies above $5\%$.
-The clean zero trims are restored afterwards. This directional check tests
-the combined response, not every column independently.
+\newpage
+\subsection{Rescaling the coupling RDTs when the tunes change}
+\label{sec:rdt-rescaling}
 
+The same skew trim can produce a much larger coupling signal when the
+working point moves closer to a resonance. The global correction uses a
+matrix computed at the reference tunes. To reuse it, we express the measured
+RDT errors at those tunes before solving for the trims.
+
+The two RDTs depend on different tune combinations,
+\[
+ (f_-,\nu_-)=(f_{1001},Q_x-Q_y),\qquad
+ (f_+,\nu_+)=(f_{1010},Q_x+Q_y).
+\]
+For either pair, write $f_i=f(s_i)$ at BPM $i$ and use a superscript $0$
+for the reference. The measured error is $r_i=f_i-f_i^0$.
+The complex residual supplied to the fit is
+\begin{equation}
+ \boxed{\displaystyle
+   \widetilde r_i=\rho\,r_i,\qquad
+   \rho=\frac{1-e^{2\pi\ii\nu}}{1-e^{2\pi\ii\nu^0}},\qquad
+   f_i^{\rm fit}=f_i^0+\widetilde r_i .}
+ \label{eq:rdt-rescaling}
+\end{equation}
+Subtracting the target first ensures that a BPM already at its target
+contributes zero even when the reference RDT is nonzero.
+
+\paragraph{Proof.}
+Consider the complex response $R_{ig}=\partial f_i/\partial u_g$.
+In one turn the existing response acquires the phase $2\pi\nu$ and the
+skew source adds its contribution $B_{ig}$ transported to the BPM.
+Periodicity at the BPM gives
+\begin{equation}
+ R_{ig}=e^{2\pi\ii\nu}R_{ig}+B_{ig},\qquad
+ B_{ig}=\frac{\sqrt{\beta_{x,g}\beta_{y,g}}}{4}
+ e^{2\pi\ii[\Delta\mu_x(i,g)\,\pm\,\Delta\mu_y(i,g)]}.
+\end{equation}
+Solving for $R_{ig}$ recovers Eqs.~\eqref{eq:rdt-difference}
+and~\eqref{eq:rdt}. Now keep the reference beta functions and forward
+phase advances in $B_{ig}$, including the phase across the ring boundary.
+Allow only the one-turn phase to change. For noninteger $\nu$ and $\nu^0$,
+\begin{equation}
+ (1-e^{2\pi\ii\nu})R_{ig}=B_{ig}^0
+   =(1-e^{2\pi\ii\nu^0})R_{ig}^0
+ \quad\Longrightarrow\quad \rho R_{ig}=R_{ig}^0 .
+\end{equation}
+For a proposed step $\Delta\boldsymbol{u}$, hold the measured tunes fixed.
+Multiplying the linear cancellation equation by $\rho$ gives
+\begin{equation}
+ r_i+\sum_g R_{ig}\,\Delta u_g=0
+ \quad\Longleftrightarrow\quad
+ \underbrace{\rho\,r_i}_{\widetilde r_i}
+      +\sum_g R_{ig}^0\,\Delta u_g=0 .
+\end{equation}
+This proves Eq.~\eqref{eq:rdt-rescaling} within the stated approximation.
+The transformation preserves any exact solution. When a joint fit cannot
+cancel every residual, it multiplies the contribution of each RDT to the
+least-squares objective by $|\rho|^2$ and leaves the $D_y$ weights unchanged.
+
+\paragraph{Phase and sign.}
+Factoring $1-e^{2\pi\ii\nu}=-2\ii e^{\pi\ii\nu}\sin(\pi\nu)$ gives
+\begin{equation}
+ \rho=e^{\pi\ii(\nu-\nu^0)}
+       \frac{\sin(\pi\nu)}{\sin(\pi\nu^0)} .
+\end{equation}
+At the reference tunes $\rho=1$. For example, moving from $\nu_-^0=-0.01$
+to $\nu_-=+0.01$ gives $\rho_-=-e^{0.02\pi\ii}$. The complex residual
+keeps its magnitude and rotates by nearly half a turn.
+Using the absolute tune split would lose this sign.
+
+\paragraph{Implementation and limits.}
+With \code{settings.coupling.rescale_tunes=True}, the commissioning default,
+\code{prepare_fit} in \code{corr_coupling.py} applies the complex factors
+before splitting the RDTs into real and imaginary rows. The response matrix
+and its SVD stay fixed. The trial objective, $|C^-|$ and $D_y$ checks use
+the original readings. Changes in local beta functions and phase advances
+can limit the accuracy of the rescaling. At an exact resonance the periodic
+linear response used in the proof is singular.
+
+\clearpage
+\subsection{Reconstructing \texorpdfstring{\(\lvert C^-\rvert\)}{|C−|} from the coupling RDTs}
+\label{sec:cminus}
+
+The complex resonance driving terms \(F=f_{1001}\) and \(G=f_{1010}\)
+describe local difference and sum coupling. To recover Xtrack's
+\texttt{c\_minus}, we must combine their complex values at each position
+before averaging around the ring. Here we use the measured \(F\) and \(G\).
+The rescaling in Eq.~\eqref{eq:rdt-rescaling} applies only to the residuals
+used to compute the global correction direction.
+
+\paragraph{Xtrack convention.}
+Let \(W\) map normalised mode coordinates to \((x,p_x,y,p_y)\), with the
+mode phases chosen so that \(W_{12}=W_{34}=0\) and \(W_{11},W_{33}>0\).
+Writing \(\Delta=|\operatorname{frac}(Q_x)-\operatorname{frac}(Q_y)|\)
+and \(\ringavg{h}=L^{-1}\int_0^L h(s)\,\mathrm{d}s\), Xtrack computes
+\begin{equation}
+  r_1=\frac{|W_{31}+\ii W_{32}|}{W_{11}},\qquad
+  r_2=\frac{|W_{13}+\ii W_{14}|}{W_{33}},\qquad
+  |C^-|=2\Delta\ringavg{\frac{\sqrt{r_1 r_2}}{1+r_1 r_2}} .
+\end{equation}
+
+\paragraph{Transverse symplectic case.}
+Factor out the two Edwards--Teng Courant--Snyder matrices \(A_x,A_y\),
+whose first rows are \((\sqrt{\beta_x},0)\) and \((\sqrt{\beta_y},0)\).
+With common normalisation \(g>0\), write
+\begin{equation}
+ W=g\,\diag(A_x,A_y)
+ \begin{pmatrix} I&M\\ N&I\end{pmatrix},\qquad
+ M=\begin{pmatrix}a&b\\c&d\end{pmatrix},\qquad
+ J=\begin{pmatrix}0&1\\-1&0\end{pmatrix}.
+\end{equation}
+The off-diagonal block of the symplectic condition gives
+\(JM+N^{\mathsf T}J=0\), hence \(N=-\adj M\) with first row \((-d,b)\).
+The factors \(g\) and \(\sqrt{\beta_x/\beta_y}\) cancel in the product,
+giving \(r_1r_2=|-d+\ii b|\,|a+\ii b|\).
+
+In these coordinates Xtrack defines the matrix-equivalent RDTs by
+\begin{equation}
+  4F=(c+\ii d)+\ii(a+\ii b),\qquad
+  4G^*=(c+\ii d)-\ii(a+\ii b),
+\end{equation}
+where the star denotes complex conjugation. Thus
+\(2(F-G^*)=-b+\ii a\) and \(2(F-G)=-b+\ii d\).
+It follows that \(r_1r_2=4P\), with
+\begin{equation}
+  \label{eq:cminus}
+  \boxed{\displaystyle
+    P(s)=|F(s)-G(s)|\,|F(s)-G(s)^*|,\qquad
+    |C^-|=4\Delta\ringavg{\frac{\sqrt{P}}{1+4P}} .}
+\end{equation}
+For \(|G|\ll |F|\ll1\) this reduces to \(4\Delta\ringavg{|F|}\).
+Separate BPM RMS values lose both the local phase information and the
+distinction between a mean magnitude and an RMS.
+
+\paragraph{With radiation.}
+Radiation and longitudinal coupling can break the transverse symplectic
+identity used above. Equation~\eqref{eq:cminus} then estimates \texttt{c\_minus}.
+Across seven saved FCC-ee configurations at five momentum offsets
+(\(0,\ \pm0.3\%,\ \pm0.6\%\)), the relative error against full-radiation
+Twiss stayed below \(0.12\%\) using the full lattice and below
+\(2.76\%\) with an unweighted BPM average. These checks use the
+RDTs of the same optics, before any response-matrix extrapolation.
+
+\clearpage
 \section{Numerical family responses}
 
 These matrices are computed by perturbing family trims and evaluating Twiss
@@ -640,6 +798,7 @@ quadrature improves the longitudinal integration of the chosen model; it
 does not remove that model's approximations. Neither response validation nor
 correction convergence establishes dynamic or momentum acceptance.
 
+\clearpage
 \appendix
 \section{Four-point Gauss--Legendre integration}
 \label{app:gauss}
@@ -688,6 +847,7 @@ strong quadrupole, so one point or an entrance/exit average can miss that
 variation. Gauss integration retains four samples while avoiding extra Twiss
 calculations: local optics are obtained by the transport below.
 
+\clearpage
 \section{Optics propagation inside a quadrupole}
 \label{app:transport}
 

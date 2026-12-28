@@ -247,6 +247,11 @@ The initial cleanup scans the penalty on total installed kicks. It reuses
 the two response SVDs across weights. Once a usable state meets the orbit
 target, smaller total kick strength takes precedence over further RMS reduction.
 
+The global coupling fit [rescales the complex RDT errors at the measured tunes](docs/response_matrices.pdf)
+to reuse the response at the reference tunes. Section 6.3 derives the factors
+for `f1001` and `f1010`. The fit leaves Dy unchanged, and trial acceptance
+uses the original readings.
+
 ### IP stages and recovery
 
 The commissioning line starts at `septum.p` and keeps that origin through
@@ -503,7 +508,7 @@ responses and check that a step from a saved reading follows the new fit.
 
 - **Analytical responses** map targets to observable derivatives and varies
   to magnets by name. See [orbit](corr_orbit.py), [phase optics](corr_optics.py),
-  [coupling](corr_coupling.py) and the [response equations](doc/response_matrices.pdf).
+  [coupling](corr_coupling.py) and the [response equations](docs/response_matrices.pdf).
   Threading first selects causally reachable BPMs for each section.
 - **Waist targets** select physical columns by name or with a callable.
   For example, to preserve horizontal momentum at the IPs, add
@@ -636,6 +641,14 @@ apply only to SF/SD magnets.
 Run `python -m pytest -q tests` for response, readout, correction, rollback
 and viewer tests. Full commissioning and transmission are separate numerical runs.
 
-- [Response matrices, units, signs and quadrupole integration](doc/response_matrices.pdf)
-- [Coupling RDTs and C⁻](doc/rdt_cminus.pdf)
+- [FCC-ee response matrices and coupling](docs/response_matrices.pdf) covers the correction
+  equations, tune rescaling of the RDTs (§6.3) and reconstruction of C⁻ (§6.4).
+- [Phase-averaged radiation balance](docs/phase_averaged_radiation_balance.pdf)
 - [FCC-ee optics tuning working group](https://indico.cern.ch/category/18470/)
+
+Build the two notes independently from the repository root.
+
+```sh
+make -C docs
+make -C docs DOCUMENT=phase_averaged_radiation_balance
+```
