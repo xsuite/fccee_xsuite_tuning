@@ -14,20 +14,21 @@
     <span id="connection" class="badge">Connecting…</span></div>
 </header>
 <main>
-  <form id="folder-form" class="panel folder-picker">
-    <label for="folder">Run folder</label>
-    <input id="folder" type="text" placeholder="/path/to/run or experiments/my_run" required spellcheck="false">
-    <button type="submit">Monitor</button>
-    <small>Follows progress.jsonl in this folder. Relative paths start at the tuning repository.</small>
-    <p id="folder-error" role="alert" hidden></p>
-  </form>
+  <div id="run-monitor">
+    <form id="folder-form" class="panel folder-picker">
+      <label for="folder">Run folder</label>
+      <input id="folder" type="text" placeholder="/path/to/run or experiments/my_run" required spellcheck="false">
+      <button type="submit">Monitor</button>
+      <p id="folder-error" role="alert" hidden></p>
+    </form>
+    <section id="activity" class="activity" aria-live="polite" aria-atomic="true" hidden>
+      <div class="eyebrow">Now</div><h2 id="activity-title">Waiting for progress</h2><p id="activity-detail"></p>
+    </section>
+  </div>
   <section id="empty" class="panel empty"><h2>Waiting for correction progress</h2>
     <p>No correction log yet. Machine preparation may still be running; this page updates automatically when correction starts.</p>
     <p id="empty-detail" class="path"></p></section>
   <div id="dashboard" hidden>
-    <section id="activity" class="activity" aria-live="polite" aria-atomic="true">
-      <div class="eyebrow">Now</div><h2 id="activity-title">Waiting for progress</h2><p id="activity-detail"></p>
-    </section>
     <section class="run-heading"><div><span id="status" class="badge"></span><h2 id="phase"></h2>
       <p id="stage"></p></div><div class="run-clock"><strong id="elapsed"></strong><span id="freshness"></span><a id="correction-link" href="#ip-panel" hidden>IP and chromatic corrections ↓</a></div></section>
     <div id="notice" class="notice" hidden></div>
@@ -41,14 +42,11 @@
       <article class="panel"><span>Steps</span><strong id="steps">—</strong><small id="rejections"></small></article>
       <article class="panel"><span>Outer iterations</span><strong id="iterations">—</strong><small id="noise"></small></article>
     </section>
-    <section class="panel"><div class="panel-title"><h3>Attempt history</h3><small>Most recent first · up to 500 attempts</small></div>
+    <section class="panel"><div class="panel-title"><h3>Attempt history</h3></div>
       <div class="table-wrap"><table><thead><tr><th>Attempt</th><th>From</th><th>To</th><th>Result</th><th>Time</th></tr></thead><tbody id="attempts"></tbody></table></div></section>
-    <section><div class="section-title"><div><h3>Correction observables</h3><p id="metric-context">No measurements yet</p></div>
-      <label>History <select id="window"><option value="100">Last 100 samples</option><option value="2000">All retained samples</option></select></label></div>
+    <section><div class="section-title"><div><h3>Correction observables</h3><p id="metric-context">No measurements yet</p></div></div>
       <div id="metric-grid" class="metric-grid"></div>
       <p class="hint">Error charts show absolute error / target. Dashed line = target; dispersion uses each plane's own target. Corrector strengths are shown directly in µrad. Green = x, purple = y.</p>
-      <p class="hint">Orbit and corrector strengths update during initial cleanup, then after each outer iteration through correction, squeezing or error ramping, and polishing. Readouts include unaccepted trials; the last point at completion is the retained machine.</p>
-      <div class="readiness"><span id="orbit-ready"></span><span id="all-ready"></span><span id="chroma-ready"></span></div>
     </section>
     <section class="panel" id="trial-details" hidden><div class="panel-title"><div><h3>Correction trials</h3><p id="trial-status" class="hint"></p></div>
       <label>Stage <select id="trial-stage"><option value="coupling">Coupling</option><option value="optics">Optics</option><option value="chromaticity">Chromaticity</option></select></label></div>
@@ -58,7 +56,7 @@
     <section id="ip-panel" class="panel" hidden>
       <div class="panel-title">
         <h3>IP and chromatic corrections</h3>
-        <a id="ip-jump" href="#ip-checks">Measurements and limits ↓</a>
+        <a id="ip-jump" href="#ip-checks">IP optics constraints ↓</a>
       </div>
       <div id="ip-stages" class="ip-stages"></div>
       <p id="ip-alert" class="notice" hidden></p>
@@ -70,7 +68,6 @@
             <button data-view="skew">Coupling</button>
           </div>
         </div>
-        <p id="momentum-note" class="hint"></p>
         <div class="momentum-tools">
           <span id="momentum-before"></span><span id="momentum-after"></span>
           <div id="momentum-history" role="group" aria-label="Correction iteration"></div>
@@ -78,37 +75,14 @@
         <div id="momentum-grid"></div>
       </section>
       <section id="ip-checks" hidden>
-        <div class="ip-results-heading"><h4>On-momentum optics</h4><span id="ip-limits-summary" class="badge"></span></div>
+        <div class="ip-results-heading"><h4>IP optics constraints</h4><span id="ip-limits-summary" class="badge"></span></div>
         <div class="table-wrap ip-table-wrap"><table class="ip-table">
-          <caption class="hint">Maxima across the four IPs, except global |C−|. Relative β errors use the clean reference. Status applies to the latest column.</caption>
           <thead><tr id="ip-columns"></tr></thead><tbody id="ip-metrics"></tbody>
         </table></div>
       </section>
       <details class="ip-details" id="convergence">
         <summary>Objective convergence</summary>
         <div class="ip-convergence" id="ip-charts"></div>
-        <p class="hint">Purple marks the input at iteration 0, green marks accepted steps and hollow points mark rejected steps. Each fit has its own objective scale.</p>
-      </details>
-      <details class="ip-details" id="skew-readings">
-        <summary>Chromatic skew correction · dispersion, coupling and limits</summary>
-        <div id="ip-off-momentum" hidden>
-          <h4>Off-momentum coupling and vertical dispersion</h4>
-          <p class="hint">Waist → joint fit. Each β error is relative to clean optics. The limit applies to its increase from the waist.</p>
-          <div class="table-wrap"><table><thead><tr><th>Δδ [%]</th><th>Dy RMS at BPMs [mm]</th><th>C−</th><th>C− limit</th><th>βx error RMS [%]</th><th>βy error RMS [%]</th><th>Allowed increase [pp]</th></tr></thead><tbody id="ip-off-metrics"></tbody></table></div>
-        </div>
-        <div id="ip-rdt-values" class="table-wrap"></div>
-      </details>
-      <details class="ip-details" id="normal-readings">
-        <summary>Chromatic optics correction · errors and limits</summary>
-        <p class="hint">Input → retained values relative to clean optics at the same momentum.</p>
-        <div class="table-wrap"><table><thead><tr><th>Δδ [%]</th><th>Δμx RMS [turns]</th><th>Δμy RMS [turns]</th><th>Dx error RMS [m]</th><th>ΔQx</th><th>ΔQy</th><th>C−</th><th>Dy RMS [mm]</th><th>βx error RMS [%]</th><th>βy error RMS [%]</th></tr></thead><tbody id="normal-metrics"></tbody></table></div>
-        <p id="normal-guards" class="hint"></p>
-      </details>
-      <details id="ip-response-details" class="ip-details">
-        <summary>Solver, validation and machine files</summary>
-        <div id="ip-responses"></div>
-        <p id="ip-result" class="hint"></p>
-        <p id="normal-diagnostics" class="hint"></p>
       </details>
     </section>
     <section class="panel"><div class="panel-title"><h3>Live log</h3><small>Latest 300 Python log messages</small></div><pre id="log" tabindex="0"></pre></section>

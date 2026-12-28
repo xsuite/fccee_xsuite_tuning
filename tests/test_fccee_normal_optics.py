@@ -153,6 +153,10 @@ def test_normal_initial_scan_uses_incoming_beta_and_reuses_offsets(tmp_path, mon
     line, reference, feedback = normal_machine(tmp_path, monkeypatch)
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
     feedback.incoming_twiss.betx[reference.bpm_indices] = [1.2, 1.3]
+    feedback.incoming_twiss.bety[reference.bpm_indices] = [.9, 1.1]
+    feedback.incoming_twiss.dx[reference.bpm_indices] = [-.002, .002]
+    feedback.incoming_twiss['qx'] = 2.002
+    feedback.incoming_twiss['qy'] = 2.996
     feedback.incoming_twiss.f1001[reference.bpm_indices] = [1e-4+2e-4j, 3e-4-4e-4j]
     off = {.003: line.twiss(delta0=.003)}
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
@@ -171,6 +175,17 @@ def test_normal_initial_scan_uses_incoming_beta_and_reuses_offsets(tmp_path, mon
     np.testing.assert_allclose(targets['bpm_f1001_imag'].value, [2e-4, -4e-4])
     bound = correction.optimizer.constraints['bpm_log_betx']
     np.testing.assert_allclose(bound.center, np.log([1.2, 1.3]))
+
+    # The plotted center uses clean optics even when all preservation changes are zero.
+    metrics = correction.metrics()
+    assert set(metrics['off_momentum']) == {'+0.0030'}
+    assert metrics['beta_error_rms'] == pytest.approx(dict(betx=np.sqrt(.065), bety=.1))
+    assert metrics['dx_error_rms_m'] == pytest.approx(.002)
+    assert metrics['tune_errors'] == pytest.approx([.002, -.004])
+    assert metrics['phase_error_rms'] == pytest.approx(dict(x=.002/np.sqrt(2), y=.004/np.sqrt(2)))
+    assert metrics['beta_change_rms'] == dict(betx=0., bety=0.)
+    assert metrics['phase_change_rms'] == dict(x=0., y=0.)
+    assert metrics['dx_change_rms_m'] == metrics['tune_change'] == 0.
 
     reference.off_momentum_twiss = {-.003: off[.003]}
     with pytest.raises(ValueError, match='Nominal off-momentum reference offsets'):
@@ -303,6 +318,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     np.testing.assert_allclose(target.tar(measured), [2e-5, 2. + 2e-5])
     np.testing.assert_allclose(target.tar(measured) - target.value, 2e-5)
     metrics = opt.compute_metrics(measured)
+    assert metrics['phase_error_rms']['x'] == pytest.approx(1e-5)
     assert metrics['off_momentum']['+0.0030']['phase_error_rms']['x'] == pytest.approx(2e-5)
     assert opt.goal(measured)
     step = correction.correction_direction(measured)

@@ -367,10 +367,12 @@ class ChromaticOpticsCorrection(Correction):
             dx_change_rms_m=rms(on_momentum.dx[bpm]-initial_on_momentum.dx[bpm]),
             phase_change_rms={p: rms(on_momentum['dmu'+p][bpm]-initial_on_momentum['dmu'+p][bpm]) for p in 'xy'},
             orbit_change_rms_m={p: rms(on_momentum[p][bpm]-initial_on_momentum[p][bpm]) for p in 'xy'})
-        for d in self.momentum_offsets:
+        # Plot the synchronous point against clean optics too. The change
+        # limits above still compare against the incoming machine.
+        for d, offset_reading in reading.items():
             reference_reading = self.reference_reading[d]
-            offset_reading = reading[d]
-            metrics['off_momentum'][f'{d:+.4f}'].update(
+            row = metrics if not d else metrics['off_momentum'][f'{d:+.4f}']
+            row.update(
                 phase_error_rms={p: rms(offset_reading['dmu'+p][bpm]-reference_reading['dmu'+p][bpm]) for p in 'xy'},
                 dx_error_rms_m=rms(offset_reading.dx[bpm]-reference_reading.dx[bpm]),
                 tune_errors=[float(offset_reading.qx - reference_reading.qx),

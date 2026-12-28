@@ -101,7 +101,7 @@ class CorrectionProgress:
         if stage in IP_STAGES:
             self.row = dict(stage=stage, response_source='nominal cache', iterations=[])
             report['history'].append(self.row)
-            message = 'Fitting IP waist' if stage == 'waist' else 'Fitting chromatic Dy and coupling'
+            message = 'Correcting IP waist' if stage == 'waist' else 'Correcting chromatic Dy and coupling'
             ip_event(stage, 'correcting', message, response_source=self.row['response_source'])
         elif stage in ('retry', 'chromatic_optics'):
             self.row = report
@@ -142,7 +142,7 @@ class CorrectionProgress:
             ip_event(self.stage, 'correcting', message, response_source=self.row['response_source'], **item)
 
     def record_result(self, result, **fields):
-        """Keep the fit result even if writing or checking the checkpoint fails."""
+        """Keep the correction result even if writing or checking the checkpoint fails."""
         if self.stage == 'chromatic_dy_and_coupling':
             result = report_json(_report_failures(result, _skew_message))
         self.row.update(result, **fields)
@@ -161,7 +161,7 @@ class CorrectionProgress:
         ip_event(self.stage, 'completed' if reached else 'incomplete', message, **data)
 
     def finish_ip(self, result, *, reference_qx):
-        """Report absolute limits separately from successful completion of the fit."""
+        """Report absolute limits separately from successful completion of the correction."""
         metrics = self.row['metrics']
         failures = self.row['acceptance_failures']
         accepted = not failures and not self.report['issues'] and all(
@@ -185,7 +185,7 @@ class CorrectionProgress:
             and (k != 'iteration' or 'iteration' in data)})
 
     def start_optics(self):
-        self._publish_optics('correcting', 'Fitting BPM phases, Dx and tunes using the nominal cache',
+        self._publish_optics('correcting', 'Correcting BPM phases, Dx and tunes using the nominal cache',
                      metrics=self.report['before'])
 
     def validating_optics(self):

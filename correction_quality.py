@@ -101,18 +101,17 @@ def ip_metrics(reading_or_twiss, reference):
 
 
 def chromatic_metrics(reading, reference, reference_reading):
-    """Both fits check Dy, coupling and the off-momentum beta error against clean optics."""
+    """Measure Dy, coupling and relative beta errors at every sampled momentum."""
     metrics = ip_metrics(reading[0.], reference)
     metrics['off_momentum'] = {}
     bpm = reference.bpm_indices
     for d, offset_reading in reading.items():
         row = metrics
         if d:
-            reference_at_offset = reference_reading[d]
-            row = metrics['off_momentum'][f'{d:+.4f}'] = dict(
-                c_minus=float(offset_reading.c_minus),
-                beta_error_rms={k: rms(offset_reading[k][bpm]/reference_at_offset[k][bpm]-1)
-                                for k in ('betx', 'bety')})
+            row = metrics['off_momentum'][f'{d:+.4f}'] = dict(c_minus=float(offset_reading.c_minus))
+        reference_at_offset = reference_reading[d]
+        row['beta_error_rms'] = {k: rms(offset_reading[k][bpm]/reference_at_offset[k][bpm]-1)
+                                 for k in ('betx', 'bety')}
         row['dy_rms_m'] = rms(offset_reading.dy[bpm])
         row['bpm_rdt_rms'] = {k: rms(abs(offset_reading[k][bpm])) for k in ('f1001', 'f1010')}
     return metrics
