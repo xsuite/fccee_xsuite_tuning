@@ -48,11 +48,11 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
 def build_tune_correction(line, reference_twiss, *, settings, measurement=None, response=None):
     """Build the tune fit from a prepared response or probe the nominal families."""
     if measurement is None:
-        measurement = TuneMeasurement(line, reference_twiss=reference_twiss)
+        measurement = TuneMeasurement(line=line, reference_twiss=reference_twiss)
     with nominal_family_probes(line, 'tunes', response):
         optimizer = build_tune_corr_optimizer(
             line=line, reference_twiss=reference_twiss, settings=settings, measurement=measurement, response=response)
-    return Correction(line, measurement=measurement, optimizer=optimizer)
+    return Correction(line=line, measurement=measurement, optimizer=optimizer)
 
 
 def find_stable_twiss(correction, *, co_guess, tune_step=.05, require_stable=False):
@@ -64,7 +64,7 @@ def find_stable_twiss(correction, *, co_guess, tune_step=.05, require_stable=Fal
     started = perf_counter()
     logger.info('Finding full optics, scanning tune trims if needed.')
     try:
-        twiss = correction_twiss(correction.line, reference_twiss=correction.measurement.reference_twiss,
+        twiss = correction_twiss(line=correction.line, reference_twiss=correction.measurement.reference_twiss,
                                   chrom=False, co_guess=co_guess)
     except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
         logger.info(f'Initial full Twiss failed: {error}. Scanning tune trims.')
@@ -154,7 +154,7 @@ def build_tune_corr_optimizer(line, reference_twiss, *, measurement, settings=No
 
     # Target the reference tunes, or the incoming tunes for IP feedback.
     measurement.reference_twiss = reference_twiss
-    reference_reading = measurement.from_twiss(reference_twiss, ideal=True)
+    reference_reading = measurement.from_twiss(twiss=reference_twiss, ideal=True)
     targets = [measurement.target(key, value=reference_reading[key], tol=settings.tune_tol, tag=key)
                for key in ('qx', 'qy')]
 

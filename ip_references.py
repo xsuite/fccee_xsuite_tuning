@@ -57,13 +57,15 @@ def nominal_ip_line(reference_dir, settings):
     line = prepare_nominal_machine(directory/'optics/fccee_z_lcc_nominal.json', start=COMMISSIONING_START)
     line.set(OpticsScan(directory/'optics').strengths(1.))
     apply_fixed_taper(line, directory/GLOBAL_RESPONSES, inputs['reference_sha256'])
-    return line, IPReference(reference_twiss(line), directory)
+    return line, IPReference(twiss=reference_twiss(line), reference_dir=directory)
 
 
 def nominal_feedback(line, reference, responses=None):
     if responses is None:
         responses = orbit_response_data(reference.reference_dir)
-    return IPOrbitTuneFeedback(line, reference, ip_twiss(line, reference), responses)
+    incoming_twiss = ip_twiss(line=line, reference=reference)
+    return IPOrbitTuneFeedback(
+        line=line, reference=reference, incoming_twiss=incoming_twiss, responses=responses)
 
 
 def orbit_response_data(reference_dir):
@@ -195,10 +197,11 @@ def parallel_response(worker, *args, shape, workers, report, progress_files=None
 
 
 def _waist_columns(columns, reference_dir, settings, rows, probes):
-    line, reference = nominal_ip_line(reference_dir, settings)
-    feedback = nominal_feedback(line, reference)
-    correction = build_waist_correction(line, reference, feedback, feedback.incoming_twiss,
-                                        settings=settings, columns=columns, nominal=True)
+    line, reference = nominal_ip_line(reference_dir=reference_dir, settings=settings)
+    feedback = nominal_feedback(line=line, reference=reference)
+    correction = build_waist_correction(
+        line=line, reference=reference, feedback=feedback, incoming_twiss=feedback.incoming_twiss,
+        settings=settings, columns=columns, nominal=True)
     optimizer = correction.optimizer
     if ([(t.tag, t.labels) for t in optimizer.targets] != rows
             or [(v.name, v.step) for v in optimizer.vary] != probes[columns]):
@@ -250,7 +253,9 @@ def prepare_waist_response(correction):
 def nominal_chromatic_evaluation(line, reference, feedback, ip_settings):
     from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
     settings = commissioning_skew_settings(make_commissioning_settings())
-    return ChromaticDyAndCouplingCorrection(line, reference, feedback, ip_settings, settings, nominal=True)
+    return ChromaticDyAndCouplingCorrection(
+        line=line, reference=reference, feedback=feedback,
+        ip_settings=ip_settings, settings=settings, nominal=True)
 
 
 def measure_chromatic_columns(correction, columns, report=None, *, worker=None):
@@ -283,30 +288,34 @@ def measure_chromatic_columns(correction, columns, report=None, *, worker=None):
 
 
 def _chromatic_columns(columns, reference_dir, settings, spec):
-    line, reference = nominal_ip_line(reference_dir, settings)
-    feedback = nominal_feedback(line, reference)
-    correction = nominal_chromatic_evaluation(line, reference, feedback, settings)
+    line, reference = nominal_ip_line(reference_dir=reference_dir, settings=settings)
+    feedback = nominal_feedback(line=line, reference=reference)
+    correction = nominal_chromatic_evaluation(
+        line=line, reference=reference, feedback=feedback, ip_settings=settings)
     if correction.spec != spec:
         raise ValueError('Chromatic Dy and coupling worker definitions differ')
-    return measure_chromatic_columns(correction, columns)
+    return measure_chromatic_columns(correction=correction, columns=columns)
 
 
 def prepare_ip_responses(reference_dir, *, settings):
     """Prepare both IP responses and publish the index once the tables are complete."""
     if not settings.momentum_offsets:
         raise ValueError('Chromatic Dy and coupling requires off-momentum response rows')
-    line, reference = nominal_ip_line(reference_dir, settings)
+    line, reference = nominal_ip_line(reference_dir=reference_dir, settings=settings)
     directory, inputs = ip_directory(reference.reference_dir, settings)
     orbit_data = orbit_response_data(reference_dir)
 
     # The waist optimizer saves its matrix and SVD directly in this directory.
-    feedback = nominal_feedback(line, reference, orbit_data)
+    feedback = nominal_feedback(line=line, reference=reference, responses=orbit_data)
     waist_correction = build_waist_correction(
-        line, reference, feedback, feedback.incoming_twiss, settings=settings, nominal=True)
+        line=line, reference=reference, feedback=feedback, incoming_twiss=feedback.incoming_twiss,
+        settings=settings, nominal=True)
     _, waist = prepare_waist_response(waist_correction)
 
     # Probe the skew knobs against the same nominal machine and feedback.
-    correction = nominal_chromatic_evaluation(line, reference, nominal_feedback(line, reference, orbit_data), settings)
+    feedback = nominal_feedback(line=line, reference=reference, responses=orbit_data)
+    correction = nominal_chromatic_evaluation(
+        line=line, reference=reference, feedback=feedback, ip_settings=settings)
     stage = 'chromatic_dy_and_coupling'
     path = directory/f'{stage}.npz'
     if path.exists():
@@ -319,7 +328,7 @@ def prepare_ip_responses(reference_dir, *, settings):
 
         progress(0)
         if min(settings.response_workers, total) == 1:
-            matrix = measure_chromatic_columns(correction, slice(None), progress)
+            matrix = measure_chromatic_columns(correction=correction, columns=slice(None), report=progress)
         else:
             matrix = parallel_response(_chromatic_columns, reference.reference_dir, settings, correction.spec,
                                        shape=(correction.optimizer.n_rows, total),
@@ -355,7 +364,7 @@ def load_ip_references(reference_dir, settings):
         for i, d in enumerate(settings.momentum_offsets)}
     if any(not np.array_equal(table.name, reference_twiss.name) for table in off_momentum_twiss.values()):
         raise ValueError('Prepared off-momentum element order differs from synchronous optics')
-    reference = IPReference(reference_twiss, root, off_momentum_twiss)
+    reference = IPReference(twiss=reference_twiss, reference_dir=root, off_momentum_twiss=off_momentum_twiss)
     responses = {}
     for stage, spec in definitions.items():
         if (spec['stage'] != stage or spec['reference_sha256'] != inputs['reference_sha256']
@@ -450,9 +459,11 @@ def prepare_chromatic_optics_responses(reference_dir, *, settings, ip_settings):
     """Prepare the quadrupole response and publish its index after all workers finish."""
     import fcntl
     root = Path(reference_dir)
-    line, reference = nominal_ip_line(root, ip_settings)
+    line, reference = nominal_ip_line(reference_dir=root, settings=ip_settings)
+    feedback = nominal_feedback(line=line, reference=reference)
     correction = ChromaticOpticsCorrection(
-        line, reference, nominal_feedback(line, reference), settings, ip_settings, nominal=True)
+        line=line, reference=reference, feedback=feedback,
+        settings=settings, ip_settings=ip_settings, nominal=True)
     directory = root/'normal_off_momentum_responses'/cache.fingerprint(correction.spec)
     path = directory/'response.npz'
     if path.exists():
@@ -504,8 +515,10 @@ def _optics_columns(columns, directory, settings, ip_settings):
         spec = json.loads((directory/'spec.json').read_text())
         line = xt.load(directory/'nominal.json.gz', with_progress=False)
         enable_mean_radiation(line)
-        reference = IPReference(reference_twiss(line), Path(job['reference_dir']))
+        reference = IPReference(twiss=reference_twiss(line), reference_dir=Path(job['reference_dir']))
         reference.twiss_kwargs = job['twiss_kwargs']
-        correction = ChromaticOpticsCorrection(line, reference, nominal_feedback(line, reference),
-                                               settings, ip_settings, spec, nominal=True)
-        return measure_chromatic_columns(correction, columns, worker=worker)
+        feedback = nominal_feedback(line=line, reference=reference)
+        correction = ChromaticOpticsCorrection(
+            line=line, reference=reference, feedback=feedback,
+            settings=settings, ip_settings=ip_settings, spec=spec, nominal=True)
+        return measure_chromatic_columns(correction=correction, columns=columns, worker=worker)

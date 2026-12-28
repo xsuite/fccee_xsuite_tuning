@@ -63,7 +63,7 @@ class ErrorRampWorkflow:
         line.set({'on_errors': 0., 'on_nonlinear': 1.})
         with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference_twiss:
             correction = self.combined_correction = CommissioningCorrection(
-                line, reference_twiss, measurement_rngs=self.measurement_rngs, settings=settings)
+                line=line, reference_twiss=reference_twiss, measurement_rngs=self.measurement_rngs, settings=settings)
         line.set({'on_errors': 0., 'on_nonlinear': 0.})
 
         # Establish the zero-error orbit and select the penalty for the entire ramp.
@@ -73,7 +73,7 @@ class ErrorRampWorkflow:
         if weight is not None:
             self.orbit_corrector_strength_weight = weight
         initial_twiss = line.twiss4d(chrom=False, co_guess=self.orbit_cleanup_result.orbit_reading.particle_on_co)
-        self._retain_machine(initial_twiss, metrics=None)
+        self._retain_machine(twiss=initial_twiss, metrics=None)
         self.report['initial']['orbit_cleanup'] = self.orbit_cleanup_result.report
 
         # Increase the error fraction, correcting and accepting one point at a time.
@@ -113,7 +113,7 @@ class ErrorRampWorkflow:
                 if status == 'interrupted':
                     raise KeyboardInterrupt
                 if status not in ('failed', 'not_ready') and result.report['all_targets_met']:
-                    self._retain_machine(result.twiss, result.metrics)
+                    self._retain_machine(twiss=result.twiss, metrics=result.metrics)
                     self.error_fraction = target_error_fraction
                     step_report['accepted'] = True
             except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
@@ -172,7 +172,8 @@ class ErrorRampWorkflow:
             max_iterations=self.settings.polishing.max_iterations, orbit_only_if_needed=True,
             orbit_corrector_strength_weight=self.orbit_corrector_strength_weight)
         self.report['polishing'] = self.polishing_result.report
-        self._retain_machine(self.polishing_result.twiss, self.polishing_result.metrics)
+        self._retain_machine(
+            twiss=self.polishing_result.twiss, metrics=self.polishing_result.metrics)
         status = self.polishing_result.report['status']
         if status == 'interrupted':
             raise KeyboardInterrupt

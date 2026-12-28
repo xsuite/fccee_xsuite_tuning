@@ -142,8 +142,8 @@ class Correction:
                                         **self._fit_options(reading))
 
     def predicted_objective(self, reading, dk, *, return_change=False):
-        return self.optimizer.predicted_objective(reading, dk, return_change=return_change,
-                                                  **self._fit_options(reading))
+        return self.optimizer.predicted_objective(
+            reading=reading, dk=dk, return_change=return_change, **self._fit_options(reading))
 
     def correction_direction(self, reading, *, return_info=False):
         """Propose physical increments without installing them on the line."""
@@ -184,7 +184,7 @@ class Correction:
         if self.retained_metrics is None:
             self.retained_metrics = self.optimizer.compute_metrics(self.retained_reading)
         if stop_on_goal and min_iterations == 0 and self._goal(self.retained_reading):
-            return self._result(initial_objective, 'targets_met')
+            return self._result(initial_objective=initial_objective, reason='targets_met')
 
         for index in range(max_iterations):
             previous = self.retained_objective
@@ -193,12 +193,12 @@ class Correction:
             if self.direction is None:
                 accepted, trials = False, []
             else:
-                accepted, trials = self.scan_gains(self.direction, iteration_cost=previous)
+                accepted, trials = self.scan_gains(dk=self.direction, iteration_cost=previous)
             if accepted:
                 self.accepted_steps += 1
             row = dict(iteration=index, accepted=accepted, accepted_steps=self.accepted_steps,
                        objective=self.retained_objective, metrics=self.retained_metrics, trials=trials)
-            reason = self._finish_step(row, solver, previous)
+            reason = self._finish_step(row=row, solver=solver, previous=previous)
             self.history.append(row)
             if report is not None:
                 report(row)
@@ -212,7 +212,7 @@ class Correction:
                 break
         else:
             reason = 'iteration_limit'
-        return self._result(initial_objective, reason)
+        return self._result(initial_objective=initial_objective, reason=reason)
 
     def _result(self, initial_objective, reason):
         self.result = dict(initial_objective=initial_objective, objective=self.retained_objective,
@@ -260,7 +260,7 @@ class Correction:
         if dk.shape != knobs.shape or not np.all(np.isfinite(dk)):
             raise ValueError('Expected one finite physical increment per knob')
         self.scan_stop_reason = None
-        options = self._scan_options(dk, iteration_cost)
+        options = self._scan_options(dk=dk, current_cost=iteration_cost)
         callbacks = (options.pop('diagnostics', None), diagnostics)
         options.update(acceptance_options)
         before = self.retained_objective
@@ -269,7 +269,8 @@ class Correction:
         try:
             for gain in gains:
                 values = knobs + gain * dk
-                trial, candidate_reading = self._evaluate_trial(gain, values, reading, options, error_format)
+                trial, candidate_reading = self._evaluate_trial(
+                    gain=gain, values=values, reading=reading, options=options, error_format=error_format)
                 trials.append(trial)
                 keep = trial['accepted']
                 self.scan_stop_reason = self._trial_stop_reason(trial)
@@ -282,7 +283,7 @@ class Correction:
                     retained = True
                     self.retained_objective = objective
                     self.retained_metrics = metrics
-                self._record_trial(trial, before)
+                self._record_trial(trial=trial, before=before)
                 if keep or self.scan_stop_reason:
                     break
         finally:
@@ -324,7 +325,7 @@ class Correction:
         """
         if orbit_tune_feedback is None:
             from orbit_tune_feedback import GlobalOrbitTuneFeedback
-            orbit_tune_feedback = GlobalOrbitTuneFeedback(self.measurement)
+            orbit_tune_feedback = GlobalOrbitTuneFeedback(measurement=self.measurement)
         orbit_tune_feedback.begin_correction(self, default_gains=gains)
         self.orbit_tune_feedback = orbit_tune_feedback
         self.default_gains = gains
@@ -345,10 +346,10 @@ class Correction:
             self._iterate(max_iterations=max_iterations, min_iterations=min_iterations,
                           initial_objective=initial_objective)
         except self.trial_errors as error:
-            self._result(initial_objective, 'failed')
+            self._result(initial_objective=initial_objective, reason='failed')
             self.report['error'] = str(error)
         except KeyboardInterrupt:
-            self._result(initial_objective, 'interrupted')
+            self._result(initial_objective=initial_objective, reason='interrupted')
         finally:
             self.restore()
 

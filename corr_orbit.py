@@ -95,22 +95,22 @@ def build_orbit_correction(line, reference_twiss, *, settings=None, rng=None, me
     settings = copy(DEFAULT_ORBIT_CLEANUP_SETTINGS if settings is None else settings)
     _validate_settings(settings)
     if measurement is None:
-        measurement = OrbitMeasurement(line, noise_std=settings.noise_std, rng=rng)
+        measurement = OrbitMeasurement(line=line, noise_std=settings.noise_std, rng=rng)
     elif measurement.line is not line:
         raise ValueError('Measurement must use the supplied line')
-    reference_reading = measurement.from_twiss(reference_twiss, ideal=True)
+    reference_reading = measurement.from_twiss(twiss=reference_twiss, ideal=True)
     orbit_settings = copy(DEFAULT_ORBIT_CORR_SETTINGS)
     orbit_settings.orbit_tol = settings.target_bpm_rms
     orbit_settings.corrector_weight = 0.
     orbit_settings.rcond = 0.  # The strength penalty already damps weak modes.
     optimizers = []
     for plane in 'xy':
-        opt = build_orbit_corr_optimizer(line, reference_twiss, plane=plane,
+        opt = build_orbit_corr_optimizer(line=line, reference_twiss=reference_twiss, plane=plane,
             measurement=measurement, orbit_reading=reference_reading, settings=orbit_settings,
             response=None if responses is None else responses[plane],
             bpm_weight=1 / settings.bpm_scale, kick_weight=settings.kick_scale)
         optimizers.append(opt)
-    return OrbitCorrection(line, optimizers=optimizers, measurement=measurement, settings=settings)
+    return OrbitCorrection(line=line, optimizers=optimizers, measurement=measurement, settings=settings)
 
 
 class OrbitCorrection(Correction):
@@ -296,7 +296,7 @@ class OrbitMeasurement(Measurement):
 
     def __init__(self, line, *, noise_std=0., rng=None, observation_names=None,
                  apply_alignment=True, **twiss_kwargs):
-        super().__init__(line, rng=rng, **dict(twiss_kwargs, only_orbit=True))
+        super().__init__(line=line, rng=rng, **dict(twiss_kwargs, only_orbit=True))
         self.noise_std = noise_std
         if observation_names is None:
             circuits = line.metadata['correction_knobs']['orbit']
@@ -378,12 +378,12 @@ def build_orbit_corr_optimizer(line, reference_twiss, *, plane, settings=None,
     if not np.isfinite(settings.corrector_weight) or settings.corrector_weight < 0:
         raise ValueError('corrector_weight must be finite and nonnegative')
     if measurement is None:
-        measurement = OrbitMeasurement(line, **twiss_kwargs)
+        measurement = OrbitMeasurement(line=line, **twiss_kwargs)
     elif measurement.line is not line or twiss_kwargs:
         raise ValueError('Use a measurement for this line and set Twiss options on that action')
     measurement.reference_twiss = reference_twiss
     if orbit_reading is None:
-        orbit_reading = measurement.from_twiss(reference_twiss)
+        orbit_reading = measurement.from_twiss(twiss=reference_twiss)
 
     # Vary the correctors in this plane, with kicks in physical units.
     circuits = line.metadata['correction_knobs']['orbit'][plane]

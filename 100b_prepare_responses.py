@@ -55,7 +55,7 @@ for index in reversed(OPTICS_INDICES):
     line.set(strengths)
     with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference_twiss:
         combined_correction = CommissioningCorrection(
-            line, reference_twiss, settings=settings, measurement_rngs=measurement_rngs)
+            line=line, reference_twiss=reference_twiss, settings=settings, measurement_rngs=measurement_rngs)
     save_responses(OUTPUT_DIR / directory, combined_correction)
     save_twiss(OUTPUT_DIR / directory / 'optics.npz', reference_twiss,
                metadata=global_metadata(digest, START, strengths, settings, taper_digest=taper_digest))

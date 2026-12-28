@@ -71,7 +71,7 @@ def test_validation_reuses_fitted_momenta_and_records_invalid_modes():
     good = Twiss(qx=170.13, qy=138.2, c_minus=.0002, dy=np.array([.002, .003]))
     calls = []
 
-    def off(tw, offsets, line):
+    def off(*, starting_twiss, offsets, line):
         calls.append(offsets)
         return {offsets[0]: Twiss(qx=170.13, qy=139.2)}
 
@@ -82,7 +82,7 @@ def test_validation_reuses_fitted_momenta_and_records_invalid_modes():
                          reference=SimpleNamespace(bpm_indices=np.array([0])))
     scan = Acquisition(good)
     scan.line, scan.off_momentum_acquisitions = object(), {-.006: Acquisition(good)}
-    measured = ChromaticOpticsReading(scan, SimpleNamespace(read=lambda state: state))
+    measured = ChromaticOpticsReading(scan, SimpleNamespace(read=lambda acquisition: acquisition))
     rows = normal.ChromaticOpticsCorrection.validation_grid(ev, measured)
     assert calls == [(.009,)]
     assert rows['-0.0060']['dy_rms_m'] == pytest.approx(.002)

@@ -74,12 +74,13 @@ class Measurement(xt.Action):
         kwargs = (self._probe_kwargs if ideal else self.twiss_kwargs).copy()
         if co_guess is not None:
             kwargs['co_guess'] = co_guess
-        twiss = correction_twiss(self.line, reference_twiss=self.reference_twiss, **kwargs)
-        return self.from_twiss(twiss, ideal=ideal)
+        twiss = correction_twiss(line=self.line, reference_twiss=self.reference_twiss, **kwargs)
+        return self.from_twiss(twiss=twiss, ideal=ideal)
 
     def from_twiss(self, twiss, *, ideal=False):
         """Start a new acquisition from an existing Twiss table."""
-        return self.read(Acquisition(twiss, ideal=ideal))
+        acquisition = Acquisition(twiss=twiss, ideal=ideal)
+        return self.read(acquisition=acquisition)
 
     def read(self, acquisition):
         """Sample once per acquisition, independently at each momentum offset."""
@@ -188,21 +189,21 @@ class IPOpticsMeasurement(Measurement):
     """
 
     def __init__(self, line, reference_twiss, *, observation_names):
-        super().__init__(line, reference_twiss=reference_twiss)
+        super().__init__(line=line, reference_twiss=reference_twiss)
         # Each instrument is defined alongside the correction that uses it.
         from corr_coupling import CouplingMeasurement
         from corr_optics import PhaseMeasurement
         from corr_orbit import OrbitMeasurement
         from corr_tune import TuneMeasurement
 
-        self.tune_measurement = TuneMeasurement(line)
-        self.dispersion_measurement = DispersionMeasurement(line)
-        self.beta_measurement = BetaMeasurement(line)
-        self.phase_measurement = PhaseMeasurement(line, reference_twiss,
+        self.tune_measurement = TuneMeasurement(line=line)
+        self.dispersion_measurement = DispersionMeasurement(line=line)
+        self.beta_measurement = BetaMeasurement(line=line)
+        self.phase_measurement = PhaseMeasurement(line=line, reference_twiss=reference_twiss,
             observation_names=observation_names, noise_std=0., rng=None)
-        self.orbit_measurement = OrbitMeasurement(line,
+        self.orbit_measurement = OrbitMeasurement(line=line,
             observation_names=self.phase_measurement.bpm_names, apply_alignment=False)
-        self.coupling_measurement = CouplingMeasurement(line,
+        self.coupling_measurement = CouplingMeasurement(line=line,
             tune_measurement=self.tune_measurement, dispersion_measurement=self.dispersion_measurement)
 
     def _extract(self, acquisition):
@@ -210,11 +211,11 @@ class IPOpticsMeasurement(Measurement):
         if not np.array_equal(twiss.name, self.reference_twiss.name):
             raise ValueError('IP observation ordering differs from the reference')
         bpm = self.phase_measurement.indices
-        orbit_reading = self.orbit_measurement.read(acquisition)
-        phase_reading = self.phase_measurement.read(acquisition)
-        tune_reading = self.tune_measurement.read(acquisition)
-        beta_reading = self.beta_measurement.read(acquisition)
-        dispersion_reading = self.dispersion_measurement.read(acquisition)
+        orbit_reading = self.orbit_measurement.read(acquisition=acquisition)
+        phase_reading = self.phase_measurement.read(acquisition=acquisition)
+        tune_reading = self.tune_measurement.read(acquisition=acquisition)
+        beta_reading = self.beta_measurement.read(acquisition=acquisition)
+        dispersion_reading = self.dispersion_measurement.read(acquisition=acquisition)
         data = dict(name=twiss.name.copy(), qx=tune_reading.qx, qy=tune_reading.qy)
         uncertainty = {**tune_reading.uncertainty, **beta_reading.uncertainty, **dispersion_reading.uncertainty}
         columns = ['name']
@@ -243,7 +244,7 @@ class IPOpticsMeasurement(Measurement):
             data[key] = dispersion_reading[key].copy()
             columns.append(key)
         if 'f1001' in twiss:
-            coupling_reading = self.coupling_measurement.read(acquisition)
+            coupling_reading = self.coupling_measurement.read(acquisition=acquisition)
             for key in ('f1001', 'f1010'):
                 data[key] = coupling_reading[key].copy()
                 columns.append(key)
@@ -266,9 +267,9 @@ class ChromaticOpticsReading(dict):
     """Readings keyed by momentum offset. The shared acquisition holds the raw scan."""
 
     def __init__(self, acquisition, optics_measurement):
-        super().__init__({0.: optics_measurement.read(acquisition)})
+        super().__init__({0.: optics_measurement.read(acquisition=acquisition)})
         for delta, offset_acquisition in acquisition.off_momentum_acquisitions.items():
-            self[delta] = optics_measurement.read(offset_acquisition)
+            self[delta] = optics_measurement.read(acquisition=offset_acquisition)
         self.acquisition = acquisition
         self.twiss = acquisition.twiss
         self.metrics = None
@@ -283,11 +284,11 @@ class MultiMomentumMeasurement(Measurement):
     """Run feedback once and read the optics at each momentum with the same trims."""
 
     def __init__(self, line, reference, feedback, *, offsets, knobs, check_feedback=None):
-        super().__init__(line, reference_twiss=reference.twiss)
+        super().__init__(line=line, reference_twiss=reference.twiss)
         self.reference, self.feedback, self.knobs = reference, feedback, knobs
         self.momentum_offsets = tuple(offsets)
         self.check_feedback = check_feedback
-        self.optics_measurement = IPOpticsMeasurement(line, reference.twiss,
+        self.optics_measurement = IPOpticsMeasurement(line=line, reference_twiss=reference.twiss,
             observation_names=reference.twiss.name[reference.bpm_indices])
 
     def off_momentum_twiss(self, starting_twiss, *, offsets=None, line=None):
@@ -300,24 +301,26 @@ class MultiMomentumMeasurement(Measurement):
                     chrom=False, coupling_edw_teng=True, steps_R_matrix=twiss_kwargs['steps_R_matrix'])
                 for d in offsets}
 
-    def scan(self, on_momentum_twiss, *, off_momentum_twiss=None, feedback_history=(),
+    def scan(self, *, on_momentum_twiss: xt.TwissTable, off_momentum_twiss=None, feedback_history=(),
              ideal=False, line=None) -> Acquisition:
         """Capture the supplied synchronous optics and reuse any supplied offset tables."""
         line = self.line if line is None else line
-        acquisition = Acquisition(on_momentum_twiss, ideal=ideal)
+        acquisition = Acquisition(twiss=on_momentum_twiss, ideal=ideal)
         acquisition.line = line
         if off_momentum_twiss is None:
-            off_momentum_twiss = self.off_momentum_twiss(on_momentum_twiss, line=line)
+            off_momentum_twiss = self.off_momentum_twiss(starting_twiss=on_momentum_twiss, line=line)
         elif tuple(off_momentum_twiss) != self.momentum_offsets:
             raise ValueError('Incoming off-momentum offsets differ')
         acquisition.off_momentum_acquisitions = {
-            delta: Acquisition(twiss, ideal=ideal) for delta, twiss in off_momentum_twiss.items()}
-        acquisition.capture_settings(line, self.knobs, self.feedback, feedback_history, live=line is self.line)
+            delta: Acquisition(twiss=twiss, ideal=ideal) for delta, twiss in off_momentum_twiss.items()}
+        acquisition.capture_settings(
+            line=line, knobs=self.knobs, feedback=self.feedback,
+            feedback_history=feedback_history, live=line is self.line)
         return acquisition
 
     def read(self, acquisition: Acquisition) -> ChromaticOpticsReading:
         """Keep one instrument cache per offset, even when replaying a scan."""
-        return ChromaticOpticsReading(acquisition, self.optics_measurement)
+        return ChromaticOpticsReading(acquisition=acquisition, optics_measurement=self.optics_measurement)
 
     def read_reference(self) -> dict[float, xt.Table]:
         """Read the saved nominal tables without feedback, Twiss or instrument errors."""
@@ -325,14 +328,15 @@ class MultiMomentumMeasurement(Measurement):
         if reference.off_momentum_twiss is None or tuple(reference.off_momentum_twiss) != self.momentum_offsets:
             raise ValueError('Nominal off-momentum reference offsets differ')
         tables = {0.: reference.twiss, **reference.off_momentum_twiss}
-        return {d: self.optics_measurement.from_twiss(twiss, ideal=True) for d, twiss in tables.items()}
+        return {d: self.optics_measurement.from_twiss(twiss=twiss, ideal=True) for d, twiss in tables.items()}
 
     def measure(self, *, ideal=False) -> ChromaticOpticsReading:
         on_momentum_twiss, feedback_history = self.feedback.correct()
         if self.check_feedback is not None:
             self.check_feedback(feedback_history)
-        acquisition = self.scan(on_momentum_twiss, feedback_history=feedback_history, ideal=ideal)
-        return self.read(acquisition)
+        acquisition = self.scan(
+            on_momentum_twiss=on_momentum_twiss, feedback_history=feedback_history, ideal=ideal)
+        return self.read(acquisition=acquisition)
 
     def validation_twiss(self, reading, offset) -> xt.TwissTable:
         """Start an extra momentum point from the nearest measured closed orbit."""
@@ -340,16 +344,19 @@ class MultiMomentumMeasurement(Measurement):
             return reading[offset].twiss
         nearest = min(reading, key=lambda d: abs(d - offset))
         starting_twiss = reading[nearest].twiss
-        return self.off_momentum_twiss(starting_twiss, offsets=(offset,), line=reading.acquisition.line)[offset]
+        return self.off_momentum_twiss(
+            starting_twiss=starting_twiss, offsets=(offset,), line=reading.acquisition.line)[offset]
 
     def measure_checkpoint(self, checkpoint_path) -> ChromaticOpticsReading:
         """Read the saved machine without feedback, noise or changes to the live fit."""
         from machine_preparation import load_correction_line
 
         reference = self.reference
-        line = load_correction_line(checkpoint_path, reference.reference_dir, start=reference.twiss.name[0])
-        acquisition = self.scan(ip_twiss(line, reference), line=line, ideal=True)
-        return self.read(acquisition)
+        line = load_correction_line(
+            path=checkpoint_path, reference_dir=reference.reference_dir, start=reference.twiss.name[0])
+        reloaded_twiss = ip_twiss(line=line, reference=reference)
+        acquisition = self.scan(on_momentum_twiss=reloaded_twiss, line=line, ideal=True)
+        return self.read(acquisition=acquisition)
 
     def run(self, allow_failure=False):
         return self.measure(ideal=self._probe_kwargs is not None)

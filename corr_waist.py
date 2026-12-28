@@ -34,15 +34,16 @@ def build_waist_correction(line, reference, feedback, incoming_twiss, *, setting
     vary = vary[columns]
 
     # Read the incoming machine once for all preservation targets.
-    measurement = WaistMeasurement(line, reference, feedback, knobs=[v.name for v in vary])
-    acquisition = Acquisition(incoming_twiss, ideal=nominal)
-    acquisition.capture_settings(line, measurement.knobs, feedback, ())
-    initial_reading = measurement.read(acquisition)
-    targets = build_waist_targets(measurement, reference, initial_reading)
+    measurement = WaistMeasurement(line=line, reference=reference, feedback=feedback, knobs=[v.name for v in vary])
+    acquisition = Acquisition(twiss=incoming_twiss, ideal=nominal)
+    acquisition.capture_settings(line=line, knobs=measurement.knobs, feedback=feedback, feedback_history=())
+    initial_reading = measurement.read(acquisition=acquisition)
+    targets = build_waist_targets(measurement=measurement, reference=reference, initial_reading=initial_reading)
     optimizer = CorrectionOptimizer(
         line=line, reference_twiss=reference_twiss, settings=settings, name='IP waist',
         vary=vary, targets=targets, default_tol=1e-15, action_results={measurement: initial_reading},
-        compute_metrics=lambda opt, reading: waist_metrics(reference, initial_reading, reading),
+        compute_metrics=lambda opt, reading: waist_metrics(
+            reference=reference, initial_reading=initial_reading, reading=reading),
         goal=waist_goal)
     optimizer.rcond = 0.
 
@@ -55,11 +56,11 @@ def build_waist_correction(line, reference, feedback, incoming_twiss, *, setting
             raise ValueError('Actual waist probe settings differ from the cache')
         optimizer.set_response(response)
 
-    correction = WaistCorrection(line, measurement=measurement, optimizer=optimizer)
+    correction = WaistCorrection(line=line, measurement=measurement, optimizer=optimizer)
     correction.orbit_tune_feedback = feedback
     correction.reference = reference
     correction.spec = spec
-    correction.retain_initial(initial_reading)
+    correction.retain_initial(reading=initial_reading)
     return correction
 
 
@@ -173,7 +174,7 @@ class WaistCorrection(Correction):
 
 def waist_metrics(reference, initial_reading, reading):
     """BPM beta change is diagnostic and always relative to the incoming machine."""
-    metrics = ip_metrics(reading, reference)
+    metrics = ip_metrics(reading_or_twiss=reading, reference=reference)
     bpms = reference.bpm_indices
     metrics['bpm_beta_change_rms'] = {
         k: float(np.sqrt(np.mean((reading[k][bpms] / initial_reading[k][bpms] - 1.)**2)))
@@ -184,7 +185,7 @@ def waist_metrics(reference, initial_reading, reading):
 def waist_goal(optimizer, reading, *, metrics=None):
     if metrics is None:
         metrics = optimizer.compute_metrics(reading)
-    return optimizer.settings.targets_met('waist', metrics)
+    return optimizer.settings.targets_met(stage='waist', metrics=metrics)
 
 
 class WaistMeasurement(IPOpticsMeasurement):
@@ -193,7 +194,7 @@ class WaistMeasurement(IPOpticsMeasurement):
     stage = 'waist'
 
     def __init__(self, line, reference, feedback, *, knobs):
-        super().__init__(line, reference.twiss,
+        super().__init__(line=line, reference_twiss=reference.twiss,
                          observation_names=reference.twiss.name[reference.bpm_indices])
         self.feedback = feedback
         self.knobs = knobs
@@ -203,9 +204,10 @@ class WaistMeasurement(IPOpticsMeasurement):
         self.feedback.reset()
         twiss, feedback_history = self.feedback.correct()
         check_inner_feedback(feedback_history)
-        acquisition = Acquisition(twiss, ideal=ideal)
-        acquisition.capture_settings(self.line, self.knobs, self.feedback, feedback_history)
-        return self.read(acquisition)
+        acquisition = Acquisition(twiss=twiss, ideal=ideal)
+        acquisition.capture_settings(
+            line=self.line, knobs=self.knobs, feedback=self.feedback, feedback_history=feedback_history)
+        return self.read(acquisition=acquisition)
 
     def run(self, allow_failure=False):
         """Xdeps action entry point, including ideal finite-difference probes."""

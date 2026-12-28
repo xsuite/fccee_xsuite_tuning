@@ -96,7 +96,8 @@ def thread_trajectory(line, reference_twiss, *, section_length=2000., bpm_tol=50
         names = list(table.name[bpm_indices[:count]])
         if not names:
             continue
-        measurement = TrajectoryMeasurement(line, names, reference_twiss=reference_twiss, end=int(stop),
+        measurement = TrajectoryMeasurement(
+            line=line, bpm_names=names, reference_twiss=reference_twiss, end=int(stop),
             enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
         logger.info(f'Threading to s={table.s[stop]:.3f} m / {circumference:.3f} m; '
             f'{count - previous_count} new BPMs, {count} total')
@@ -195,7 +196,8 @@ def close_trajectory(line, reference_twiss, *, window_length=2000., bpm_tol=50e-
     circuits = line.metadata['correction_knobs']['orbit']
     installed = set(circuits['x']['monitors']) | set(circuits['y']['monitors'])
     names = [name for name in line.element_names if name in installed]
-    measurement = TrajectoryMeasurement(line, names, reference_twiss=reference_twiss, end=stop, num_turns=2,
+    measurement = TrajectoryMeasurement(
+        line=line, bpm_names=names, reference_twiss=reference_twiss, end=stop, num_turns=2,
         enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
     trajectory = measurement.run()
     _section_rms(measurement, trajectory)
@@ -203,7 +205,8 @@ def close_trajectory(line, reference_twiss, *, window_length=2000., bpm_tol=50e-
     target_mask = ((trajectory.turn == 0) & (trajectory.s >= circumference - window_length)
                    | (trajectory.turn == 1))
     optimizers = [build_trajectory_corr_optimizer(
-        measurement, reference_twiss, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond,
+        measurement=measurement, reference_twiss=reference_twiss, trajectory=trajectory,
+        plane=plane, bpm_tol=bpm_tol, rcond=rcond,
         corrector_start=corrector_start, target_mask=target_mask) for plane in 'xy']
     window_rms = _boundary_rms(optimizers, trajectory)
     logger.info(f'Turn boundary: last/first {window_length:g} m; aperture checks {enable_apertures}')
@@ -565,7 +568,8 @@ def correct_trajectory_section(measurement, reference_twiss, *, bpm_tol=50e-6,
     rms_all = _section_rms(measurement, trajectory)
     initial_trajectory = trajectory
     optimizers = [build_trajectory_corr_optimizer(
-        measurement, reference_twiss, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond,
+        measurement=measurement, reference_twiss=reference_twiss, trajectory=trajectory,
+        plane=plane, bpm_tol=bpm_tol, rcond=rcond,
         corrector_start=corrector_start)
         for plane in 'xy']
     rms = np.array([opt.compute_metrics(trajectory)['bpm_rms'] for opt in optimizers])

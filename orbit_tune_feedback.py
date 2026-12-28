@@ -142,7 +142,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
     def __init__(self, measurement, *, orbit_correction=None, tune_correction=None,
                  orbit_corrector_strength_weight=None, orbit_only_if_needed=False,
                  tune_gains=None, settings=FeedbackSettings()):
-        super().__init__(settings)
+        super().__init__(settings=settings)
         if (orbit_correction is None) != (orbit_corrector_strength_weight is None):
             raise ValueError('Orbit feedback requires an orbit correction and a fixed weight')
         if orbit_only_if_needed and orbit_correction is None:
@@ -180,11 +180,11 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         return self.measurement.run(co_guess=co_guess)
 
     def tune_error(self, reading):
-        tune_reading = self.tune_correction.measurement.read(reading.acquisition)
+        tune_reading = self.tune_correction.measurement.read(acquisition=reading.acquisition)
         return self.tune_correction.optimizer.compute_metrics(tune_reading)['tune_error']
 
     def errors(self, reading):
-        orbit_reading = self.orbit_correction.measurement.read(reading.acquisition)
+        orbit_reading = self.orbit_correction.measurement.read(acquisition=reading.acquisition)
         return {p: rms(values) for p, values in zip('xy', (orbit_reading.bx, orbit_reading.by))}
 
     def clean_orbit(self, reading):
@@ -202,7 +202,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
 
     def _clean_orbit(self, reading):
         correction = self.orbit_correction
-        orbit_reading = correction.measurement.read(reading.acquisition)
+        orbit_reading = correction.measurement.read(acquisition=reading.acquisition)
         if self.orbit_only_if_needed:
             state = OrbitState(orbit_reading=orbit_reading, optimizers=correction.optimizers,
                                settings=correction.settings, source={})
@@ -222,7 +222,7 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         if self.tune_correction is None:
             return reading, None
         twiss = reading.twiss
-        tune_reading = self.tune_correction.measurement.read(reading.acquisition)
+        tune_reading = self.tune_correction.measurement.read(acquisition=reading.acquisition)
         # A configured feedback tolerance may be tighter than the standalone
         # tune goal. The loop has already decided a step is needed in that case.
         result = self.tune_correction.correct(reading=tune_reading, max_iterations=1,
@@ -233,12 +233,12 @@ class GlobalOrbitTuneFeedback(OrbitTuneFeedback):
         if result.report['status'] == 'failed':
             raise ValueError(result.report['error'])
         if result.twiss is not twiss:
-            reading = self.measurement.read(result.retained_reading.acquisition)
+            reading = self.measurement.read(acquisition=result.retained_reading.acquisition)
         return reading, result.report
 
     def orbit_ready(self, reading):
         correction = self.orbit_correction
-        orbit_reading = correction.measurement.read(reading.acquisition)
+        orbit_reading = correction.measurement.read(acquisition=reading.acquisition)
         return full_orbit_ready(orbit_reading, correction.settings)
 
 
@@ -280,26 +280,27 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
 
     def __init__(self, line, reference, incoming_twiss, responses, *, settings=IPFeedbackSettings()):
         from corr_tune import TuneMeasurement, build_tune_corr_optimizer
-        super().__init__(settings)
+        super().__init__(settings=settings)
         self.line, self.reference, self.incoming_twiss = line, reference, incoming_twiss
-        orbit_measurement = OrbitMeasurement(line, apply_alignment=False)
-        incoming_orbit_reading = orbit_measurement.from_twiss(incoming_twiss, ideal=True)
+        orbit_measurement = OrbitMeasurement(line=line, apply_alignment=False)
+        incoming_orbit_reading = orbit_measurement.from_twiss(twiss=incoming_twiss, ideal=True)
         optimizers = []
         self.indices = {}
         for plane in 'xy':
             response = responses['orbit_' + plane]
             opt = build_orbit_corr_optimizer(
-                self.line, incoming_twiss, plane=plane, measurement=orbit_measurement,
+                line=self.line, reference_twiss=incoming_twiss, plane=plane, measurement=orbit_measurement,
                 orbit_reading=incoming_orbit_reading, target_orbit_reading=incoming_orbit_reading,
                 response=response, use_response_weights=True)
             opt.rcond = settings.orbit_rcond
             optimizers.append(opt)
             self.indices[plane] = incoming_twiss.rows.indices[opt.monitor_names]
-        self.orbit_correction = OrbitCorrection(line, optimizers=optimizers, measurement=orbit_measurement)
-        tune_measurement = TuneMeasurement(line, reference_twiss=incoming_twiss)
+        self.orbit_correction = OrbitCorrection(line=line, optimizers=optimizers, measurement=orbit_measurement)
+        tune_measurement = TuneMeasurement(line=line, reference_twiss=incoming_twiss)
         tune_optimizer = build_tune_corr_optimizer(
-            line, incoming_twiss, measurement=tune_measurement, response=responses['tunes'], tunes_only=True)
-        self.tune_correction = Correction(line, measurement=tune_measurement, optimizer=tune_optimizer)
+            line=line, reference_twiss=incoming_twiss, measurement=tune_measurement,
+            response=responses['tunes'], tunes_only=True)
+        self.tune_correction = Correction(line=line, measurement=tune_measurement, optimizer=tune_optimizer)
         self.names = self.knob_names
         self.initial_knob_values = np.array(line.get(self.names), float)
         self._retain(incoming_orbit_reading.acquisition)
@@ -308,13 +309,13 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
     def _retain(self, acquisition):
         """Keep both corrections at the same synchronous point, even after a skipped solve."""
         orbit_correction, tune_correction = self.orbit_correction, self.tune_correction
-        orbit_reading = orbit_correction.measurement.read(acquisition)
+        orbit_reading = orbit_correction.measurement.read(acquisition=acquisition)
         orbit_correction.retain(orbit_correction.state_from_orbit(orbit_reading))
-        tune_correction.retain(tune_correction.measurement.read(acquisition))
+        tune_correction.retain(tune_correction.measurement.read(acquisition=acquisition))
 
     def correct(self, *, co_guess=None) -> tuple[xt.TwissTable, list]:
         twiss, history = super().correct(co_guess=co_guess)
-        self._retain(Acquisition(twiss, ideal=True))
+        self._retain(Acquisition(twiss=twiss, ideal=True))
         return twiss, history
 
     def initial_reading(self, co_guess):
@@ -323,16 +324,16 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
 
     def clean_orbit(self, twiss):
         report = self.orbit()
-        return ip_twiss(self.line, self.reference), report
+        return ip_twiss(line=self.line, reference=self.reference), report
 
     def tune_error(self, twiss):
         return np.array([twiss.qx - self.incoming_twiss.qx, twiss.qy - self.incoming_twiss.qy])
 
     def correct_tunes(self, twiss):
         tune_correction = self.tune_correction
-        tune_correction.apply_step(tune_correction.measurement.from_twiss(twiss, ideal=True))
+        tune_correction.apply_step(tune_correction.measurement.from_twiss(twiss=twiss, ideal=True))
         # A strict pass starts with a fresh orbit-only solve instead.
-        return (ip_twiss(self.line, self.reference) if self.settings.joint else None), None
+        return (ip_twiss(line=self.line, reference=self.reference) if self.settings.joint else None), None
 
     def reset(self):
         self.line.set(self.names, self.initial_knob_values)
@@ -361,7 +362,7 @@ class IPOrbitTuneFeedback(OrbitTuneFeedback):
                 break
             iteration += 1
             correction = self.orbit_correction
-            orbit_reading = correction.measurement.from_twiss(twiss, ideal=True)
+            orbit_reading = correction.measurement.from_twiss(twiss=twiss, ideal=True)
             correction.apply_step(correction.state_from_orbit(orbit_reading))
             twiss = self.line.twiss(co_guess=twiss.particle_on_co, **kw)
             errors = self.errors(twiss)

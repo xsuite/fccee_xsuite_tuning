@@ -329,7 +329,7 @@ def test_skew_rejected_gains_restore_trims_and_feedback(skew_machine, monkeypatc
         return line.twiss(), history
 
     monkeypatch.setattr(feedback, 'correct', correct_feedback)
-    monkeypatch.setattr(correction, '_search_endpoints', lambda m: (np.array([.0001]), dict(success=True)))
+    monkeypatch.setattr(correction, '_search_endpoints', lambda reading: (np.array([.0001]), dict(success=True)))
     result = correction.correct()
     assert result['stop_reason'] == 'stalled'
     assert result['attempts'] == 1 and result['accepted_steps'] == 0
@@ -345,8 +345,8 @@ def test_skew_direction_checks_repaired_step(skew_machine, monkeypatch):
     failed = dict(success=False)
     step = np.array([-.001])
     info = dict(success=True, bpm_repair_fraction=.75)
-    monkeypatch.setattr(correction, '_search_endpoints', lambda m: (None, failed))
-    monkeypatch.setattr(correction, 'repair_proposal', lambda m, failure: (step, info))
+    monkeypatch.setattr(correction, '_search_endpoints', lambda reading: (None, failed))
+    monkeypatch.setattr(correction, 'repair_proposal', lambda reading, failure: (step, info))
     np.testing.assert_array_equal(correction.correction_direction(measured), step)
     dk, solver = correction.correction_direction(measured, return_info=True)
     np.testing.assert_array_equal(dk, step)
@@ -443,8 +443,8 @@ def test_skew_separates_cminus_from_other_nonlinear_constraints(skew_machine, mo
             tw.dy[reference.bpm_indices] = line['skew']
         return tw
 
-    def with_dy_window(ref, targets, limits):
-        constraints = declare(ref, targets, limits)
+    def with_dy_window(reference, targets, ip_settings):
+        constraints = declare(reference, targets, ip_settings)
         constraints.append(Constraint.from_callable(
             targets['off_+0.0030_dy'], function=lambda v: (v.mean() - .0002)**2,
             gradient=lambda v: np.full_like(v, 2*(v.mean() - .0002)/len(v)),

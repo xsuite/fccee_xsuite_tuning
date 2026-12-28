@@ -391,10 +391,10 @@ or inherited uncertainties. The optional hooks `_apply_systematics(reading, twis
 and `_apply_noise(reading)` update the table in place. Ideal acquisitions
 skip both hooks. `_validate(reading)` runs in either case.
 
-Use `measurement.read(acquisition)` to read an existing machine state.
+Use `measurement.read(acquisition=acquisition)` to read an existing machine state.
 Repeated calls on the same measurement and acquisition share the sampled
 arrays, so treat the returned tables as read-only. Each momentum offset
-has its own cache. For a single momentum, use `measurement.from_twiss(twiss)`
+has its own cache. For a single momentum, use `measurement.from_twiss(twiss=twiss)`
 for a fresh acquisition.
 
 Constructing a `MultiMomentumMeasurement` only configures the instruments.
@@ -403,19 +403,23 @@ before setting preservation limits. The skew stage starts with the Twiss table
 from the waist stage.
 
 ```python
-acquisition = measurement.scan(feedback.incoming_twiss, ideal=nominal)
-self.retain_initial(measurement.read(acquisition))
+acquisition = measurement.scan(on_momentum_twiss=feedback.incoming_twiss, ideal=nominal)
+initial_reading = measurement.read(acquisition=acquisition)
+self.retain_initial(reading=initial_reading)
 ```
 
-Normal optics can pass `off_momentum_twiss` to `scan` to reuse the offset
-tables from the skew stage. During calibration this initial scan also
-supplies `c.reference_reading`. On a seed, `read_reference()` reads the
-saved nominal tables without running feedback or drawing noise.
+`scan` requires `on_momentum_twiss` by keyword. It uses this table directly
+and computes the requested offsets. Normal optics can also supply
+`off_momentum_twiss` to reuse the offset tables from the skew stage.
+During calibration this initial scan also supplies `c.reference_reading`.
+On a seed, `read_reference()` reads the saved nominal tables without running
+feedback or drawing noise.
 
 For a fresh scan, `c.measurement.measure()` runs orbit and tune feedback
 on momentum, then measures the off-momentum optics with those same trims.
 This can change the live line. To inspect the retained scan without running
-feedback again, use `c.retained_reading` or `c.measurement.read(c.retained_reading.acquisition)`.
+feedback again, use `c.retained_reading` or call
+`c.measurement.read(acquisition=c.retained_reading.acquisition)`.
 
 ## Follow one correction
 
@@ -445,10 +449,10 @@ not install the proposed step or take a new measurement.
 c = combined_correction.optics_correction
 reading = c.retained_reading
 dk = c.correction_direction(reading)
-c.objective(reading), c.predicted_objective(reading, dk)
+c.objective(reading), c.predicted_objective(reading=reading, dk=dk)
 ```
 
-`c.measure()` can run feedback, and `c.scan_gains(dk)` can
+`c.measure()` can run feedback, and `c.scan_gains(dk=dk)` can
 change the machine. Use `c.history` and `c.last_trial` to inspect earlier
 decisions without replaying them.
 
@@ -490,7 +494,7 @@ responses and check that a step from a saved reading follows the new fit.
   Threading first selects causally reachable BPMs for each section.
 - **Waist targets** select physical columns by name or with a callable.
   For example, to preserve horizontal momentum at the IPs, add
-  `target('px', at=ips, value=incoming['px', ips], weight=1/1e-6, tag='ip_px')`
+  `target('px', at=ips, value=initial_reading['px', ips], weight=1/1e-6, tag='ip_px')`
   to `build_waist_targets` in [corr_waist.py](corr_waist.py). The weight here
   is illustrative. Rerun [100c](100c_prepare_ip_responses.py) after changing
   the fit or switching from the previous scalar waist layout. The source
@@ -525,15 +529,15 @@ absolute RMS of that same reading. Both use the same target instance.
 ```python
 bpm = measurement.reference.bpm_indices
 norm = measurement.reference.bpm_norm  # square root of the number of BPMs
-dy = measurement.target(lambda reading: reading[0.].dy[bpm], 'preserve',
+dy = measurement.target(lambda reading: reading[0.].dy[bpm], value='preserve',
                         weight=1/(1e-4*norm), tag='bpm_dy')
 targets.append(dy)
-constraints.append(Constraint.rms(dy, limit=settings.dy_limit_m, tag='bpm_dy'))
+constraints.append(Constraint.rms(targets=dy, limit=settings.dy_limit_m, tag='bpm_dy'))
 ```
 
 For a constraint-only quantity, pass `value=None` and use the target only
 in the constraint. For a complex IP RDT, use
-`Constraint.norm([real, imag], limit=tol, per_component=True)` to bound
+`Constraint.norm(targets=[real, imag], limit=tol, per_component=True)` to bound
 the magnitude independently at each IP. Without `per_component`, one
 limit applies to the norm of the entire concatenated vector.
 

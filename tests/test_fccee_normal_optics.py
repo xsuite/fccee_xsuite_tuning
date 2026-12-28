@@ -34,7 +34,7 @@ def test_smooth_constraints_at_zero_and_empty_constraints():
 
 def test_missing_normal_cache_never_builds_on_seed(tmp_path, monkeypatch):
     monkeypatch.setattr(refs, 'chromatic_optics_directory', lambda *a: (tmp_path, {}))
-    monkeypatch.setattr(refs, 'nominal_ip_line', lambda *a: pytest.fail('Unexpected nominal machine'))
+    monkeypatch.setattr(refs, 'nominal_ip_line', lambda **kwargs: pytest.fail('Unexpected nominal machine'))
     with pytest.raises(FileNotFoundError, match='100d_prepare_off_momentum_responses'):
         refs.load_chromatic_optics_references(tmp_path, normal.ChromaticOpticsSettings(), IPSettings(), None)
 
@@ -44,7 +44,8 @@ def test_normal_offsets_follow_sawtooth():
     evaluation.momentum_offsets = (-.003, .003)
     evaluation.line=SimpleNamespace(twiss=lambda **kw:kw['delta0'])
     evaluation.reference=SimpleNamespace(twiss_kwargs=dict(steps_R_matrix={}, delta0=.0017, radiation_method='kick_as_co'))
-    result=evaluation.off_momentum_twiss(SimpleNamespace(delta=[.0019],particle_on_co=None))
+    result=evaluation.off_momentum_twiss(
+        starting_twiss=SimpleNamespace(delta=[.0019], particle_on_co=None))
     np.testing.assert_allclose(list(result.values()),[-.0013,.0047])
 
 
@@ -54,10 +55,10 @@ def test_validation_starts_from_nearest_fit_orbit_and_keeps_requested_offsets():
                              dy=np.array([0.]), delta=np.array([d])), col_names=['name', 'dy', 'delta'])
 
     calls = []
-    def off(guess, *, offsets, line):
+    def off(starting_twiss, *, offsets, line):
         assert line is checkpoint
         d, = offsets
-        calls.append((guess.delta[0], d))
+        calls.append((starting_twiss.delta[0], d))
         if d == .009:
             raise xt.twiss.ClosedOrbitSearchError()
         return {d: twiss(d)}
@@ -69,7 +70,7 @@ def test_validation_starts_from_nearest_fit_orbit_and_keeps_requested_offsets():
     scan = Acquisition(tables[0.])
     scan.line = checkpoint
     scan.off_momentum_acquisitions = {d: Acquisition(tables[d]) for d in settings.momentum_offsets}
-    measured = ChromaticOpticsReading(scan, SimpleNamespace(read=lambda state: state))
+    measured = ChromaticOpticsReading(scan, SimpleNamespace(read=lambda acquisition: acquisition))
     measurement = object.__new__(normal.MultiMomentumMeasurement)
     measurement.off_momentum_twiss = off
     ev = SimpleNamespace(line=object(), settings=settings, measurement=measurement, reference=SimpleNamespace(bpm_indices=[0]))
@@ -216,7 +217,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     checkpoint.set(['trim', 'feedback'], [.75, .01])
     with monkeypatch.context() as patch:
         patch.setattr('machine_preparation.load_correction_line', lambda *a, **kw: checkpoint)
-        patch.setattr('measurement.ip_twiss', lambda machine, ref: machine.twiss())
+        patch.setattr('measurement.ip_twiss', lambda line, reference: line.twiss())
         patch.setattr(checkpoint, 'twiss', twiss)
         patch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected live Twiss'))
         patch.setattr(feedback, 'correct', lambda: pytest.fail('Unexpected feedback'))
@@ -333,10 +334,11 @@ def normal_fit(tmp_path, monkeypatch):
     feedback = SyntheticIPFeedback(incoming_twiss=twiss(), names=['feedback'], reset=lambda: None,
                                correct=lambda: (twiss(), []))
     monkeypatch.setattr('measurement.IPOpticsMeasurement', lambda *a, **kw: SimpleNamespace(
-        reference_twiss=reference.twiss, read=lambda acq: acq.twiss, from_twiss=lambda tw, **kw: tw))
-    monkeypatch.setattr(refs, 'nominal_ip_line', lambda *args: (line, reference))
-    monkeypatch.setattr(refs, 'nominal_feedback', lambda *args: feedback)
-    monkeypatch.setattr(normal.MultiMomentumMeasurement, 'off_momentum_twiss', lambda self, sync, **kw: {.003: sync})
+        reference_twiss=reference.twiss, read=lambda acquisition: acquisition.twiss,
+        from_twiss=lambda twiss, **kw: twiss))
+    monkeypatch.setattr(refs, 'nominal_ip_line', lambda **kwargs: (line, reference))
+    monkeypatch.setattr(refs, 'nominal_feedback', lambda **kwargs: feedback)
+    monkeypatch.setattr(normal.MultiMomentumMeasurement, 'off_momentum_twiss', lambda self, starting_twiss, **kw: {.003: starting_twiss})
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'metrics', lambda ev, reading=None: {})
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'ip_issues', lambda ev, metrics: [])
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'check_goals', lambda ev, reading=None: [])
@@ -545,11 +547,11 @@ def test_optics_worker_keeps_reference_and_checkpoints_columns(tmp_path, monkeyp
     monkeypatch.setattr(normal.xt, 'load', lambda *a, **kw: line)
     monkeypatch.setattr(refs, 'enable_mean_radiation', lambda line: None)
     monkeypatch.setattr(refs, 'reference_twiss', lambda line: object())
-    monkeypatch.setattr(refs, 'IPReference', lambda *args: SimpleNamespace())
-    monkeypatch.setattr(refs, 'nominal_feedback', lambda *args: object())
+    monkeypatch.setattr(refs, 'IPReference', lambda **kwargs: SimpleNamespace())
+    monkeypatch.setattr(refs, 'nominal_feedback', lambda **kwargs: object())
 
-    def build(line, ref, feedback, settings, ip_settings, spec, *, nominal):
-        assert nominal and ref.twiss_kwargs == kwargs
+    def build(line, reference, feedback, settings, ip_settings, spec, *, nominal):
+        assert nominal and reference.twiss_kwargs == kwargs
         vary = [SimpleNamespace(step=.25, weight=1.) for _ in spec['knobs']]
         state = np.zeros(len(vary))
         def evaluate(*, ideal):

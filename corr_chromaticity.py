@@ -36,11 +36,11 @@ def install_chromaticity_knobs(line, *, families=SEXTUPOLE_FAMILY_KNOBS):
 
 def build_chromaticity_correction(line, reference_twiss, *, settings, response=None):
     """Build the Q-prime fit using the same momentum step for probes and readout."""
-    measurement = ChromaticityMeasurement(line, delta_chrom=settings.delta_chrom)
+    measurement = ChromaticityMeasurement(line=line, delta_chrom=settings.delta_chrom)
     measurement.reference_twiss = reference_twiss
     with nominal_family_probes(line, 'chromaticity', response):
         # Target the nominal chromaticities in both planes.
-        reference_reading = measurement.from_twiss(reference_twiss, ideal=True)
+        reference_reading = measurement.from_twiss(twiss=reference_twiss, ideal=True)
         targets = [measurement.target(key, value=reference_reading[key], tol=settings.chromaticity_tol, tag=key)
                    for key in ('dqx', 'dqy')]
 
@@ -64,7 +64,7 @@ def build_chromaticity_correction(line, reference_twiss, *, settings, response=N
             with measurement.ideal_probes():
                 response = optimizer.build_response()
         optimizer.set_response(response)
-    return Correction(line, measurement=measurement, optimizer=optimizer)
+    return Correction(line=line, measurement=measurement, optimizer=optimizer)
 
 
 class ChromaticityMeasurement(Measurement):
@@ -75,13 +75,13 @@ class ChromaticityMeasurement(Measurement):
     """
 
     def __init__(self, line, *, delta_chrom=2e-4):
-        super().__init__(line, delta_chrom=delta_chrom)
+        super().__init__(line=line, delta_chrom=delta_chrom)
         self.twiss_kwargs['chrom'] = True
 
     def _extract(self, acquisition):
         twiss = acquisition.twiss
         if not hasattr(twiss, 'dqx') or not hasattr(twiss, 'dqy'):
-            twiss = correction_twiss(self.line, reference_twiss=self.reference_twiss,
+            twiss = correction_twiss(line=self.line, reference_twiss=self.reference_twiss,
                                      co_guess=twiss.particle_on_co, **self.twiss_kwargs)
         data = dict(name=np.array([], dtype=str), dqx=float(twiss.dqx), dqy=float(twiss.dqy),
                     uncertainty=dict(dqx=0., dqy=0.))

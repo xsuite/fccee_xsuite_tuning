@@ -49,12 +49,12 @@ def problem(monkeypatch):
         polishing=SimpleNamespace(c_minus_tol=3e-4, max_iterations=40))
     p.workflow = module.ErrorRampWorkflow(p.line, measurement_rngs=p.rng, settings=settings)
 
-    def prepare(line, reference, **kwargs):
+    def prepare(line, reference_twiss, **kwargs):
         assert kwargs['measurement_rngs'] is p.rng
         p.builds.append(line.values.copy())
         correction = SimpleNamespace(enabled=SimpleNamespace(chromaticity=False),
             coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
-            reference_twiss=reference)
+            reference_twiss=reference_twiss)
 
         def cleanup(**kwargs):
             p.cleanups.append(dict(values=line.values.copy(), **kwargs))

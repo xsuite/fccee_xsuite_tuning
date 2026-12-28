@@ -84,12 +84,12 @@ def problem(monkeypatch, tmp_path):
             report=dict(status='no_stable_point' if p.initial_mode == 'no_twiss' else 'already_stable'))
     monkeypatch.setattr(module, 'find_stable_twiss', find_stable)
 
-    def prepare(line, reference, **kwargs):
+    def prepare(line, reference_twiss, **kwargs):
         assert kwargs['measurement_rngs'] is rng
         assert 'orbit_measurement' not in kwargs
         factor = line.values['nominal']
-        assert reference.factor == factor
-        assert reference is kwargs['responses'].reference_twiss
+        assert reference_twiss.factor == factor
+        assert reference_twiss is kwargs['responses'].reference_twiss
         p.prepared.append(factor)
         rng.phase.normal()
         def correct(**kwargs):
@@ -158,7 +158,7 @@ def problem(monkeypatch, tmp_path):
                 chromaticity_target_met=chromaticity_ready,
                 all_targets_met=ready and chromaticity_ready is not False)
         return SimpleNamespace(correct=correct, enabled=SimpleNamespace(coupling=True, optics=True, chromaticity=False), coupling_optimizer=SimpleNamespace(c_minus_tol=.003),
-            reference_twiss=reference, tune_correction=object(),
+            reference_twiss=reference_twiss, tune_correction=object(),
             orbit_cleanup=SimpleNamespace(run=clean_initial),
             orbit_correction=SimpleNamespace(correct=clean_destination))
     monkeypatch.setattr(module, 'CommissioningCorrection', prepare)
@@ -240,10 +240,10 @@ def test_every_exit_restores_nominal_and_all_trim_groups(problem, mode, error):
 def test_model_failure_after_changing_optics_restores_accepted_machine(problem, monkeypatch, failure):
     p = problem
     prepare = p.module.CommissioningCorrection
-    def fail_at_destination(line, reference, **kwargs):
+    def fail_at_destination(line, reference_twiss, **kwargs):
         if p.line.values['nominal'] != 5.:
             raise failure('Model preparation failed after applying proposed optics')
-        return prepare(line, reference, **kwargs)
+        return prepare(line, reference_twiss, **kwargs)
     monkeypatch.setattr(p.module, 'CommissioningCorrection', fail_at_destination)
     if failure is RuntimeError:
         with pytest.raises(RuntimeError, match='Beta squeeze failed'):
@@ -394,12 +394,13 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         pytest.fail('Construction must not acquire the machine orbit')
 
     orbit_measurements = []
-    def build_orbit_measurement(current_line, **kwargs):
+    expected_line = line
+    def build_orbit_measurement(line, **kwargs):
         assert kwargs['rng'] is problem.rng.orbit
         assert kwargs['noise_std'] == 1e-6
-        assert current_line is line
+        assert line is expected_line
         measurement = SimpleNamespace(line=line, run=acquire_orbit, bpm_names=['bpm'],
-                                      from_twiss=lambda reference, ideal: object())
+                                      from_twiss=lambda twiss, ideal: object())
         orbit_measurements.append(measurement)
         return measurement
     monkeypatch.setattr(module.corr_orbit, 'OrbitMeasurement', build_orbit_measurement)
@@ -420,7 +421,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
                                response=Response(name), settings=SimpleNamespace(c_minus_tol=.003),
                                c_minus_tol=.003, dy_rms_tol=.003)
 
-    def orbit_optimizer(current_line, reference, *, plane, measurement, response, **kwargs):
+    def orbit_optimizer(line, reference_twiss, *, plane, measurement, response, **kwargs):
         assert response is None
         assert line['on_errors'] == line['on_tunes'] == 0.
         assert line['on_nonlinear'] == 1.
@@ -437,7 +438,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         return optimizer('tune', kwargs['measurement'])
 
     def stage(name):
-        def build(line, reference, **kwargs):
+        def build(line, reference_twiss, **kwargs):
             measurement = SimpleNamespace(**kwargs)
             return Correction(line, measurement=measurement, optimizer=optimizer(name, measurement))
         return build

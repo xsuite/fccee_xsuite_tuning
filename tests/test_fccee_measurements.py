@@ -25,7 +25,9 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
 
     tables = {0.: state(1.), .003: state(2.)}
     reference = SimpleNamespace(twiss=tables[0.], bpm_indices=[0, 2], off_momentum_twiss={.003: tables[.003]})
-    measurement = MultiMomentumMeasurement(xt.Line(), reference, feedback=None, offsets=(.003,), knobs=[])
+    feedback = SimpleNamespace(knob_names=[], snapshot=lambda: None)
+    measurement = MultiMomentumMeasurement(
+        line=xt.Line(), reference=reference, feedback=feedback, offsets=(.003,), knobs=[])
     optics = measurement.optics_measurement
     calls = []
 
@@ -36,8 +38,10 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
         data['uncertainty']['dy'] = .001
 
     monkeypatch.setattr(optics.dispersion_measurement, '_apply_noise', offset)
-    acquisition = Acquisition(tables[0.])
-    acquisition.off_momentum_acquisitions = {.003: Acquisition(tables[.003])}
+    acquisition = measurement.scan(
+        on_momentum_twiss=tables[0.], off_momentum_twiss=reference.off_momentum_twiss)
+    assert acquisition.twiss is tables[0.]
+    assert acquisition.off_momentum_acquisitions[.003].twiss is tables[.003]
     coupling = optics.coupling_measurement.read(acquisition.off_momentum_acquisitions[.003])
     assert calls == [2.]
     measured = measurement.read(acquisition)
@@ -48,8 +52,8 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
     np.testing.assert_array_equal(measured[.003].dy, coupling.dy)
     np.testing.assert_array_equal(measurement.read(acquisition)[0.].dy, .002)
     assert calls == [2., 1.]
-    clean = Acquisition(tables[0.], ideal=True)
-    clean.off_momentum_acquisitions = {.003: Acquisition(tables[.003], ideal=True)}
+    clean = measurement.scan(
+        on_momentum_twiss=tables[0.], off_momentum_twiss=reference.off_momentum_twiss, ideal=True)
     ideal = measurement.read(clean)
     assert calls == [2., 1.]
     assert ideal[.003].uncertainty['dy'] == 0.

@@ -39,7 +39,7 @@ def build_optics_correction(line, reference_twiss, *, settings, observation_name
         line=line, reference_twiss=reference_twiss, observation_names=observation_names,
         noise_std=settings.phase_noise_std, rng=rng,
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
-    reference_reading = measurement.from_twiss(reference_twiss, ideal=True)
+    reference_reading = measurement.from_twiss(twiss=reference_twiss, ideal=True)
 
     # Emphasize BPM pairs near or spanning an IP, including the last-to-first pair.
     start_s = reference_twiss.s[measurement.indices]
@@ -92,7 +92,7 @@ def build_optics_correction(line, reference_twiss, *, settings, observation_name
         response, _ = normal_quadrupole_response(
             line, reference_twiss, quadrupoles, phase_at=names, targets=optimizer.targets)
     optimizer.set_response(response)
-    return Correction(line, measurement=measurement, optimizer=optimizer,
+    return Correction(line=line, measurement=measurement, optimizer=optimizer,
                       max_trim_change=settings.max_trim_change)
 
 
@@ -100,7 +100,7 @@ class PhaseMeasurement(Measurement):
     """Adjacent-BPM phase advances, with the existing independent pair noise."""
 
     def __init__(self, line, reference_twiss, *, observation_names, noise_std, rng):
-        super().__init__(line, reference_twiss=reference_twiss, rng=rng)
+        super().__init__(line=line, reference_twiss=reference_twiss, rng=rng)
         self.indices = np.sort(reference_twiss.rows.indices[list(observation_names)])
         self.bpm_names = list(reference_twiss.name[self.indices])
         self.noise_std = noise_std
@@ -130,12 +130,12 @@ class PhaseOpticsMeasurement(Measurement):
 
     def __init__(self, line, reference_twiss, *, observation_names, noise_std, rng,
                  dispersion_measurement=None, tune_measurement=None):
-        super().__init__(line, reference_twiss=reference_twiss, rng=rng)
-        self.phase_measurement = PhaseMeasurement(line, reference_twiss,
+        super().__init__(line=line, reference_twiss=reference_twiss, rng=rng)
+        self.phase_measurement = PhaseMeasurement(line=line, reference_twiss=reference_twiss,
             observation_names=observation_names, noise_std=noise_std, rng=rng)
         self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(
-            line, reference_twiss=reference_twiss)
-        self.tune_measurement = tune_measurement or TuneMeasurement(line, reference_twiss=reference_twiss)
+            line=line, reference_twiss=reference_twiss)
+        self.tune_measurement = tune_measurement or TuneMeasurement(line=line, reference_twiss=reference_twiss)
         self.indices = self.phase_measurement.indices
         self.bpm_names = self.phase_measurement.bpm_names
 
@@ -148,9 +148,9 @@ class PhaseOpticsMeasurement(Measurement):
         self.phase_measurement.noise_std = value
 
     def _extract(self, acquisition):
-        phase_reading = self.phase_measurement.read(acquisition)
-        dispersion_reading = self.dispersion_measurement.read(acquisition)
-        tune_reading = self.tune_measurement.read(acquisition)
+        phase_reading = self.phase_measurement.read(acquisition=acquisition)
+        dispersion_reading = self.dispersion_measurement.read(acquisition=acquisition)
+        tune_reading = self.tune_measurement.read(acquisition=acquisition)
         data = dict(name=phase_reading.name.copy(), dmux=phase_reading.dmux.copy(), dmuy=phase_reading.dmuy.copy(),
             dx=dispersion_reading.dx[self.indices].copy(), qx=tune_reading.qx, qy=tune_reading.qy,
             noise_std=phase_reading.noise_std,

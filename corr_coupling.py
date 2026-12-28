@@ -58,10 +58,10 @@ def build_coupling_correction(line, reference_twiss, *, settings, observation_na
 
     # Measure the ideal reference without drawing coupling noise.
     measurement = CouplingMeasurement(
-        line, rdt_noise_std=settings.rdt_noise_std, rng=rng,
+        line=line, rdt_noise_std=settings.rdt_noise_std, rng=rng,
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
     measurement.reference_twiss = reference_twiss
-    reference_reading = measurement.from_twiss(reference_twiss, ideal=True)
+    reference_reading = measurement.from_twiss(twiss=reference_twiss, ideal=True)
 
     # Target both components of each resonance driving term and vertical dispersion.
     norm = np.sqrt(len(observation_names))
@@ -104,7 +104,7 @@ def build_coupling_correction(line, reference_twiss, *, settings, observation_na
     optimizer.set_response(response)
 
     # Standalone correction attempts one direction. The combined loop can skip it.
-    return Correction(line, measurement=measurement, optimizer=optimizer,
+    return Correction(line=line, measurement=measurement, optimizer=optimizer,
                       prepare_fit=prepare_fit, validate_reading=validate_reading,
                       min_iterations=1, baseline_failure_status='not_ready')
 
@@ -120,10 +120,10 @@ class CouplingMeasurement(Measurement):
 
     def __init__(self, line, *, dispersion_measurement=None, tune_measurement=None,
                  rdt_noise_std=0., rng=None):
-        super().__init__(line, rng=rng)
+        super().__init__(line=line, rng=rng)
         self.rdt_noise_std = rdt_noise_std
-        self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(line)
-        self.tune_measurement = tune_measurement or TuneMeasurement(line)
+        self.dispersion_measurement = dispersion_measurement or DispersionMeasurement(line=line)
+        self.tune_measurement = tune_measurement or TuneMeasurement(line=line)
 
     @staticmethod
     def add_rdt_views(data):
@@ -137,8 +137,8 @@ class CouplingMeasurement(Measurement):
 
     def _extract(self, acquisition):
         twiss = acquisition.twiss
-        dispersion_reading = self.dispersion_measurement.read(acquisition)
-        tune_reading = self.tune_measurement.read(acquisition)
+        dispersion_reading = self.dispersion_measurement.read(acquisition=acquisition)
+        tune_reading = self.tune_measurement.read(acquisition=acquisition)
         data = dict(name=twiss.name.copy(), f1001=twiss.f1001.copy(), f1010=twiss.f1010.copy(),
             c_minus=float(twiss.c_minus), dy=dispersion_reading.dy.copy(), qx=tune_reading.qx, qy=tune_reading.qy,
             uncertainty=dict(f1001=0., f1010=0., c_minus=0., dy=dispersion_reading.uncertainty['dy'],

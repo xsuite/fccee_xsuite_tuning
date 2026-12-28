@@ -46,8 +46,8 @@ def waist_problem(monkeypatch, *, settings=None):
     base = twiss(0., 0.)
     reference = SimpleNamespace(twiss=base, bpm_indices=np.arange(3), ip_indices=np.array([3]),
         bpm_norm=np.sqrt(3), twiss_kwargs=dict(delta0=0., radiation_method='kick_as_co'), reference_dir=None)
-    monkeypatch.setattr(corr_waist, 'ip_metrics', lambda tw, ref: dict(
-        max_ip_alpha=abs(tw.alfx[-1]), max_ip_beta_relative_error=0.))
+    monkeypatch.setattr(corr_waist, 'ip_metrics', lambda reading_or_twiss, reference: dict(
+        max_ip_alpha=abs(reading_or_twiss.alfx[-1]), max_ip_beta_relative_error=0.))
     feedback = SyntheticIPFeedback(incoming_twiss=base, names=['orbit', 'tune'],
                                reset=lambda: line.set(['orbit', 'tune'], [0., 0.]), correct=evaluate)
     settings = settings or IPSettings(waist_alpha_tolerance=1e-4, response_workers=1)
@@ -493,8 +493,8 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
     import ip_references
     original = corr_waist.build_waist_targets
 
-    def extra(measurement, reference, incoming):
-        targets = original(measurement, reference, incoming)
+    def extra(measurement, reference, initial_reading):
+        targets = original(measurement, reference, initial_reading)
         targets.append(measurement.target('px', at=['ip'], value=0., weight=1., tag='ip_px'))
         return targets
 
@@ -530,8 +530,8 @@ def test_waist_workers_check_component_order_and_use_full_row_count(monkeypatch)
     settings = IPSettings(response_workers=2)
     c, *_ = waist_problem(monkeypatch, settings=settings)
     expected = c.measure_response()
-    monkeypatch.setattr(refs, 'nominal_ip_line', lambda *_: (c.line, c.reference))
-    monkeypatch.setattr(refs, 'nominal_feedback', lambda *_: c.feedback)
+    monkeypatch.setattr(refs, 'nominal_ip_line', lambda **kwargs: (c.line, c.reference))
+    monkeypatch.setattr(refs, 'nominal_feedback', lambda **kwargs: c.feedback)
 
     def run_workers(worker, directory, settings, rows, probes, *, shape, workers, report):
         assert shape == expected.shape == (24, 2)
@@ -660,7 +660,7 @@ def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
             feedback.reset()
             tw, history = feedback.correct()
             acquisition = Acquisition(tw)
-            acquisition.capture_settings(line, self.knobs, feedback, history)
+            acquisition.capture_settings(line=line, knobs=self.knobs, feedback=feedback, feedback_history=history)
             return SimpleNamespace(twiss=tw, acquisition=acquisition)
 
         def is_accepted(self, candidate, measured, *, return_info):
@@ -793,7 +793,7 @@ def test_off_momentum_offsets_follow_local_synchronous_momentum():
     evaluation.reference = SimpleNamespace(twiss_kwargs=dict(steps_R_matrix={'dx':1e-6}, delta0=.0017, radiation_method='kick_as_co'))
     evaluation.momentum_offsets = IPSettings().momentum_offsets
     sync=SimpleNamespace(delta=np.array([.0019]),particle_on_co=object())
-    result=evaluation.off_momentum_twiss(sync)
+    result=evaluation.off_momentum_twiss(starting_twiss=sync)
     np.testing.assert_allclose(list(result.values()),np.array(evaluation.momentum_offsets)+.0017)
     assert all(call['method']=='5d' and call['co_guess'] is sync.particle_on_co for call in calls)
     assert all(call['radiation_method']=='kick_as_co' for call in calls)
@@ -812,7 +812,7 @@ def test_ip_acceptance_does_not_relax_global_coupling():
 def test_missing_cache_does_not_build_during_correction(tmp_path, monkeypatch):
     import ip_references
     monkeypatch.setattr(ip_references, 'ip_directory', lambda *_: (tmp_path, {}))
-    monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda *a: pytest.fail('Unexpected nominal machine'))
+    monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda **kwargs: pytest.fail('Unexpected nominal machine'))
     with pytest.raises(FileNotFoundError, match='100c_prepare_ip_responses'):
         ip_references.load_ip_references(tmp_path, IPSettings())
 
