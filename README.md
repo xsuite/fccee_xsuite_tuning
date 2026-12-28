@@ -88,6 +88,19 @@ into **Run folder**, and click **Monitor**. The viewer follows `progress.jsonl`
 and can replay a saved run. Use one tab per folder. Closing a tab leaves
 the simulation running. The viewer uses existing readings and draws no noise.
 
+Under **IP and chromatic corrections**, the momentum plots follow the
+active fit as each iteration finishes. **Coupling** shows the joint Dy
+and coupling fit. **Optics** shows the normal-quadrupole fit. Hover over
+or tap a marker to compare all quantities at the same momentum offset
+relative to the synchronous reference. Only markers represent samples.
+
+Choose an iteration to hold its readings on screen. Rejected steps show
+the settings kept from the preceding iteration. Choose **Latest** to follow
+live updates again, or **Final** to see the retained result for a completed
+stage. The iteration controls affect the plots only. The table below always
+shows the latest readings. Expand the sections below it for convergence,
+off-momentum values, limits and solver diagnostics.
+
 ## Inspect the result in IPython
 
 Start with the selected machine and the **final** warnings.

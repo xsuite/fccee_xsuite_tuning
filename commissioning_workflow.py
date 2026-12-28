@@ -22,7 +22,7 @@ from ip_references import orbit_response_data
 from corr_waist import build_waist_correction
 from corr_chromatic_dy_and_coupling import build_chromatic_dy_and_coupling_correction
 from corr_chromatic_optics import build_chromatic_optics_correction
-from correction_progress import CorrectionProgress, ip_progress, chromatic_optics_progress
+from correction_progress import CorrectionProgress, ip_event, ip_progress, chromatic_optics_progress
 from response_cache import fingerprint
 from correction_quality import (ip_metrics, record_joint_quality, reloaded_feedback_issues,
                                 final_issues, needs_coupling_recovery, recovery_improves,
@@ -444,6 +444,7 @@ class CommissioningWorkflow:
             response=responses[stage], response_spec=response_specs[stage])
 
         before = correction.metrics()
+        ip_event(stage, 'correcting', 'Measured input to chromatic skew correction', before=before)
         result = correction.correct(report=report).copy()
 
         # Reload with the absolute limits, independent of the incoming waist.

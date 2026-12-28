@@ -513,7 +513,7 @@ def test_waist_checkpoint_failure_preserves_fit_and_progress(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('custom_feedback', [False, True])
-def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypatch, custom_feedback):
+def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypatch, custom_feedback, caplog):
     ip = commissioning_ip_settings()
     if custom_feedback:
         ip = replace(ip, waist_feedback=replace(ip.waist_feedback, max_tune_steps=3))
@@ -538,7 +538,13 @@ def test_joint_stage_incomplete_waist_continues_with_warning(tmp_path, monkeypat
     run = ip_workflow(line, tmp_path, ip, fit)
     stages = {'waist': {}, 'chromatic_dy_and_coupling': {}}
     run.ip_prepared = (reference, stages, stages)
+    caplog.set_level('INFO', logger='corr_ip')
     def skew(*, report):
+        # A live viewer needs the measured baseline before the first iteration.
+        baseline = next(r.progress for r in caplog.records
+                        if getattr(r, 'event', None) == 'ip_progress' and 'before' in r.progress)
+        assert baseline['stage'] == 'chromatic_dy_and_coupling'
+        assert baseline['before']['off_momentum'] == joint_metrics(ip)['off_momentum']
         assert (run.ip_dir/'after_waist.json.gz').read_bytes() == b'waist'
         report(dict(iteration=0, accepted=True, accepted_steps=1, trials=[dict(cost=np.inf)]))
         stage = json.loads((run.ip_dir/'progress.json').read_text())['history'][1]

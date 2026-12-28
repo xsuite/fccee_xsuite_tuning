@@ -99,10 +99,6 @@ function renderActivity(data, age) {
   $('activity-detail').textContent=detail;
 }
 
-const ipStages = [
-  {key:'waist', title:'IP waist', chart:'ip-waist-chart', value:'ip-waist-objective'},
-  {key:'chromatic_dy_and_coupling', title:'Chromatic Dy and coupling correction', chart:'ip-coupling-chart', value:'ip-coupling-objective'},
-];
 const ipMetrics = [
   {key:'max_ip_alpha', limitKey:'waist_alpha_tolerance', name:'Max |α|', unit:'—', format:v=>v.toFixed(5)},
   {key:'max_ip_beta_relative_error', limitKey:'waist_beta_relative_tolerance', name:'Max |Δβ / β|', unit:'%', format:v=>(100*v).toFixed(3)},
@@ -113,50 +109,16 @@ const ipMetrics = [
 ];
 const ipStateNames = {pending:'Waiting', planned:'Waiting', cached:'Response ready',
   calibrating:'Measuring response', correcting:'Correcting', completed:'Finished', failed:'Failed'};
-const ipStopNames = {targets_met:'Physical targets met', small_improvement:'Improvement below stopping threshold',
+const ipStopNames = {targets_met:'Physical targets met', small_improvement:'Small improvement', no_improving_trial:'No improving trial',
   iteration_limit:'Iteration limit reached', solver_failed:'Cached-model solver did not converge', stalled:'No improving step found', model_converged:'Model converged'};
 function ipNode(parent, tag, text, className='') {
   const node=document.createElement(tag);node.textContent=text;node.className=className;parent.append(node);return node;
-}
-function ipTargetRows(stageKey, baseline, metrics, settings) {
-  const keys=stageKey==='waist'?['max_ip_alpha','max_ip_beta_relative_error']:
-    ['c_minus','max_ip_f1001','max_ip_f1010','max_ip_dy_m','max_ip_alpha','max_ip_beta_relative_error'];
-  return keys.map(key=>{
-    const spec=ipMetrics.find(item=>item.key===key), value=metrics?.[key], before=baseline?.[key], limit=settings?.[spec.limitKey];
-    return {spec,value,before,limit,passed:finite(value)&&finite(limit)?value<=limit*(1+1e-7):null,
-      change:finite(before)&&before>0&&finite(value)?100*(value/before-1):null};
-  });
 }
 function belowWarning(issues, observable, value, delta=0) {
   const issue=issues?.find(i=>i.observable===observable && i.delta===delta);
   return finite(issue?.warning_limit) && value<=issue.warning_limit;
 }
-function renderIPTargets(parent, stageKey, baseline, metrics, settings, issues) {
-  const rows=ipTargetRows(stageKey,baseline,metrics,settings);
-  const known=rows.filter(row=>row.passed!==null), passed=known.filter(row=>row.passed).length;
-  if(!known.length&&!rows.some(row=>finite(row.limit)||finite(row.before)))return;
-  ipNode(parent,'p',known.length?`${passed}/${known.length} physical limits met`:'Physical limits · waiting for the first trial','ip-target-summary');
-  const wrap=ipNode(parent,'div','','table-wrap ip-target-wrap');
-  const table=ipNode(wrap,'table','','ip-target-table');
-  const headings=ipNode(ipNode(table,'thead',''),'tr','');
-  for(const label of ['Quantity','Start → current','Limit','Status'])ipNode(headings,'th',label);
-  const body=ipNode(table,'tbody','');
-  for(const row of rows){
-    const {spec,value,before,limit,passed,change}=row;
-    const tr=ipNode(body,'tr','');
-    const label=ipNode(tr,'th',`${spec.name}${spec.unit==='—'?'':` [${spec.unit}]`}`);label.scope='row';
-    const values=ipNode(tr,'td',`${finite(before)?spec.format(before):'—'} → `);
-    const minor=belowWarning(issues,spec.key,value);
-    const current=ipNode(values,'span',finite(value)?spec.format(value):'—',passed===null||minor?'':passed?'ip-value-pass':'ip-value-fail');
-    current.title=passed===null?'No recorded limit':passed?'Within limit':'Above limit';
-    if(finite(change))ipNode(values,'small',Math.abs(change)<.05?'Unchanged':`${Math.abs(change).toFixed(1)}% ${change<0?'lower':'higher'}`,Math.abs(change)<.05?'hint':change<0?'improved':'increased');
-    ipNode(tr,'td',finite(limit)?`≤ ${spec.format(limit)}`:'Not recorded');
-    const state=ipNode(tr,'td','');
-    ipNode(state,'span',passed===null?'—':passed?'Met':'Above',passed===null||minor?'':`ip-target-state ${passed?'met':'above'}`);
-  }
-}
-function ipObjectiveChart(id, history) {
-  const chart=$(id);chart.replaceChildren();
+function ipObjectiveChart(chart,history) {
   const rows=(history||[]).filter(row=>finite(row.objective));
   if(!rows.length){svg(chart,'text',{x:60,y:90},'Waiting for correction trials');return;}
   const log=rows.every(row=>row.objective>0);
@@ -179,93 +141,160 @@ function ipObjectiveChart(id, history) {
     svg(chart,'line',{x1:x(i),x2:x(i),y1:26,y2:142,stroke:'#edf1f4'});
     svg(chart,'text',{x:x(i),y:158,'text-anchor':'middle'},String((rows[i].iteration??i)+1));
   }
-  svg(chart,'text',{x:240,y:177,'text-anchor':'middle'},'Correction trial');
+  svg(chart,'text',{x:240,y:177,'text-anchor':'middle'},'Iteration');
   svg(chart,'path',{d:rows.map((row,i)=>`${i?'L':'M'}${x(i)},${y(row.objective)}`).join(' '),fill:'none',stroke:'#087d6c','stroke-width':2});
   rows.forEach((row,i)=>{
-    const rejected=row.accepted===false;
-    const dot=svg(chart,'circle',{cx:x(i),cy:y(row.objective),r:3.5,fill:rejected?'white':'#087d6c',stroke:rejected?'#b57a15':'#087d6c','stroke-width':1.8});
-    svg(dot,'title',{},`Trial ${(row.iteration??i)+1}: ${row.objective.toPrecision(6)}${rejected?' · rejected':row.accepted===true?' · accepted':''}`);
+    const rejected=row.accepted===false, input=row.iteration===-1;
+    const dot=svg(chart,'circle',{cx:x(i),cy:y(row.objective),r:3.5,fill:rejected?'white':input?'#8353a5':'#087d6c',stroke:rejected?'#b57a15':input?'#8353a5':'#087d6c','stroke-width':1.8});
+    svg(dot,'title',{},`Iteration ${(row.iteration??i)+1}: ${row.objective.toPrecision(6)}${rejected?' · rejected':row.accepted===true?' · accepted':''}`);
   });
 }
-let ipDisplayedRun=null;
-function renderIP(data) {
-  $('ip-panel').hidden=!data.ip_status;
-  if(!data.ip_status)return;
-  if(ipDisplayedRun!==data.run_id){$('ip-response-details').open=false;ipDisplayedRun=data.run_id;}
-  const ipMiss=data.ip_result?.targets_met===false&&data.ip_status==='completed';
-  const ipWarning=ipMiss&&(data.ip_result.warnings?.length??1)>0;
-  badge('ip-status',ipWarning?'Completed with warnings':ipMiss?'Completed with target misses':data.ip_status==='completed'?'Accepted':data.ip_status==='incomplete'?'Targets not met':statusNames[data.ip_status]||data.ip_status.replaceAll('_',' '),ipWarning?'warn':ipMiss?'':data.ip_status==='completed'?'good':['failed','incomplete'].includes(data.ip_status)?'bad':'');
-  const stages=data.ip_stages||{}, result=data.ip_result, context=data.ip_context||{};
-  const ipSettings=context.settings||{};
-  const activeStages=ipStages.filter(spec=>spec.key in stages);
-  const finished=activeStages.filter(spec=>['completed','incomplete'].includes(stages[spec.key]?.status)).length;
-  const passedStages=activeStages.filter(spec=>stages[spec.key]?.status==='completed').length;
-  const stopped=finished-passedStages;
-  $('ip-summary').textContent=`${passedStages}/${activeStages.length} stages passed${stopped?` · ${stopped} stopped short`:''}${finite(result?.elapsed_s)?` · ${duration(result.elapsed_s)}`:''}. One skew fit covers the synchronous and off-momentum optics.`;
-  const container=$('ip-stages');container.replaceChildren();
-  const responses=$('ip-responses');responses.replaceChildren();
-  for(const [index,spec] of activeStages.entries()){
-    const stage=stages[spec.key]||{status:'pending'}, history=stage.history||[];
-    const done=stage.status==='completed', active=['correcting','calibrating'].includes(stage.status);
-    const issues=result?.issues?.filter(i=>i.stage===spec.key)??stage.issues;
-    const stageWarning=(issues??[]).some(i=>!finite(i.warning_limit)||i.value>i.warning_limit);
-    const article=ipNode(container,'article','',`ip-stage${done?' done':active?' active':''}`);
-    const heading=ipNode(article,'div','','ip-stage-heading');
-    ipNode(heading,'span',String(index+1),'ip-stage-number');ipNode(heading,'h4',spec.title);
-    ipNode(heading,'span',stage.status==='incomplete'?'Targets not met':ipStateNames[stage.status]||stage.status.replaceAll('_',' '),`badge ${done?'good':stage.status==='failed'?'bad':stage.status==='incomplete'&&(!issues?.length||stageWarning)?'warn':''}`);
-    const source=stage.response_source==='nominal cache'?'Cached nominal response':'Response pending';
-    ipNode(article,'p',source);
-    if(stage.status==='calibrating'&&stage.total){
-      const bar=document.createElement('progress');bar.max=stage.total;bar.value=stage.completed||0;bar.setAttribute('aria-label',`${spec.title} response columns`);article.append(bar);
-      ipNode(article,'small',`${stage.completed||0} / ${stage.total} columns measured`);
-    }else{
-      const accepted=stage.accepted_steps??history.filter(row=>row.accepted===true).length;
-      const unknown=history.length>0&&history.every(row=>row.accepted===undefined||row.accepted===null);
-      ipNode(article,'small',history.length?`${unknown?history.length:accepted} ${unknown?'recorded trials':'accepted steps'}${!unknown?` · ${history.length} trials`:''}`:done?'Stage finished':stage.status==='cached'?'Ready for validation':'Waiting for measurements');
-    }
-    if(stage.stop_reason)ipNode(article,'small',ipStopNames[stage.stop_reason]||stage.stop_reason.replaceAll('_',' '));
-    const stageBaseline=context.stage_before?.[spec.key]||(index===0?context.before||result?.before:stages[activeStages[index-1].key]?.metrics);
-    const stageMetrics=stage.metrics||history.at(-1)?.metrics;
-    if(spec.key==='chromatic_dy_and_coupling'){
-      ipNode(article,'p','Fit BPM resonance driving terms and dispersion together. Verify |C−| on the reloaded lattice.','hint');
-      const guard=stage.waist_preservation_limits;
-      if(guard)ipNode(article,'small',`Skew preservation limits · β error ≤ ${(100*guard.max_ip_beta_relative_error).toFixed(4)}% · |α| ≤ ${guard.max_ip_alpha.toFixed(5)}`);
-      if(stage.acceptance_failures?.length)ipNode(article,'small',stage.acceptance_failures.join(' · '));
-    }
-    renderIPTargets(article,spec.key,stageBaseline,stageMetrics,ipSettings,issues);
+const skewKey='chromatic_dy_and_coupling';
+const ipStages=[
+  {key:'waist',title:'IP waist',goal:'IP α and β errors'},
+  {key:skewKey,title:'Chromatic skew',goal:'Vertical dispersion and coupling'},
+  {key:'chromatic_optics',title:'Chromatic optics',goal:'Phase, horizontal dispersion and tunes'}
+];
+function opticsReading(state){
+  return state?.status==='retained'?state.before:state?.after||state?.metrics;
+}
+function renderStage(spec,stage,index){
+  const history=stage.history||[], status=stage.status||'pending';
+  const done=status==='completed', retained=status==='retained';
+  const active=['preparing','correcting','validating','calibrating','preparing_response'].includes(status);
+  const failed=['failed','interrupted'].includes(status);
+  const missed=status==='incomplete'||(done&&(stage.target_met===false||stage.targets_met===false));
+  const article=ipNode($('ip-stages'),'article','', 'ip-stage');
+  if(spec.key==='chromatic_optics')article.id='normal-panel';
+  const heading=ipNode(article,'div','','ip-stage-heading');
+  const tone=failed?'bad':missed?'warn':done?'good':active?'working':'';
+  article.classList.add(tone||'pending');
+  ipNode(heading,'span',String(index+1),'ip-stage-number');
+  ipNode(heading,'h4',spec.title);
+  const names={...ipStateNames,completed:'Completed',retained:'Input retained',not_run:'Skipped',
+    validating:'Validating',preparing:'Preparing',preparing_response:'Calibrating'};
+  ipNode(heading,'span',missed?'Target miss':names[status]||statusNames[status]||status.replaceAll('_',' '),'badge '+tone);
+  ipNode(article,'p',spec.goal,'hint');
+  const cost=retained?stage.initial_objective:stage.objective??history.at(-1)?.objective;
+  const amount=v=>Number(v.toPrecision(6)).toString();
+  const score=ipNode(article,'div','','stage-score');
+  if(finite(cost)||finite(stage.initial_objective)){
+    ipNode(score,'small','Objective');
+    if(finite(stage.initial_objective))ipNode(score,'span',amount(stage.initial_objective)+' → ');
+    ipNode(score,'strong',finite(cost)?amount(cost):'…');
+  }else if(stage.total){
+    const bar=ipNode(score,'progress','');
+    bar.value=stage.completed||0;bar.max=stage.total;
+    bar.setAttribute('aria-label',spec.title+' response columns');
+    ipNode(score,'small',(stage.completed||0)+' / '+stage.total+' columns');
+  }else ipNode(score,'small',stage.message||'Waiting for measurements');
+  const count=stage.attempts??history.length;
+  const accepted=stage.accepted_steps??(history.some(r=>r.accepted!=null)?history.filter(r=>r.accepted).length:null);
+  const stop=ipStopNames[stage.stop_reason]||stage.stop_reason?.replaceAll('_',' ');
+  const steps=count?(finite(accepted)?accepted+' / '+count+' accepted':count+' iterations'):'';
+  ipNode(article,'small',[steps,stop|| (active&&count?'Iteration '+count:'')].filter(Boolean).join(' · '));
 
-    const first=history.find(row=>finite(row.objective))?.objective, last=history.filter(row=>finite(row.objective)).at(-1)?.objective;
-    $(spec.value).textContent=finite(last)?`${fmt(first)} → ${fmt(last)}`:'';
-    ipObjectiveChart(spec.chart,history);
-    const detail=ipNode(responses,'div','','ip-response-row');ipNode(detail,'strong',spec.title);
-    ipNode(detail,'p',source);
-    if(stage.stop_reason)ipNode(detail,'p',`Optimizer stop: ${stage.stop_reason.replaceAll('_',' ')}`);
-    if(stage.solver?.message)ipNode(detail,'p',`Solver: ${stage.solver.message}${finite(stage.solver.iterations)?` (${stage.solver.iterations} iterations)`:''}`);
+  if(history.length||finite(cost)){
+    const section=ipNode($('ip-charts'),'article','');
+    ipNode(section,'h4',spec.title);
+    const plot=svg(section,'svg',{viewBox:'0 0 440 180',role:'img','aria-label':spec.title+' objective per iteration'});
+    const points=history.slice();
+    if(finite(stage.initial_objective))points.unshift({iteration:-1,objective:stage.initial_objective});
+    ipObjectiveChart(plot,points);
   }
-  const before=context.before||result?.before, waist=stages.waist?.metrics;
-  const current=result?.after||stages.chromatic_dy_and_coupling?.metrics||waist;
-  $('ip-current-heading').textContent=result?.status==='completed'?(data.chromatic_optics?'After IP stages':'Final'):'Current';
-  $('ip-values-context').textContent=before?'Comparison with the globally corrected input':'Starting values have not been published yet.';
-  const body=$('ip-metrics');body.replaceChildren();
-  const skewIssues=stages.chromatic_dy_and_coupling?.issues;
+  const detail=ipNode($('ip-responses'),'div','','ip-response-row');
+  ipNode(detail,'strong',spec.title);
+  const solver=stage.solver, guard=stage.waist_preservation_limits;
+  ipNode(detail,'p',[stage.response_source,stage.stop_reason,solver?.message,
+    finite(solver?.iterations)?solver.iterations+' solver iterations':'',
+    finite(stage.elapsed_s)?duration(stage.elapsed_s):'',
+    guard?'Waist limits during skew correction · β error ≤ '+(100*guard.max_ip_beta_relative_error).toFixed(4)+'% · |α| ≤ '+guard.max_ip_alpha:''
+  ].filter(Boolean).join(' · '));
+}
+
+function renderIPTable(data){
+  const stages=data.ip_stages||{}, optics=data.chromatic_optics, context=data.ip_context||{};
+  const settings=optics?.ip_limits||context.settings||{};
+  const skew=stages[skewKey];
+  const columns=[
+    ['Before IP',context.before||data.ip_result?.before],
+    [stages.waist?.status==='correcting'?'Waist so far':'After waist',stages.waist?.metrics],
+    [data.ip_result?.after?'After skew':'Skew so far',data.ip_result?.after||skew?.metrics],
+    [optics?.status==='retained'?'Input retained':optics?.status==='completed'?'After optics':'Optics so far',opticsReading(optics)]
+  ].filter(([,reading])=>reading);
+  $('ip-checks').hidden=$('ip-jump').hidden=!columns.length;
+  if(!columns.length)return;
+  const head=$('ip-columns'),body=$('ip-metrics');
+  head.replaceChildren();body.replaceChildren();
+  for(const title of ['Quantity',...columns.map(c=>c[0]),'Limit','Status'])ipNode(head,'th',title).scope='col';
+  const issues=opticsReading(optics)?optics.issues:skew?.issues;
+  const waistOnly=!skew?.metrics&&!data.ip_result?.after&&!opticsReading(optics);
+  let known=0,met=0;
   for(const spec of ipMetrics){
-    const tr=ipNode(body,'tr',''), name=ipNode(tr,'th',spec.name);name.scope='row';
-    if(spec.unit!=='—')ipNode(name,'span',` [${spec.unit}]`,'ip-mobile-unit');
-    ipNode(tr,'td',spec.unit,'hint');
-    for(const metrics of [before,waist,current]){
-      const value=metrics?.[spec.key];
-      const td=ipNode(tr,'td',finite(value)?spec.format(value):'—');
-      const limit=ipSettings[spec.limitKey];
-      if(metrics===current&&finite(value)&&finite(limit)){
-        td.className=value<=limit*(1+1e-7)?'ip-value-pass':belowWarning(skewIssues,spec.key,value)?'':'ip-value-fail';
-        td.title=`Limit: ${spec.format(limit)}${spec.unit==='—'?'':` ${spec.unit}`}`;
-      }
+    const tr=ipNode(body,'tr','');
+    ipNode(tr,'th',spec.name+(spec.unit==='—'?'':' ['+spec.unit+']')).scope='row';
+    for(const [i,[,reading]] of columns.entries()){
+      const v=reading[spec.key],before=columns[i-1]?.[1][spec.key];
+      const cell=ipNode(tr,'td',finite(v)?spec.format(v):'—',i===columns.length-1?'latest-value':'');
+      if(finite(v)&&before>0)cell.title=((v/before-1)*100).toFixed(2)+'% from previous stage';
     }
+    const limit=settings[spec.limitKey], value=columns.at(-1)[1][spec.key];
+    ipNode(tr,'td',finite(limit)?'≤ '+spec.format(limit):'—','limit');
+    const status=ipNode(tr,'td','—');
+    if(waistOnly&&!['max_ip_alpha','max_ip_beta_relative_error'].includes(spec.key))continue;
+    if(!finite(value)||!finite(limit))continue;
+    known++;
+    const pass=value<=limit*(1+1e-7);
+    if(pass)met++;
+    status.textContent=pass?'Met':'Above';
+    status.className=pass?'ip-value-pass':belowWarning(issues,spec.key,value)?'minor':'ip-value-fail';
   }
+  $('ip-limits-summary').hidden=!known;
+  badge('ip-limits-summary',met+' / '+known+' within limits',met===known?'good':'warn');
+}
+
+let ipDisplayedRun=null;
+function renderIP(data){
+  const result=data.ip_result, optics=data.chromatic_optics, context=data.ip_context||{};
+  $('ip-panel').hidden=$('correction-link').hidden=!data.ip_status&&!optics;
+  if($('ip-panel').hidden)return;
+  if(ipDisplayedRun!==data.run_id){
+    for(const detail of $('ip-panel').querySelectorAll('details'))detail.open=false;
+    ipDisplayedRun=data.run_id;
+  }
+  const stages={...data.ip_stages,chromatic_optics:optics};
+  for(const id of ['ip-stages','ip-responses','ip-charts'])$(id).replaceChildren();
+  const active=ipStages.filter(spec=>stages[spec.key]);
+  active.forEach((spec,i)=>renderStage(spec,stages[spec.key],i));
+  $('convergence').hidden=!$('ip-charts').children.length;
+  const alerts=[];
+  if(result?.targets_met===false)alerts.push('IP correction missed one or more targets.');
+  if(result?.status==='incomplete')alerts.push('IP candidate rejected. Global input retained.');
+  if(optics?.status==='retained')alerts.push(optics.message||'Chromatic optics input retained.');
+  if(optics?.targets_met===false)alerts.push('Chromatic optics missed one or more targets.');
+  for(const stage of [result,stages[skewKey],optics]){
+    if(stage?.error)alerts.push(stage.error);
+    if(stage?.acceptance_failures?.length)alerts.push(...stage.acceptance_failures);
+  }
+  $('ip-alert').hidden=!alerts.length;
+  $('ip-alert').textContent=[...new Set(alerts)].join(' · ');
+  $('ip-result').textContent=[result?.output?'IP checkpoint · '+result.output:'',
+      finite(result?.elapsed_s)?'IP correction time '+duration(result.elapsed_s):''].filter(Boolean).join(' · ');
+  renderIPTable(data);
+  const current=result?.after||stages[skewKey]?.metrics;
+  $('skew-readings').hidden=!current?.off_momentum&&!current?.bpm_rdt_rms;
+  if(!$('skew-readings').hidden)renderSkewReadings(current,context,stages[skewKey]);
+  $('normal-readings').hidden=!optics?.before?.off_momentum;
+  $('normal-diagnostics').textContent='';
+  if(optics)renderChromaticOptics(optics);
+}
+
+function renderSkewReadings(current,context,stage){
+  const skewIssues=stage?.issues, ipSettings=context.settings||{};
   const off=current?.off_momentum||{};
   $('ip-off-momentum').hidden=!Object.keys(off).length;
   const offBody=$('ip-off-metrics');offBody.replaceChildren();
-  const startOff=context.stage_before?.chromatic_dy_and_coupling?.off_momentum;
+  const startOff=(stage?.before||context.stage_before?.[skewKey])?.off_momentum;
   for(const [delta,row] of Object.entries(off).sort((a,b)=>Number(a[0])-Number(b[0]))){
     const tr=ipNode(offBody,'tr','');
     ipNode(tr,'td',(100*Number(delta)).toFixed(2));
@@ -298,30 +327,10 @@ function renderIP(data) {
       }
     }
   }
-  $('ip-result').textContent=result?(ipMiss?`Targets missed. Continuing with the verified machine at ${result.output}`:result.status==='completed'?`Accepted machine: ${result.output}`:
-    result.status==='incomplete'?`Acceptance not met: ${(result.acceptance_failures||[]).join('; ')||'A stage stopped before meeting its targets'}. Candidate saved for inspection; global-corrected input retained.`:
-    `IP correction failed: ${result.error}. Global-corrected input retained.`):finished===activeStages.length?'Stages finished; saving and checking acceptance.':data.ip_status==='planned'?'IP correction will follow the global correction.':'Live values update as correction trials finish.';
-
 }
 
-function renderChromaticOptics(data) {
-  const state=data.chromatic_optics;
-  $('normal-panel').hidden=!state;
-  if(!state)return;
-  const done=state.status==='completed', retained=state.status==='retained';
-  const names={planned:'Waiting',preparing:'Preparing',cached:'Cache ready',preparing_response:'Preparing response',
-    correcting:'Correcting',validating:'Validating',completed:'Accepted',retained:'Input retained',not_run:'Skipped',failed:'Failed'};
-  badge('normal-status',names[state.status]||state.status,done||retained?'good':state.status==='failed'?'bad':'');
-  $('normal-summary').textContent=`${state.message||'Scheduled after IP correction'} · ${state.accepted_steps||0} accepted steps${finite(state.elapsed_s)?` · ${duration(state.elapsed_s)}`:''}`;
-  const current=retained?state.before:state.after|| state.metrics;
-  const cost=retained?state.initial_objective:state.objective;
-  $('normal-objective').textContent=finite(cost)?`Objective: ${fmt(state.initial_objective)} → ${fmt(cost)}`:'';
-  const points=(state.history||[]).slice();
-  if((done||retained)&&finite(cost))points.push({iteration:points.length,objective:cost,accepted:done});
-  if(finite(state.initial_objective))points.unshift({iteration:-1,objective:state.initial_objective});
-  ipObjectiveChart('normal-chart',points);
-  const limits=$('normal-limits');limits.replaceChildren();
-  renderIPTargets(limits,'chromatic_optics',state.before,current,state.ip_limits||{},state.issues);
+function renderChromaticOptics(state) {
+  const current=opticsReading(state);
   const tbody=$('normal-metrics');tbody.replaceChildren();
   const cfg=state.limits||{};
   const before=state.before?.off_momentum||{}, after=current?.off_momentum||{};
@@ -343,16 +352,208 @@ function renderChromaticOptics(data) {
     for(const p of ['betx','bety'])guarded(a.beta_error_rms?.[p],b.beta_error_rms?.[p],Math.max(cfg.off_beta_error_floor,cfg.off_beta_error_growth*a.beta_error_rms?.[p]),100);
   }
   $('normal-guards').textContent=finite(cfg.off_coupling_growth)?`Off-momentum guards: C− ≤ max(${fmt(state.ip_limits?.c_minus_tolerance)}, ${cfg.off_coupling_growth} × input); Dy RMS ≤ max(${1000*cfg.off_dy_floor_m} mm, ${cfg.off_dy_growth} × input); β error RMS ≤ max(${100*cfg.off_beta_error_floor}%, ${cfg.off_beta_error_growth} × input). On-momentum changes are also checked.`:'';
-  $('normal-diagnostics').textContent=[state.stop_reason?.replaceAll('_',' '),state.solver?.message,
-    finite(state.solver?.iterations)?`${state.solver.iterations} matrix-solver iterations`:'',
-    ...(state.acceptance_failures||[]),state.error,
+  $('normal-diagnostics').textContent=[
     state.validation?`${state.validation.filter(v=>v.status==='ok').length}/${state.validation.length} validation momenta stable`:'',
     state.cache?`Response: ${state.cache}`:'',state.output?`Retained machine: ${state.output}`:''].filter(Boolean).join(' · ');
 }
 
+// Momentum is relative to the synchronous reference. Only plot recorded samples.
+const momentumPlots = {
+  fit: [
+    ['Phase error RMS · x', r=>r.phase_error_rms?.x, 1000, '10⁻³ turns'],
+    ['Phase error RMS · y', r=>r.phase_error_rms?.y, 1000, '10⁻³ turns'],
+    ['Tune error ΔQx', r=>r.tune_errors?.[0]],
+    ['Tune error ΔQy', r=>r.tune_errors?.[1]],
+    ['Dx error RMS', r=>r.dx_error_rms_m, 1000, 'mm'],
+    ['Relative βx error RMS', r=>r.beta_error_rms?.betx, 100, '%'],
+    ['Relative βy error RMS', r=>r.beta_error_rms?.bety, 100, '%']
+  ],
+  skew: [
+    ['BPM Dy RMS', r=>r.dy_rms_m, 1000, 'mm'],
+    ['BPM |f₁₀₀₁| RMS', r=>r.bpm_rdt_rms?.f1001],
+    ['BPM |f₁₀₁₀| RMS', r=>r.bpm_rdt_rms?.f1010],
+    ['Max IP |f₁₀₀₁|', r=>r.max_ip_f1001],
+    ['Max IP |f₁₀₁₀|', r=>r.max_ip_f1010],
+    ['Coupling |C−|', r=>r.c_minus]
+  ]
+};
+function momentumScans(data) {
+  const state=data.chromatic_optics||{}, skew=data.ip_stages?.[skewKey]||{};
+  const waist=skew.before||data.ip_context?.stage_before?.[skewKey];
+  const result=data.ip_result?.after||skew.metrics;
+  return {
+    fit: {
+      before:state.before, current:opticsReading(state), history:state.history||[],
+      title:'chromatic optics correction', retained:state.status==='retained',
+      done:state.status==='completed',
+      note:'Phase, dispersion and tune errors use the clean optics at each momentum.'
+    },
+    skew: {
+      before:waist, current:result, history:skew.history||[],
+      title:'chromatic skew correction', done:!!data.ip_result?.after||skew.status==='completed',
+      note:'Vertical dispersion and resonance driving terms across the ring and at the IPs.'
+    }
+  };
+}
+function momentumRows(reading,withCenter) {
+  const rows=new Map(Object.entries(reading?.off_momentum||{}).map(([d,r])=>[Number(d),r]));
+  if(withCenter&&reading)rows.set(0,reading);
+  return rows;
+}
+const momentumPercent=d=>String(Number((100*d).toFixed(4)));
+function drawMomentumPlot(spec, offsets, scan, inspect) {
+  const [name,get,scale=1,unit='']=spec;
+  const samples=rows=>offsets.map(d=>{
+    const row=rows.get(d), value=row&&get(row);
+    return finite(value)?value*scale:null;
+  });
+  const values=scan.series.map(samples);
+  if(!values.flat().some(finite))return;
+  // Keep the axes fixed when stepping through a recorded fit.
+  const all=scan.rangeRows.flatMap(samples).filter(finite);
+  const card=ipNode($('momentum-grid'),'article','');
+  const heading=ipNode(card,'div','','ip-chart-heading');
+  ipNode(heading,'h4',name);
+  ipNode(heading,'small',unit);
+  const chart=svg(card,'svg',{viewBox:'0 0 340 184',role:'img','aria-label':name+' vs momentum offset in percent'});
+  const left=62,right=318,top=14,bottom=142;
+  const extent=Math.max(...offsets.map(Math.abs))||1;
+  const x=d=>left+(d/extent+1)*(right-left)/2;
+  const low=Math.min(...all), high=Math.max(...all);
+  const span=Math.max(0,high)-Math.min(0,low)||1;
+  const min=low<0?low-span*.07:0, max=high>=0?high+span*.07:0;
+  // Keep grid labels on round values, including zero for signed errors.
+  const raw=Math.max((max-min)/5,1e-12), decade=10**Math.floor(Math.log10(raw));
+  const step=decade*[1,2,2.5,5,10].find(n=>n*decade>=raw);
+  const y=v=>bottom-(v-min)/(max-min)*(bottom-top);
+  for(let i=Math.ceil(min/step);i<=Math.floor(max/step);i++){
+    const v=i*step;
+    svg(chart,'line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:i===0?'var(--muted)':'var(--line)'});
+    svg(chart,'text',{x:left-6,y:y(v)+4,'text-anchor':'end'},Number(v.toPrecision(9)));
+  }
+  svg(chart,'line',{x1:x(0),x2:x(0),y1:top,y2:bottom,stroke:'#afbfcb','stroke-dasharray':'3 3'});
+  const guide=svg(chart,'line',{y1:top,y2:bottom,stroke:'var(--green)',opacity:.5});
+  let last=-Infinity;
+  const ticks=offsets.includes(0)?offsets:[...offsets,0].sort((a,b)=>a-b);
+  for(const d of ticks){
+    svg(chart,'line',{x1:x(d),x2:x(d),y1:bottom,y2:bottom+4,stroke:'var(--muted)'});
+    if(x(d)-last<32 || (right-x(d)<32 && d!==extent))continue;
+    svg(chart,'text',{x:x(d),y:bottom+16,'text-anchor':'middle'},momentumPercent(d));
+    last=x(d);
+  }
+  svg(chart,'text',{x:(left+right)/2,y:180,'text-anchor':'middle'},'Δδ [%]');
+  const readout=ipNode(card,'div','','momentum-values');
+  const fields=values.map((series,j)=>{
+    const color=j?'var(--green)':'var(--input-color)';
+    let path='',join=false;
+    series.forEach((v,i)=>{
+      if(finite(v))path+=(join?'L':'M')+x(offsets[i])+','+y(v);
+      join=finite(v);
+    });
+    svg(chart,'path',{d:path,fill:'none',stroke:color,'stroke-width':2,'stroke-dasharray':j?'none':'5 4'});
+    series.forEach((v,i)=>{
+      if(!finite(v))return;
+      const cx=x(offsets[i]),cy=y(v);
+      if(j)svg(chart,'circle',{cx,cy,r:3.2,fill:color});
+      else svg(chart,'rect',{x:cx-4,y:cy-4,width:8,height:8,fill:'white',stroke:color,'stroke-width':1.5});
+    });
+    return ipNode(readout,'span','');
+  });
+  function pick(event){
+    const rect=chart.getBoundingClientRect(), px=(event.clientX-rect.left)*340/rect.width;
+    inspect(offsets.reduce((a,b)=>Math.abs(x(a)-px)<=Math.abs(x(b)-px)?a:b));
+  }
+  chart.addEventListener('pointermove',pick);
+  chart.addEventListener('pointerdown',pick);
+  return d=>{
+    guide.setAttribute('x1',x(d));guide.setAttribute('x2',x(d));
+    fields.forEach((field,j)=>{
+      const v=values[j][offsets.indexOf(d)];
+      field.textContent=finite(v)?String(Number(v.toPrecision(6))):'—';
+      field.title=scan.labels[j]+' at '+momentumPercent(d)+'%';
+    });
+  };
+}
+
+let momentumView, momentumRun, momentumUpdate, momentumOffset, momentumStep=null;
+function renderMomentum(data, force=false) {
+  if(!force && momentumRun===data.run_id && momentumUpdate===data.updated)return;
+  if(momentumRun!==data.run_id){
+    momentumView=null;momentumOffset=0;momentumStep=null;
+  }
+  momentumRun=data.run_id;momentumUpdate=data.updated;
+  const scans=momentumScans(data);
+  const available=Object.keys(scans).filter(k=>scans[k].current?.off_momentum||scans[k].before?.off_momentum);
+  $('momentum').hidden=!available.length;
+  if(!available.length){momentumView=null;momentumStep=null;return;}
+  const view=available.includes(momentumView)?momentumView:available[0];
+  for(const button of $('momentum-views').children){
+    button.disabled=!available.includes(button.dataset.view);
+    button.setAttribute('aria-pressed',String(button.dataset.view===view));
+  }
+  const scan=scans[view], grid=$('momentum-grid');
+  const steps=scan.history.filter(r=>r.metrics?.off_momentum);
+  const selected=steps.find(r=>r.iteration===momentumStep);
+  const menu=$('momentum-history');
+  menu.replaceChildren();
+  if(steps.length){
+    ipNode(menu,'small','Iteration');
+    for(const row of steps){
+      const button=ipNode(menu,'button',String(row.iteration+1));
+      button.dataset.step=row.iteration;
+      button.setAttribute('aria-pressed',String(row===selected));
+      button.title=row.accepted===false?'Rejected · previous settings kept':'Retained optics after iteration '+(row.iteration+1);
+    }
+    const follow=ipNode(menu,'button',scan.done||scan.retained?'Final':'Latest');
+    follow.dataset.step='';
+    if(!scan.done&&!scan.retained)follow.dataset.live='true';
+    follow.setAttribute('aria-pressed',String(!selected));
+  }
+  const reading=selected?.metrics||scan.current;
+  scan.series=[scan.before,reading].map(m=>momentumRows(m,view==='skew'));
+  scan.rangeRows=[scan.before,scan.current,...steps.map(row=>row.metrics)]
+    .map(m=>momentumRows(m,view==='skew'));
+  const iteration=selected||steps.at(-1);
+  const progress=iteration?' · iteration '+(iteration.iteration+1)+(iteration.accepted===false?' (rejected)':''):'';
+  let label='During '+scan.title+progress;
+  if(!selected&&scan.done)label='After '+scan.title;
+  if(!selected&&scan.retained)label='Input retained';
+  scan.labels=['Before '+scan.title,label];
+  const offsets=[...new Set(scan.rangeRows.flatMap(s=>[...s.keys()]))].filter(finite).sort((a,b)=>a-b);
+  $('momentum-before').textContent=scan.labels[0];
+  $('momentum-after').textContent=reading?label:'Waiting for the first iteration';
+  $('momentum-note').textContent=scan.note+' Hover or tap to compare the same Δδ across plots.';
+  grid.replaceChildren();
+  function inspect(d){
+    momentumOffset=d;
+    for(const update of plots)update(d);
+  }
+  const plots=momentumPlots[view].map(spec=>drawMomentumPlot(spec,offsets,scan,inspect)).filter(Boolean);
+  inspect(offsets.includes(momentumOffset)?momentumOffset:offsets.at(-1));
+}
+$('momentum-views').addEventListener('click',event=>{
+  if(!event.target.dataset.view||!latest)return;
+  momentumView=event.target.dataset.view;
+  momentumStep=null;
+  renderMomentum(latest,true);
+});
+$('momentum-history').addEventListener('click',event=>{
+  const step=event.target.dataset.step;
+  if(step===undefined||!latest)return;
+  momentumStep=step===''?null:Number(step);
+  // A final result belongs to the selected stage. Latest follows the live stage.
+  momentumView=event.target.dataset.live?null:
+    $('momentum-views').querySelector('[aria-pressed=true]').dataset.view;
+  renderMomentum(latest,true);
+  $('momentum-history').querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+});
+
 function render(data) {
   renderIP(data);
-  renderChromaticOptics(data);
+  renderMomentum(data);
+  if(!latest&&['#ip-panel','#normal-panel','#momentum'].includes(location.hash)){
+    requestAnimationFrame(()=>$(location.hash.slice(1))?.scrollIntoView());
+  }
   latest=data;
   $('empty').hidden=data.available; $('dashboard').hidden=!data.available;
   if(!data.available){$('empty-detail').textContent=data.path;return;}
