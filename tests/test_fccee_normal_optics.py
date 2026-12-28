@@ -153,6 +153,7 @@ def test_normal_initial_scan_uses_incoming_beta_and_reuses_offsets(tmp_path, mon
     line, reference, feedback = normal_machine(tmp_path, monkeypatch)
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
     feedback.incoming_twiss.betx[reference.bpm_indices] = [1.2, 1.3]
+    feedback.incoming_twiss.f1001[reference.bpm_indices] = [1e-4+2e-4j, 3e-4-4e-4j]
     off = {.003: line.twiss(delta0=.003)}
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
     monkeypatch.setattr(feedback, 'correct', lambda: pytest.fail('Unexpected feedback'))
@@ -164,6 +165,10 @@ def test_normal_initial_scan_uses_incoming_beta_and_reuses_offsets(tmp_path, mon
     assert correction.initial_reading[0.] is not feedback.incoming_twiss
     assert correction.initial_reading[.003].twiss is off[.003]
     np.testing.assert_array_equal(correction.reference_reading[0.].betx[reference.bpm_indices], [1., 1.])
+    targets = {t.tag: t for t in correction.targets}
+    np.testing.assert_allclose(targets['bpm_log_betx'].value, np.log([1.2, 1.3]))
+    np.testing.assert_allclose(targets['bpm_f1001_real'].value, [1e-4, 3e-4])
+    np.testing.assert_allclose(targets['bpm_f1001_imag'].value, [2e-4, -4e-4])
     bound = correction.optimizer.constraints['bpm_log_betx']
     np.testing.assert_allclose(bound.center, np.log([1.2, 1.3]))
 
@@ -321,9 +326,11 @@ def normal_fit(tmp_path, monkeypatch):
     def twiss():
         left, right = line.get(['left', 'right'])
         probes.append((left, right))
-        data = {k: np.zeros(len(names)) for k in ('dx', 'dy', 'mux', 'muy', 'dmux', 'dmuy')}
-        data.update(name=names, betx=np.ones(len(names)), bety=np.ones(len(names)))
-        return xt.Table(dict(data, qx=2., qy=3., c_minus=0.,
+        data = {k: np.zeros(len(names)) for k in
+                ('x', 'y', 'dx', 'dy', 'dpy', 'alfx', 'alfy', 'mux', 'muy', 'dmux', 'dmuy')}
+        data.update(name=names, betx=np.ones(len(names)), bety=np.ones(len(names)),
+                    f1001=np.zeros(len(names), complex), f1010=np.zeros(len(names), complex))
+        return xt.Table(dict(data, qx=2., qy=3., c_minus=0., c_minus_re_0=0., c_minus_im_0=0.,
                              error=left-2., guard=10.+2*left, extra=left+1.+right), col_names=list(data))
 
     reference = SimpleNamespace(twiss=twiss(), bpm_indices=[0], ip_indices=[1], bpm_norm=1.,

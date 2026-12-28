@@ -1,4 +1,4 @@
-"""Skew acceptance, chromatic probes and joint orbit and tune feedback."""
+"""Skew acceptance, chromatic probes and joint orbit/tune feedback."""
 from types import SimpleNamespace
 
 import numpy as np

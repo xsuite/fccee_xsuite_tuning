@@ -281,7 +281,7 @@ class ChromaticOpticsReading(dict):
 
 
 class MultiMomentumMeasurement(Measurement):
-    """Run feedback once and read the optics at each momentum with the same trims."""
+    """Run orbit/tune feedback once per scan and use the same trims at every momentum."""
 
     def __init__(self, line, reference, feedback, *, offsets, knobs, check_feedback=None):
         super().__init__(line=line, reference_twiss=reference.twiss)

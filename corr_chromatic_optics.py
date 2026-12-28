@@ -1,7 +1,7 @@
 """Restore off-momentum phase advances, Dx and tunes with normal IR quadrupoles.
 
 The clean optics set the goals. The scan at entry sets the preservation limits.
-Each gain gets fresh orbit and tune feedback and a scan at the same trim settings.
+Each gain gets fresh orbit/tune feedback and a scan at the same trim settings.
 The workflow keeps the incoming machine if no gain improves the cost or if the
 saved candidate fails the independent, wider momentum scan.
 """
@@ -75,48 +75,59 @@ class ChromaticOpticsCorrection(Correction):
         ip, bpm, norm = reference.ip_indices, reference.bpm_indices, reference.bpm_norm
 
         # On momentum, preserve the incoming orbit, waist, dispersion, phases and coupling.
+        incoming = self.initial_reading[0.]
         self.targets = [
-            target(lambda reading: [reading[0.].qx, reading[0.].qy], value='preserve', weight=1/1e-4, tag='tunes'),
-            target(lambda reading: reading[0.].x[bpm], value='preserve', weight=1/(2e-6*norm), tag='bpm_x'),
-            target(lambda reading: reading[0.].y[bpm], value='preserve', weight=1/(2e-6*norm), tag='bpm_y'),
+            target(lambda reading: [reading[0.].qx, reading[0.].qy],
+                   value=[incoming.qx, incoming.qy], weight=1/1e-4, tag='tunes'),
+            target(lambda reading: reading[0.].x[bpm],
+                   value=incoming.x[bpm], weight=1/(2e-6*norm), tag='bpm_x'),
+            target(lambda reading: reading[0.].y[bpm],
+                   value=incoming.y[bpm], weight=1/(2e-6*norm), tag='bpm_y'),
             target(lambda reading: np.log(reading[0.].betx[bpm]),
-                   value='preserve', weight=1/(.01*norm), tag='bpm_log_betx'),
+                   value=np.log(incoming.betx[bpm]), weight=1/(.01*norm), tag='bpm_log_betx'),
             target(lambda reading: np.log(reading[0.].bety[bpm]),
-                   value='preserve', weight=1/(.01*norm), tag='bpm_log_bety'),
-            target(lambda reading: reading[0.].mux[bpm], value='preserve', weight=1/(1e-3*norm), tag='bpm_mux'),
-            target(lambda reading: reading[0.].muy[bpm], value='preserve', weight=1/(1e-3*norm), tag='bpm_muy'),
+                   value=np.log(incoming.bety[bpm]), weight=1/(.01*norm), tag='bpm_log_bety'),
+            target(lambda reading: reading[0.].mux[bpm],
+                   value=incoming.mux[bpm], weight=1/(1e-3*norm), tag='bpm_mux'),
+            target(lambda reading: reading[0.].muy[bpm],
+                   value=incoming.muy[bpm], weight=1/(1e-3*norm), tag='bpm_muy'),
 
-            target(lambda reading: reading[0.].alfx[ip], value='preserve', weight=1/.01, tag='ip_alfx'),
-            target(lambda reading: reading[0.].alfy[ip], value='preserve', weight=1/.01, tag='ip_alfy'),
+            target(lambda reading: reading[0.].alfx[ip], value=incoming.alfx[ip], weight=1/.01, tag='ip_alfx'),
+            target(lambda reading: reading[0.].alfy[ip], value=incoming.alfy[ip], weight=1/.01, tag='ip_alfy'),
             target(lambda reading: np.log(reading[0.].betx[ip]),
-                   value='preserve', weight=1/.005, tag='ip_log_betx'),
+                   value=np.log(incoming.betx[ip]), weight=1/.005, tag='ip_log_betx'),
             target(lambda reading: np.log(reading[0.].bety[ip]),
-                   value='preserve', weight=1/.005, tag='ip_log_bety'),
+                   value=np.log(incoming.bety[ip]), weight=1/.005, tag='ip_log_bety'),
+
+            target(lambda reading: reading[0.].f1001.real[ip],
+                   value=incoming.f1001.real[ip], weight=1/3e-4, tag='ip_f1001_real'),
+            target(lambda reading: reading[0.].f1001.real[bpm],
+                   value=incoming.f1001.real[bpm], weight=1/(2e-3*norm), tag='bpm_f1001_real'),
+            target(lambda reading: reading[0.].f1001.imag[ip],
+                   value=incoming.f1001.imag[ip], weight=1/3e-4, tag='ip_f1001_imag'),
+            target(lambda reading: reading[0.].f1001.imag[bpm],
+                   value=incoming.f1001.imag[bpm], weight=1/(2e-3*norm), tag='bpm_f1001_imag'),
+
+            target(lambda reading: reading[0.].f1010.real[ip],
+                   value=incoming.f1010.real[ip], weight=1/3e-4, tag='ip_f1010_real'),
+            target(lambda reading: reading[0.].f1010.real[bpm],
+                   value=incoming.f1010.real[bpm], weight=1/(2e-3*norm), tag='bpm_f1010_real'),
+            target(lambda reading: reading[0.].f1010.imag[ip],
+                   value=incoming.f1010.imag[ip], weight=1/3e-4, tag='ip_f1010_imag'),
+            target(lambda reading: reading[0.].f1010.imag[bpm],
+                   value=incoming.f1010.imag[bpm], weight=1/(2e-3*norm), tag='bpm_f1010_imag'),
+
+            target(lambda reading: reading[0.].dy[ip], value=incoming.dy[ip], weight=1/1e-6, tag='ip_dy'),
+            target(lambda reading: reading[0.].dpy[ip], value=incoming.dpy[ip], weight=1/1e-4, tag='ip_dpy'),
+            target(lambda reading: reading[0.].dy[bpm],
+                   value=incoming.dy[bpm], weight=1/(1e-4*norm), tag='bpm_dy'),
+            target(lambda reading: [reading[0.].c_minus_re_0, reading[0.].c_minus_im_0],
+                   value=[incoming.c_minus_re_0, incoming.c_minus_im_0], weight=1/3e-4, tag='global_cminus'),
+            target(lambda reading: reading[0.].dx[bpm],
+                   value=incoming.dx[bpm], weight=1/(.0002*norm), tag='on_dx'),
         ]
 
-        for rdt in ('f1001', 'f1010'):
-            self.targets.extend([
-                target(lambda reading, rdt=rdt: reading[0.][rdt].real[ip],
-                       value='preserve', weight=1/3e-4, tag=f'ip_{rdt}_real'),
-                target(lambda reading, rdt=rdt: reading[0.][rdt].real[bpm],
-                       value='preserve', weight=1/(2e-3*norm), tag=f'bpm_{rdt}_real'),
-                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[ip],
-                       value='preserve', weight=1/3e-4, tag=f'ip_{rdt}_imag'),
-                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[bpm],
-                       value='preserve', weight=1/(2e-3*norm), tag=f'bpm_{rdt}_imag'),
-            ])
-
-        self.targets.extend([
-            target(lambda reading: reading[0.].dy[ip], value='preserve', weight=1/1e-6, tag='ip_dy'),
-            target(lambda reading: reading[0.].dpy[ip], value='preserve', weight=1/1e-4, tag='ip_dpy'),
-            target(lambda reading: reading[0.].dy[bpm], value='preserve', weight=1/(1e-4*norm), tag='bpm_dy'),
-            target(lambda reading: [reading[0.].c_minus_re_0, reading[0.].c_minus_im_0],
-                   value='preserve', weight=1/3e-4, tag='global_cminus'),
-            target(lambda reading: reading[0.].dx[bpm], value='preserve', weight=1/(.0002*norm), tag='on_dx'),
-        ])
-
         # Enforce absolute IP limits and bound changes from the incoming BPM readings.
-        on_momentum_reading = self.initial_reading[0.]
         by_tag = {t.tag: t for t in self.targets}
         limits = ip_settings.limits()
         alpha_limit = limits['max_ip_alpha']
@@ -134,7 +145,7 @@ class ChromaticOpticsCorrection(Correction):
             self.constraints.append(Constraint.bounds(targets=by_tag[name], lower=lower, upper=upper, tag=name))
             name = 'bpm_log_'+key
             self.constraints.append(Constraint.rms(
-                targets=by_tag[name], center=np.log(on_momentum_reading[key][bpm]),
+                targets=by_tag[name], center=np.log(incoming[key][bpm]),
                 limit=settings.on_beta_change_rms, tag=name))
 
         dy_limit = limits['max_ip_dy_m']
@@ -148,12 +159,12 @@ class ChromaticOpticsCorrection(Correction):
                 targets=pair, limit=limits['max_ip_'+key], per_component=True, tag=key))
 
         self.constraints.append(Constraint.rms(
-            targets=by_tag['on_dx'], center=on_momentum_reading.dx[bpm],
+            targets=by_tag['on_dx'], center=incoming.dx[bpm],
             limit=settings.on_dx_change_rms_m, tag='on_dx'))
         for plane in ('mux', 'muy'):
             phase = by_tag['bpm_'+plane]
             self.constraints.append(Constraint.rms(
-                targets=phase, center=on_momentum_reading[plane][bpm],
+                targets=phase, center=incoming[plane][bpm],
                 limit=settings.on_phase_change_rms, tag=phase.tag))
 
         # Off momentum, restore design phase advances, Dx and tunes.

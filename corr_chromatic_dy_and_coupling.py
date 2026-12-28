@@ -61,7 +61,7 @@ class ChromaticDyAndCouplingCorrection(Correction):
             offsets=self.momentum_offsets, knobs=self.knobs,
             check_feedback=None if feedback.settings.joint else check_inner_feedback)
 
-        # The waist checkpoint already has synchronous feedback.
+        # Reuse the waist checkpoint without rerunning orbit/tune feedback.
         acquisition = measurement.scan(on_momentum_twiss=feedback.incoming_twiss, ideal=nominal)
         initial_reading = measurement.read(acquisition=acquisition)
         self.retain_initial(reading=initial_reading)
@@ -76,16 +76,22 @@ class ChromaticDyAndCouplingCorrection(Correction):
 
         # On momentum, preserve tunes and BPM optics, restore the design waist and
         # drive coupling and IP vertical dispersion to zero.
+        incoming = self.initial_reading[0.]
         self.targets = [
-            target(lambda reading: [reading[0.].qx, reading[0.].qy], value='preserve', weight=1/1e-4, tag='tunes'),
-            target(lambda reading: reading[0.].x[bpm], value='preserve', weight=1/(2e-6*norm), tag='bpm_x'),
-            target(lambda reading: reading[0.].y[bpm], value='preserve', weight=1/(2e-6*norm), tag='bpm_y'),
+            target(lambda reading: [reading[0.].qx, reading[0.].qy],
+                   value=[incoming.qx, incoming.qy], weight=1/1e-4, tag='tunes'),
+            target(lambda reading: reading[0.].x[bpm],
+                   value=incoming.x[bpm], weight=1/(2e-6*norm), tag='bpm_x'),
+            target(lambda reading: reading[0.].y[bpm],
+                   value=incoming.y[bpm], weight=1/(2e-6*norm), tag='bpm_y'),
             target(lambda reading: np.log(reading[0.].betx[bpm]),
-                   value='preserve', weight=1/(.01*norm), tag='bpm_log_betx'),
+                   value=np.log(incoming.betx[bpm]), weight=1/(.01*norm), tag='bpm_log_betx'),
             target(lambda reading: np.log(reading[0.].bety[bpm]),
-                   value='preserve', weight=1/(.01*norm), tag='bpm_log_bety'),
-            target(lambda reading: reading[0.].mux[bpm], value='preserve', weight=1/(1e-3*norm), tag='bpm_mux'),
-            target(lambda reading: reading[0.].muy[bpm], value='preserve', weight=1/(1e-3*norm), tag='bpm_muy'),
+                   value=np.log(incoming.bety[bpm]), weight=1/(.01*norm), tag='bpm_log_bety'),
+            target(lambda reading: reading[0.].mux[bpm],
+                   value=incoming.mux[bpm], weight=1/(1e-3*norm), tag='bpm_mux'),
+            target(lambda reading: reading[0.].muy[bpm],
+                   value=incoming.muy[bpm], weight=1/(1e-3*norm), tag='bpm_muy'),
 
             target(lambda reading: reading[0.].alfx[ip], value=0., weight=1/.01, tag='ip_alfx'),
             target(lambda reading: reading[0.].alfy[ip], value=0., weight=1/.01, tag='ip_alfy'),
@@ -93,25 +99,30 @@ class ChromaticDyAndCouplingCorrection(Correction):
                    value=np.log(reference_twiss.betx[ip]), weight=1/.005, tag='ip_log_betx'),
             target(lambda reading: np.log(reading[0.].bety[ip]),
                    value=np.log(reference_twiss.bety[ip]), weight=1/.005, tag='ip_log_bety'),
-        ]
 
-        for rdt in ('f1001', 'f1010'):
-            self.targets.extend([
-                target(lambda reading, rdt=rdt: reading[0.][rdt].real[ip],
-                       value=0., weight=1/3e-4, tag=f'ip_{rdt}_real'),
-                target(lambda reading, rdt=rdt: reading[0.][rdt].real[bpm],
-                       value=0., weight=1/(2e-3*norm), tag=f'bpm_{rdt}_real'),
-                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[ip],
-                       value=0., weight=1/3e-4, tag=f'ip_{rdt}_imag'),
-                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[bpm],
-                       value=0., weight=1/(2e-3*norm), tag=f'bpm_{rdt}_imag'),
-            ])
+            target(lambda reading: reading[0.].f1001.real[ip],
+                   value=0., weight=1/3e-4, tag='ip_f1001_real'),
+            target(lambda reading: reading[0.].f1001.real[bpm],
+                   value=0., weight=1/(2e-3*norm), tag='bpm_f1001_real'),
+            target(lambda reading: reading[0.].f1001.imag[ip],
+                   value=0., weight=1/3e-4, tag='ip_f1001_imag'),
+            target(lambda reading: reading[0.].f1001.imag[bpm],
+                   value=0., weight=1/(2e-3*norm), tag='bpm_f1001_imag'),
 
-        self.targets.extend([
+            target(lambda reading: reading[0.].f1010.real[ip],
+                   value=0., weight=1/3e-4, tag='ip_f1010_real'),
+            target(lambda reading: reading[0.].f1010.real[bpm],
+                   value=0., weight=1/(2e-3*norm), tag='bpm_f1010_real'),
+            target(lambda reading: reading[0.].f1010.imag[ip],
+                   value=0., weight=1/3e-4, tag='ip_f1010_imag'),
+            target(lambda reading: reading[0.].f1010.imag[bpm],
+                   value=0., weight=1/(2e-3*norm), tag='bpm_f1010_imag'),
+
             target(lambda reading: reading[0.].dy[ip], value=0., weight=1/1e-6, tag='ip_dy'),
             target(lambda reading: reading[0.].dpy[ip], value=0., weight=1/1e-4, tag='ip_dpy'),
-            target(lambda reading: reading[0.].dy[bpm], value='preserve', weight=1/(1e-4*norm), tag='bpm_dy'),
-        ])
+            target(lambda reading: reading[0.].dy[bpm],
+                   value=incoming.dy[bpm], weight=1/(1e-4*norm), tag='bpm_dy'),
+        ]
 
         # Off momentum, measure IP shifts from the synchronous orbit in half beam sizes.
         beta = reference_twiss.bety[ip]
@@ -127,22 +138,30 @@ class ChromaticDyAndCouplingCorrection(Correction):
                        labels=reference_twiss.name[ip], tag=prefix+'ip_y'),
                 target(lambda reading, d=d: reading[d].py[ip] - reading[0.].py[ip], value=0., weight=1/(.5*sigma_py),
                        labels=reference_twiss.name[ip], tag=prefix+'ip_py'),
+
+                target(lambda reading, d=d: reading[d].f1001.real[ip],
+                       value=0., weight=1/.003, tag=prefix+'ip_f1001_real'),
+                target(lambda reading, d=d: reading[d].f1001.real[bpm],
+                       value=0., weight=1/(.003*norm), tag=prefix+'bpm_f1001_real'),
+                target(lambda reading, d=d: reading[d].f1001.imag[ip],
+                       value=0., weight=1/.003, tag=prefix+'ip_f1001_imag'),
+                target(lambda reading, d=d: reading[d].f1001.imag[bpm],
+                       value=0., weight=1/(.003*norm), tag=prefix+'bpm_f1001_imag'),
+
+                target(lambda reading, d=d: reading[d].f1010.real[ip],
+                       value=0., weight=1/.003, tag=prefix+'ip_f1010_real'),
+                target(lambda reading, d=d: reading[d].f1010.real[bpm],
+                       value=0., weight=1/(.003*norm), tag=prefix+'bpm_f1010_real'),
+                target(lambda reading, d=d: reading[d].f1010.imag[ip],
+                       value=0., weight=1/.003, tag=prefix+'ip_f1010_imag'),
+                target(lambda reading, d=d: reading[d].f1010.imag[bpm],
+                       value=0., weight=1/(.003*norm), tag=prefix+'bpm_f1010_imag'),
+
+                target(lambda reading, d=d: np.log(reading[d].betx[bpm]),
+                       value=np.log(reference_reading.betx[bpm]), weight=1/(.01*norm), tag=prefix+'log_betx'),
+                target(lambda reading, d=d: np.log(reading[d].bety[bpm]),
+                       value=np.log(reference_reading.bety[bpm]), weight=1/(.01*norm), tag=prefix+'log_bety'),
             ])
-            for rdt in ('f1001', 'f1010'):
-                self.targets.extend([
-                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].real[ip],
-                           value=0., weight=1/.003, tag=f'{prefix}ip_{rdt}_real'),
-                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].real[bpm],
-                           value=0., weight=1/(.003*norm), tag=f'{prefix}bpm_{rdt}_real'),
-                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].imag[ip],
-                           value=0., weight=1/.003, tag=f'{prefix}ip_{rdt}_imag'),
-                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].imag[bpm],
-                           value=0., weight=1/(.003*norm), tag=f'{prefix}bpm_{rdt}_imag'),
-                ])
-            for key in ('betx', 'bety'):
-                self.targets.append(target(
-                    lambda reading, d=d, k=key: np.log(reading[d][k][bpm]),
-                    value=np.log(reference_reading[key][bpm]), weight=1/(.01*norm), tag=prefix+'log_'+key))
 
         # Protect the incoming waist and bound on-momentum dispersion and coupling.
         by_tag = {t.tag: t for t in self.targets}
@@ -208,7 +227,7 @@ class ChromaticDyAndCouplingCorrection(Correction):
         self.spec = chromatic_response_spec(correction=self, stage='chromatic_dy_and_coupling', saved=spec)
 
     def correct(self, *, report=None):
-        """Reuse the waist scan, which already includes orbit and tune feedback."""
+        """Start from the waist checkpoint and run orbit/tune feedback for each trial."""
         started = perf_counter()
         self.validate_reading()
         self.fit_issues = self.check_goals(verify_c_minus=False)

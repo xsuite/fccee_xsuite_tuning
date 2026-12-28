@@ -1,4 +1,4 @@
-"""Response reuse and inner feedback must retain the requested physical state."""
+"""Response reuse and orbit/tune feedback must retain the requested physical state."""
 from types import SimpleNamespace
 import numpy as np
 import pytest

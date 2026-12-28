@@ -41,8 +41,8 @@ python 100d_prepare_off_momentum_responses.py
 | --- | --- | --- |
 | [100a](100a_prepare_reference.py) | Matched Z-pole reference and squeeze points from [large_beta_optics](large_beta_optics/README.md) | After changing the input lattice, bare tunes or squeeze optics |
 | [100b](100b_prepare_responses.py) | Fixed taper, clean optics and six global responses with SVDs at eleven β* points | After changing the reference, radiation model, global targets, varies, weights or derivatives |
-| [100c](100c_prepare_ip_responses.py) | Synchronous and off-momentum optics, waist response with SVD and chromatic Dy and coupling response | After changing the IP reference, momentum grid, waist or skew probes, or inner feedback used during calibration |
-| [100d](100d_prepare_off_momentum_responses.py) | Chromatic optics response for normal quadrupoles | After changing the IP reference, momentum grid, chromatic optics probes or their inner feedback |
+| [100c](100c_prepare_ip_responses.py) | Synchronous and off-momentum optics, waist response with SVD and chromatic Dy and coupling response | After changing the IP reference, momentum grid, waist or skew probes, or orbit/tune feedback used during calibration |
+| [100d](100d_prepare_off_momentum_responses.py) | Chromatic optics response for normal quadrupoles | After changing the IP reference, momentum grid, chromatic optics probes or their orbit/tune feedback |
 
 When switching from scalar IP targets, rerun 100c and 100d before 101.
 The chromatic matrices now store physical derivatives in optimizer order.
@@ -192,7 +192,7 @@ workflow decisions. A skipped stage can have no correction object.
 | --- | --- | --- |
 | [Threading and closure](corr_threading.py) | Steer through successive 2 km sections, then correct across the turn boundary | Transmission and BPM residuals determine which monitors are usable |
 | [Initial orbit](orbit_cleanup.py) and [tunes](corr_tune.py) | Select a strength penalty, close the orbit and find stable periodic optics at high β* | Keep the chosen penalty for subsequent optics points |
-| [Global correction](commissioning_correction.py) | Alternate coupling and vertical dispersion, phase advances and horizontal dispersion, with orbit and tune feedback | Require the enabled goals before squeezing |
+| [Global correction](commissioning_correction.py) | Alternate coupling and vertical dispersion, phase advances and horizontal dispersion, with orbit/tune feedback | Require the enabled goals before squeezing |
 | [Squeeze](commissioning_workflow.py) | Lower β* in logarithmic steps and enable chromaticity correction | Use the actual step to the selected optics point. Retry a rejected step at a closer prepared point |
 | [Polishing](commissioning_workflow.py) | Tighten the coupling limit and correct Q′ | Retain the endpoint and save `global_machine.json.gz` |
 | [IP waist](corr_waist.py) | Use normal quadrupoles to center the waist and restore β* at four IPs | Accept a lower measured cost and record the remaining mismatch |
@@ -254,8 +254,8 @@ preparation and correction. Each 5D Twiss uses the local synchronous
 momentum at the septum plus the requested momentum offset. Checkpoint
 reloads verify the origin and fixed taper before correction resumes.
 
-[IP feedback](orbit_tune_feedback.py) restores the orbit and tunes measured
-at the start of each fit. It uses the nominal global responses, lattice-frame
+[Orbit/tune feedback](orbit_tune_feedback.py) restores the orbit and tunes
+measured at the start of each IP fit. It uses the nominal global responses, lattice-frame
 positions and no simulated BPM noise. Calibration and live waist correction
 rerun orbit correction after each tune change. The live chromatic stages
 can reuse the post-tune reading if both orbit RMS values are within 1 nm
@@ -415,7 +415,7 @@ During calibration this initial scan also supplies `c.reference_reading`.
 On a seed, `read_reference()` reads the saved nominal tables without running
 feedback or drawing noise.
 
-For a fresh scan, `c.measurement.measure()` runs orbit and tune feedback
+For a fresh scan, `c.measurement.measure()` runs orbit/tune feedback
 on momentum, then measures the off-momentum optics with those same trims.
 This can change the live line. To inspect the retained scan without running
 feedback again, use `c.retained_reading` or call
@@ -532,10 +532,11 @@ its absolute RMS.
 ```python
 bpm = measurement.reference.bpm_indices
 norm = measurement.reference.bpm_norm  # square root of the number of BPMs
-dy = measurement.target(lambda reading: reading[0.].dy[bpm], value='preserve',
-                        weight=1/(1e-4*norm), tag='bpm_dy')
-targets.append(dy)
-constraints.append(Constraint.rms(targets=dy, limit=settings.dy_limit_m, tag='bpm_dy'))
+incoming = self.initial_reading[0.]
+dy = measurement.target(lambda reading: reading[0.].dy[bpm],
+                        value=incoming.dy[bpm], weight=1/(1e-4*norm), tag='bpm_dy')
+self.targets.append(dy)
+self.constraints.append(Constraint.rms(targets=dy, limit=settings.dy_limit_m, tag='bpm_dy'))
 ```
 
 For a constraint-only quantity, pass `value=None` and use the target only

@@ -1,4 +1,4 @@
-"""Orbit and tune feedback inside a correction trial."""
+"""Orbit/tune feedback inside a correction trial."""
 
 from dataclasses import dataclass
 

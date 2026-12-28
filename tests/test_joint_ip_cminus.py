@@ -84,6 +84,28 @@ def test_chromatic_measurement_uses_one_feedback_setting_for_both_offsets(skew_m
     assert correction.retained_reading is correction.initial_reading
 
 
+def test_skew_targets_keep_the_incoming_bpm_reading(skew_machine, monkeypatch):
+    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
+
+    line, reference, feedback, ip, *_ = skew_machine
+    bpm = reference.bpm_indices
+
+    def add_bpm_error(self, reading):
+        reading.dy[bpm] += [1e-5, -2e-5]
+
+    with monkeypatch.context() as patch:
+        patch.setattr('measurement.DispersionMeasurement._apply_noise', add_bpm_error)
+        correction = ChromaticDyAndCouplingCorrection(
+            line=line, reference=reference, feedback=feedback, ip_settings=ip,
+            settings=ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS))
+
+    correction.retain(reading=correction.measure())
+    np.testing.assert_array_equal(correction.retained_reading[0.].dy[bpm], [0., 0.])
+    targets = {t.tag: t for t in correction.targets}
+    np.testing.assert_array_equal(targets['bpm_dy'].value, [1e-5, -2e-5])
+    assert targets['ip_dy'].value == 0.
+
+
 def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     from corr_chromatic_dy_and_coupling import (
         ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_correction)

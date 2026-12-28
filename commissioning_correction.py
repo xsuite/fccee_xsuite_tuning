@@ -73,7 +73,7 @@ class CommissioningCorrection:
             line=line, reference_twiss=reference_twiss, settings=settings.optics, rng=measurement_rngs.phase,
             response=response('optics'), **shared)
 
-        # Prepare Q' for the final stage and tunes for the inner feedback.
+        # Prepare Q' for the final stage and tune correction for orbit/tune feedback.
         self.chromaticity_correction = corr_chromaticity.build_chromaticity_correction(
             line=line, reference_twiss=reference_twiss, settings=settings.chromaticity,
             response=response('chromaticity'))

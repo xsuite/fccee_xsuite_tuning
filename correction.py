@@ -375,7 +375,7 @@ class Correction:
         self.report['ready'] = True
 
     def _finish_report(self, min_iterations):
-        """Report the retained endpoint, including the outcome of inner feedback."""
+        """Report the retained endpoint and the outcome of orbit/tune feedback."""
         feedback = self.orbit_tune_feedback
         alternate_orbit = feedback.orbit_correction is not None
         orbit_ready = feedback.orbit_ready(self.retained_reading) if alternate_orbit else None
