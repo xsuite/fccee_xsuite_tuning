@@ -11,7 +11,6 @@ import re
 import numpy as np
 import xtrack as xt
 
-from chromatic_targets import coupling_targets
 from constraints import Constraint
 from correction import Correction, IP_KNOB_REGULARIZATION_WEIGHT, IP_GAINS
 from correction_optimizer import CorrectionOptimizer
@@ -93,15 +92,28 @@ class ChromaticOpticsCorrection(Correction):
                    value='preserve', weight=1/.005, tag='ip_log_betx'),
             target(lambda reading: np.log(reading[0.].bety[ip]),
                    value='preserve', weight=1/.005, tag='ip_log_bety'),
+        ]
 
-            *coupling_targets(measurement=measurement, delta=0., ip_scale=3e-4, bpm_scale=2e-3*norm, value='preserve'),
+        for rdt in ('f1001', 'f1010'):
+            self.targets.extend([
+                target(lambda reading, rdt=rdt: reading[0.][rdt].real[ip],
+                       value='preserve', weight=1/3e-4, tag=f'ip_{rdt}_real'),
+                target(lambda reading, rdt=rdt: reading[0.][rdt].real[bpm],
+                       value='preserve', weight=1/(2e-3*norm), tag=f'bpm_{rdt}_real'),
+                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[ip],
+                       value='preserve', weight=1/3e-4, tag=f'ip_{rdt}_imag'),
+                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[bpm],
+                       value='preserve', weight=1/(2e-3*norm), tag=f'bpm_{rdt}_imag'),
+            ])
+
+        self.targets.extend([
             target(lambda reading: reading[0.].dy[ip], value='preserve', weight=1/1e-6, tag='ip_dy'),
             target(lambda reading: reading[0.].dpy[ip], value='preserve', weight=1/1e-4, tag='ip_dpy'),
             target(lambda reading: reading[0.].dy[bpm], value='preserve', weight=1/(1e-4*norm), tag='bpm_dy'),
             target(lambda reading: [reading[0.].c_minus_re_0, reading[0.].c_minus_im_0],
                    value='preserve', weight=1/3e-4, tag='global_cminus'),
             target(lambda reading: reading[0.].dx[bpm], value='preserve', weight=1/(.0002*norm), tag='on_dx'),
-        ]
+        ])
 
         # Enforce absolute IP limits and bound changes from the incoming BPM readings.
         on_momentum_reading = self.initial_reading[0.]

@@ -10,7 +10,6 @@ from time import perf_counter
 import numpy as np
 import xtrack as xt
 
-from chromatic_targets import coupling_targets
 from constraints import Constraint
 from correction import Correction, IP_KNOB_REGULARIZATION_WEIGHT
 from correction_optimizer import CorrectionOptimizer
@@ -94,12 +93,25 @@ class ChromaticDyAndCouplingCorrection(Correction):
                    value=np.log(reference_twiss.betx[ip]), weight=1/.005, tag='ip_log_betx'),
             target(lambda reading: np.log(reading[0.].bety[ip]),
                    value=np.log(reference_twiss.bety[ip]), weight=1/.005, tag='ip_log_bety'),
+        ]
 
-            *coupling_targets(measurement=measurement, delta=0., ip_scale=3e-4, bpm_scale=2e-3*norm, value=0.),
+        for rdt in ('f1001', 'f1010'):
+            self.targets.extend([
+                target(lambda reading, rdt=rdt: reading[0.][rdt].real[ip],
+                       value=0., weight=1/3e-4, tag=f'ip_{rdt}_real'),
+                target(lambda reading, rdt=rdt: reading[0.][rdt].real[bpm],
+                       value=0., weight=1/(2e-3*norm), tag=f'bpm_{rdt}_real'),
+                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[ip],
+                       value=0., weight=1/3e-4, tag=f'ip_{rdt}_imag'),
+                target(lambda reading, rdt=rdt: reading[0.][rdt].imag[bpm],
+                       value=0., weight=1/(2e-3*norm), tag=f'bpm_{rdt}_imag'),
+            ])
+
+        self.targets.extend([
             target(lambda reading: reading[0.].dy[ip], value=0., weight=1/1e-6, tag='ip_dy'),
             target(lambda reading: reading[0.].dpy[ip], value=0., weight=1/1e-4, tag='ip_dpy'),
             target(lambda reading: reading[0.].dy[bpm], value='preserve', weight=1/(1e-4*norm), tag='bpm_dy'),
-        ]
+        ])
 
         # Off momentum, measure IP shifts from the synchronous orbit in half beam sizes.
         beta = reference_twiss.bety[ip]
@@ -115,8 +127,18 @@ class ChromaticDyAndCouplingCorrection(Correction):
                        labels=reference_twiss.name[ip], tag=prefix+'ip_y'),
                 target(lambda reading, d=d: reading[d].py[ip] - reading[0.].py[ip], value=0., weight=1/(.5*sigma_py),
                        labels=reference_twiss.name[ip], tag=prefix+'ip_py'),
-                *coupling_targets(measurement=measurement, delta=d, ip_scale=.003, bpm_scale=.003*norm, value=0.),
             ])
+            for rdt in ('f1001', 'f1010'):
+                self.targets.extend([
+                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].real[ip],
+                           value=0., weight=1/.003, tag=f'{prefix}ip_{rdt}_real'),
+                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].real[bpm],
+                           value=0., weight=1/(.003*norm), tag=f'{prefix}bpm_{rdt}_real'),
+                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].imag[ip],
+                           value=0., weight=1/.003, tag=f'{prefix}ip_{rdt}_imag'),
+                    target(lambda reading, d=d, rdt=rdt: reading[d][rdt].imag[bpm],
+                           value=0., weight=1/(.003*norm), tag=f'{prefix}bpm_{rdt}_imag'),
+                ])
             for key in ('betx', 'bety'):
                 self.targets.append(target(
                     lambda reading, d=d, k=key: np.log(reading[d][k][bpm]),

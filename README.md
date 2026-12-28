@@ -502,9 +502,9 @@ responses and check that a step from a saved reading follows the new fit.
 - **Chromatic corrections** declare `self.vary`, `self.targets` and
   `self.constraints` in each stage's `__init__`. On momentum, the skew
   correction targets the design waist and zero coupling. The normal
-  correction preserves the incoming waist and coupling. Both use
-  [`coupling_targets`](chromatic_targets.py) to split complex RDTs into
-  real and imaginary parts. In a loop over momentum offsets, use
+  correction preserves the incoming waist and coupling. Both declare
+  separate targets for the real and imaginary parts of `f1001` and
+  `f1010` at the IPs and BPMs. In a loop over momentum offsets, use
   `lambda reading, d=d: reading[d].y[ip] - reading[0.].y[ip]` to keep
   each target tied to its own offset. The optimizer puts objective rows
   first and appends distinct constraint-only rows in first-use order.

@@ -181,14 +181,11 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
             patch.setattr(module, name, changed)
             assert [j for j, key in enumerate(keys()) if key != baseline[j]] == [i]
 
-    for name in ('measure_chromatic_columns', 'coupling_targets'):
+    for module, name in [(refs, 'measure_chromatic_columns'),
+                         (refs.MultiMomentumMeasurement, 'off_momentum_twiss')]:
         with monkeypatch.context() as patch:
-            patch.setattr(refs, name, changed)
+            patch.setattr(module, name, changed)
             assert [i for i, key in enumerate(keys()) if key != baseline[i]] == [1, 2]
-
-    monkeypatch.setattr(refs.MultiMomentumMeasurement, 'off_momentum_twiss', changed)
-    after = keys()
-    assert after[0] == baseline[0] and all(after[i] != baseline[i] for i in (1, 2))
 
 
 def _sample_columns(columns, matrix):
