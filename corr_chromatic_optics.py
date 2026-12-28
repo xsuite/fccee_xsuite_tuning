@@ -128,44 +128,54 @@ class ChromaticOpticsCorrection(Correction):
         ]
 
         # Enforce absolute IP limits and bound changes from the incoming BPM readings.
-        by_tag = {t.tag: t for t in self.targets}
+        # Some targets are used in both the objective and the constraints.
+        target_by_tag = {t.tag: t for t in self.targets}
         limits = ip_settings.limits()
         alpha_limit = limits['max_ip_alpha']
-        self.constraints = [
-            Constraint.bounds(targets=by_tag[name], lower=-alpha_limit, upper=alpha_limit, tag=name)
-            for name in ('ip_alfx', 'ip_alfy')
-        ]
+        ip_dy_limit = limits['max_ip_dy_m']
+
+        # Convert the relative IP beta tolerance to bounds on log beta.
         beta_tolerance = limits['max_ip_beta_relative_error']
-        for key in ('betx', 'bety'):
-            name = 'ip_log_'+key
-            log_beta = np.log(reference_twiss[key][ip])
+        if beta_tolerance < 1:
+            min_log_betx = np.log(reference_twiss.betx[ip] * (1 - beta_tolerance))
+            min_log_bety = np.log(reference_twiss.bety[ip] * (1 - beta_tolerance))
+        else:
             # A relative tolerance of 100% or more leaves no positive lower bound.
-            lower = log_beta + np.log1p(-beta_tolerance) if beta_tolerance < 1 else np.log(np.finfo(float).tiny)
-            upper = log_beta + np.log1p(beta_tolerance)
-            self.constraints.append(Constraint.bounds(targets=by_tag[name], lower=lower, upper=upper, tag=name))
-            name = 'bpm_log_'+key
-            self.constraints.append(Constraint.rms(
-                targets=by_tag[name], center=np.log(incoming[key][bpm]),
-                limit=settings.on_beta_change_rms, tag=name))
+            min_log_betx = min_log_bety = np.log(np.finfo(float).tiny)
+        max_log_betx = np.log(reference_twiss.betx[ip] * (1 + beta_tolerance))
+        max_log_bety = np.log(reference_twiss.bety[ip] * (1 + beta_tolerance))
 
-        dy_limit = limits['max_ip_dy_m']
-        self.constraints.append(Constraint.bounds(
-            targets=by_tag['ip_dy'], lower=-dy_limit, upper=dy_limit, tag='ip_dy'))
-        self.constraints.append(Constraint.norm(
-            targets=by_tag['global_cminus'], limit=limits['c_minus'], tag='global_cminus'))
-        for key in ('f1001', 'f1010'):
-            pair = [by_tag['ip_'+key+'_real'], by_tag['ip_'+key+'_imag']]
-            self.constraints.append(Constraint.norm(
-                targets=pair, limit=limits['max_ip_'+key], per_component=True, tag=key))
+        self.constraints = [
+            Constraint.bounds(targets=target_by_tag['ip_alfx'],
+                              lower=-alpha_limit, upper=alpha_limit, tag='ip_alfx'),
+            Constraint.bounds(targets=target_by_tag['ip_alfy'],
+                              lower=-alpha_limit, upper=alpha_limit, tag='ip_alfy'),
 
-        self.constraints.append(Constraint.rms(
-            targets=by_tag['on_dx'], center=incoming.dx[bpm],
-            limit=settings.on_dx_change_rms_m, tag='on_dx'))
-        for plane in ('mux', 'muy'):
-            phase = by_tag['bpm_'+plane]
-            self.constraints.append(Constraint.rms(
-                targets=phase, center=incoming[plane][bpm],
-                limit=settings.on_phase_change_rms, tag=phase.tag))
+            Constraint.bounds(targets=target_by_tag['ip_log_betx'],
+                              lower=min_log_betx, upper=max_log_betx, tag='ip_log_betx'),
+            Constraint.rms(targets=target_by_tag['bpm_log_betx'], center=np.log(incoming.betx[bpm]),
+                           limit=settings.on_beta_change_rms, tag='bpm_log_betx'),
+            Constraint.bounds(targets=target_by_tag['ip_log_bety'],
+                              lower=min_log_bety, upper=max_log_bety, tag='ip_log_bety'),
+            Constraint.rms(targets=target_by_tag['bpm_log_bety'], center=np.log(incoming.bety[bpm]),
+                           limit=settings.on_beta_change_rms, tag='bpm_log_bety'),
+
+            Constraint.bounds(targets=target_by_tag['ip_dy'],
+                              lower=-ip_dy_limit, upper=ip_dy_limit, tag='ip_dy'),
+            Constraint.norm(targets=target_by_tag['global_cminus'],
+                            limit=limits['c_minus'], tag='global_cminus'),
+            Constraint.norm(targets=[target_by_tag['ip_f1001_real'], target_by_tag['ip_f1001_imag']],
+                            limit=limits['max_ip_f1001'], per_component=True, tag='f1001'),
+            Constraint.norm(targets=[target_by_tag['ip_f1010_real'], target_by_tag['ip_f1010_imag']],
+                            limit=limits['max_ip_f1010'], per_component=True, tag='f1010'),
+
+            Constraint.rms(targets=target_by_tag['on_dx'], center=incoming.dx[bpm],
+                           limit=settings.on_dx_change_rms_m, tag='on_dx'),
+            Constraint.rms(targets=target_by_tag['bpm_mux'], center=incoming.mux[bpm],
+                           limit=settings.on_phase_change_rms, tag='bpm_mux'),
+            Constraint.rms(targets=target_by_tag['bpm_muy'], center=incoming.muy[bpm],
+                           limit=settings.on_phase_change_rms, tag='bpm_muy'),
+        ]
 
         # Off momentum, restore design phase advances, Dx and tunes.
         for d in self.momentum_offsets:
@@ -184,24 +194,35 @@ class ChromaticOpticsCorrection(Correction):
             ])
 
             # Constraint-only rows retain their numerical scales and contribute no cost.
-            cminus = target(lambda reading, d=d: [reading[d].c_minus_re_0, reading[d].c_minus_im_0],
-                            value=None, weight=1/.001, tag=prefix+'cminus')
-            c_limit = max(ip_settings.c_minus_tolerance, settings.off_coupling_growth * float(initial_reading.c_minus))
-            self.constraints.append(Constraint.norm(targets=cminus, limit=c_limit, tag=cminus.tag))
+            c_minus = target(lambda reading, d=d: [reading[d].c_minus_re_0, reading[d].c_minus_im_0],
+                             value=None, weight=1/.001, tag=prefix+'cminus')
+            dy = target(lambda reading, d=d: reading[d].dy[bpm],
+                        value=None, weight=1/(.003*norm), tag=prefix+'dy')
+            log_betx = target(lambda reading, d=d: np.log(reading[d].betx[bpm]),
+                              value=None, weight=1/(.01*norm), tag=prefix+'log_betx')
+            log_bety = target(lambda reading, d=d: np.log(reading[d].bety[bpm]),
+                              value=None, weight=1/(.01*norm), tag=prefix+'log_bety')
 
-            dy = target(lambda reading, d=d: reading[d].dy[bpm], value=None, weight=1/(.003*norm), tag=prefix+'dy')
+            c_minus_limit = max(ip_settings.c_minus_tolerance,
+                                settings.off_coupling_growth * float(initial_reading.c_minus))
             dy_limit = max(settings.off_dy_floor_m, settings.off_dy_growth * rms(initial_reading.dy[bpm]))
-            self.constraints.append(Constraint.rms(targets=dy, limit=dy_limit, tag=dy.tag))
 
             # Predict log beta. The measured trial checks relative beta error directly.
-            for key in ('betx', 'bety'):
-                beta = target(lambda reading, d=d, k=key: np.log(reading[d][k][bpm]),
-                              value=None, weight=1/(.01*norm), tag=prefix+'log_'+key)
-                error = np.log(initial_reading[key][bpm] / reference_reading[key][bpm])
-                radius = max(settings.off_beta_error_floor * norm,
-                             settings.off_beta_error_growth * np.linalg.norm(error))
-                self.constraints.append(Constraint.norm(
-                    targets=beta, center=np.log(reference_reading[key][bpm]), limit=radius, tag=beta.tag))
+            log_betx_error = np.log(initial_reading.betx[bpm] / reference_reading.betx[bpm])
+            log_bety_error = np.log(initial_reading.bety[bpm] / reference_reading.bety[bpm])
+            betx_limit = max(settings.off_beta_error_floor * norm,
+                             settings.off_beta_error_growth * np.linalg.norm(log_betx_error))
+            bety_limit = max(settings.off_beta_error_floor * norm,
+                             settings.off_beta_error_growth * np.linalg.norm(log_bety_error))
+
+            self.constraints.extend([
+                Constraint.norm(targets=c_minus, limit=c_minus_limit, tag=c_minus.tag),
+                Constraint.rms(targets=dy, limit=dy_limit, tag=dy.tag),
+                Constraint.norm(targets=log_betx, center=np.log(reference_reading.betx[bpm]),
+                                limit=betx_limit, tag=log_betx.tag),
+                Constraint.norm(targets=log_bety, center=np.log(reference_reading.bety[bpm]),
+                                limit=bety_limit, tag=log_bety.tag),
+            ])
 
         self.optimizer = CorrectionOptimizer(
             line=line, name='Chromatic optics', reference_twiss=self.initial_reading.twiss, settings=settings,

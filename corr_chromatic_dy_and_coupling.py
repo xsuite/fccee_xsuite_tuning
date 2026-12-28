@@ -164,56 +164,73 @@ class ChromaticDyAndCouplingCorrection(Correction):
             ])
 
         # Protect the incoming waist and bound on-momentum dispersion and coupling.
-        by_tag = {t.tag: t for t in self.targets}
+        # Some targets are used in both the objective and the constraints.
+        target_by_tag = {t.tag: t for t in self.targets}
         limits = self.preservation_limits.limits()
         alpha_limit = limits['max_ip_alpha']
-        self.constraints = [
-            Constraint.bounds(targets=by_tag[name], lower=-alpha_limit, upper=alpha_limit, tag=name)
-            for name in ('ip_alfx', 'ip_alfy')
-        ]
-        beta_tolerance = limits['max_ip_beta_relative_error']
-        for key in ('betx', 'bety'):
-            name = 'ip_log_'+key
-            log_beta = np.log(reference_twiss[key][ip])
-            # A relative tolerance of 100% or more leaves no positive lower bound.
-            lower = log_beta + np.log1p(-beta_tolerance) if beta_tolerance < 1 else np.log(np.finfo(float).tiny)
-            upper = log_beta + np.log1p(beta_tolerance)
-            self.constraints.append(Constraint.bounds(targets=by_tag[name], lower=lower, upper=upper, tag=name))
+        ip_dy_limit = limits['max_ip_dy_m']
 
-        dy_limit = limits['max_ip_dy_m']
-        self.constraints.append(Constraint.bounds(
-            targets=by_tag['ip_dy'], lower=-dy_limit, upper=dy_limit, tag='ip_dy'))
-        for key in ('f1001', 'f1010'):
-            pair = [by_tag['ip_'+key+'_real'], by_tag['ip_'+key+'_imag']]
-            self.constraints.append(Constraint.norm(
-                targets=pair, limit=limits['max_ip_'+key], per_component=True, tag=key))
-        self.constraints.append(Constraint.rms(targets=by_tag['bpm_dy'], limit=settings.dy_limit_m, tag='bpm_dy'))
+        # Convert the relative IP beta tolerance to bounds on log beta.
+        beta_tolerance = limits['max_ip_beta_relative_error']
+        if beta_tolerance < 1:
+            min_log_betx = np.log(reference_twiss.betx[ip] * (1 - beta_tolerance))
+            min_log_bety = np.log(reference_twiss.bety[ip] * (1 - beta_tolerance))
+        else:
+            # A relative tolerance of 100% or more leaves no positive lower bound.
+            min_log_betx = min_log_bety = np.log(np.finfo(float).tiny)
+        max_log_betx = np.log(reference_twiss.betx[ip] * (1 + beta_tolerance))
+        max_log_bety = np.log(reference_twiss.bety[ip] * (1 + beta_tolerance))
+
+        self.constraints = [
+            Constraint.bounds(targets=target_by_tag['ip_alfx'],
+                              lower=-alpha_limit, upper=alpha_limit, tag='ip_alfx'),
+            Constraint.bounds(targets=target_by_tag['ip_alfy'],
+                              lower=-alpha_limit, upper=alpha_limit, tag='ip_alfy'),
+
+            Constraint.bounds(targets=target_by_tag['ip_log_betx'],
+                              lower=min_log_betx, upper=max_log_betx, tag='ip_log_betx'),
+            Constraint.bounds(targets=target_by_tag['ip_log_bety'],
+                              lower=min_log_bety, upper=max_log_bety, tag='ip_log_bety'),
+
+            Constraint.bounds(targets=target_by_tag['ip_dy'],
+                              lower=-ip_dy_limit, upper=ip_dy_limit, tag='ip_dy'),
+            Constraint.norm(targets=[target_by_tag['ip_f1001_real'], target_by_tag['ip_f1001_imag']],
+                            limit=limits['max_ip_f1001'], per_component=True, tag='f1001'),
+            Constraint.norm(targets=[target_by_tag['ip_f1010_real'], target_by_tag['ip_f1010_imag']],
+                            limit=limits['max_ip_f1010'], per_component=True, tag='f1010'),
+            Constraint.rms(targets=target_by_tag['bpm_dy'], limit=settings.dy_limit_m, tag='bpm_dy'),
+        ]
 
         # At each momentum the same four BPM vectors give two RMS bounds and the C- prediction.
-        bounds = {offset: (a, b) for offset, a, b in settings.bpm_rdt_limits}
+        limits_by_offset = {offset: (f1001, f1010) for offset, f1001, f1010 in settings.bpm_rdt_limits}
         self.bpm_coupling = {}
         c_minus = {}
         for d in (0., *self.momentum_offsets):
-            if abs(d) not in bounds:
+            if abs(d) not in limits_by_offset:
                 raise ValueError(f'Missing BPM RDT limits at {d:+.4f}')
+            f1001_limit, f1010_limit = limits_by_offset[abs(d)]
             prefix = f'off_{d:+.4f}_' if d else ''
-            components = []
-            for key, limit in zip(('f1001', 'f1010'), bounds[abs(d)]):
-                name = prefix+'bpm_'+key
-                pair = [by_tag[name+'_real'], by_tag[name+'_imag']]
-                self.constraints.append(Constraint.norm(targets=pair, limit=limit*norm, tag=name))
-                components.extend(pair)
+            bpm_f1001 = [target_by_tag[prefix+'bpm_f1001_real'], target_by_tag[prefix+'bpm_f1001_imag']]
+            bpm_f1010 = [target_by_tag[prefix+'bpm_f1010_real'], target_by_tag[prefix+'bpm_f1010_imag']]
 
             initial_reading = self.initial_reading[d]
-            model = self.bpm_coupling[d] = BPMCoupling(reading=initial_reading)
+            c_minus_from_bpm_rdts = BPMCoupling(reading=initial_reading)
+            self.bpm_coupling[d] = c_minus_from_bpm_rdts
             if d:
-                limit = self.preservation_limits.off_c_minus_limit(incoming=initial_reading.c_minus)
+                c_minus_limit = self.preservation_limits.off_c_minus_limit(incoming=initial_reading.c_minus)
             else:
-                limit = self.preservation_limits.c_minus_tolerance
-            c_minus[d] = Constraint.from_callable(
-                targets=components, function=model, gradient=model.gradient,
-                upper=limit*(1-settings.phase_margin), tag=prefix+'c_minus')
-            self.constraints.append(c_minus[d])
+                c_minus_limit = self.preservation_limits.c_minus_tolerance
+            c_minus[d] = Constraint.nonlinear(
+                targets=bpm_f1001 + bpm_f1010,
+                function=c_minus_from_bpm_rdts,
+                gradient=c_minus_from_bpm_rdts.gradient,
+                upper=c_minus_limit*(1-settings.phase_margin), tag=prefix+'c_minus')
+
+            self.constraints.extend([
+                Constraint.norm(targets=bpm_f1001, limit=f1001_limit*norm, tag=prefix+'bpm_f1001'),
+                Constraint.norm(targets=bpm_f1010, limit=f1010_limit*norm, tag=prefix+'bpm_f1010'),
+                c_minus[d],
+            ])
 
         self.optimizer = CorrectionOptimizer(
             line=line, name='Chromatic Dy and coupling', reference_twiss=self.initial_reading.twiss, settings=settings,
@@ -312,8 +329,8 @@ class ChromaticDyAndCouplingCorrection(Correction):
 
     def correction_direction(self, reading, *, return_info=False):
         """Freeze tune splits through both endpoint searches and all gain trials."""
-        for d, model in self.bpm_coupling.items():
-            model.update_tunes(reading=reading[d])
+        for d, c_minus_from_bpm_rdts in self.bpm_coupling.items():
+            c_minus_from_bpm_rdts.update_tunes(reading=reading[d])
         step, info = self._search_endpoints(reading=reading)
         if step is None and self.settings.bpm_repair_fractions:
             step, info = self.repair_proposal(reading=reading, failure=info)
@@ -453,7 +470,7 @@ class ChromaticDyAndCouplingCorrection(Correction):
         endpoint = optimizer.response_values(reading) + optimizer.response.matrix @ dk
         feasible = (np.all(np.isfinite(endpoint)) and optimizer.max_scaled_step(dk) <= bound
                     and all(_distance(endpoint, g) <= g['radius'] * (1 + 1e-7)
-                            for c in optimizer.constraints if c.kind != 'callable'
+                            for c in optimizer.constraints if c.kind != 'nonlinear'
                             for g in c.groups()))
         if feasible and self.predicted_objective(reading=reading, dk=dk, return_change=True) < 0:
             info['fallback'] = 'feasible descent'
@@ -509,7 +526,7 @@ def build_chromatic_dy_and_coupling_correction(line, reference, feedback, ip_set
     # Keep the measured limits, then tighten only the optimizer's bound copies.
     correction.constraint_groups = []
     for constraint in correction.optimizer.constraints:
-        if constraint.kind == 'callable':
+        if constraint.kind == 'nonlinear':
             continue
         correction.constraint_groups.extend(dict(name=constraint.tag, **g) for g in constraint.groups())
         if constraint.tag in ('ip_dy', 'f1001', 'f1010'):

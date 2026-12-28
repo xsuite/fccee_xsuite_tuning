@@ -6,7 +6,7 @@ import numpy as np
 from xtrack.match import OptimizeLine
 from xdeps.optimize._target_rows import flatten, row_sizes, row_weights
 
-from constraints import (CallablePrediction, Constraints,
+from constraints import (Constraints, NonlinearPrediction,
                          constrained_step, response_targets, target_list)
 
 
@@ -243,11 +243,11 @@ class CorrectionOptimizer(OptimizeLine):
         for i, constraint in enumerate(self.constraints):
             if not constraint.active:
                 continue
-            if constraint.kind == 'callable':
+            if constraint.kind == 'nonlinear':
                 key = constraint.tag or str(i)
                 if key in nonlinear:
-                    raise ValueError(f'Duplicate callable constraint tag {key!r}')
-                nonlinear[key] = CallablePrediction(constraint, vector, matrix, weights)
+                    raise ValueError(f'Duplicate nonlinear constraint tag {key!r}')
+                nonlinear[key] = NonlinearPrediction(constraint, vector, matrix, weights)
             else:
                 groups.extend(constraint.groups())
         step, solver = constrained_step(

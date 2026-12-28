@@ -467,7 +467,7 @@ def test_skew_separates_cminus_from_other_nonlinear_constraints(skew_machine, mo
 
     def with_dy_window(*, targets, constraints, **kwargs):
         dy = next(target for target in targets if target.tag == 'off_+0.0030_dy')
-        constraints.append(Constraint.from_callable(
+        constraints.append(Constraint.nonlinear(
             targets=dy, function=lambda v: (v.mean() - .0002)**2,
             gradient=lambda v: np.full_like(v, 2*(v.mean() - .0002)/len(v)),
             upper=.0001**2, tag='dy_window'))

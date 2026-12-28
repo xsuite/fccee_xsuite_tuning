@@ -545,6 +545,25 @@ in the constraint. For a complex IP RDT, use
 the magnitude independently at each IP. Without `per_component`, one
 limit applies to the norm of the entire concatenated vector.
 
+Use `Constraint.nonlinear` to bound a scalar function of predicted observables.
+For example, the skew correction limits C⁻ at each momentum using four BPM
+vectors. The prediction takes the real and imaginary parts of `f1001` first,
+then the real and imaginary parts of `f1010`.
+
+```python
+Constraint.nonlinear(
+    targets=bpm_f1001 + bpm_f1010,
+    function=c_minus_from_bpm_rdts,
+    gradient=c_minus_from_bpm_rdts.gradient,
+    upper=c_minus_limit*(1-settings.phase_margin),
+    tag=prefix+'c_minus',
+)
+```
+
+Both callbacks receive a flat array of unweighted values in target order.
+The gradient returns one derivative per input value. The optimizer uses
+the response matrix to convert these to derivatives with respect to the knobs.
+
 [IP cache checks](ip_references.py) include the lattice, taper, momentum
 grid, readout, nominal feedback, probe and fit declarations. The binding
 step checks the actual layout against the saved one. Changing a live gain

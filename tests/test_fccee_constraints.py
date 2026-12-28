@@ -42,9 +42,9 @@ def test_vector_constraints_share_rows_and_preserve_order():
         constraints=[Constraint.norm([real, imag], limit=1., per_component=True, tag='pair'),
                      Constraint.rms(imag, limit=1., tag='rms'),
                      Constraint.bounds(real, lower=[-1., -2.], upper=2., tag='bounds'),
-                     Constraint.from_callable([imag, tune, real], function=lambda y: y[2],
-                                              gradient=lambda y: [0., 0., 1., 0., 0.],
-                                              upper=1., tag='ordered')])
+                     Constraint.nonlinear(targets=[imag, tune, real], function=lambda y: y[2],
+                                          gradient=lambda y: [0., 0., 1., 0., 0.],
+                                          upper=1., tag='ordered')])
     opt.set_response([[1.], [0.], [1.], [0.], [1.]])
     assert opt.n_objectives == 3 and opt.n_rows == 5
     np.testing.assert_array_equal(opt.constraints['ordered'].indices, [3, 4, 2, 0, 1])
@@ -226,7 +226,7 @@ def test_infeasible_and_missing_measurements():
         opt.compute_constrained_lstsq_step(action_results=data)
 
 
-def test_callable_uses_declared_unweighted_observables_and_physical_steps():
+def test_nonlinear_constraint_uses_declared_unweighted_observables_and_physical_steps():
     line = xt.Line()
     line.set(['a', 'b'], [2., 3.])
     reading = dict(x=1., y=-2., z=0.)
@@ -236,8 +236,8 @@ def test_callable_uses_declared_unweighted_observables_and_physical_steps():
     z = xt.Target('z', action=action, weight=.01)
     # In physical increments the three readings are 1+da, -2+db, 3*da.
     # Only a is active. The first limit becomes 9*da**2 + 1 + da <= 3.75.
-    limit = Constraint.from_callable(
-        [z, x, y], function=lambda v: v[0]**2 + v[1] + v[2] + 2.,
+    limit = Constraint.nonlinear(
+        targets=[z, x, y], function=lambda v: v[0]**2 + v[1] + v[2] + 2.,
         gradient=lambda v: [2*v[0], 1., 1.], upper=3.75, tag='mixed')
     opt = CorrectionOptimizer(line, reading, settings=None, compute_metrics=lambda *_: {},
         goal=lambda *_: False, targets=[x], constraints=[limit],
@@ -254,13 +254,13 @@ def test_callable_uses_declared_unweighted_observables_and_physical_steps():
 
 
 @pytest.mark.parametrize('upper', [0., -1.])
-def test_signed_callable_limits_and_invalid_gradients(upper):
+def test_signed_nonlinear_limits_and_invalid_gradients(upper):
     line = xt.Line()
     line['q'] = 0.
     action = xt.Action(lambda: pytest.fail('Unexpected measurement'))
     row = action.target('x', value=2.)
-    limit = Constraint.from_callable(row, function=lambda v: v[0], gradient=lambda v: [1.],
-                                     upper=upper)
+    limit = Constraint.nonlinear(targets=row, function=lambda v: v[0], gradient=lambda v: [1.],
+                                 upper=upper)
     opt = CorrectionOptimizer(line, dict(x=0.), settings=None, compute_metrics=lambda *_: {},
         goal=lambda *_: False, targets=[row], constraints=[limit],
         vary=[xt.Vary('q', weight=2.)])

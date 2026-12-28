@@ -47,13 +47,13 @@ class Constraint:
         self.center = np.atleast_1d(np.array(center, dtype=float))
         if kind == 'bounds':
             self.limit = np.atleast_1d(np.array(limit, dtype=float))
-        elif kind in ('norm', 'rms', 'callable', 'component_norm'):
+        elif kind in ('norm', 'rms', 'nonlinear', 'component_norm'):
             self.limit = float(limit)
         else:
             raise ValueError(f'Unknown constraint kind {kind}')
         if not np.all(np.isfinite(self.center)) or not np.all(np.isfinite(self.limit)):
             raise ValueError('Constraint centers and limits must be finite')
-        if kind != 'callable' and np.any(np.asarray(self.limit) <= 0):
+        if kind != 'nonlinear' and np.any(np.asarray(self.limit) <= 0):
             raise ValueError('Constraint radii must be positive')
         self.tag = tag
         self.active = active
@@ -78,16 +78,17 @@ class Constraint:
         return cls('rms', targets, center, limit, **kwargs)
 
     @classmethod
-    def from_callable(cls, targets, *, function, gradient, upper, **kwargs):
+    def nonlinear(cls, targets, *, function, gradient, upper, **kwargs):
         """Require function(values) <= upper on the predicted observables.
 
         Both callbacks receive a flat, unweighted array in the declared target
-        order. Return a scalar and its partial derivatives in that same order.
+        order. The function returns a scalar. Its gradient returns the partial
+        derivatives with respect to those observables in the same order.
         The optimizer applies the chain rule to get scaled knob derivatives.
         """
         if not callable(function) or not callable(gradient):
             raise TypeError('Expected callable function and gradient')
-        constraint = cls('callable', targets, 0., upper, **kwargs)
+        constraint = cls('nonlinear', targets, 0., upper, **kwargs)
         constraint.function = function
         constraint.gradient = gradient
         return constraint
@@ -121,8 +122,8 @@ class Constraint:
 
     def groups(self):
         """Represent each inequality as a Euclidean ball in observable units."""
-        if self.kind == 'callable':
-            raise TypeError('A callable constraint needs a nonlinear prediction')
+        if self.kind == 'nonlinear':
+            raise TypeError('A nonlinear constraint cannot be split into norm bounds')
         if self.kind == 'bounds':
             for i, radius in enumerate(self.limit):
                 yield dict(indices=self.indices[i:i+1], center=self.center[i:i+1], radius=radius)
@@ -137,7 +138,7 @@ class Constraint:
             yield dict(indices=self.indices, center=self.center, radius=radius)
 
 
-class CallablePrediction:
+class NonlinearPrediction:
     """One nonlinear constraint at a fixed measurement and scaled response."""
 
     def __init__(self, constraint, vector, matrix, row_weights):
