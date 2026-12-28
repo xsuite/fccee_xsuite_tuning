@@ -19,7 +19,7 @@ from corr_waist import build_waist_correction, waist_probe_sources
 from corr_orbit import OrbitMeasurement, orbit_feedback_sources, build_orbit_corr_optimizer
 from corr_tune import TuneMeasurement, build_tune_corr_optimizer
 from orbit_tune_feedback import FeedbackSettings, OrbitTuneFeedback, IPFeedbackSettings, IPOrbitTuneFeedback
-from chromatic_targets import coupling_targets, ip_constraints, on_momentum_targets
+from chromatic_targets import coupling_targets
 from correction import Correction
 from correction_optimizer import CorrectionOptimizer
 from correction_progress import IP_STAGES, ip_event, optics_event
@@ -100,10 +100,10 @@ def probe_fingerprint(*sources):
 
 
 def chromatic_probe_fingerprint(*sources):
-    """Fingerprint the common measurement and both stages' nominal declarations."""
+    """Fingerprint the shared measurements and the stage's nominal declarations."""
     m = MultiMomentumMeasurement
     return probe_fingerprint(ChromaticOpticsReading, m.__init__, m.off_momentum_twiss, m.scan,
-                             m.read, m.measure, coupling_targets, ip_constraints, on_momentum_targets,
+                             m.read, m.measure, coupling_targets,
                              IPSettings.limits, CorrectionOptimizer.response_values,
                              chromatic_response_spec, measure_chromatic_columns, *sources)
 

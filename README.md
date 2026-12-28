@@ -500,9 +500,12 @@ responses and check that a step from a saved reading follows the new fit.
   the fit or switching from the previous scalar waist layout. The source
   fingerprint selects a new cache directory.
 - **Chromatic corrections** declare `self.vary`, `self.targets` and
-  `self.constraints` in `__init__`. Both stages reuse the
-  [on-momentum targets and IP limits](chromatic_targets.py). In a loop over
-  momentum offsets, use `lambda reading, d=d: reading[d].y[ip] - reading[0.].y[ip]` to keep
+  `self.constraints` in each stage's `__init__`. On momentum, the skew
+  correction targets the design waist and zero coupling. The normal
+  correction preserves the incoming waist and coupling. Both use
+  [`coupling_targets`](chromatic_targets.py) to split complex RDTs into
+  real and imaginary parts. In a loop over momentum offsets, use
+  `lambda reading, d=d: reading[d].y[ip] - reading[0.].y[ip]` to keep
   each target tied to its own offset. The optimizer puts objective rows
   first and appends distinct constraint-only rows in first-use order.
 - **Skew quadrupoles** in
@@ -522,9 +525,9 @@ responses and check that a step from a saved reading follows the new fit.
 - **Goals and guards** are explicit. Decide separately whether the new
   observable should stop a fit, reject a trial or produce a warning.
 
-For example, [the shared targets](chromatic_targets.py) preserve incoming
-BPM Dy. [The skew fit](corr_chromatic_dy_and_coupling.py) also limits the
-absolute RMS of that same reading. Both use the same target instance.
+For example, the [skew correction](corr_chromatic_dy_and_coupling.py)
+uses one target to preserve incoming on-momentum BPM Dy and to limit
+its absolute RMS.
 
 ```python
 bpm = measurement.reference.bpm_indices

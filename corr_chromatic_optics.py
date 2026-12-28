@@ -11,7 +11,7 @@ import re
 import numpy as np
 import xtrack as xt
 
-from chromatic_targets import ip_constraints, on_momentum_targets
+from chromatic_targets import coupling_targets
 from constraints import Constraint
 from correction import Correction, IP_KNOB_REGULARIZATION_WEIGHT, IP_GAINS
 from correction_optimizer import CorrectionOptimizer
@@ -73,23 +73,71 @@ class ChromaticOpticsCorrection(Correction):
             self.reference_reading = measurement.read_reference()
 
         target = measurement.target
-        bpm, norm = reference.bpm_indices, reference.bpm_norm
+        ip, bpm, norm = reference.ip_indices, reference.bpm_indices, reference.bpm_norm
 
         # On momentum, preserve the incoming orbit, waist, dispersion, phases and coupling.
-        on_momentum_reading = self.initial_reading[0.]
-        dx = target(lambda reading: reading[0.].dx[bpm], value='preserve', weight=1/(.0002*norm), tag='on_dx')
         self.targets = [
-            *on_momentum_targets(measurement=measurement, match_ip=False),
+            target(lambda reading: [reading[0.].qx, reading[0.].qy], value='preserve', weight=1/1e-4, tag='tunes'),
+            target(lambda reading: reading[0.].x[bpm], value='preserve', weight=1/(2e-6*norm), tag='bpm_x'),
+            target(lambda reading: reading[0.].y[bpm], value='preserve', weight=1/(2e-6*norm), tag='bpm_y'),
+            target(lambda reading: np.log(reading[0.].betx[bpm]),
+                   value='preserve', weight=1/(.01*norm), tag='bpm_log_betx'),
+            target(lambda reading: np.log(reading[0.].bety[bpm]),
+                   value='preserve', weight=1/(.01*norm), tag='bpm_log_bety'),
+            target(lambda reading: reading[0.].mux[bpm], value='preserve', weight=1/(1e-3*norm), tag='bpm_mux'),
+            target(lambda reading: reading[0.].muy[bpm], value='preserve', weight=1/(1e-3*norm), tag='bpm_muy'),
+
+            target(lambda reading: reading[0.].alfx[ip], value='preserve', weight=1/.01, tag='ip_alfx'),
+            target(lambda reading: reading[0.].alfy[ip], value='preserve', weight=1/.01, tag='ip_alfy'),
+            target(lambda reading: np.log(reading[0.].betx[ip]),
+                   value='preserve', weight=1/.005, tag='ip_log_betx'),
+            target(lambda reading: np.log(reading[0.].bety[ip]),
+                   value='preserve', weight=1/.005, tag='ip_log_bety'),
+
+            *coupling_targets(measurement=measurement, delta=0., ip_scale=3e-4, bpm_scale=2e-3*norm, value='preserve'),
+            target(lambda reading: reading[0.].dy[ip], value='preserve', weight=1/1e-6, tag='ip_dy'),
+            target(lambda reading: reading[0.].dpy[ip], value='preserve', weight=1/1e-4, tag='ip_dpy'),
+            target(lambda reading: reading[0.].dy[bpm], value='preserve', weight=1/(1e-4*norm), tag='bpm_dy'),
             target(lambda reading: [reading[0.].c_minus_re_0, reading[0.].c_minus_im_0],
                    value='preserve', weight=1/3e-4, tag='global_cminus'),
-            dx,
+            target(lambda reading: reading[0.].dx[bpm], value='preserve', weight=1/(.0002*norm), tag='on_dx'),
         ]
+
+        # Enforce absolute IP limits and bound changes from the incoming BPM readings.
+        on_momentum_reading = self.initial_reading[0.]
         by_tag = {t.tag: t for t in self.targets}
-        self.constraints = ip_constraints(
-            reference=reference, targets=by_tag, ip_settings=ip_settings,
-            optics_settings=settings, on_momentum_reading=on_momentum_reading)
+        limits = ip_settings.limits()
+        alpha_limit = limits['max_ip_alpha']
+        self.constraints = [
+            Constraint.bounds(targets=by_tag[name], lower=-alpha_limit, upper=alpha_limit, tag=name)
+            for name in ('ip_alfx', 'ip_alfy')
+        ]
+        beta_tolerance = limits['max_ip_beta_relative_error']
+        for key in ('betx', 'bety'):
+            name = 'ip_log_'+key
+            log_beta = np.log(reference_twiss[key][ip])
+            # A relative tolerance of 100% or more leaves no positive lower bound.
+            lower = log_beta + np.log1p(-beta_tolerance) if beta_tolerance < 1 else np.log(np.finfo(float).tiny)
+            upper = log_beta + np.log1p(beta_tolerance)
+            self.constraints.append(Constraint.bounds(targets=by_tag[name], lower=lower, upper=upper, tag=name))
+            name = 'bpm_log_'+key
+            self.constraints.append(Constraint.rms(
+                targets=by_tag[name], center=np.log(on_momentum_reading[key][bpm]),
+                limit=settings.on_beta_change_rms, tag=name))
+
+        dy_limit = limits['max_ip_dy_m']
+        self.constraints.append(Constraint.bounds(
+            targets=by_tag['ip_dy'], lower=-dy_limit, upper=dy_limit, tag='ip_dy'))
+        self.constraints.append(Constraint.norm(
+            targets=by_tag['global_cminus'], limit=limits['c_minus'], tag='global_cminus'))
+        for key in ('f1001', 'f1010'):
+            pair = [by_tag['ip_'+key+'_real'], by_tag['ip_'+key+'_imag']]
+            self.constraints.append(Constraint.norm(
+                targets=pair, limit=limits['max_ip_'+key], per_component=True, tag=key))
+
         self.constraints.append(Constraint.rms(
-            targets=dx, center=on_momentum_reading.dx[bpm], limit=settings.on_dx_change_rms_m, tag=dx.tag))
+            targets=by_tag['on_dx'], center=on_momentum_reading.dx[bpm],
+            limit=settings.on_dx_change_rms_m, tag='on_dx'))
         for plane in ('mux', 'muy'):
             phase = by_tag['bpm_'+plane]
             self.constraints.append(Constraint.rms(

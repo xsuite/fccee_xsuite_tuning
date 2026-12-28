@@ -435,7 +435,7 @@ def test_skew_separates_cminus_from_other_nonlinear_constraints(skew_machine, mo
 
     line, reference, *_ = skew_machine
     twiss = line.twiss
-    declare = skew.ip_constraints
+    optimizer = skew.CorrectionOptimizer
 
     def with_dispersion(**kwargs):
         tw = twiss(**kwargs)
@@ -443,16 +443,16 @@ def test_skew_separates_cminus_from_other_nonlinear_constraints(skew_machine, mo
             tw.dy[reference.bpm_indices] = line['skew']
         return tw
 
-    def with_dy_window(reference, targets, ip_settings):
-        constraints = declare(reference, targets, ip_settings)
+    def with_dy_window(*, targets, constraints, **kwargs):
+        dy = next(target for target in targets if target.tag == 'off_+0.0030_dy')
         constraints.append(Constraint.from_callable(
-            targets['off_+0.0030_dy'], function=lambda v: (v.mean() - .0002)**2,
+            targets=dy, function=lambda v: (v.mean() - .0002)**2,
             gradient=lambda v: np.full_like(v, 2*(v.mean() - .0002)/len(v)),
             upper=.0001**2, tag='dy_window'))
-        return constraints
+        return optimizer(targets=targets, constraints=constraints, **kwargs)
 
     monkeypatch.setattr(line, 'twiss', with_dispersion)
-    monkeypatch.setattr(skew, 'ip_constraints', with_dy_window)
+    monkeypatch.setattr(skew, 'CorrectionOptimizer', with_dy_window)
     correction = skew_problem(skew_machine, initial=.0002, max_iterations=1)
     # Changing a tag must have no effect on the C- model or its diagnostics.
     correction.c_minus_constraints[0.].tag = 'synchronous'
@@ -566,14 +566,14 @@ def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch
     import corr_chromatic_dy_and_coupling as skew
 
     original = skew_problem(skew_machine, initial=.0001)
-    declare = skew.on_momentum_targets
 
-    def with_extra_target(measurement, *, match_ip):
-        extra = measurement.target(lambda t: [t[0.].c_minus_re_0, t[0.].c_minus_im_0],
-                                   .0001, weight=1/.0002, tag='global_cminus')
-        return [extra, *declare(measurement, match_ip=match_ip)]
+    def with_extra_target(targets, vary):
+        measurement = targets[0].action
+        extra = measurement.target(lambda reading: [reading[0.].c_minus_re_0, reading[0.].c_minus_im_0],
+                                   value=.0001, weight=1/.0002, tag='global_cminus')
+        return [extra, *targets], vary
 
-    monkeypatch.setattr(skew, 'on_momentum_targets', with_extra_target)
+    patch_fit(monkeypatch, skew, with_extra_target)
     changed = skew_problem(skew_machine, initial=.0001)
     assert changed.spec['projection_sha256'] != original.spec['projection_sha256']
     assert changed.optimizer.n_objectives == original.optimizer.n_objectives + 2
