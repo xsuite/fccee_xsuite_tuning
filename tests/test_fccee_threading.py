@@ -80,7 +80,7 @@ def test_radiating_trajectory_uses_nominal_launch_and_keeps_rf(threading):
     ref = dict(x=[2e-5], px=[3e-6], y=[-4e-5], py=[-2e-6], zeta=[.001], delta=[.002])
     with pytest.raises(ValueError, match='synchronous reference'):
         threading.TrajectoryMeasurement(line, ['bpm'])
-    measurement = threading.TrajectoryMeasurement(line, ['bpm'], reference=ref, num_turns=2)
+    measurement = threading.TrajectoryMeasurement(line, ['bpm'], reference_twiss=ref, num_turns=2)
     trajectory = measurement.run()
     for key in ref:
         assert trajectory[key][0] == pytest.approx(ref[key][0])

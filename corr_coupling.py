@@ -52,7 +52,7 @@ def install_coupling_knobs(line, *, groups=None):
     return knobs
 
 
-def build_coupling_correction(line, reference, *, settings, observation_names, rng,
+def build_coupling_correction(line, reference_twiss, *, settings, observation_names, rng,
                               dispersion_measurement, tune_measurement, response=None):
     """Build the RDT and Dy correction with the shared dispersion and tune readouts."""
 
@@ -60,8 +60,8 @@ def build_coupling_correction(line, reference, *, settings, observation_names, r
     measurement = CouplingMeasurement(
         line, rdt_noise_std=settings.rdt_noise_std, rng=rng,
         dispersion_measurement=dispersion_measurement, tune_measurement=tune_measurement)
-    measurement.reference_twiss = reference
-    target_values = measurement.from_twiss(reference, ideal=True)
+    measurement.reference_twiss = reference_twiss
+    reference_reading = measurement.from_twiss(reference_twiss, ideal=True)
 
     # Target both components of each resonance driving term and vertical dispersion.
     norm = np.sqrt(len(observation_names))
@@ -73,7 +73,7 @@ def build_coupling_correction(line, reference, *, settings, observation_names, r
         ('dy', 'dy', settings.dispersion_weight),
     ]
     targets = [
-        measurement.target(key, at=name, value=target_values[key, name],
+        measurement.target(key, at=name, value=reference_reading[key, name],
                            weight=weight / norm, tol=1e-15, tag=f'{tag}@{name}')
         for name in observation_names
         for key, tag, weight in observables
@@ -81,19 +81,19 @@ def build_coupling_correction(line, reference, *, settings, observation_names, r
 
     # Vary one integrated skew trim per sextupole, scaled at its midpoint.
     circuits = line.metadata['correction_knobs']['coupling']
-    optics = skew_quadrupole_optics(line, reference, circuits['magnet_groups'])
+    optics = skew_quadrupole_optics(line, reference_twiss, circuits['magnet_groups'])
     vary = [xt.Vary(knob, step=1e-7, weight=scale)
             for knob, scale in zip(circuits['knobs'], optics['scale'], strict=True)]
 
     # Build the optimizer and set the stopping tolerances.
     optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference, settings=settings,
-        action_results={measurement: target_values},
+        line=line, reference_twiss=reference_twiss, settings=settings,
+        action_results={measurement: reference_reading},
         compute_metrics=compute_metrics, goal=goal,
         print_metrics=print_metrics,
         name='coupling and vertical dispersion', vary=vary, targets=targets)
-    optimizer.reference_measurement = target_values
-    optimizer.coupling_indices = reference.rows.indices[observation_names]
+    optimizer.reference_reading = reference_reading
+    optimizer.coupling_indices = reference_twiss.rows.indices[observation_names]
     optimizer.rcond = settings.rcond
     optimizer.c_minus_tol = settings.c_minus_tol
     optimizer.dy_rms_tol = settings.dispersion_rms_tol
@@ -137,23 +137,23 @@ class CouplingMeasurement(Measurement):
 
     def _extract(self, acquisition):
         twiss = acquisition.twiss
-        dispersion = self.dispersion_measurement.read(acquisition)
-        tunes = self.tune_measurement.read(acquisition)
+        dispersion_reading = self.dispersion_measurement.read(acquisition)
+        tune_reading = self.tune_measurement.read(acquisition)
         data = dict(name=twiss.name.copy(), f1001=twiss.f1001.copy(), f1010=twiss.f1010.copy(),
-            c_minus=float(twiss.c_minus), dy=dispersion.dy.copy(), qx=tunes.qx, qy=tunes.qy,
-            uncertainty=dict(f1001=0., f1010=0., c_minus=0., dy=dispersion.uncertainty['dy'],
-                             qx=tunes.uncertainty['qx'], qy=tunes.uncertainty['qy']))
+            c_minus=float(twiss.c_minus), dy=dispersion_reading.dy.copy(), qx=tune_reading.qx, qy=tune_reading.qy,
+            uncertainty=dict(f1001=0., f1010=0., c_minus=0., dy=dispersion_reading.uncertainty['dy'],
+                             qx=tune_reading.uncertainty['qx'], qy=tune_reading.uncertainty['qy']))
         # The hooks update the complex columns in place, so these views follow the noise.
         columns = ['name', 'f1001', 'f1010', 'dy'] + self.add_rdt_views(data)
         return xt.Table(data, col_names=columns)
 
-    def _apply_noise(self, measured):
+    def _apply_noise(self, reading):
         for name in ('f1001', 'f1010'):
             if self.rdt_noise_std:
                 noise = self.rng.normal(scale=self.rdt_noise_std / np.sqrt(2),
-                                        size=(2, len(measured[name])))
-                measured[name] += noise[0] + 1j * noise[1]
-            measured.uncertainty[name] = self.rdt_noise_std
+                                        size=(2, len(reading[name])))
+                reading[name] += noise[0] + 1j * noise[1]
+            reading.uncertainty[name] = self.rdt_noise_std
 
 
 def coupling_response(optimizer, optics):
@@ -169,7 +169,7 @@ def coupling_response(optimizer, optics):
             raise ValueError(f'Expected a linear coupling target at a BPM, got {target.tar}')
         observations.append(target.tar[1])
     observations = list(dict.fromkeys(observations))
-    derivatives = skew_quadrupole_derivatives(optimizer.reference, sources, observations)
+    derivatives = skew_quadrupole_derivatives(optimizer.reference_twiss, sources, observations)
     rows = {(key, name): row for key, block in derivatives.items()
             for name, row in zip(observations, block, strict=True)}
     try:
@@ -178,54 +178,54 @@ def coupling_response(optimizer, optics):
         raise ValueError(f'No analytical skew quadrupole response for {exc}') from exc
 
 
-def compute_metrics(optimizer, tw, **fit_options):
+def compute_metrics(optimizer, reading, **fit_options):
     """Report physical errors, adding the fit score for a correction trial."""
-    reference = optimizer.reference
+    reference_twiss = optimizer.reference_twiss
     coupling_indices = optimizer.coupling_indices
-    f1001 = tw['f1001'] - reference['f1001']
-    f1010 = tw['f1010'] - reference['f1010']
-    dy = tw.dy - reference.dy
+    f1001 = reading['f1001'] - reference_twiss['f1001']
+    f1010 = reading['f1010'] - reference_twiss['f1010']
+    dy = reading.dy - reference_twiss.dy
     metrics = dict(
         coupling_rms=np.array([np.sqrt(np.mean(np.abs(f1001[coupling_indices])**2)),
                                np.sqrt(np.mean(np.abs(f1010[coupling_indices])**2))]),
-        c_minus=float(tw.c_minus),
+        c_minus=float(reading.c_minus),
         dy_rms=float(np.sqrt(np.mean(dy[coupling_indices]**2))),
     )
     # The combined goal only needs diagnostics and can skip the Xdeps evaluation.
     if fit_options:
-        metrics.update(qx=float(tw.qx), qy=float(tw.qy),
-                       objective=optimizer.objective(tw, **fit_options))
+        metrics.update(qx=float(reading.qx), qy=float(reading.qy),
+                       objective=optimizer.objective(reading, **fit_options))
     return metrics
 
 
-def goal(optimizer, tw, *, metrics=None):
+def goal(optimizer, reading, *, metrics=None):
     if metrics is None:
-        metrics = optimizer.compute_metrics(tw)
+        metrics = optimizer.compute_metrics(reading)
     return bool(abs(metrics['c_minus']) < optimizer.c_minus_tol
                 and metrics['dy_rms'] < optimizer.dy_rms_tol)
 
 
-def print_metrics(optimizer, tw, *, log=print):
-    m = optimizer.compute_metrics(tw)
+def print_metrics(optimizer, reading, *, log=print):
+    m = optimizer.compute_metrics(reading)
     log('Coupling: RDT RMS', m['coupling_rms'], '|C-|', abs(m['c_minus']),
         'Dy RMS [mm]', 1e3 * m['dy_rms'])
 
 
-def validate_reading(measured):
-    if not np.all(np.isfinite([measured.qx, measured.qy, measured.c_minus])):
+def validate_reading(reading):
+    if not np.all(np.isfinite([reading.qx, reading.qy, reading.c_minus])):
         raise ValueError('Non-finite tunes or coupling')
 
 
-def prepare_fit(optimizer, measured):
+def prepare_fit(optimizer, reading):
     """Rescale only RDT errors for the fit. Keep the original reading for acceptance."""
     if not optimizer.settings.rescale_tunes:
-        return measured
-    reference = optimizer.reference_measurement
+        return reading
+    reference_reading = optimizer.reference_reading
     # Assigning a column on a shallow Table copy writes into the original array.
-    scaled = dict(measured.items())
+    scaled = dict(reading.items())
     for key, sign in (('f1001', -1), ('f1010', 1)):
-        current = 1 - np.exp(2j * np.pi * (measured.qx + sign * measured.qy))
-        nominal = 1 - np.exp(2j * np.pi * (reference.qx + sign * reference.qy))
-        scaled[key] = reference[key] + (current / nominal) * (measured[key] - reference[key])
+        current = 1 - np.exp(2j * np.pi * (reading.qx + sign * reading.qy))
+        nominal = 1 - np.exp(2j * np.pi * (reference_reading.qx + sign * reference_reading.qy))
+        scaled[key] = reference_reading[key] + (current / nominal) * (reading[key] - reference_reading[key])
     CouplingMeasurement.add_rdt_views(scaled)
-    return xt.Table(scaled, col_names=measured.cols.names)
+    return xt.Table(scaled, col_names=reading.cols.names)

@@ -301,7 +301,7 @@ def test_coupling_baseline_rejects_nonfinite_tune_before_solving(coupling_respon
     correction = build_correction(module, line, reference)
     measured = correction.measurement.from_twiss(evaluate())
     measured['qx'] = np.nan
-    result = correction.correct(measured=measured, max_iterations=1, gains=(1.,))
+    result = correction.correct(reading=measured, max_iterations=1, gains=(1.,))
     assert result.report['status'] == 'not_ready'
     assert result.report['error'] == 'Non-finite tunes or coupling'
     assert result.report['iterations_attempted'] == 0

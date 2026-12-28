@@ -102,7 +102,7 @@ def test_relative_orbit_and_absolute_readiness_use_the_same_reading(orbit_proble
     settings = copy(module.DEFAULT_ORBIT_CORR_SETTINGS)
     settings.corrector_weight = 3.
     opts = [module.build_orbit_corr_optimizer(line, reference, plane=p, settings=settings,
-            measurement=measurement, orbit=initial, target_orbit=initial.rows[::-1]) for p in 'xy']
+            measurement=measurement, orbit_reading=initial, target_orbit_reading=initial.rows[::-1]) for p in 'xy']
     correction = OrbitCorrection(line, optimizers=opts, measurement=measurement)
     state = correction.state_from_orbit(initial)
     assert state.target_met and state.scaled_bpm_sum_squared == 0.
@@ -122,7 +122,7 @@ def test_orbit_target_uses_monitor_names_for_direction_and_goal(orbit_problem):
     line['dx'] = 0.
     current = measurement.from_twiss(reference)
     opt = module.build_orbit_corr_optimizer(line, reference, plane='x',
-        measurement=measurement, orbit=current, target_orbit=initial.rows[::-1])
+        measurement=measurement, orbit_reading=current, target_orbit_reading=initial.rows[::-1])
     assert opt.goal(initial)
     assert not opt.goal(current)
     assert opt.compute_metrics(current)['orbit_x_rms'] == pytest.approx(1e-4)
@@ -139,7 +139,7 @@ def test_shared_solve_matches_augmented_lstsq_and_reuses_svd(orbit_problem, monk
     settings = copy(module.DEFAULT_ORBIT_CORR_SETTINGS)
     settings.corrector_weight = weight
     optimizers = [module.build_orbit_corr_optimizer(line, reference, plane=plane,
-                  measurement=measurement, orbit=orbit, settings=settings) for plane in 'xy']
+                  measurement=measurement, orbit_reading=orbit, settings=settings) for plane in 'xy']
     expected = []
     for opt in optimizers:
         response = module.orbit_response(reference, opt.monitor_names,
@@ -186,13 +186,13 @@ def test_strength_penalty_removes_invisible_existing_kicks(orbit_problem):
     line['trim_h0'], line['trim_h_duplicate'] = 1e-4, -1e-4
     orbit = measurement.run()
     opt = module.build_orbit_corr_optimizer(line, reference, plane='x',
-                                            measurement=measurement, orbit=orbit)
+                                            measurement=measurement, orbit_reading=orbit)
     opt.run_lstsq(action_results={measurement: orbit})
     np.testing.assert_allclose(line.get(['trim_h0', 'trim_h_duplicate']), [1e-4, -1e-4], atol=1e-14)
     settings = copy(module.DEFAULT_ORBIT_CORR_SETTINGS)
     settings.corrector_weight = 1.
     opt = module.build_orbit_corr_optimizer(line, reference, plane='x', settings=settings,
-                                            measurement=measurement, orbit=orbit)
+                                            measurement=measurement, orbit_reading=orbit)
     opt.run_lstsq(action_results={measurement: orbit})
     np.testing.assert_allclose(line.get(opt.knob_names), 0., atol=1e-13)
     assert opt.goal(measurement.run())
@@ -202,7 +202,7 @@ def test_invalid_readings_fail_before_changing_controls(orbit_problem):
     module, line, reference, measurement = orbit_problem
     orbit = measurement.run()
     opt = module.build_orbit_corr_optimizer(line, reference, plane='x',
-                                            measurement=measurement, orbit=orbit)
+                                            measurement=measurement, orbit_reading=orbit)
     before = line.get(opt.knob_names)
     orbit.bx[0] = np.nan
     assert not opt.goal(orbit)
@@ -250,7 +250,7 @@ def test_orbit_fit_follows_target_and_vary_order(orbit_problem, monkeypatch):
 
     def build(**kwargs):
         return module.build_orbit_corr_optimizer(line, reference, plane='x', settings=settings,
-            measurement=measurement, orbit=orbit, **kwargs)
+            measurement=measurement, orbit_reading=orbit, **kwargs)
 
     original = build().response.to_dict(include_svd=True)
 

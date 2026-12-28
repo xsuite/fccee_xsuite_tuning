@@ -38,7 +38,7 @@ class ChromaticOpticsCorrection(Correction):
     default_gains = IP_GAINS
 
     def __init__(self, line, reference, feedback, settings, ip_settings, spec=None, *,
-                 initial_off=None, nominal=False):
+                 incoming_off_momentum_twiss=None, nominal=False):
         from ip_references import chromatic_response_spec
 
         self.line, self.reference, self.orbit_tune_feedback = line, reference, feedback
@@ -46,38 +46,105 @@ class ChromaticOpticsCorrection(Correction):
         self.momentum_offsets = tuple(settings.momentum_offsets)
 
         # Vary the normal IR quadrupoles from Q0 through Q20.
-        self.vary = build_chromatic_optics_vary(line, reference.twiss)
+        optics = line.metadata['correction_knobs']['optics']
+        reference_twiss = reference.twiss
+        self.vary = []
+        for knob, magnet in zip(optics['knobs'], optics['quadrupoles'], strict=True):
+            if re.fullmatch(r'q[fd](?:0[ab]|1[abcd]|[2-9]|1\d|20)[lr]\.\d+\.p', magnet):
+                beta = max(reference_twiss['betx', magnet], reference_twiss['bety', magnet])
+                scale = 1e-3 / (float(line[magnet].length) * beta)
+                self.vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
         self.knobs = [v.name for v in self.vary]
-        measurement = self.measurement = MultiMomentumMeasurement(
-            line, reference, feedback, offsets=self.momentum_offsets, knobs=self.knobs,
-            nominal=nominal, initial_off=initial_off)
-        self.reference_optics = measurement.reference_optics
-        self.retain_initial(measurement.initial)
 
-        self.targets, self.constraints = [], []
-        for delta in (0., *self.momentum_offsets):
-            targets, constraints = self._targets_and_constraints_at_momentum(delta)
-            self.targets.extend(targets)
-            self.constraints.extend(constraints)
+        measurement = self.measurement = MultiMomentumMeasurement(
+            line, reference, feedback, offsets=self.momentum_offsets, knobs=self.knobs)
+
+        # Reuse the skew correction's offset tables when available.
+        acquisition = measurement.scan(
+            feedback.incoming_twiss, off_momentum_twiss=incoming_off_momentum_twiss, ideal=nominal)
+        self.retain_initial(measurement.read(acquisition))
+        if nominal:
+            reference.off_momentum_twiss = self.initial_reading.off_momentum_twiss
+            self.reference_reading = self.initial_reading
+        else:
+            self.reference_reading = measurement.read_reference()
+
+        target = measurement.target
+        bpm, norm = reference.bpm_indices, reference.bpm_norm
+
+        # On momentum, preserve the incoming orbit, waist, dispersion, phases and coupling.
+        on_momentum_reading = self.initial_reading[0.]
+        dx = target(lambda reading: reading[0.].dx[bpm], 'preserve', weight=1/(.0002*norm), tag='on_dx')
+        self.targets = [
+            *on_momentum_targets(measurement, match_ip=False),
+            target(lambda reading: [reading[0.].c_minus_re_0, reading[0.].c_minus_im_0],
+                   'preserve', weight=1/3e-4, tag='global_cminus'),
+            dx,
+        ]
+        by_tag = {t.tag: t for t in self.targets}
+        self.constraints = ip_constraints(
+            reference, by_tag, ip_settings, optics_settings=settings, on_momentum_reading=on_momentum_reading)
+        self.constraints.append(Constraint.rms(
+            dx, center=on_momentum_reading.dx[bpm], limit=settings.on_dx_change_rms_m, tag=dx.tag))
+        for plane in ('mux', 'muy'):
+            phase = by_tag['bpm_'+plane]
+            self.constraints.append(Constraint.rms(
+                phase, center=on_momentum_reading[plane][bpm], limit=settings.on_phase_change_rms, tag=phase.tag))
+
+        # Off momentum, restore design phase advances, Dx and tunes.
+        for d in self.momentum_offsets:
+            reference_reading = self.reference_reading[d]
+            initial_reading = self.initial_reading[d]
+            prefix = f'off_{d:+.4f}_'
+            self.targets.extend([
+                target(lambda reading, d=d: reading[d].dmux[bpm], reference_reading.dmux[bpm],
+                       weight=1/(1e-3*norm), tag=prefix+'phase_x'),
+                target(lambda reading, d=d: reading[d].dmuy[bpm], reference_reading.dmuy[bpm],
+                       weight=1/(1e-3*norm), tag=prefix+'phase_y'),
+                target(lambda reading, d=d: reading[d].dx[bpm], reference_reading.dx[bpm],
+                       weight=1/(.01*norm), tag=prefix+'dx'),
+                target(lambda reading, d=d: [reading[d].qx, reading[d].qy],
+                       [reference_reading.qx, reference_reading.qy], weight=1/.003, tag=prefix+'tunes'),
+            ])
+
+            # Constraint-only rows retain their numerical scales and contribute no cost.
+            cminus = target(lambda reading, d=d: [reading[d].c_minus_re_0, reading[d].c_minus_im_0],
+                            value=None, weight=1/.001, tag=prefix+'cminus')
+            c_limit = max(ip_settings.c_minus_tolerance, settings.off_coupling_growth * float(initial_reading.c_minus))
+            self.constraints.append(Constraint.norm(cminus, limit=c_limit, tag=cminus.tag))
+
+            dy = target(lambda reading, d=d: reading[d].dy[bpm], value=None, weight=1/(.003*norm), tag=prefix+'dy')
+            dy_limit = max(settings.off_dy_floor_m, settings.off_dy_growth * rms(initial_reading.dy[bpm]))
+            self.constraints.append(Constraint.rms(dy, limit=dy_limit, tag=dy.tag))
+
+            # Predict log beta. The measured trial checks relative beta error directly.
+            for key in ('betx', 'bety'):
+                beta = target(lambda reading, d=d, k=key: np.log(reading[d][k][bpm]),
+                              value=None, weight=1/(.01*norm), tag=prefix+'log_'+key)
+                error = np.log(initial_reading[key][bpm] / reference_reading[key][bpm])
+                radius = max(settings.off_beta_error_floor * norm,
+                             settings.off_beta_error_growth * np.linalg.norm(error))
+                self.constraints.append(Constraint.norm(
+                    beta, center=np.log(reference_reading[key][bpm]), limit=radius, tag=beta.tag))
 
         self.optimizer = CorrectionOptimizer(
-            line=line, name='Chromatic optics', reference_twiss=self.initial[0.], settings=settings,
+            line=line, name='Chromatic optics', reference_twiss=self.initial_reading.twiss, settings=settings,
             vary=self.vary, targets=self.targets, constraints=self.constraints,
-            action_results={measurement: self.initial},
-            goal=lambda opt, measured: not self.check_goals(measured),
-            compute_metrics=lambda opt, measured: self.metrics(measured))
+            action_results={measurement: self.initial_reading},
+            goal=lambda opt, reading: not self.check_goals(reading),
+            compute_metrics=lambda opt, reading: self.metrics(reading))
         self.spec = chromatic_response_spec(self, 'chromatic_optics', spec)
 
     def correct(self, *, report=None):
         """Repeat constrained steps until no gain gives an acceptable improvement."""
         self._reset_iterations()
         self.retain(self.measure())  # Refresh feedback without changing the entry limits.
-        initial_cost = self.retained_objective = self.objective(self.measured)
-        self.retained_metrics = self.metrics(self.measured)
+        initial_cost = self.retained_objective = self.objective(self.retained_reading)
+        self.retained_metrics = self.metrics(self.retained_reading)
 
         for iteration in range(self.settings.max_iterations):
             self.iterations_attempted += 1
-            self.direction, solver = self.correction_direction(self.measured, return_info=True)
+            self.direction, solver = self.correction_direction(self.retained_reading, return_info=True)
             if self.direction is None:
                 self.restore()
                 accepted, trials = False, []
@@ -88,10 +155,10 @@ class ChromaticOpticsCorrection(Correction):
 
             if accepted:
                 self.accepted_steps += 1
+            failures = trials[-1]['failures'] if accepted else self.check_goals(self.retained_reading)
             row = dict(iteration=iteration, accepted=accepted, accepted_steps=self.accepted_steps,
                        objective=self.retained_objective, metrics=self.retained_metrics,
-                       solver=solver, trials=trials,
-                       acceptance_failures=trials[-1]['failures'] if accepted else self.check_goals(self.measured))
+                       solver=solver, trials=trials, acceptance_failures=failures)
             self.history.append(row)
             if report is not None:
                 report(row)
@@ -101,22 +168,22 @@ class ChromaticOpticsCorrection(Correction):
 
         return self._result(initial_cost, 'iteration_limit')
 
-    def is_accepted(self, candidate, measured, *, current_cost=None, return_info=False):
+    def is_accepted(self, candidate_reading, reading, *, current_cost=None, return_info=False):
         """Keep a cheaper candidate only if its measured optics pass every check."""
         if current_cost is None:
-            current_cost = self.objective(measured)
-        failures = self.check_goals(candidate)
-        cost = self.objective(candidate)
+            current_cost = self.objective(reading)
+        failures = self.check_goals(candidate_reading)
+        cost = self.objective(candidate_reading)
         accepted = bool(np.isfinite(cost) and cost < current_cost and not failures)
         if return_info:
-            return accepted, dict(objective=cost, metrics=self.metrics(candidate), failures=failures)
+            return accepted, dict(objective=cost, metrics=self.metrics(candidate_reading), failures=failures)
         return accepted
 
-    def correction_direction(self, measured, *, return_info=False):
+    def correction_direction(self, reading, *, return_info=False):
         """Limit the proposed change to 20 Vary weights per quadrupole."""
         step, info = self.optimizer.compute_constrained_lstsq_step(
-            action_results=[measured], max_scaled_step=20., return_info=True,
-            **self._fit_options(measured))
+            action_results=[reading], max_scaled_step=20., return_info=True,
+            **self._fit_options(reading))
         if not info['success'] or step is None:
             if return_info:
                 return None, info
@@ -125,68 +192,12 @@ class ChromaticOpticsCorrection(Correction):
             raise ValueError('Non-finite correction direction')
         return (step, info) if return_info else step
 
-    # The same fit defines nominal probes and live correction.
-
-    def _targets_and_constraints_at_momentum(self, d):
-        """Declare objectives and prediction limits together for one measured table."""
-        target = self.measurement.target
-        bpm, norm = self.reference.bpm_indices, self.reference.bpm_norm
-        incoming = self.initial[d]
-        cfg = self.settings
-
-        if d == 0.:
-            # Preserve the incoming orbit, waist, dispersion, phases and coupling.
-            dx = target(lambda m: m[0.].dx[bpm], 'preserve', weight=1/(.0002*norm), tag='on_dx')
-            targets = [
-                *on_momentum_targets(self.measurement, match_ip=False),
-                target(lambda m: [m[0.].c_minus_re_0, m[0.].c_minus_im_0],
-                       'preserve', weight=1/3e-4, tag='global_cminus'),
-                dx,
-            ]
-            by_tag = {t.tag: t for t in targets}
-            limits = ip_constraints(self.measurement, by_tag, self.ip_settings, optics=cfg)
-            limits.append(Constraint.rms(dx, center=incoming.dx[bpm], limit=cfg.on_dx_change_rms_m, tag=dx.tag))
-            for plane in ('mux', 'muy'):
-                phase = by_tag['bpm_'+plane]
-                limits.append(Constraint.rms(phase, center=incoming[plane][bpm],
-                                             limit=cfg.on_phase_change_rms, tag=phase.tag))
-            return targets, limits
-
-        # At each nonzero offset restore phase advances, horizontal dispersion and tunes.
-        ref = self.reference_optics[d]
-        prefix = f'off_{d:+.4f}_'
-        targets = [
-            target(lambda m: m[d].dmux[bpm], ref.dmux[bpm], weight=1/(1e-3*norm), tag=prefix+'phase_x'),
-            target(lambda m: m[d].dmuy[bpm], ref.dmuy[bpm], weight=1/(1e-3*norm), tag=prefix+'phase_y'),
-            target(lambda m: m[d].dx[bpm], ref.dx[bpm], weight=1/(.01*norm), tag=prefix+'dx'),
-            target(lambda m: [m[d].qx, m[d].qy], [ref.qx, ref.qy], weight=1/.003, tag=prefix+'tunes'),
-        ]
-
-        # Constraint-only rows retain their numerical scales and contribute no cost.
-        cminus = target(lambda m: [m[d].c_minus_re_0, m[d].c_minus_im_0],
-                        value=None, weight=1/.001, tag=prefix+'cminus')
-        c_limit = max(self.ip_settings.c_minus_tolerance, cfg.off_coupling_growth * float(incoming.c_minus))
-        limits = [Constraint.norm(cminus, limit=c_limit, tag=cminus.tag)]
-
-        dy = target(lambda m: m[d].dy[bpm], value=None, weight=1/(.003*norm), tag=prefix+'dy')
-        dy_limit = max(cfg.off_dy_floor_m, cfg.off_dy_growth * rms(incoming.dy[bpm]))
-        limits.append(Constraint.rms(dy, limit=dy_limit, tag=dy.tag))
-
-        # Predict log beta. The measured trial checks relative beta error directly.
-        for key in ('betx', 'bety'):
-            beta = target(lambda m, k=key: np.log(m[d][k][bpm]),
-                          value=None, weight=1/(.01*norm), tag=prefix+'log_'+key)
-            error = np.log(incoming[key][bpm] / ref[key][bpm])
-            radius = max(cfg.off_beta_error_floor * norm, cfg.off_beta_error_growth * np.linalg.norm(error))
-            limits.append(Constraint.norm(beta, center=np.log(ref[key][bpm]), limit=radius, tag=beta.tag))
-        return targets, limits
-
     # Checks on the measured machine
 
-    def check_goals(self, measured=None):
+    def check_goals(self, reading=None):
         """Check changes from entry and reject new or worsening IP violations."""
-        measured = self.measured if measured is None else measured
-        metrics = self.metrics(measured)
+        reading = self.retained_reading if reading is None else reading
+        metrics = self.metrics(reading)
         issues = self.preservation_issues(metrics)
         issues.extend(regressions(self.incoming_ip_issues, self.ip_issues(metrics)))
 
@@ -194,12 +205,12 @@ class ChromaticOpticsCorrection(Correction):
         feedback = self.feedback
         if metrics['tune_change'] > feedback.settings.tune_tolerance:
             issues.append(_issue('inner_tune_error', metrics['tune_change'], feedback.settings.tune_tolerance))
-        orbit = max(feedback.errors(measured[0.]).values())
+        orbit = max(feedback.errors(reading[0.]).values())
         if orbit > feedback.settings.orbit_tolerance_m:
             issues.append(_issue('inner_orbit_rms_m', orbit, feedback.settings.orbit_tolerance_m))
         for d in self.momentum_offsets:
-            ref = self.reference_optics[d]
-            shifts = [abs(measured[d][k] - ref[k]) for k in ('qx', 'qy')]
+            reference_reading = self.reference_reading[d]
+            shifts = [abs(reading[d][k] - reference_reading[k]) for k in ('qx', 'qy')]
             if not all(shift < .5 for shift in shifts):
                 issues.append(_issue('mode_tune_change', np.max(shifts), .5, d))
         return issues
@@ -222,14 +233,15 @@ class ChromaticOpticsCorrection(Correction):
 
         # C- and Dy use the solver limits. Measure relative beta error directly,
         # since only the prediction uses log beta.
-        initial = self.metrics(self.initial)['off_momentum']
+        initial_metrics = self.metrics(self.initial_reading)['off_momentum']
         limits = self.optimizer.constraints
         for d in self.momentum_offsets:
-            base, row = initial[f'{d:+.4f}'], metrics['off_momentum'][f'{d:+.4f}']
+            initial_row, row = initial_metrics[f'{d:+.4f}'], metrics['off_momentum'][f'{d:+.4f}']
             check('off_c_minus_growth', row['c_minus'], limits[f'off_{d:+.4f}_cminus'].limit, d)
             check('off_dy_growth', row['dy_rms_m'], limits[f'off_{d:+.4f}_dy'].limit, d)
             for key in ('betx', 'bety'):
-                limit = max(settings.off_beta_error_floor, settings.off_beta_error_growth * base['beta_error_rms'][key])
+                limit = max(settings.off_beta_error_floor,
+                            settings.off_beta_error_growth * initial_row['beta_error_rms'][key])
                 check(f'off_{key}_growth', row['beta_error_rms'][key], limit, d)
         return issues
 
@@ -237,78 +249,82 @@ class ChromaticOpticsCorrection(Correction):
         """Absolute IP misses, including any already present at the start of this stage."""
         return target_issues('chromatic_optics', metrics, self.ip_settings, self.skew_settings, self.waist)
 
-    def metrics(self, measured=None):
-        measured = self.measured if measured is None else measured
-        if measured.metrics is not None:
-            return measured.metrics
+    def metrics(self, reading=None):
+        reading = self.retained_reading if reading is None else reading
+        if reading.metrics is not None:
+            return reading.metrics
 
-        sync, base, bpm = measured[0.], self.initial[0.], self.reference.bpm_indices
-        metrics = chromatic_metrics(measured, self.reference, self.reference_optics)
+        bpm = self.reference.bpm_indices
+        on_momentum = reading[0.]
+        initial_on_momentum = self.initial_reading[0.]
+        metrics = chromatic_metrics(reading, self.reference, self.reference_reading)
         metrics.update(
-            tune_change=float(max(abs(sync.qx-base.qx), abs(sync.qy-base.qy))),
-            beta_change_rms={k: rms(sync[k][bpm]/base[k][bpm]-1) for k in ('betx', 'bety')},
-            dx_change_rms_m=rms(sync.dx[bpm]-base.dx[bpm]),
-            phase_change_rms={p: rms(sync['dmu'+p][bpm]-base['dmu'+p][bpm]) for p in 'xy'},
-            orbit_change_rms_m={p: rms(sync[p][bpm]-base[p][bpm]) for p in 'xy'})
+            tune_change=float(max(abs(on_momentum.qx - initial_on_momentum.qx),
+                                  abs(on_momentum.qy - initial_on_momentum.qy))),
+            beta_change_rms={k: rms(on_momentum[k][bpm]/initial_on_momentum[k][bpm]-1) for k in ('betx', 'bety')},
+            dx_change_rms_m=rms(on_momentum.dx[bpm]-initial_on_momentum.dx[bpm]),
+            phase_change_rms={p: rms(on_momentum['dmu'+p][bpm]-initial_on_momentum['dmu'+p][bpm]) for p in 'xy'},
+            orbit_change_rms_m={p: rms(on_momentum[p][bpm]-initial_on_momentum[p][bpm]) for p in 'xy'})
         for d in self.momentum_offsets:
-            ref = self.reference_optics[d]
-            tw = measured[d]
+            reference_reading = self.reference_reading[d]
+            offset_reading = reading[d]
             metrics['off_momentum'][f'{d:+.4f}'].update(
-                phase_error_rms={p: rms(tw['dmu'+p][bpm]-ref['dmu'+p][bpm]) for p in 'xy'},
-                dx_error_rms_m=rms(tw.dx[bpm]-ref.dx[bpm]),
-                tune_errors=[float(tw.qx-ref.qx), float(tw.qy-ref.qy)])
-        measured.metrics = metrics
+                phase_error_rms={p: rms(offset_reading['dmu'+p][bpm]-reference_reading['dmu'+p][bpm]) for p in 'xy'},
+                dx_error_rms_m=rms(offset_reading.dx[bpm]-reference_reading.dx[bpm]),
+                tune_errors=[float(offset_reading.qx - reference_reading.qx),
+                             float(offset_reading.qy - reference_reading.qy)])
+        reading.metrics = metrics
         return metrics
 
     # Independent checks of the input and saved candidate
 
     def validate_input(self, report):
         """The incoming machine must remain a valid fallback if the fit stalls."""
-        report['before'] = self.metrics(self.initial)
-        report['input_validation'] = self.validation_grid(self.initial)
+        report['before'] = self.metrics(self.initial_reading)
+        report['input_validation'] = self.validation_grid(self.initial_reading)
         for offset, row in report['input_validation'].items():
             if 'error' in row:
                 raise ValueError(f"Invalid input optics at {offset}: {row['error']}")
         report['issues'] = self.incoming_ip_issues
         report['warnings'] = warning_issues(report['issues'])
         report['targets_met'] = not report['issues']
-        failures = self.check_goals(self.initial)
+        failures = self.check_goals(self.initial_reading)
         if failures:
             messages = [optics_failure_message(issue) for issue in failures]
             raise ValueError(f'Invalid joint input: {messages}')
-        report['initial_objective'] = self.objective(self.initial)
+        report['initial_objective'] = self.objective(self.initial_reading)
         if not np.isfinite(report['initial_objective']):
             raise ValueError('Nonfinite input objective')
 
-    def validate_checkpoint(self, candidate):
+    def validate_checkpoint(self, checkpoint_path):
         """Check the serialized candidate on an independent line with its saved taper."""
-        measured = self.measurement.measure_checkpoint(candidate)
-        failures = self.check_goals(measured)
-        final = self.objective(measured)
+        reloaded_reading = self.measurement.measure_checkpoint(checkpoint_path)
+        failures = self.check_goals(reloaded_reading)
+        final = self.objective(reloaded_reading)
         if not np.isfinite(final) or final >= self.result['initial_objective']:
             failures.append(_issue('objective', final, self.result['initial_objective']))
-        actual = self.metrics(measured)
+        actual = self.metrics(reloaded_reading)
         stages = {name: self.ip_settings.targets_met(name, actual)
                   for name in ('waist', 'chromatic_dy_and_coupling')}
         grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
-                for key, row in self.validation_grid(measured).items()]
+                for key, row in self.validation_grid(reloaded_reading).items()]
         failures.extend(_issue('invalid_optics', row['error'], None, row['offset']) for row in grid if 'error' in row)
         return dict(validation=grid, ip_targets_met=stages, metrics=actual,
                     objective=final, failures=failures)
 
-    def validation_grid(self, measured=None):
+    def validation_grid(self, reading=None):
         """Solve extra offsets while the source line is still at the measured settings."""
-        measured = self.measured if measured is None else measured
+        reading = self.retained_reading if reading is None else reading
         rows = {}
         for d in self.settings.validation_offsets:
             try:
-                tw = self.measurement.validation_twiss(measured, d)
-                if not all(abs(tw[k] - measured.twiss[k]) < .5 for k in ('qx', 'qy')):
+                twiss = self.measurement.validation_twiss(reading, d)
+                if not all(abs(twiss[k] - reading.twiss[k]) < .5 for k in ('qx', 'qy')):
                     raise ValueError('Inconsistent tunes')
-                if not np.isfinite([tw.c_minus, *tw.dy[self.reference.bpm_indices]]).all():
+                if not np.isfinite([twiss.c_minus, *twiss.dy[self.reference.bpm_indices]]).all():
                     raise ValueError('Nonfinite coupling or dispersion')
-                rows[f'{d:+.4f}'] = dict(qx=tw.qx, qy=tw.qy, c_minus=tw.c_minus,
-                                          dy_rms_m=rms(tw.dy[self.reference.bpm_indices]))
+                rows[f'{d:+.4f}'] = dict(qx=twiss.qx, qy=twiss.qy, c_minus=twiss.c_minus,
+                                          dy_rms_m=rms(twiss.dy[self.reference.bpm_indices]))
             except (RuntimeError, ValueError, xt.twiss.ClosedOrbitSearchError) as error:
                 rows[f'{d:+.4f}'] = dict(error=repr(error))
         return rows
@@ -327,28 +343,17 @@ class ChromaticOpticsCorrection(Correction):
 
 
 def build_chromatic_optics_correction(line, reference, feedback, settings, ip_settings, *,
-                                     response, spec, waist, skew_settings, initial_off=None):
+                                     response, spec, waist, skew_settings, incoming_off_momentum_twiss=None):
     """Bind the nominal response and the guards from the preceding IP stages."""
     correction = ChromaticOpticsCorrection(
-        line, reference, feedback, settings, ip_settings, spec, initial_off=initial_off)
+        line, reference, feedback, settings, ip_settings, spec,
+        incoming_off_momentum_twiss=incoming_off_momentum_twiss)
     correction.waist = waist
     correction.skew_settings = skew_settings
     correction.incoming_ip_issues = correction.ip_issues(correction.metrics())
 
     correction.optimizer.set_response(response['matrix'])
     return correction
-
-
-def build_chromatic_optics_vary(line, reference):
-    """Select IR quadrupoles and set their physical probe steps."""
-    optics = line.metadata['correction_knobs']['optics']
-    vary = []
-    for knob, magnet in zip(optics['knobs'], optics['quadrupoles'], strict=True):
-        if re.fullmatch(r'q[fd](?:0[ab]|1[abcd]|[2-9]|1\d|20)[lr]\.\d+\.p', magnet):
-            beta = max(reference['betx', magnet], reference['bety', magnet])
-            scale = 1e-3 / (float(line[magnet].length) * beta)
-            vary.append(xt.Vary(knob, weight=scale, step=.25*scale))
-    return vary
 
 
 def _issue(observable, value, limit, delta=0.):

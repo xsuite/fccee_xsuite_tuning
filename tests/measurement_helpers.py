@@ -44,24 +44,24 @@ class SyntheticMeasurement(Measurement):
 
 
 class SyntheticOrbitCorrection(SimpleNamespace):
-    measured = None
+    retained_reading = None
 
     def snapshot(self):
-        return self.measured
+        return self.retained_reading
 
     def restore_snapshot(self, state):
-        self.measured = state
+        self.retained_reading = state
 
 
 class SyntheticIPFeedback(SimpleNamespace):
-    measured = None
+    retained_reading = None
 
     @property
     def knob_names(self):
         return self.names
 
     def snapshot(self):
-        return self.measured
+        return self.retained_reading
 
     def restore(self, state):
-        self.measured = state
+        self.retained_reading = state

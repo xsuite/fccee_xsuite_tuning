@@ -60,25 +60,25 @@ class CorrectionOptimizer(OptimizeLine):
             self.n_objectives = int(starts[len(objectives)])
             positions = {target: i for i, target in enumerate(rows)}
             self.constraints = Constraints(c.bind(positions, self.targets, starts) for c in constraints)
-        self.reference = reference_twiss
+        self.reference_twiss = reference_twiss
         self.settings = settings
         self.compute_metrics = partial(compute_metrics, self)
         self.goal = partial(goal, self)
         if print_metrics is not None:
             self.print_metrics = partial(print_metrics, self)
 
-    def response_values(self, measured):
+    def response_values(self, reading):
         """Read physical response rows from a saved scan without touching the machine."""
         action, = self.actions
-        data = {action: measured}
+        data = {action: reading}
         return flatten([t.eval(data) for t in self.targets], self._err._target_rows, 'reading')
 
     @_unconstrained
-    def correction_direction(self, measured, *, knob_regularization_weight=0.,
+    def correction_direction(self, reading, *, knob_regularization_weight=0.,
                              knob_regularization_target=None, knob_values=None):
         """Propose physical increments at the supplied or current knob values."""
         return self.compute_lstsq_step(
-            action_results=[measured],
+            action_results=[reading],
             knob_values=knob_values,
             knob_regularization_weight=knob_regularization_weight,
             knob_regularization_target=knob_regularization_target)
@@ -113,9 +113,9 @@ class CorrectionOptimizer(OptimizeLine):
             raise ValueError('Nonfinite measurement or residual')
         return values, residual
 
-    def weighted_residual(self, measured, *, knob_values=None):
+    def weighted_residual(self, reading, *, knob_values=None):
         """Return the objective rows for a retained measurement without rerunning feedback."""
-        _, residual = self._read_snapshot([measured], knob_values=knob_values)
+        _, residual = self._read_snapshot([reading], knob_values=knob_values)
         return residual[:self.n_objectives]
 
     def _knobs_and_offset(self, knob_values, weight, target):
@@ -142,7 +142,7 @@ class CorrectionOptimizer(OptimizeLine):
             raise ValueError('Expected a finite scalar or reference in full vary order')
         return knobs, self._err._knobs_to_x(knobs - reference)[active]
 
-    def objective(self, measured, *, knob_values=None, knob_regularization_weight=0.,
+    def objective(self, reading, *, knob_values=None, knob_regularization_weight=0.,
                   knob_regularization_target=None, return_residual=False):
         """Score a measurement without re-running actions or changing the line.
 
@@ -153,7 +153,7 @@ class CorrectionOptimizer(OptimizeLine):
         """
         knobs, offset = self._knobs_and_offset(
             knob_values, knob_regularization_weight, knob_regularization_target)
-        residual = self.weighted_residual(measured, knob_values=knobs)
+        residual = self.weighted_residual(reading, knob_values=knobs)
         cost = self._cost(residual, offset, knob_regularization_weight)
         return (cost, residual) if return_residual else cost
 
@@ -165,7 +165,7 @@ class CorrectionOptimizer(OptimizeLine):
         """Largest absolute knob increment in units of its Vary weight."""
         return float(np.max(np.abs(self._err._knobs_to_x(dk))))
 
-    def predicted_objective(self, measured, dk, *, knob_values=None,
+    def predicted_objective(self, reading, dk, *, knob_values=None,
                             knob_regularization_weight=0., knob_regularization_target=None,
                             return_change=False):
         """Score a physical increment using the fixed response at a saved reading.
@@ -184,7 +184,7 @@ class CorrectionOptimizer(OptimizeLine):
         active = self._err.mask_input
         if np.any(dk[~active]):
             raise ValueError('Inactive knobs must have zero increments')
-        residual = self.weighted_residual(measured, knob_values=knobs)
+        residual = self.weighted_residual(reading, knob_values=knobs)
         step = self._err._knobs_to_x(dk)
         jacobian = self._err.get_jacobian(self._err._knobs_to_x(knobs))
         delta = jacobian[:self.n_objectives] @ step
@@ -262,5 +262,5 @@ class CorrectionOptimizer(OptimizeLine):
         direction = self._err._x_to_knobs(scaled)
         return (direction, solver) if return_info else direction
 
-    def print_metrics(self, tw, *, log=print):
-        log(f'{self.name}:', self.compute_metrics(tw))
+    def print_metrics(self, reading, *, log=print):
+        log(f'{self.name}:', self.compute_metrics(reading))

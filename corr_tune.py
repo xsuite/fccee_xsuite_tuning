@@ -45,13 +45,13 @@ def install_tune_knobs(line, *, families=('kqf2', 'kqd1')):
     return knobs
 
 
-def build_tune_correction(line, reference, *, settings, measurement=None, response=None):
+def build_tune_correction(line, reference_twiss, *, settings, measurement=None, response=None):
     """Build the tune fit from a prepared response or probe the nominal families."""
     if measurement is None:
-        measurement = TuneMeasurement(line, reference=reference)
+        measurement = TuneMeasurement(line, reference_twiss=reference_twiss)
     with nominal_family_probes(line, 'tunes', response):
         optimizer = build_tune_corr_optimizer(
-            line=line, reference=reference, settings=settings, measurement=measurement, response=response)
+            line=line, reference_twiss=reference_twiss, settings=settings, measurement=measurement, response=response)
     return Correction(line, measurement=measurement, optimizer=optimizer)
 
 
@@ -64,7 +64,7 @@ def find_stable_twiss(correction, *, co_guess, tune_step=.05, require_stable=Fal
     started = perf_counter()
     logger.info('Finding full optics, scanning tune trims if needed.')
     try:
-        twiss = correction_twiss(correction.line, reference=correction.measurement.reference_twiss,
+        twiss = correction_twiss(correction.line, reference_twiss=correction.measurement.reference_twiss,
                                   chrom=False, co_guess=co_guess)
     except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
         logger.info(f'Initial full Twiss failed: {error}. Scanning tune trims.')
@@ -99,7 +99,7 @@ def scan_tunes(correction, *, co_guess, tune_step=.05):
     best_twiss, best_distance = None, np.inf
     report = dict(status='failed', tune_step=tune_step, trials=[], selected=None)
     correction._reset_iterations()
-    correction.report, correction.measured = report, None
+    correction.report, correction.retained_reading = report, None
     correction.retained_metrics = correction.retained_objective = None
     correction.orbit_tune_feedback = correction._feedback_state = None
     correction.accepted_knob_values = original
@@ -112,14 +112,14 @@ def scan_tunes(correction, *, co_guess, tune_step=.05):
             correction.line.set(correction.knobs, original + delta)
             trial = dict(tune_offset=list(offset), trim_change=delta.tolist(), success=False)
             try:
-                candidate_measurement = correction.measurement.run(co_guess=co_guess)
-                error = optimizer.compute_metrics(candidate_measurement)['tune_error']
+                candidate_reading = correction.measurement.run(co_guess=co_guess)
+                error = optimizer.compute_metrics(candidate_reading)['tune_error']
                 distance = float(np.sum(np.asarray(error)**2))
-                trial.update(success=True, tunes=[float(candidate_measurement.qx),
-                    float(candidate_measurement.qy)], tune_distance_squared=distance)
+                trial.update(success=True, tunes=[float(candidate_reading.qx),
+                    float(candidate_reading.qy)], tune_distance_squared=distance)
                 if distance < best_distance:
-                    best_twiss, best_distance = candidate_measurement.twiss, distance
-                    best_measurement = candidate_measurement
+                    best_twiss, best_distance = candidate_reading.twiss, distance
+                    best_reading = candidate_reading
                     best_values = original + delta
                     report['selected'] = len(report['trials'])
             except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as error:
@@ -134,7 +134,7 @@ def scan_tunes(correction, *, co_guess, tune_step=.05):
     finally:
         correction.line.set(correction.knobs, retained)
     if best_twiss is not None:
-        correction.retain(best_measurement)
+        correction.retain(best_reading)
     return SimpleNamespace(twiss=best_twiss, report=report)
 
 
@@ -146,16 +146,16 @@ class TuneMeasurement(Measurement):
         return xt.Table(data, col_names=['name'])
 
 
-def build_tune_corr_optimizer(line, reference, *, measurement, settings=None,
+def build_tune_corr_optimizer(line, reference_twiss, *, measurement, settings=None,
                               response=None, tune_knobs=None, tunes_only=False, **twiss_kwargs):
     """Build tune correction; response accepts a raw matrix or exported Xdeps data."""
     if settings is None:
         settings = copy(DEFAULT_TUNE_CORR_SETTINGS)
 
     # Target the reference tunes, or the incoming tunes for IP feedback.
-    measurement.reference_twiss = reference
-    target_values = measurement.from_twiss(reference, ideal=True)
-    targets = [measurement.target(key, value=target_values[key], tol=settings.tune_tol, tag=key)
+    measurement.reference_twiss = reference_twiss
+    reference_reading = measurement.from_twiss(reference_twiss, ideal=True)
+    targets = [measurement.target(key, value=reference_reading[key], tol=settings.tune_tol, tag=key)
                for key in ('qx', 'qy')]
 
     # Vary the quadrupole family trims.
@@ -165,13 +165,13 @@ def build_tune_corr_optimizer(line, reference, *, measurement, settings=None,
 
     # Build the optimizer and bind the saved or measured response.
     optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference, settings=settings,
-        action_results={measurement: target_values},
+        line=line, reference_twiss=reference_twiss, settings=settings,
+        action_results={measurement: reference_reading},
         compute_metrics=compute_metrics, goal=goal,
         print_metrics=print_metrics,
         name='tunes',
         vary=vary, targets=targets)
-    optimizer.reference_measurement = target_values
+    optimizer.reference_reading = reference_reading
     optimizer.rcond = 0.
 
     if response is None:
@@ -195,22 +195,22 @@ def build_tune_corr_optimizer(line, reference, *, measurement, settings=None,
     return optimizer
 
 
-def compute_metrics(optimizer, tw, **fit_options):
-    reference = optimizer.reference
-    tunes = np.array([tw.qx, tw.qy])
-    return dict(tunes=tunes, tune_error=tunes - np.array([reference.qx, reference.qy]),
-                objective=optimizer.objective(tw, **fit_options))
+def compute_metrics(optimizer, reading, **fit_options):
+    reference_twiss = optimizer.reference_twiss
+    tunes = np.array([reading.qx, reading.qy])
+    return dict(tunes=tunes, tune_error=tunes - np.array([reference_twiss.qx, reference_twiss.qy]),
+                objective=optimizer.objective(reading, **fit_options))
 
 
-def goal(optimizer, tw, *, metrics=None):
+def goal(optimizer, reading, *, metrics=None):
     if metrics is None:
-        reference = optimizer.reference
-        error = np.array([tw.qx - reference.qx, tw.qy - reference.qy])
+        reference_twiss = optimizer.reference_twiss
+        error = np.array([reading.qx - reference_twiss.qx, reading.qy - reference_twiss.qy])
     else:
         error = metrics['tune_error']
     return bool(np.all(np.abs(error) < optimizer.tune_tol))
 
 
-def print_metrics(optimizer, tw, *, log=print):
-    m = optimizer.compute_metrics(tw)
+def print_metrics(optimizer, reading, *, log=print):
+    m = optimizer.compute_metrics(reading)
     log('Tunes:', m['tunes'], 'error', m['tune_error'])

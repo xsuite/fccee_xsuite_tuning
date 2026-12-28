@@ -135,7 +135,7 @@ def test_chromaticity_response_and_ideal_targets(chromaticity_module, monkeypatc
     assert correction.measurement.twiss_kwargs == dict(chrom=True, delta_chrom=2e-4)
     np.testing.assert_allclose(opt.response.matrix, matrix)
     assert line['on_nonlinear'] == 1.
-    assert opt.reference is reference
+    assert opt.reference_twiss is reference
     np.testing.assert_array_equal(line.get(knobs), np.zeros(4))
     np.testing.assert_array_equal(opt.ideal_chromaticities, ideal)
     assert calls[1:] == [1.] * 8  # Only the centered response probes.
@@ -209,7 +209,7 @@ def test_added_chromaticity_target_controls_backtracking(chromaticity_module, mo
     # The actual machine has no vertical response. The full step improves Q'
     # in isolation, but changes the sum too much. The half step improves the fit.
     error, response_y = 1., 0.
-    result = correction.correct(measured=correction.measurement.run(), max_iterations=1, gains=(1., .5))
+    result = correction.correct(reading=correction.measurement.run(), max_iterations=1, gains=(1., .5))
     full, half = result.report['trials']
     assert full['after']['chromaticity_error'][0] == pytest.approx(4/9)
     assert full['after']['objective'] > 1. and not full['accepted']
@@ -314,13 +314,13 @@ def test_direct_chromaticity_trials_backtrack_and_restore(chromaticity_module, m
     measured = correction.measurement.run()
     direction = optimizer.correction_direction(measured)
     np.testing.assert_allclose(matrix @ direction, -state['error'], atol=1e-9)
-    result = correction.correct(measured=measured, max_iterations=1, gains=(1., .5))
+    result = correction.correct(reading=measured, max_iterations=1, gains=(1., .5))
     assert not result.report['trials'][0]['accepted']
     if fail_trials:
         assert result.report['status'] == 'stalled'
         np.testing.assert_array_equal(line.get(knobs), np.zeros(4))
-        assert result.measurement is measured
+        assert result.retained_reading is measured
     else:
         assert result.report['trials'][1]['accepted']
         np.testing.assert_allclose(line.get(knobs), .5 * direction)
-        assert optimizer.compute_metrics(result.measurement)['objective'] == pytest.approx(1.25)
+        assert optimizer.compute_metrics(result.retained_reading)['objective'] == pytest.approx(1.25)

@@ -49,13 +49,13 @@ def correction_kwargs(delta0):
                 coupling_edw_teng=True, steps_R_matrix=STEPS_R_MATRIX)
 
 
-def correction_twiss(line, *, reference=None, **kwargs):
+def correction_twiss(line, *, reference_twiss=None, **kwargs):
     """Use the nominal local momentum, leaving the revolution period free."""
     if getattr(line, '_radiation_model', None) != 'mean':
         return line.twiss4d(**kwargs)
-    if reference is None:
+    if reference_twiss is None:
         raise ValueError('Radiating measurements require a synchronous reference')
-    options = correction_kwargs(reference.delta[0])
+    options = correction_kwargs(reference_twiss.delta[0])
     # Global fits use f1001/f1010, which Xtrack already returns. Skip the
     # separate Edwards-Teng matrix calculation at every element.
     options.pop('coupling_edw_teng')
@@ -64,10 +64,10 @@ def correction_twiss(line, *, reference=None, **kwargs):
 
 def ip_twiss(line, reference):
     """Use the local synchronous momentum and preserve the IP response row order."""
-    tw = line.twiss(**reference.twiss_kwargs)
-    if not np.array_equal(tw.name, reference.twiss.name):
+    twiss = line.twiss(**reference.twiss_kwargs)
+    if not np.array_equal(twiss.name, reference.twiss.name):
         raise ValueError('Observation ordering differs from nominal IP response')
-    return tw
+    return twiss
 
 
 def save_twiss(path, twiss, *, metadata):
@@ -136,13 +136,13 @@ def prepare_reference(source_dir, output_dir, *, qx_over_qs=2.2):
               steps_R_matrix=STEPS_R_MATRIX)
     evaluate = lambda: line.twiss(**kw)
     qy = float(original.qy)
-    tw = original
+    twiss = original
     for taper_pass in range(3):
-        target = np.array([int(original.qx) + qx_over_qs * abs(tw.qs), qy])
-        tw = _match_tunes(line, evaluate, target, f'6D pass {taper_pass}')
+        target = np.array([int(original.qx) + qx_over_qs * abs(twiss.qs), qy])
+        twiss = _match_tunes(line, evaluate, target, f'6D pass {taper_pass}')
         line.compensate_radiation_energy_loss()
-        tw = evaluate()
-        if abs(tw.qx - int(original.qx) - qx_over_qs * abs(tw.qs)) < 2e-6:
+        twiss = evaluate()
+        if abs(twiss.qx - int(original.qx) - qx_over_qs * abs(twiss.qs)) < 2e-6:
             break
     else:
         raise RuntimeError('Synchronous tune target not reached after retapering')
@@ -174,27 +174,27 @@ def prepare_reference(source_dir, output_dir, *, qx_over_qs=2.2):
     save_json(OPTICS / 'scan_summary.json', summary)
     bare.set(json.loads((OPTICS / 'optics_000.json').read_text()))
     env.to_json(OPTICS / 'fccee_z_lcc_nominal.json')
-    check, measured = prepare_radiating_line(OPTICS / 'fccee_z_lcc_nominal.json')
-    error = float(measured.qx - int(original.qx) - qx_over_qs * abs(measured.qs))
-    if abs(error) > 2e-6 or abs(measured.qy - qy) > 2e-6:
+    check, reloaded_twiss = prepare_radiating_line(OPTICS / 'fccee_z_lcc_nominal.json')
+    error = float(reloaded_twiss.qx - int(original.qx) - qx_over_qs * abs(reloaded_twiss.qs))
+    if abs(error) > 2e-6 or abs(reloaded_twiss.qy - qy) > 2e-6:
         raise RuntimeError(f'Reloaded reference tune mismatch: {error}')
     save_json(OUT / 'reference.json', dict(
         source=str(source), source_sha256=source_hash,
         reference_sha256=lattice_digest(OPTICS / 'fccee_z_lcc_nominal.json'),
         rule='bare fractional Qx = qx_over_qs*abs(Qs), original bare Qy; RF unchanged', qx_over_qs=qx_over_qs,
         nominal_family_values=nominal_values, target_4d=target4.tolist(),
-        measured_6d=dict(qx=float(measured.qx), qy=float(measured.qy), qs=float(measured.qs), residual=error),
+        measured_6d=dict(qx=float(reloaded_twiss.qx), qy=float(reloaded_twiss.qy), qs=float(reloaded_twiss.qs), residual=error),
         points=results, elapsed_s=time.time()-started))
     print('REFERENCE_COMPLETE', OUT, flush=True)
 
 
 def _match_tunes(line, evaluate, target, label):
-    tw = evaluate()
+    twiss = evaluate()
     for iteration in range(10):
-        error = np.array([tw.qx, tw.qy]) - target
-        print(label, iteration, 'tunes', tw.qx, tw.qy, 'error', error, flush=True)
+        error = np.array([twiss.qx, twiss.qy]) - target
+        print(label, iteration, 'tunes', twiss.qx, twiss.qy, 'error', error, flush=True)
         if max(abs(error)) < 1e-8:
-            return tw
+            return twiss
         values = np.array(line.get(TUNE_KNOBS), float)
         jac = np.empty((2, 2))
         try:
@@ -202,7 +202,7 @@ def _match_tunes(line, evaluate, target, label):
                 line[name] = values[j] + 1e-7
                 p = evaluate()
                 line.set(TUNE_KNOBS, values)
-                jac[:, j] = (np.array([p.qx, p.qy]) - [tw.qx, tw.qy]) / 1e-7
+                jac[:, j] = (np.array([p.qx, p.qy]) - [twiss.qx, twiss.qy]) / 1e-7
         finally:
             line.set(TUNE_KNOBS, values)
         step = np.linalg.solve(jac, -error)
@@ -213,7 +213,7 @@ def _match_tunes(line, evaluate, target, label):
             except Exception:
                 continue
             if np.linalg.norm(np.array([trial.qx, trial.qy]) - target) < np.linalg.norm(error):
-                tw = trial
+                twiss = trial
                 break
         else:
             line.set(TUNE_KNOBS, values)

@@ -28,24 +28,24 @@ class CommissioningCorrection:
     Set enabled.chromaticity to correct Q' once on-momentum goals pass.
     """
 
-    def __init__(self, line, reference, *, settings, measurement_rngs, responses=None):
+    def __init__(self, line, reference_twiss, *, settings, measurement_rngs, responses=None):
         started = perf_counter()
 
         # Start with on-momentum correction. The workflow enables Q' when needed.
         self.line = line
-        self.reference_twiss = reference
+        self.reference_twiss = reference_twiss
         self.enabled = SimpleNamespace(coupling=True, optics=True, chromaticity=False)
 
         # All stages share one nominal Twiss table, including the Q' targets.
-        if not hasattr(reference, 'dqx') or not hasattr(reference, 'dqy'):
+        if not hasattr(reference_twiss, 'dqx') or not hasattr(reference_twiss, 'dqy'):
             raise ValueError('The nominal reference must include both chromaticities')
 
         # Pass each builder its saved response or None to compute it on the clean line.
         if responses is None:
             logger.info('Preparing correction responses and SVDs.')
         else:
-            if reference is not responses.reference:
-                responses.check_reference(reference)
+            if reference_twiss is not responses.reference_twiss:
+                responses.check_reference(reference_twiss)
             logger.info('Loading saved correction responses and SVDs from %s.', responses.directory)
 
         def response(name):
@@ -53,31 +53,31 @@ class CommissioningCorrection:
 
         # Orbit cleanup and feedback share both orbit optimizers.
         self.orbit_correction = corr_orbit.build_orbit_correction(
-            line, reference, settings=settings.orbit, rng=measurement_rngs.orbit,
+            line, reference_twiss, settings=settings.orbit, rng=measurement_rngs.orbit,
             responses=None if responses is None else {p: response('orbit_' + p) for p in 'xy'})
         self.orbit_cleanup = OrbitCleanup(self.orbit_correction)
         self.orbit_measurement = self.orbit_correction.measurement
 
         # Use one dispersion and one tune measurement per acquisition.
-        self.dispersion_measurement = DispersionMeasurement(line, reference=reference)
-        self.tune_measurement = corr_tune.TuneMeasurement(line, reference=reference)
+        self.dispersion_measurement = DispersionMeasurement(line, reference_twiss=reference_twiss)
+        self.tune_measurement = corr_tune.TuneMeasurement(line, reference_twiss=reference_twiss)
         shared = dict(observation_names=self.orbit_measurement.bpm_names,
                       dispersion_measurement=self.dispersion_measurement,
                       tune_measurement=self.tune_measurement)
 
         # Coupling and optics use the same BPMs and readouts.
         self.coupling_correction = corr_coupling.build_coupling_correction(
-            line, reference, settings=settings.coupling, rng=measurement_rngs.coupling,
+            line, reference_twiss, settings=settings.coupling, rng=measurement_rngs.coupling,
             response=response('coupling'), **shared)
         self.optics_correction = corr_optics.build_optics_correction(
-            line, reference, settings=settings.optics, rng=measurement_rngs.phase,
+            line, reference_twiss, settings=settings.optics, rng=measurement_rngs.phase,
             response=response('optics'), **shared)
 
         # Prepare Q' for the final stage and tunes for the inner feedback.
         self.chromaticity_correction = corr_chromaticity.build_chromaticity_correction(
-            line, reference, settings=settings.chromaticity, response=response('chromaticity'))
+            line, reference_twiss, settings=settings.chromaticity, response=response('chromaticity'))
         self.tune_correction = corr_tune.build_tune_correction(
-            line, reference, settings=settings.tunes, measurement=self.tune_measurement,
+            line, reference_twiss, settings=settings.tunes, measurement=self.tune_measurement,
             response=response('tunes'))
 
         # Expose the measurements and optimizers owned by the individual corrections.
@@ -157,7 +157,7 @@ class CommissioningCorrection:
 
         # Start from a single acquisition shared by all stages.
         phase_measurement = self.optics_correction.measurement
-        initial_measurement = measured_optics = phase_measurement.from_twiss(twiss)
+        initial_reading = optics_reading = phase_measurement.from_twiss(twiss)
 
         # Reset the failure count, timing and results for this call.
         orbit_failures = 0
@@ -178,7 +178,7 @@ class CommissioningCorrection:
             # Run at most one correction step per stage in this pass.
             for stage, (correction, requires_on_momentum, options) in stages.items():
                 if requires_on_momentum:
-                    checked_optics = measured_optics
+                    checked_optics = optics_reading
                     metrics = self.check_goals(checked_optics)
                     if not metrics['on_momentum_ready']:
                         continue
@@ -199,11 +199,11 @@ class CommissioningCorrection:
                 uses_phase_reading = correction.measurement is phase_measurement
 
                 # Measure the required quantities for this correction stage.
-                measured = (measured_optics if uses_phase_reading else
-                            correction.measurement.read(measured_optics.acquisition))
+                reading = (optics_reading if uses_phase_reading else
+                            correction.measurement.read(optics_reading.acquisition))
 
                 # Apply correction based on the measured quantities.
-                stage_result = correction.correct(measured=measured, max_iterations=1, **options, **limits)
+                stage_result = correction.correct(reading=reading, max_iterations=1, **options, **limits)
 
                 # Keep the latest result on the correction and every report in the history.
                 setattr(self, f'{stage}_result', stage_result)
@@ -222,16 +222,16 @@ class CommissioningCorrection:
                 # Reuse the phase reading until a stage changes the machine state.
                 twiss = stage_result.twiss
                 if uses_phase_reading:
-                    measured_optics = stage_result.measurement
-                elif measured_optics.twiss is not twiss:
-                    measured_optics = phase_measurement.read(stage_result.measurement.acquisition)
+                    optics_reading = stage_result.retained_reading
+                elif optics_reading.twiss is not twiss:
+                    optics_reading = phase_measurement.read(stage_result.retained_reading.acquisition)
                 if stage_report['status'] in ('failed', 'not_ready', 'interrupted'):
                     status = stage_report['status']
                     break
 
             # Reuse the pre-Q' goal checks if the reading is unchanged.
-            if measured_optics is not checked_optics:
-                metrics = self.check_goals(measured_optics)
+            if optics_reading is not checked_optics:
+                metrics = self.check_goals(optics_reading)
             iteration_report.update(metrics)
             self._log_iteration(iteration, metrics)
 
@@ -255,14 +255,14 @@ class CommissioningCorrection:
         logger.info('Combined correction %s after %d iterations in %.1f s.',
                     status, len(history), report['correction_seconds'],
                     extra={'event': 'correction_finished', 'progress': report})
-        self.result = SimpleNamespace(initial_measurement=initial_measurement,
-                                      measurement=measured_optics, twiss=twiss, metrics=metrics, report=report)
+        self.result = SimpleNamespace(initial_reading=initial_reading,
+                                      retained_reading=optics_reading, twiss=twiss, metrics=metrics, report=report)
         return self.result
 
-    def check_goals(self, measured_optics):
+    def check_goals(self, optics_reading):
         """Return correction metrics and readiness for one measured machine state.
 
-        measured_optics is a PhaseOpticsMeasurement result containing BPM phase
+        optics_reading is a PhaseOpticsMeasurement result containing BPM phase
         advances, horizontal dispersion, tunes and their uncertainties, including
         configured measurement noise. Its shared acquisition supplies orbit and
         coupling readings from the same underlying Twiss, reusing cached readings.
@@ -275,40 +275,40 @@ class CommissioningCorrection:
         a chromatic Twiss.
         """
         # Read coupling and tunes from the same acquisition as the phase optics.
-        acquisition = measured_optics.acquisition
+        acquisition = optics_reading.acquisition
         coupling, optics, tunes = self.coupling_optimizer, self.optics_optimizer, self.tune_optimizer
-        measured_coupling = self.coupling_correction.measurement.read(acquisition)
-        measured_tunes = self.tune_correction.measurement.read(acquisition)
+        coupling_reading = self.coupling_correction.measurement.read(acquisition)
+        tune_reading = self.tune_correction.measurement.read(acquisition)
 
         # Collect coupling and phase-optics metrics for the report.
-        coupling_metrics = coupling.compute_metrics(measured_coupling)
+        coupling_metrics = coupling.compute_metrics(coupling_reading)
         coupling_metrics = dict(c_minus=coupling_metrics['c_minus'], dy_rms=coupling_metrics['dy_rms'],
                                 coupling_rms=coupling_metrics['coupling_rms'].tolist())
-        optics_metrics = optics.compute_metrics(measured_optics)
+        optics_metrics = optics.compute_metrics(optics_reading)
 
         # Check the full orbit, then report the monitors selected for each plane.
-        orbit = self.orbit_correction.measurement.read(acquisition)
-        orbit_ready = corr_orbit.full_orbit_ready(orbit, self.orbit_correction.settings)
+        orbit_reading = self.orbit_correction.measurement.read(acquisition)
+        orbit_ready = corr_orbit.full_orbit_ready(orbit_reading, self.orbit_correction.settings)
         orbit_metrics = {}
         for opt in self.orbit_correction.optimizers:
-            readings, kicks = corr_orbit.plane_values(opt, orbit)
+            readings, kicks = corr_orbit.plane_values(opt, orbit_reading)
             orbit_metrics[opt.plane] = corr_orbit.plane_metrics(readings, kicks)
 
         # Readiness for Q' requires every on-momentum goal, even for disabled stages.
-        coupling_target_met = coupling.goal(measured_coupling, metrics=coupling_metrics)
-        optics_target_met = optics.goal(measured_optics, metrics=optics_metrics)
-        tune_target_met = tunes.goal(measured_tunes)
+        coupling_target_met = coupling.goal(coupling_reading, metrics=coupling_metrics)
+        optics_target_met = optics.goal(optics_reading, metrics=optics_metrics)
+        tune_target_met = tunes.goal(tune_reading)
         on_momentum_ready = orbit_ready and coupling_target_met and optics_target_met and tune_target_met
 
         # Defer the chromatic Twiss until Q' is enabled and the machine is ready.
         chromaticity_metrics = None
         chromaticity_target_met = None
         if self.enabled.chromaticity and on_momentum_ready:
-            measured_chromaticity = self.chromaticity_correction.measurement.read(acquisition)
+            chromaticity_reading = self.chromaticity_correction.measurement.read(acquisition)
             chromaticity_metrics = {key: np.asarray(value).tolist() for key, value in
-                self.chromaticity_optimizer.compute_metrics(measured_chromaticity).items()}
+                self.chromaticity_optimizer.compute_metrics(chromaticity_reading).items()}
             chromaticity_target_met = self.chromaticity_optimizer.goal(
-                measured_chromaticity, metrics=chromaticity_metrics)
+                chromaticity_reading, metrics=chromaticity_metrics)
 
         # Convergence requires orbit and tunes plus the goals of the enabled stages.
         all_targets_met = (orbit_ready and tune_target_met

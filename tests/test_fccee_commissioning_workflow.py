@@ -89,7 +89,7 @@ def problem(monkeypatch, tmp_path):
         assert 'orbit_measurement' not in kwargs
         factor = line.values['nominal']
         assert reference.factor == factor
-        assert reference is kwargs['responses'].reference
+        assert reference is kwargs['responses'].reference_twiss
         p.prepared.append(factor)
         rng.phase.normal()
         def correct(**kwargs):
@@ -112,11 +112,11 @@ def problem(monkeypatch, tmp_path):
                 metrics = check_goals(tw)
                 if status == 'converged' and not metrics['all_targets_met']:
                     status = 'stalled'
-                return SimpleNamespace(twiss=tw, measurement=tw, metrics=metrics,
+                return SimpleNamespace(twiss=tw, retained_reading=tw, metrics=metrics,
                     report=dict(status=status, iterations_attempted=2, **metrics))
             if len(p.prepared) == 1 and p.start_ready:
                 tw = line.twiss4d()
-                return SimpleNamespace(twiss=tw, measurement=tw, metrics=check_goals(tw),
+                return SimpleNamespace(twiss=tw, retained_reading=tw, metrics=check_goals(tw),
                     report=dict(status='converged', on_momentum_ready=True, iterations_attempted=0))
             mode = p.initial_mode if len(p.prepared) == 1 else p.mode
             # Every stage can change a different trim; all must roll back on rejection.
@@ -129,7 +129,7 @@ def problem(monkeypatch, tmp_path):
                 raise KeyError('Injected failure')
             ready = mode != 'reject' and (mode != 'first_reject' or len(p.prepared) > 2)
             tw = line.twiss4d()
-            return SimpleNamespace(twiss=tw, measurement=tw, metrics=check_goals(tw),
+            return SimpleNamespace(twiss=tw, retained_reading=tw, metrics=check_goals(tw),
                 report=dict(status='converged' if ready else 'stalled',
                             on_momentum_ready=ready, all_targets_met=ready and mode != 'reject_chromaticity',
                             iterations_attempted=p.iterations))
@@ -137,7 +137,7 @@ def problem(monkeypatch, tmp_path):
             assert require_ready
             p.initial_co_guess = co_guess
             p.cleanups.append(squeeze.combined_correction)
-            return SimpleNamespace(orbit=line.twiss4d(), ready=True, corrector_strength_weight=p.weight,
+            return SimpleNamespace(orbit_reading=line.twiss4d(), ready=True, corrector_strength_weight=p.weight,
                 report=dict(ready_for_optics=True,
                 selected_state=dict(corrector_strength_weight=p.weight)))
         def clean_destination(**kwargs):
@@ -146,7 +146,7 @@ def problem(monkeypatch, tmp_path):
             if p.mode == 'bad_baseline':
                 raise ValueError('Orbit correction endpoint is outside the BPM bounds')
             p.cleaned_orbit = line.twiss4d()
-            return SimpleNamespace(report=dict(ready=True), orbit=p.cleaned_orbit)
+            return SimpleNamespace(report=dict(ready=True), orbit_reading=p.cleaned_orbit)
         def check_goals(measured):
             optimizer = squeeze.combined_correction.coupling_optimizer
             ready = measured.original_ready and abs(measured.c_minus) < optimizer.c_minus_tol
@@ -481,7 +481,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
         assert correction.coupling_measurement.tune_measurement is correction.tune_measurement
         assert correction.phase_measurement.rng is problem.rng.phase
         assert correction.coupling_measurement.rng is problem.rng.coupling
-        assert correction.optics_correction.measured is None  # Construction did not correct.
+        assert correction.optics_correction.retained_reading is None  # Construction did not correct.
         previous_optimizer = correction.coupling_optimizer
         with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference:
             correction = module.CommissioningCorrection(line, reference, **options)

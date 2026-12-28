@@ -61,19 +61,19 @@ class ErrorRampWorkflow:
         # Build clean responses at full nonlinear strength, then start at zero.
         line.set(self.correction_knob_names, np.zeros(len(self.correction_knob_names)))
         line.set({'on_errors': 0., 'on_nonlinear': 1.})
-        with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference:
+        with nominal_reference(line, delta_chrom=settings.chromaticity.delta_chrom) as reference_twiss:
             correction = self.combined_correction = CommissioningCorrection(
-                line, reference, measurement_rngs=self.measurement_rngs, settings=settings)
+                line, reference_twiss, measurement_rngs=self.measurement_rngs, settings=settings)
         line.set({'on_errors': 0., 'on_nonlinear': 0.})
 
         # Establish the zero-error orbit and select the penalty for the entire ramp.
         self.orbit_cleanup_result = correction.orbit_cleanup.run(
-            co_guess=reference.particle_on_co, require_ready=True)
+            co_guess=reference_twiss.particle_on_co, require_ready=True)
         weight = self.orbit_cleanup_result.corrector_strength_weight
         if weight is not None:
             self.orbit_corrector_strength_weight = weight
-        initial = line.twiss4d(chrom=False, co_guess=self.orbit_cleanup_result.orbit.particle_on_co)
-        self._retain_machine(initial, metrics=None)
+        initial_twiss = line.twiss4d(chrom=False, co_guess=self.orbit_cleanup_result.orbit_reading.particle_on_co)
+        self._retain_machine(initial_twiss, metrics=None)
         self.report['initial']['orbit_cleanup'] = self.orbit_cleanup_result.report
 
         # Increase the error fraction, correcting and accepting one point at a time.
@@ -102,7 +102,7 @@ class ErrorRampWorkflow:
                 cleanup = correction.orbit_correction.correct(
                     co_guess=self.accepted_twiss.particle_on_co, require_ready=True,
                     corrector_strength_weight=self.orbit_corrector_strength_weight)
-                twiss = line.twiss4d(chrom=False, co_guess=cleanup.orbit.particle_on_co)
+                twiss = line.twiss4d(chrom=False, co_guess=cleanup.orbit_reading.particle_on_co)
                 result = correction.correct(
                     twiss=twiss, settings=settings, max_iterations=settings.max_iterations,
                     orbit_corrector_strength_weight=self.orbit_corrector_strength_weight,

@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 COORDINATES = ('x', 'px', 'y', 'py', 'zeta', 'delta')
 
 
-def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
+def thread_trajectory(line, reference_twiss, *, section_length=2000., bpm_tol=50e-6,
                       max_iterations=5, max_backtracks=4, rcond=1e-6,
                       enable_apertures=False, noise_std=0., rng=None):
     """Thread one turn in successive sections with fixed upstream corrections.
@@ -30,7 +30,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
     ----------
     line : xtrack.Line
         Prepared machine with a CPU tracker, installed BPMs and orbit trims.
-    reference : xtrack.TwissTable
+    reference_twiss : xtrack.TwissTable
         Clean reference in the same element order, starting at injection.
     section_length : float, optional
         Nominal section length in metres. Default is 2000. Endpoints are the
@@ -96,7 +96,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
         names = list(table.name[bpm_indices[:count]])
         if not names:
             continue
-        measurement = TrajectoryMeasurement(line, names, reference=reference, end=int(stop),
+        measurement = TrajectoryMeasurement(line, names, reference_twiss=reference_twiss, end=int(stop),
             enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
         logger.info(f'Threading to s={table.s[stop]:.3f} m / {circumference:.3f} m; '
             f'{count - previous_count} new BPMs, {count} total')
@@ -106,7 +106,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
             _section_rms(measurement, trajectory)
             break
         result = correct_trajectory_section(
-            measurement, reference, bpm_tol=bpm_tol, max_iterations=max_iterations,
+            measurement, reference_twiss, bpm_tol=bpm_tol, max_iterations=max_iterations,
             max_backtracks=max_backtracks, rcond=rcond, corrector_start=corrector_start)
         trajectory = result.trajectory
         before_bx[previous_count:count] = result.initial_trajectory.bx[previous_count:count]
@@ -133,7 +133,7 @@ def thread_trajectory(line, reference, *, section_length=2000., bpm_tol=50e-6,
                            mask_correctable=mask_correctable, status='completed', converged=converged)
 
 
-def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
+def close_trajectory(line, reference_twiss, *, window_length=2000., bpm_tol=50e-6,
                      max_iterations=30, max_backtracks=10, rcond=1e-10,
                      enable_apertures=True, noise_std=0., rng=None):
     """Correct the turn boundary using late-turn and early-next-turn BPMs.
@@ -142,7 +142,7 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     ----------
     line : xtrack.Line
         Threaded machine with a CPU tracker and installed BPMs/orbit trims.
-    reference : xtrack.TwissTable
+    reference_twiss : xtrack.TwissTable
         Clean periodic reference, cycled to the same injection point.
     window_length : float, optional
         Length in metres of each target window: the end of turn one and the
@@ -195,15 +195,15 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
     circuits = line.metadata['correction_knobs']['orbit']
     installed = set(circuits['x']['monitors']) | set(circuits['y']['monitors'])
     names = [name for name in line.element_names if name in installed]
-    measurement = TrajectoryMeasurement(line, names, reference=reference, end=stop, num_turns=2,
+    measurement = TrajectoryMeasurement(line, names, reference_twiss=reference_twiss, end=stop, num_turns=2,
         enable_apertures=enable_apertures, noise_std=noise_std, rng=rng)
     trajectory = measurement.run()
     _section_rms(measurement, trajectory)
-    initial = trajectory
+    initial_trajectory = trajectory
     target_mask = ((trajectory.turn == 0) & (trajectory.s >= circumference - window_length)
                    | (trajectory.turn == 1))
     optimizers = [build_trajectory_corr_optimizer(
-        measurement, reference, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond,
+        measurement, reference_twiss, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond,
         corrector_start=corrector_start, target_mask=target_mask) for plane in 'xy']
     window_rms = _boundary_rms(optimizers, trajectory)
     logger.info(f'Turn boundary: last/first {window_length:g} m; aperture checks {enable_apertures}')
@@ -231,7 +231,7 @@ def close_trajectory(line, reference, *, window_length=2000., bpm_tol=50e-6,
         status = 'converged'
     logger.info(f'Turn boundary {status} after {iterations} iterations; window RMS x/y [um]: '
         f'turn one {1e6*window_rms[0]}, turn two {1e6*window_rms[1]}; {perf_counter()-started:.1f} s')
-    return SimpleNamespace(initial_trajectory=initial, trajectory=trajectory,
+    return SimpleNamespace(initial_trajectory=initial_trajectory, trajectory=trajectory,
                            optimizers=optimizers, target_mask=target_mask, history=history,
                            iterations=iterations, converged=converged, status=status,
                            window_rms=window_rms, longitudinal=_one_turn_change(measurement, trajectory))
@@ -247,7 +247,7 @@ class TrajectoryMeasurement(xt.Action):
         alignment variables in its tuning metadata.
     bpm_names : sequence of str
         BPM element names, in the desired output order within each turn.
-    reference : xtrack.TwissTable, optional
+    reference_twiss : xtrack.TwissTable, optional
         Synchronous nominal launch at injection. Required with mean radiation.
     end : int or str or None, optional
         Exclusive element index or name on the last turn. None means ring end.
@@ -267,7 +267,7 @@ class TrajectoryMeasurement(xt.Action):
     Corrector strengths, aperture policy and BPM alignment values may change.
     """
 
-    def __init__(self, line, bpm_names, *, reference=None, end=None, num_turns=1,
+    def __init__(self, line, bpm_names, *, reference_twiss=None, end=None, num_turns=1,
                  enable_apertures=False, noise_std=0., rng=None):
         if num_turns < 1 or int(num_turns) != num_turns:
             raise ValueError('num_turns must be a positive integer')
@@ -288,9 +288,9 @@ class TrajectoryMeasurement(xt.Action):
         self.radiating = getattr(line, '_radiation_model', None) == 'mean'
         launch = dict.fromkeys(COORDINATES, 0.)
         if self.radiating:
-            if reference is None:
+            if reference_twiss is None:
                 raise ValueError('Radiating trajectories require a synchronous reference')
-            launch = {key: float(reference[key][0]) for key in COORDINATES}
+            launch = {key: float(reference_twiss[key][0]) for key in COORDINATES}
         self.init_particle = line.build_particles(**launch)
 
         table = line.get_table()
@@ -299,7 +299,7 @@ class TrajectoryMeasurement(xt.Action):
         unwrapped_indices = turns * self.n_elements + indices[None, :]
         self.bpm_enabled = unwrapped_indices < (self.num_turns - 1) * self.n_elements + self.stop
         self.unwrapped_indices = unwrapped_indices[self.bpm_enabled]
-        self.base_table = xt.Table(dict(
+        self.bpm_visits = xt.Table(dict(
             name=np.broadcast_to(table.name[indices], unwrapped_indices.shape)[self.bpm_enabled],
             turn=np.broadcast_to(turns, unwrapped_indices.shape)[self.bpm_enabled],
             s=(turns * table.s[-1] + table.s[indices])[self.bpm_enabled]))
@@ -372,7 +372,7 @@ class TrajectoryMeasurement(xt.Action):
         final_unwrapped_index = (
             int(particle.at_turn[0]) * self.n_elements + int(particle.at_element[0]))
         mask_valid = self.unwrapped_indices < final_unwrapped_index
-        data = {key: values.copy() for key, values in self.base_table.items()}
+        data = {key: values.copy() for key, values in self.bpm_visits.items()}
         for coordinate in COORDINATES:
             data[coordinate] = monitor.get(coordinate, particle_id=0)[self.bpm_enabled].copy()
             mask_valid &= np.isfinite(data[coordinate])
@@ -408,14 +408,14 @@ class TrajectoryMeasurement(xt.Action):
         Alignment variable references are resolved on first use. Their values
         are read on every call, including updates to expression-based variables.
         """
-        if not np.array_equal(trajectory.name, self.base_table.name):
+        if not np.array_equal(trajectory.name, self.bpm_visits.name):
             raise ValueError('Trajectory BPM visits do not match this measurement')
         if self.alignment_refs is None:
             self.alignment_refs = _alignment_refs(self.line, trajectory.name)
         return _aligned_positions(trajectory, self.alignment_refs)
 
 
-def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
+def build_trajectory_corr_optimizer(measurement, reference_twiss, trajectory, *,
                                     plane, bpm_tol, rcond=1e-6, corrector_start=0,
                                     target_mask=None):
     """Build a one-plane optimizer using a shared trajectory action.
@@ -424,7 +424,7 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
     ----------
     measurement : TrajectoryMeasurement
         One- or two-turn acquisition shared by the plane solvers.
-    reference : xtrack.TwissTable
+    reference_twiss : xtrack.TwissTable
         Clean reference optics in the same element order as the tracked line.
     trajectory : xtrack.Table
         Initial result of ``measurement.run()`` at the current corrector values.
@@ -468,7 +468,7 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
         raise ValueError('The trajectory response supports one or two turns only')
     if not np.isfinite(bpm_tol) or bpm_tol <= 0:
         raise ValueError('bpm_tol must be finite and positive')
-    monitors = list(measurement.base_table.name)
+    monitors = list(measurement.bpm_visits.name)
     if not monitors or not np.array_equal(trajectory.name, monitors):
         raise ValueError('Trajectory BPMs must match a nonempty measurement')
     if target_mask is None:
@@ -478,10 +478,10 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
         raise ValueError('target_mask must select at least one observation row')
     line = measurement.line
     circuits = line.metadata['correction_knobs']['orbit'][plane]
-    turns = measurement.base_table.turn
-    unwrapped_indices = reference.rows.indices[monitors] + turns * measurement.n_elements
+    turns = measurement.bpm_visits.turn
+    unwrapped_indices = reference_twiss.rows.indices[monitors] + turns * measurement.n_elements
     last_bpm = max(unwrapped_indices[target_mask])
-    indices = reference.rows.indices[circuits['correctors']]
+    indices = reference_twiss.rows.indices[circuits['correctors']]
     correctors, vary = [], []
     for index, corrector, knob in zip(indices, circuits['correctors'], circuits['knobs']):
         if corrector_start <= index < last_bpm:
@@ -489,7 +489,7 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
             vary.append(xt.Vary(knob, step=1e-7))
     if not vary:
         raise ValueError('No installed correctors precede the selected BPMs')
-    response = trajectory_response(reference, monitors, correctors, plane, turns=turns)
+    response = trajectory_response(reference_twiss, monitors, correctors, plane, turns=turns)
     mask_correctable = target_mask & np.any(response != 0., axis=1)
     if not np.any(mask_correctable):
         raise ValueError(f'No BPM has a nonzero trajectory response in plane {plane}')
@@ -500,7 +500,7 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
         targets.append(measurement.target('b' + plane, value=0., at=at,
                        tol=bpm_tol, weight=1., tag=f'b{plane}@{name}:turn{turn}'))
     optimizer = CorrectionOptimizer(
-        line=line, reference_twiss=reference,
+        line=line, reference_twiss=reference_twiss,
         settings=SimpleNamespace(bpm_tol=bpm_tol, rcond=rcond),
         action_results={measurement: trajectory},
         compute_metrics=compute_metrics, goal=goal, print_metrics=print_metrics,
@@ -512,7 +512,7 @@ def build_trajectory_corr_optimizer(measurement, reference, trajectory, *,
     return optimizer
 
 
-def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
+def correct_trajectory_section(measurement, reference_twiss, *, bpm_tol=50e-6,
                                max_iterations=5, max_backtracks=4, rcond=1e-6,
                                corrector_start=0):
     """Correct one readable section and retain its best accepted settings.
@@ -521,7 +521,7 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
     ----------
     measurement : TrajectoryMeasurement
         Single-turn acquisition from injection to the section endpoint.
-    reference : xtrack.TwissTable
+    reference_twiss : xtrack.TwissTable
         Clean reference optics, in the same element order as the tracked line.
     bpm_tol : float, optional
         Required RMS over correctable BPMs in each plane, in metres.
@@ -563,9 +563,9 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
             raise ValueError(f'{name} must be a nonnegative integer')
     trajectory = measurement.run()
     rms_all = _section_rms(measurement, trajectory)
-    initial = trajectory
+    initial_trajectory = trajectory
     optimizers = [build_trajectory_corr_optimizer(
-        measurement, reference, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond,
+        measurement, reference_twiss, trajectory, plane=plane, bpm_tol=bpm_tol, rcond=rcond,
         corrector_start=corrector_start)
         for plane in 'xy']
     rms = np.array([opt.compute_metrics(trajectory)['bpm_rms'] for opt in optimizers])
@@ -576,7 +576,7 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
         f'initial correctable BPM RMS x/y = {1e6*rms[0]:.3f}/{1e6*rms[1]:.3f} um; '
         f'all BPMs = {1e6*rms_all[0]:.3f}/{1e6*rms_all[1]:.3f} um')
     for opt in optimizers:
-        excluded = list(measurement.base_table.name[~opt.mask_correctable])
+        excluded = list(measurement.bpm_visits.name[~opt.mask_correctable])
         suffix = ' ...' if len(excluded) > 6 else ''
         logger.debug(f'  Plane {opt.plane}: {len(excluded)} BPMs excluded from targets/goal '
             f'(zero response): {excluded[:6]}{suffix}')
@@ -597,7 +597,7 @@ def correct_trajectory_section(measurement, reference, *, bpm_tol=50e-6,
     logger.info(f'Section {status}: correctable BPM RMS x/y = {1e6*rms[0]:.3f}/{1e6*rms[1]:.3f} um; '
         f'all BPMs = {1e6*rms_all[0]:.3f}/{1e6*rms_all[1]:.3f} um; '
         f'goal {1e6*bpm_tol:.3f} um per plane; {iterations} iterations')
-    return SimpleNamespace(initial_trajectory=initial, trajectory=trajectory,
+    return SimpleNamespace(initial_trajectory=initial_trajectory, trajectory=trajectory,
                            optimizers=optimizers, history=history,
                            iterations=iterations, converged=converged, status=status)
 
@@ -698,26 +698,26 @@ def _try_trajectory_step(optimizers, measurement, trajectory, *, objective, iter
     """
     line = measurement.line
     knobs = [vary.name for optimizer in optimizers for vary in optimizer.vary]
-    baseline = np.array(line.get(knobs))
+    initial_knob_values = np.array(line.get(knobs))
     try:
         for optimizer in optimizers:
             optimizer.run_lstsq(action_results={measurement: trajectory})
-        direction = np.array(line.get(knobs)) - baseline
+        direction = np.array(line.get(knobs)) - initial_knob_values
     finally:
-        line.set(knobs, baseline)
+        line.set(knobs, initial_knob_values)
     for backtrack in range(max_backtracks + 1):
         gain = 2.**(-backtrack)
         try:
-            line.set(knobs, baseline + gain * direction)
-            candidate_measurement = measurement.run()
-            candidate_rms_all = _section_rms(measurement, candidate_measurement)
-            candidate_rms = np.array([opt.compute_metrics(candidate_measurement)['bpm_rms']
+            line.set(knobs, initial_knob_values + gain * direction)
+            candidate_trajectory = measurement.run()
+            candidate_rms_all = _section_rms(measurement, candidate_trajectory)
+            candidate_rms = np.array([opt.compute_metrics(candidate_trajectory)['bpm_rms']
                                       for opt in optimizers])
         except Exception:
-            line.set(knobs, baseline)
+            line.set(knobs, initial_knob_values)
             raise
         candidate_objective = (np.sum(candidate_rms**2) if objective_function is None
-                               else objective_function(optimizers, candidate_measurement))
+                               else objective_function(optimizers, candidate_trajectory))
         accepted = bool(candidate_objective < objective)
         history.append(dict(iteration=iteration, gain=gain, accepted=accepted,
                             rms_x=float(candidate_rms[0]), rms_y=float(candidate_rms[1]),
@@ -729,8 +729,8 @@ def _try_trajectory_step(optimizers, measurement, trajectory, *, objective, iter
             f'all BPMs = {1e6*candidate_rms_all[0]:.3f}/{1e6*candidate_rms_all[1]:.3f} um; '
             f'{"accepted" if accepted else "rejected"}')
         if accepted:
-            return candidate_measurement, candidate_rms, candidate_rms_all
-        line.set(knobs, baseline)
+            return candidate_trajectory, candidate_rms, candidate_rms_all
+        line.set(knobs, initial_knob_values)
     return None
 
 
@@ -755,7 +755,7 @@ def _section_rms(measurement, trajectory):
         If any required BPM is missing or has an invalid reading.
     """
     section = f'Threading section ending at element {measurement.stop}'
-    expected = measurement.base_table.name
+    expected = measurement.bpm_visits.name
     if not np.array_equal(trajectory.name, expected):
         missing = [name for name in expected if name not in trajectory.name]
         raise RuntimeError(f'{section}: missing BPMs {missing} or unexpected BPM order')

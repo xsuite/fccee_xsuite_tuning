@@ -1,4 +1,4 @@
-"""Iteration and gain selection for corrections with a retained measurement."""
+"""Iteration and gain selection for corrections with a retained reading."""
 
 import logging
 from types import SimpleNamespace
@@ -22,7 +22,7 @@ class Correction:
     advances the starting point for the next direction.
     """
 
-    measured = retained_metrics = accepted_knob_values = None
+    retained_reading = retained_metrics = accepted_knob_values = None
     orbit_tune_feedback = _feedback_state = None
     report = last_trial = direction = None
     history = result = retained_objective = scan_stop_reason = None
@@ -54,10 +54,6 @@ class Correction:
         return self.orbit_tune_feedback
 
     @property
-    def last_twiss(self):
-        return self.twiss
-
-    @property
     def knob_names(self):
         feedback = self.orbit_tune_feedback
         if feedback is None:
@@ -66,10 +62,11 @@ class Correction:
 
     @property
     def twiss(self):
-        return self.measured.twiss
+        """Raw synchronous Twiss table for the retained reading."""
+        return self.retained_reading.twiss
 
     # Keep the inner result with the outer reading, without retaining the response matrices.
-    _snapshot_fields = ('measured', 'retained_metrics', 'accepted_knob_values', 'report',
+    _snapshot_fields = ('retained_reading', 'retained_metrics', 'accepted_knob_values', 'report',
                         'direction', 'iterations_attempted', 'accepted_steps',
                         'orbit_tune_feedback', '_feedback_state', 'last_trial',
                         'history', 'result', 'retained_objective', 'scan_stop_reason',
@@ -98,25 +95,25 @@ class Correction:
             snapshots[names] = values, feedback.snapshot() if feedback is not None else None
         return snapshots[names]
 
-    def retain_initial(self, measured):
+    def retain_initial(self, reading):
         """Keep the first reading and its trims as the fixed reference for the fit."""
-        self.initial = measured
-        self.knob_regularization_target = measured.acquisition.knob_values
-        self.retain(measured)
+        self.initial_reading = reading
+        self.knob_regularization_target = reading.acquisition.knob_values
+        self.retain(reading)
 
     def trim_report(self):
         """Record the physical settings at stage entry and on the line being saved."""
-        before = self.initial.acquisition.knob_values
+        before = self.initial_reading.acquisition.knob_values
         after = self.line.get(self.knobs)
         return {name: dict(before=float(start), after=float(end))
                 for name, start, end in zip(self.knobs, before, after, strict=True)}
 
-    def retain(self, measured):
+    def retain(self, reading):
         """Select a reading without installing it on the machine."""
-        self.accepted_knob_values, self._feedback_state = self._capture_settings(measured.acquisition)
-        if measured is not self.measured:
+        self.accepted_knob_values, self._feedback_state = self._capture_settings(reading.acquisition)
+        if reading is not self.retained_reading:
             self.retained_metrics = self.retained_objective = None
-        self.measured = measured
+        self.retained_reading = reading
 
     @property
     def retained_knobs(self):
@@ -133,24 +130,24 @@ class Correction:
         if self.orbit_tune_feedback is not None:
             self.orbit_tune_feedback.restore(state)
 
-    def _fit_options(self, measured):
+    def _fit_options(self, reading):
         """Use the same physical point and penalty for scoring and solving."""
-        values, _ = self._capture_settings(measured.acquisition)
+        values, _ = self._capture_settings(reading.acquisition)
         return dict(knob_values=values[:len(self.knobs)],
                     knob_regularization_weight=self.knob_regularization_weight,
                     knob_regularization_target=self.knob_regularization_target)
 
-    def objective(self, measured, *, return_residual=False):
-        return self.optimizer.objective(measured, return_residual=return_residual,
-                                        **self._fit_options(measured))
+    def objective(self, reading, *, return_residual=False):
+        return self.optimizer.objective(reading, return_residual=return_residual,
+                                        **self._fit_options(reading))
 
-    def predicted_objective(self, measured, dk, *, return_change=False):
-        return self.optimizer.predicted_objective(measured, dk, return_change=return_change,
-                                                  **self._fit_options(measured))
+    def predicted_objective(self, reading, dk, *, return_change=False):
+        return self.optimizer.predicted_objective(reading, dk, return_change=return_change,
+                                                  **self._fit_options(reading))
 
-    def correction_direction(self, measured, *, return_info=False):
+    def correction_direction(self, reading, *, return_info=False):
         """Propose physical increments without installing them on the line."""
-        dk = self._direction(measured)
+        dk = self._direction(reading)
         if dk is None:
             if not return_info:
                 raise RuntimeError(f'No feasible {self.optimizer.name} proposal')
@@ -158,17 +155,17 @@ class Correction:
             raise ValueError('Non-finite correction direction')
         return (dk, None) if return_info else dk
 
-    def apply_step(self, measured):
+    def apply_step(self, reading):
         """Apply one full direction. The feedback loop owns readback and acceptance."""
-        dk = self.correction_direction(measured)
-        values = self._fit_options(measured)['knob_values']
+        dk = self.correction_direction(reading)
+        values = self._fit_options(reading)['knob_values']
         self.line.set(self.knobs, values + dk)
         return dk
 
-    def _direction(self, measured):
+    def _direction(self, reading):
         # A transformed reading is only for the solve. Score the original reading.
-        fit = measured if self.prepare_fit is None else self.prepare_fit(self.optimizer, measured)
-        direction = self.optimizer.correction_direction(fit, **self._fit_options(measured))
+        fit_reading = reading if self.prepare_fit is None else self.prepare_fit(self.optimizer, reading)
+        direction = self.optimizer.correction_direction(fit_reading, **self._fit_options(reading))
         if self.max_trim_change is not None:
             largest = np.max(np.abs(direction))
             if largest > self.max_trim_change:
@@ -185,14 +182,14 @@ class Correction:
         """Keep one history row per attempted direction, including declined solves."""
         self.retained_objective = initial_objective
         if self.retained_metrics is None:
-            self.retained_metrics = self.optimizer.compute_metrics(self.measured)
-        if stop_on_goal and min_iterations == 0 and self._goal(self.measured):
+            self.retained_metrics = self.optimizer.compute_metrics(self.retained_reading)
+        if stop_on_goal and min_iterations == 0 and self._goal(self.retained_reading):
             return self._result(initial_objective, 'targets_met')
 
         for index in range(max_iterations):
             previous = self.retained_objective
             self.iterations_attempted += 1
-            self.direction, solver = self.correction_direction(self.measured, return_info=True)
+            self.direction, solver = self.correction_direction(self.retained_reading, return_info=True)
             if self.direction is None:
                 accepted, trials = False, []
             else:
@@ -207,7 +204,7 @@ class Correction:
                 report(row)
             if reason:
                 break
-            if stop_on_goal and self.iterations_attempted >= min_iterations and self._goal(self.measured):
+            if stop_on_goal and self.iterations_attempted >= min_iterations and self._goal(self.retained_reading):
                 reason = 'targets_met'
                 break
             if not accepted:
@@ -227,11 +224,11 @@ class Correction:
         """Reset the per-direction orbit budget and reuse the starting score."""
         self.orbit_tune_feedback.consecutive_orbit_failures = 0
         if self.retained_metrics is None:
-            self.retained_metrics = self._metrics(self.measured)
+            self.retained_metrics = self._metrics(self.retained_reading)
         self.retained_objective = self.retained_metrics['objective']
         return dict(diagnostics=self._feedback_diagnostics)
 
-    def _feedback_diagnostics(self, trial, values, candidate):
+    def _feedback_diagnostics(self, trial, values, candidate_reading):
         history = self.orbit_tune_feedback.history
         if len(history) == 1:
             trial.update(history[0])
@@ -241,23 +238,23 @@ class Correction:
     def _finish_step(self, row, solver, previous):
         return self.scan_stop_reason
 
-    def _goal(self, measured):
-        metrics = self.retained_metrics if measured is self.measured else None
-        return self.optimizer.goal(measured, metrics=metrics)
+    def _goal(self, reading):
+        metrics = self.retained_metrics if reading is self.retained_reading else None
+        return self.optimizer.goal(reading, metrics=metrics)
 
     def scan_gains(self, dk, *, gains=None, diagnostics=None, error_format=None,
                    iteration_cost=None, **acceptance_options):
         """Try physical increments from the retained knobs. Return (accepted, trials).
 
         Each trial has gain, accepted, objective, metrics and error. Diagnostics
-        receive the trial, proposed settings and candidate (None on failure).
+        receive the trial, proposed settings and candidate reading (None on failure).
         A rejected or interrupted scan restores the previous endpoint.
         The iteration loop supplies its cached cost. Standalone scans can
         evaluate the retained reading with the current fit settings.
         """
         gains = self.default_gains if gains is None else gains
         error_format = error_format or self.error_format
-        measured = self.measured
+        reading = self.retained_reading
         knobs = self.retained_knobs
         dk = np.asarray(dk, dtype=float)
         if dk.shape != knobs.shape or not np.all(np.isfinite(dk)):
@@ -272,16 +269,16 @@ class Correction:
         try:
             for gain in gains:
                 values = knobs + gain * dk
-                trial, candidate = self._evaluate_trial(gain, values, measured, options, error_format)
+                trial, candidate_reading = self._evaluate_trial(gain, values, reading, options, error_format)
                 trials.append(trial)
                 keep = trial['accepted']
                 self.scan_stop_reason = self._trial_stop_reason(trial)
                 objective, metrics = trial['objective'], trial['metrics']
                 for callback in callbacks:
                     if callback is not None:
-                        callback(trial, values, candidate)
+                        callback(trial, values, candidate_reading)
                 if keep:
-                    self.retain(candidate)
+                    self.retain(candidate_reading)
                     retained = True
                     self.retained_objective = objective
                     self.retained_metrics = metrics
@@ -293,7 +290,7 @@ class Correction:
                 self.restore()
         return retained, trials
 
-    def _evaluate_trial(self, gain, values, measured, options, error_format):
+    def _evaluate_trial(self, gain, values, reading, options, error_format):
         """Install one candidate and check it without changing the retained reading."""
         self.last_trial = trial = dict(gain=gain, accepted=False, objective=None, metrics=None, error=None)
         if self.orbit_tune_feedback is not None:
@@ -302,18 +299,18 @@ class Correction:
         try:
             self.set(values)
             installed = True
-            candidate = self.measure()
-            keep, info = self.is_accepted(candidate, measured, return_info=True, **options)
+            candidate_reading = self.measure()
+            keep, info = self.is_accepted(candidate_reading, reading, return_info=True, **options)
         except self.trial_errors as error:
             if not installed and not self.retry_set_errors:
                 raise
             trial['error'] = error_format(error)
             return trial, None
         trial.update(info, accepted=keep)
-        return trial, candidate
+        return trial, candidate_reading
 
     # Default policy for tune, coupling, optics and chromaticity corrections.
-    def correct(self, *, measured, max_iterations, gains, orbit_tune_feedback=None,
+    def correct(self, *, reading, max_iterations, gains, orbit_tune_feedback=None,
                 min_iterations=None, noise_margin_sigma=None,
                 max_orbit_failures=None, max_consecutive_orbit_failures=None):
         """Backtrack directions and retain all accepted trims together.
@@ -337,8 +334,8 @@ class Correction:
         self.max_orbit_failures = max_orbit_failures
         self.max_consecutive_orbit_failures = max_consecutive_orbit_failures
         self._reset_iterations()
-        self.retain(measured)
-        self.retained_metrics = self._metrics(measured)
+        self.retain(reading)
+        self.retained_metrics = self._metrics(reading)
         initial_objective = self.retained_objective = self.retained_metrics['objective']
         self.report = dict(before=self.retained_metrics, ready=False, trials=[])
 
@@ -356,22 +353,22 @@ class Correction:
             self.restore()
 
         self._finish_report(min_iterations)
-        return SimpleNamespace(initial_measurement=measured, measurement=self.measured,
+        return SimpleNamespace(initial_reading=reading, retained_reading=self.retained_reading,
                                twiss=self.twiss, report=self.report)
 
     def _prepare_baseline(self, min_iterations):
         """Retain a cleaned orbit only after the stage validates its new reading."""
         feedback = self.orbit_tune_feedback
-        measured, metrics = self.measured, self.retained_metrics
+        reading, metrics = self.retained_reading, self.retained_metrics
         clean_orbit = feedback.orbit_correction is not None and (
-            min_iterations or not self._goal(measured) or not feedback.orbit_ready(measured))
+            min_iterations or not self._goal(reading) or not feedback.orbit_ready(reading))
         if clean_orbit:
-            measured, orbit_report = feedback.clean_orbit(measured)
-            if measured is not self.measured:
-                metrics = self._metrics(measured)
-        self._validate(measured, metrics)
+            reading, orbit_report = feedback.clean_orbit(reading)
+            if reading is not self.retained_reading:
+                metrics = self._metrics(reading)
+        self._validate(reading, metrics)
         if clean_orbit:
-            self.retain(measured)
+            self.retain(reading)
             self.retained_metrics = metrics
             self.report.update(baseline=metrics, baseline_orbit=orbit_report)
         self.report['ready'] = True
@@ -380,8 +377,8 @@ class Correction:
         """Report the retained endpoint, including the outcome of inner feedback."""
         feedback = self.orbit_tune_feedback
         alternate_orbit = feedback.orbit_correction is not None
-        orbit_ready = feedback.orbit_ready(self.measured) if alternate_orbit else None
-        target_met = self._goal(self.measured)
+        orbit_ready = feedback.orbit_ready(self.retained_reading) if alternate_orbit else None
+        target_met = self._goal(self.retained_reading)
         reason = self.result['stop_reason']
         if reason == 'failed' and not self.report['ready']:
             status = self.baseline_failure_status
@@ -416,15 +413,15 @@ class Correction:
         self.line.set(self.knob_names, knobs)
 
     def measure(self):
-        measured, _ = self.orbit_tune_feedback.correct(co_guess=self.twiss.particle_on_co)
-        self._capture_settings(measured.acquisition)
-        return measured
+        reading, _ = self.orbit_tune_feedback.correct(co_guess=self.twiss.particle_on_co)
+        self._capture_settings(reading.acquisition)
+        return reading
 
-    def is_accepted(self, candidate, measured, *, return_info=False):
+    def is_accepted(self, candidate_reading, reading, *, return_info=False):
         """Return the decision, optionally with candidate objective, metrics and stage checks."""
-        before = (self.retained_metrics if measured is self.measured and self.retained_metrics is not None
-                  else self._metrics(measured))
-        after = self._metrics(candidate)
+        before = (self.retained_metrics if reading is self.retained_reading and self.retained_metrics is not None
+                  else self._metrics(reading))
+        after = self._metrics(candidate_reading)
         info = {}
         if self.noise_margin_sigma is None:
             accepted = bool(after['objective'] < before['objective'])
@@ -434,7 +431,7 @@ class Correction:
             info['noise_margin'] = float(margin)
             accepted = bool(np.isfinite(margin) and before['objective'] - after['objective'] > margin)
         try:
-            self._validate(candidate, after)
+            self._validate(candidate_reading, after)
         except self.trial_errors as error:
             # Keep the measured metrics and noise margin even when a guard fails.
             accepted = False
@@ -472,16 +469,16 @@ class Correction:
         if metrics is not None:
             row['after'] = metrics
 
-    def _metrics(self, measured):
-        metrics = self.optimizer.compute_metrics(measured, **self._fit_options(measured))
+    def _metrics(self, reading):
+        metrics = self.optimizer.compute_metrics(reading, **self._fit_options(reading))
         return {key: np.asarray(value).tolist() for key, value in metrics.items()}
 
-    def _validate(self, measured, metrics):
+    def _validate(self, reading, metrics):
         if not np.isfinite(metrics['objective']):
             raise ValueError('Non-finite correction objective')
         feedback = self.orbit_tune_feedback
         if (feedback is not None and feedback.orbit_correction is not None
-                and not feedback.orbit_ready(measured)):
+                and not feedback.orbit_ready(reading)):
             raise ValueError('Full-Twiss orbit is outside the BPM bounds')
         if self.validate_reading is not None:
-            self.validate_reading(measured)
+            self.validate_reading(reading)

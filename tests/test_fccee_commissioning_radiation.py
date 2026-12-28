@@ -73,7 +73,7 @@ def test_periodic_orbit_and_optics_share_nominal_local_momentum():
     ref = SimpleNamespace(delta=[.0017])
     guess = object()
     for only_orbit in (True, False):
-        result = correction_twiss(line, reference=ref, chrom=False, only_orbit=only_orbit,
+        result = correction_twiss(line, reference_twiss=ref, chrom=False, only_orbit=only_orbit,
                                   co_guess=guess)
         assert result['method'] == '5d'
         assert result['radiation_method'] == 'kick_as_co'

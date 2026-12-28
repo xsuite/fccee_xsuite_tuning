@@ -24,7 +24,7 @@ class OrbitCleanup:
 
     @property
     def current_state(self):
-        return self.correction.measured
+        return self.correction.retained_reading
 
     def _consider(self, state, iteration, accepted):
         if accepted and state.better_than(self.best_state):
@@ -34,10 +34,10 @@ class OrbitCleanup:
             state.metrics['x']['bpm_rms'] * 1e6, state.metrics['y']['bpm_rms'] * 1e6,
             extra={'event': 'orbit_progress', 'progress': {'orbit': state.metrics}})
 
-    def run(self, *, orbit=None, co_guess=None, require_ready=False):
+    def run(self, *, orbit_reading=None, co_guess=None, require_ready=False):
         """Raise the weight by decades, then bisect the successful/failed bracket in log space.
 
-        Supply a retained ``orbit`` or acquire one using ``co_guess``. Each call
+        Supply a retained ``orbit_reading`` or acquire one using ``co_guess``. Each call
         starts a new weight search from that measurement.
         With ``require_ready=True``, raise ValueError if the selected state
         is outside the BPM bounds. The preferred RMS target need not be met.
@@ -52,9 +52,9 @@ class OrbitCleanup:
         logger.info('Cleaning the initial orbit and selecting its weight.')
         correction = self.correction
         settings = correction.settings
-        if orbit is None:
-            orbit = correction.measurement.run(co_guess=co_guess)
-        self.initial_state = correction.state_from_orbit(orbit,
+        if orbit_reading is None:
+            orbit_reading = correction.measurement.run(co_guess=co_guess)
+        self.initial_state = correction.state_from_orbit(orbit_reading,
             dict(stage='input', corrector_strength_weight=None, iteration=None))
         self.best_state = self.initial_state
         logger.info('Initial orbit readings.', extra={'event': 'orbit_progress',
@@ -68,7 +68,7 @@ class OrbitCleanup:
             for stage_index in range(settings.max_weight_trials):
                 remaining = settings.max_total_iterations - iterations_attempted
                 result = correction.correct(
-                    orbit=self.best_state.orbit,
+                    orbit_reading=self.best_state.orbit_reading,
                     corrector_strength_weight=corrector_strength_weight,
                     stage_index=stage_index, on_iteration=self._consider,
                     max_iterations=min(settings.max_iterations, remaining))
@@ -116,7 +116,7 @@ class OrbitCleanup:
                  extra={'event': 'orbit_progress', 'progress': {'orbit': best.metrics}})
         if require_ready and not best.ready:
             raise ValueError('Orbit cleanup did not reach the BPM bounds')
-        return SimpleNamespace(initial_orbit=self.initial_state.orbit, orbit=best.orbit,
-                               ready=best.ready,
+        return SimpleNamespace(initial_orbit_reading=self.initial_state.orbit_reading,
+                               orbit_reading=best.orbit_reading, ready=best.ready,
                                corrector_strength_weight=best.source['corrector_strength_weight'],
                                report=report)

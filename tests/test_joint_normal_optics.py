@@ -55,9 +55,9 @@ def test_optics_growth_limits_stay_at_initial_after_accepting_a_step():
                     phase_change_rms=dict(x=0.), orbit_change_rms_m=dict(x=0.),
                     off_momentum={'+0.0030': row})
 
-    correction.initial = SimpleNamespace(metrics=metrics(.005, .04))
-    correction.measured = SimpleNamespace(metrics=metrics(.0059, .043))
-    assert correction.preservation_issues(correction.measured.metrics) == []
+    correction.initial_reading = SimpleNamespace(metrics=metrics(.005, .04))
+    correction.retained_reading = SimpleNamespace(metrics=metrics(.0059, .043))
+    assert correction.preservation_issues(correction.retained_reading.metrics) == []
     # Both values would pass if the last accepted step had moved the limits.
     issues = correction.preservation_issues(metrics(.0061, .045))
     assert [(i['observable'], i['delta']) for i in issues] == [('off_dy_growth', .003), ('off_betx_growth', .003)]
@@ -81,7 +81,7 @@ def test_validation_reuses_fitted_momenta_and_records_invalid_modes():
     ev = SimpleNamespace(settings=SimpleNamespace(validation_offsets=(0., -.006, .009)), measurement=measurement,
                          reference=SimpleNamespace(bpm_indices=np.array([0])))
     scan = Acquisition(good)
-    scan.line, scan.offsets = object(), {-.006: Acquisition(good)}
+    scan.line, scan.off_momentum_acquisitions = object(), {-.006: Acquisition(good)}
     measured = ChromaticOpticsReading(scan, SimpleNamespace(read=lambda state: state))
     rows = normal.ChromaticOpticsCorrection.validation_grid(ev, measured)
     assert calls == [(.009,)]

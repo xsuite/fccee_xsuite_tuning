@@ -40,7 +40,7 @@ def test_sequence_rechecks_goals_after_tunes(mode):
     def twiss():
         return SimpleNamespace(**state, particle_on_co=object(), bx=np.zeros(2), by=np.zeros(2), kick=2e-6)
 
-    def measured(tw):
+    def reading(tw):
         draws.append(tw)
         return {}
 
@@ -66,7 +66,7 @@ def test_sequence_rechecks_goals_after_tunes(mode):
             if self.name == 'coupling':
                 assert kwargs['min_iterations'] == 0 and coupling.dy_rms_tol == .003
                 assert 'c_minus_tol' not in kwargs and 'dispersion_rms_tol' not in kwargs
-            current = kwargs['measured'].twiss
+            current = kwargs['reading'].twiss
             changed = False
             if mode == 'polish' and self.name == 'coupling':
                 assert coupling.c_minus_tol == 3e-4
@@ -86,7 +86,7 @@ def test_sequence_rechecks_goals_after_tunes(mode):
             report = dict(status='interrupted' if mode == 'interrupt' else 'converged',
                           iterations_attempted=int(changed), orbit_failures=0, trials=[])
             result = SimpleNamespace(twiss=current, report=report)
-            result.measurement = self.measurement.from_twiss(current) if changed else kwargs['measured']
+            result.retained_reading = self.measurement.from_twiss(current) if changed else kwargs['reading']
             return result
 
     current = twiss()
@@ -108,22 +108,22 @@ def test_sequence_rechecks_goals_after_tunes(mode):
     correction.tune_optimizer = SimpleNamespace(goal=lambda tw: abs(tw.tune) < 1e-5)
     correction.tune_correction = Stage('tunes', SyntheticMeasurement(line))
     correction.coupling_correction = Stage('coupling', SyntheticMeasurement(line))
-    correction.optics_correction = Stage('optics', SyntheticMeasurement(line, readout=measured))
+    correction.optics_correction = Stage('optics', SyntheticMeasurement(line, readout=reading))
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(.5,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.),
         tunes=SimpleNamespace(gains=(1.,)), alternate_tunes=True, feedback=FeedbackSettings())
     if mode == 'polish':
-        measured = correction.optics_correction.measurement.from_twiss(current)
-        assert correction.check_goals(measured)['coupling_target_met']
+        reading = correction.optics_correction.measurement.from_twiss(current)
+        assert correction.check_goals(reading)['coupling_target_met']
         correction.coupling_optimizer.c_minus_tol = 3e-4
-        assert not correction.check_goals(measured)['coupling_target_met']
+        assert not correction.check_goals(reading)['coupling_target_met']
     result = correction.correct(twiss=current, settings=settings, max_iterations=4,
         orbit_corrector_strength_weight=100., orbit_only_if_needed=(mode == 'polish'))
     assert coupling.settings.c_minus_tol == .003
     report = result.report
     assert result.metrics['coupling'] == report['coupling']
     assert result.metrics['on_momentum_ready'] == report['on_momentum_ready']
-    assert result.twiss is result.measurement.twiss
+    assert result.twiss is result.retained_reading.twiss
     if mode == 'polish':
         assert calls == ['coupling', 'optics']
         assert report['status'] == 'converged' and report['on_momentum_ready']
@@ -166,7 +166,7 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
                 state['revision'] += 1
             status = ('failed' if limit is not None and count >= allowances[index]
                       else 'stalled')
-            return SimpleNamespace(twiss=twiss, measurement=kwargs['measured'],
+            return SimpleNamespace(twiss=twiss, retained_reading=kwargs['reading'],
                 report=dict(status=status, orbit_failures=count))
 
     coupling_settings = SimpleNamespace(c_minus_tol=.003, dispersion_rms_tol=.003,
@@ -180,7 +180,7 @@ def test_orbit_failure_allowance_spans_stages_and_resets_per_destination(
     correction.tune_correction = Stage('tunes')
     correction.coupling_correction = Stage('coupling', measurement)
     correction.optics_correction = Stage('optics', measurement)
-    monkeypatch.setattr(correction, 'check_goals', lambda measured: dict(
+    monkeypatch.setattr(correction, 'check_goals', lambda reading: dict(
         coupling=dict(c_minus=.01, dy_rms=.01),
         phase_optics=dict(phase_rms=[.01, .01], dx_rms=.01, tune_error=[.01, .01]),
         on_momentum_ready=False, all_targets_met=False, chromaticity=None))
@@ -214,9 +214,9 @@ def test_disabled_stage_goal_does_not_block_enabled_goals(disabled_stage):
         compute_metrics=lambda m: dict(phase_rms=np.zeros(2), dx_rms=0., tune_error=np.zeros(2)))
 
     class Stage(SyntheticStage):
-        def correct(self, *, measured, **kwargs):
+        def correct(self, *, reading, **kwargs):
             calls.append(self.name)
-            return SimpleNamespace(twiss=measured.twiss, measurement=measured,
+            return SimpleNamespace(twiss=reading.twiss, retained_reading=reading,
                 report=dict(status='converged', orbit_failures=0))
 
     correction = SyntheticCorrection(line)
@@ -259,7 +259,7 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
     chromaticity = SimpleNamespace(goal=lambda m, *, metrics=None: abs(m.dqx) < .1,
         compute_metrics=lambda m: dict(chromaticity_error=[m.dqx, 0.], objective=m.dqx**2))
     class Stage(SyntheticStage):
-        def correct(self, *, measured, **kwargs):
+        def correct(self, *, reading, **kwargs):
             calls.append(self.name)
             if self.name == 'coupling':
                 # Leave the first pass unready; Q' must neither measure nor correct.
@@ -273,8 +273,8 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
                 if abs(state['dqx']) > .1:
                     state.update(dqx=0., c_minus=.01)  # Q' improves but disturbs coupling.
             state['revision'] += 1
-            measured = phase.from_twiss(twiss())
-            return SimpleNamespace(twiss=measured.twiss, measurement=measured,
+            reading = phase.from_twiss(twiss())
+            return SimpleNamespace(twiss=reading.twiss, retained_reading=reading,
                 report=dict(status='converged', orbit_failures=0))
 
     correction = SyntheticCorrection(line)
@@ -290,9 +290,9 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
     correction.enabled.chromaticity = enabled
     checked_readings = []
     check_goals = correction.check_goals
-    def record(measured):
-        checked_readings.append(measured)
-        return check_goals(measured)
+    def record(reading):
+        checked_readings.append(reading)
+        return check_goals(reading)
     monkeypatch.setattr(correction, 'check_goals', record)
     settings = SimpleNamespace(coupling=SimpleNamespace(gains=(1.,), rescale_tunes=True),
         optics=SimpleNamespace(gains=(1.,), noise_margin_sigma=3.), alternate_tunes=True, feedback=FeedbackSettings(),
@@ -304,7 +304,7 @@ def test_chromaticity_waits_for_on_momentum_and_rechecks_after_trim(monkeypatch,
     assert calls[:4] == ['coupling', 'optics', 'coupling', 'optics']
     # Reuse the readiness check when Q' is skipped, recheck after each new reading.
     assert len(checked_readings) == (5 if enabled else 2)
-    assert checked_readings[-1] is result.measurement
+    assert checked_readings[-1] is result.retained_reading
     if enabled:
         assert calls[4:] == ['chromaticity', 'coupling', 'optics', 'chromaticity']
         assert all(value < .003 for value in reads)

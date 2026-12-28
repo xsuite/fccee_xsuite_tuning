@@ -87,40 +87,40 @@ def injection_optics(line, synchronous_twiss, offset):
     """
     current = float(synchronous_twiss.delta[0])
     target = current + offset
-    tw = synchronous_twiss
+    twiss = synchronous_twiss
     reached = [current]
     step = min(MAX_CONTINUATION_STEP, abs(offset))
     while abs(target - current) > 1e-14:
         trial = current + np.sign(target - current) * step
         try:
-            candidate = line.twiss(method='5d', delta0=trial,
-                co_guess=tw.particle_on_co, radiation_method='full', chrom=False,
+            candidate_twiss = line.twiss(method='5d', delta0=trial,
+                co_guess=twiss.particle_on_co, radiation_method='full', chrom=False,
                 steps_R_matrix=STEPS_R_MATRIX)
-            if not np.all(np.isfinite([candidate.qx, candidate.qy, candidate.qs])):
+            if not np.all(np.isfinite([candidate_twiss.qx, candidate_twiss.qy, candidate_twiss.qs])):
                 raise ValueError('Nonfinite off-energy tunes')
-            np.testing.assert_allclose(candidate.delta[0], trial, atol=1e-10, rtol=0)
+            np.testing.assert_allclose(candidate_twiss.delta[0], trial, atol=1e-10, rtol=0)
         except (ValueError, RuntimeError, xt.twiss.ClosedOrbitSearchError) as err:
             step /= 2
             if step < MIN_CONTINUATION_STEP:
                 raise RuntimeError(f'Injection optics failed: target delta={target:+.8f}, '
                                    f'last reached {current:+.8f}') from err
             continue
-        tw, current = candidate, trial
+        twiss, current = candidate_twiss, trial
         reached.append(current)
         print(f'Injection optics: delta={current:+.6f}, '
-              f'Qx={tw.qx:.6f}, Qy={tw.qy:.6f}', flush=True)
+              f'Qx={twiss.qx:.6f}, Qy={twiss.qy:.6f}', flush=True)
         step = min(MAX_CONTINUATION_STEP, 2 * step, abs(target - current))
-    return tw, np.asarray(reached)
+    return twiss, np.asarray(reached)
 
 
-def gaussian_launch_map(line,tw,settings):
+def gaussian_launch_map(line,twiss,settings):
     """Physical response to the six independent unit Gaussian draws."""
     basis=np.concatenate([np.eye(6),-np.eye(6)],axis=1)
-    p=line.build_particles(particle_on_co=tw.particle_on_co,W_matrix=tw.W_matrix[0],
+    p=line.build_particles(particle_on_co=twiss.particle_on_co,W_matrix=twiss.W_matrix[0],
         gemitt_x=settings['gemitt_x'],gemitt_y=settings['gemitt_y'],
         **dict(zip(('x_norm','px_norm','y_norm','py_norm'),basis[:4])),
-        zeta=float(tw.zeta[0])+settings['sigma_zeta']*basis[4],
-        delta=float(tw.delta[0])+settings['sigma_delta']*basis[5])
+        zeta=float(twiss.zeta[0])+settings['sigma_zeta']*basis[4],
+        delta=float(twiss.delta[0])+settings['sigma_delta']*basis[5])
     coords=np.array([np.asarray(getattr(p,k)) for k in COORDINATES])
     return (coords[:,:6]-coords[:,6:])/2
 
@@ -133,37 +133,37 @@ def replace_horizontal_dispersion(reference_map,dispersion,sigma_delta):
 
 def solve_launch(settings):
     """Solve full-beam clearance before inserting BB lenses; retain the sawtooth."""
-    line,sync=prepare_radiating_line(settings.machine,start=settings.start)
+    line,synchronous_twiss=prepare_radiating_line(settings.machine,start=settings.start)
     kw=dict(method='6d',radiation_method='full',radiation_analysis=True,chrom=False,steps_R_matrix=STEPS_R_MATRIX)
-    sync=line.twiss(co_guess=sync.particle_on_co,**kw)
+    synchronous_twiss=line.twiss(co_guess=synchronous_twiss.particle_on_co,**kw)
     nominal,nt=prepare_radiating_line(settings.nominal_reference,start=settings.start)
     nt=nominal.twiss(co_guess=nt.particle_on_co,**kw)
     sigma_beta=float(np.sqrt(nt.betx[0]*nt.eq_gemitt_x))
-    stored=float(np.hypot(np.sqrt(sync.betx[0]*sync.eq_gemitt_x),sync.dx[0]*settings.strong['sigma_delta']))
+    stored=float(np.hypot(np.sqrt(synchronous_twiss.betx[0]*synchronous_twiss.eq_gemitt_x),synchronous_twiss.dx[0]*settings.strong['sigma_delta']))
     base_map=gaussian_launch_map(nominal,nt,settings.bunch)
     launch=replace_horizontal_dispersion(base_map,np.zeros(2),settings.bunch['sigma_delta'])
     injected=float(np.linalg.norm(launch[0]))
     ns,ni,gap=settings.clearance
     separation=ns*stored+ni*injected+gap
     amplitude=settings.hybrid_betatron_sigmas*sigma_beta
-    cache={0.:sync}
+    cache={0.:synchronous_twiss}
     trials=[]
 
     def evaluate(offset):
         if offset not in cache:
             nearest=min(cache,key=lambda x:abs(x-offset))
-            cache[offset]=line.twiss(method='5d',delta0=float(sync.delta[0])+offset,
+            cache[offset]=line.twiss(method='5d',delta0=float(synchronous_twiss.delta[0])+offset,
                 co_guess=cache[nearest].particle_on_co,only_orbit=True,
                 radiation_method='full',chrom=False,steps_R_matrix=STEPS_R_MATRIX)
-        off=cache[offset]
-        error=float(off.x[0]-sync.x[0])+amplitude-separation
+        off_momentum_twiss=cache[offset]
+        error=float(off_momentum_twiss.x[0]-synchronous_twiss.x[0])+amplitude-separation
         trials.append(dict(offset=offset,residual_m=error))
         print(f'Launch solve: delta={100*offset:+.6f}%, residual={1e3*error:+.6f} mm',flush=True)
         return error
 
     if evaluate(0.)>0:
         raise ValueError('Hybrid betatron amplitude already exceeds the required separation')
-    sign=1 if sync.dx[0]>0 else -1
+    sign=1 if synchronous_twiss.dx[0]>0 else -1
     previous=0.
     for magnitude in np.arange(.0005,settings.maximum_momentum_offset+.00025,.0005):
         edge=float(sign*magnitude)
@@ -173,14 +173,14 @@ def solve_launch(settings):
         raise ValueError('No clearance solution within MAXIMUM_MOMENTUM_OFFSET at this element')
     offset=float(brentq(evaluate,*sorted([previous,edge]),xtol=1e-11))
     error=evaluate(offset)
-    off=cache[offset]
+    off_momentum_twiss=cache[offset]
     if abs(error)>1e-8:raise RuntimeError('Launch clearance solve failed')
-    orbit={k:float(off[k][0]) for k in COORDINATES}
+    orbit={k:float(off_momentum_twiss[k][0]) for k in COORDINATES}
     return dict(scheme="hybrid",energy_offset=offset,betatron_sigmas=float(amplitude/sigma_beta),
         stored_sigma_x_m=stored,injected_sigma_x_m=injected,sigma_beta_m=sigma_beta,
-        separation_m=separation,energy_orbit_m=float(off.x[0]-sync.x[0]),betatron_displacement_m=amplitude,
+        separation_m=separation,energy_orbit_m=float(off_momentum_twiss.x[0]-synchronous_twiss.x[0]),betatron_displacement_m=amplitude,
         gap_m=gap,clearance=list(settings.clearance),start=settings.start,orbit=orbit,
-        synchronous_orbit={k:float(sync[k][0]) for k in COORDINATES},trials=trials)
+        synchronous_orbit={k:float(synchronous_twiss[k][0]) for k in COORDINATES},trials=trials)
 
 
 def sketch_launch(geometry, output):

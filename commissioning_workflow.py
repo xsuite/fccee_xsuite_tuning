@@ -136,7 +136,7 @@ class CommissioningWorkflow:
 
         # The last accepted point supplies the rollback settings for each new trial.
         self.accepted_knob_values = None
-        self.accepted_twiss = self.accepted_off = self.accepted_metrics = None
+        self.accepted_twiss = self.accepted_off_momentum_twiss = self.accepted_metrics = None
         self.global_twiss = self.global_metrics = None
         self.threading_result = self.closure_result = None
         self.orbit_cleanup_result = self.initial_twiss_result = None
@@ -181,7 +181,7 @@ class CommissioningWorkflow:
         # Start with on-momentum correction at the initial optics.
         responses = self.response_cache.at(self.beta_star_scale)
         correction = self.combined_correction = CommissioningCorrection(
-            self.line, responses.reference, measurement_rngs=self.measurement_rngs,
+            self.line, responses.reference_twiss, measurement_rngs=self.measurement_rngs,
             settings=self.settings, responses=responses)
 
         # Clean the orbit and keep the selected strength penalty throughout the squeeze.
@@ -192,7 +192,7 @@ class CommissioningWorkflow:
 
         # Find stable tunes from the cleaned orbit, then correct the on-momentum optics.
         self.initial_twiss_result = find_stable_twiss(
-            correction.tune_correction, co_guess=self.orbit_cleanup_result.orbit.particle_on_co,
+            correction.tune_correction, co_guess=self.orbit_cleanup_result.orbit_reading.particle_on_co,
             tune_step=self.settings.tunes.scan_step, require_stable=True)
         result = self.initial_correction_result = correction.correct(
             twiss=self.initial_twiss_result.twiss, settings=self.settings,
@@ -241,7 +241,7 @@ class CommissioningWorkflow:
 
                 # Build the correction at this point and enable chromaticity correction.
                 self.combined_correction = CommissioningCorrection(
-                    line, responses.reference, measurement_rngs=self.measurement_rngs,
+                    line, responses.reference_twiss, measurement_rngs=self.measurement_rngs,
                     settings=settings, responses=responses)
                 self.combined_correction.enabled.chromaticity = True
 
@@ -249,8 +249,8 @@ class CommissioningWorkflow:
                 cleanup = self.combined_correction.orbit_correction.correct(
                     co_guess=self.accepted_twiss.particle_on_co, require_ready=True,
                     corrector_strength_weight=self.orbit_corrector_strength_weight)
-                twiss = correction_twiss(line, reference=self.combined_correction.reference_twiss,
-                                         co_guess=cleanup.orbit.particle_on_co, chrom=False)
+                twiss = correction_twiss(line, reference_twiss=self.combined_correction.reference_twiss,
+                                         co_guess=cleanup.orbit_reading.particle_on_co, chrom=False)
 
                 # Correct the proposed point, including Q' once the on-momentum goals pass.
                 result = self.combined_correction.correct(
@@ -390,13 +390,13 @@ class CommissioningWorkflow:
         """Fit the waist and keep its finite checkpoint even when a target is missed."""
         settings = self.ip_settings
         reference, responses, specs = self.ip_prepared
-        initial = ip_twiss(self.line, reference)
-        self.ip_report['before'] = ip_metrics(initial, reference)
+        incoming_twiss = ip_twiss(self.line, reference)
+        self.ip_report['before'] = ip_metrics(incoming_twiss, reference)
         started = perf_counter()
-        feedback = IPOrbitTuneFeedback(self.line, reference, initial, self.ip_orbit_data,
+        feedback = IPOrbitTuneFeedback(self.line, reference, incoming_twiss, self.ip_orbit_data,
                                        settings=settings.waist_feedback)
         correction = self.waist_correction = build_waist_correction(
-            self.line, reference, feedback, initial, settings=settings,
+            self.line, reference, feedback, incoming_twiss, settings=settings,
             response=responses['waist'], spec=specs['waist'])
         progress = CorrectionProgress('waist', self.ip_dir, self.ip_report)
         outcome = correction.correct(report=progress.record_iteration)
@@ -412,8 +412,8 @@ class CommissioningWorkflow:
         require_finite(waist['metrics'], 'waist')
         require_finite(waist['objective'], 'waist objective')
         progress = CorrectionProgress('chromatic_dy_and_coupling', self.ip_dir, self.ip_report)
-        correction, candidate, outcome = self._fit_chromatic_dy_and_coupling(
-            self.line, self.ip_dir, progress.record_iteration, baseline=self.waist_correction.last_twiss)
+        correction, checkpoint_path, outcome = self._fit_chromatic_dy_and_coupling(
+            self.line, self.ip_dir, progress.record_iteration, incoming_twiss=self.waist_correction.twiss)
         self.chromatic_dy_and_coupling_correction = correction
         row = progress.record_result(outcome)
         record_joint_quality(self.ip_report, self.ip_settings, self.skew_settings)
@@ -421,16 +421,16 @@ class CommissioningWorkflow:
 
         # Keep the finite checkpoint even when absolute targets were missed.
         result = self.ip_dir/'corrected_machine.json.gz'
-        shutil.copy2(candidate, result)
+        shutil.copy2(checkpoint_path, result)
         progress.finish_ip(result, reference_qx=self.ip_reference.twiss.qx)
         self._accept_ip_checkpoint(result, row['metrics'], correction)
 
-    def _fit_chromatic_dy_and_coupling(self, line, output, report, *, baseline):
+    def _fit_chromatic_dy_and_coupling(self, line, output, report, *, incoming_twiss):
         """Use the same fit and checkpoint checks for commissioning and the recovery retry."""
         started = perf_counter()
         reference, responses, specs = self.ip_prepared
         stage = 'chromatic_dy_and_coupling'
-        feedback = IPOrbitTuneFeedback(line, reference, baseline, self.ip_orbit_data,
+        feedback = IPOrbitTuneFeedback(line, reference, incoming_twiss, self.ip_orbit_data,
                                        settings=self.skew_settings.feedback)
         correction = build_chromatic_dy_and_coupling_correction(
             line, reference, feedback, settings=self.skew_settings, ip_settings=self.ip_settings,
@@ -440,20 +440,20 @@ class CommissioningWorkflow:
         result = correction.correct(report=report).copy()
 
         # Reload with the absolute limits, independent of the incoming waist.
-        candidate = output/'after_joint_skew.json.gz'
-        line.to_json(candidate)
+        checkpoint_path = output/'after_joint_skew.json.gz'
+        line.to_json(checkpoint_path)
         save_json(output/'joint_skew_trims.json', correction.trim_report())
-        result.update(correction.validate_checkpoint(candidate))
+        result.update(correction.validate_checkpoint(checkpoint_path))
         result.update(before=before, response=fingerprint(specs[stage]), elapsed_s=perf_counter()-started)
         require_finite(result['metrics'], stage)
         require_finite(result['objective'], 'chromatic Dy and coupling objective')
-        return correction, candidate, result
+        return correction, checkpoint_path, result
 
     def _accept_ip_checkpoint(self, path, metrics, correction):
         """Keep the live scan together with the quality metrics from the reload."""
-        self._retain_machine(correction.last_twiss, metrics)
+        self._retain_machine(correction.twiss, metrics)
         self.output = path
-        self.accepted_off = correction.measured.off_momentum
+        self.accepted_off_momentum_twiss = correction.retained_reading.off_momentum_twiss
 
     @_timed
     def correct_chromatic_optics(self):
@@ -480,7 +480,7 @@ class CommissioningWorkflow:
                 self.line.set(self.machine_knob_names, self.accepted_knob_values)
                 correction = self.chromatic_optics_correction
                 if correction is not None:
-                    correction.retain(correction.initial)
+                    correction.retain(correction.initial_reading)
                     correction.restore()  # Include the orbit and tune correction snapshots.
 
     def _fit_chromatic_optics(self, waist, output, progress):
@@ -491,7 +491,8 @@ class CommissioningWorkflow:
                                        settings=self.skew_settings.feedback)
         correction = self.chromatic_optics_correction = build_chromatic_optics_correction(
             self.line, reference, feedback, settings=self.chromatic_optics_settings, ip_settings=self.ip_settings,
-            response=response, spec=spec, waist=waist, skew_settings=self.skew_settings, initial_off=self.accepted_off)
+            response=response, spec=spec, waist=waist, skew_settings=self.skew_settings,
+            incoming_off_momentum_twiss=self.accepted_off_momentum_twiss)
 
         # Validate the fallback before trying any changes.
         progress.report.update(joint_fit=asdict(self.skew_settings), taper_preserved=True)
@@ -505,19 +506,19 @@ class CommissioningWorkflow:
             return False
 
         # Independently check the saved optics, including the wider momentum grid.
-        candidate = output/'normal_candidate.json.gz'
-        self.line.to_json(candidate)
+        checkpoint_path = output/'normal_candidate.json.gz'
+        self.line.to_json(checkpoint_path)
         save_json(output/'normal_trims.json', correction.trim_report())
         progress.validating_optics()
-        check = correction.validate_checkpoint(candidate)
+        check = correction.validate_checkpoint(checkpoint_path)
         progress.checked_optics(check)
         if check['failures']:
-            progress.retain_input(candidate, check['failures'])
+            progress.retain_input(checkpoint_path, check['failures'])
             return False
 
         result = output/'corrected_machine.json.gz'
         issues = correction.ip_issues(check['metrics'])
-        shutil.copy2(candidate, result)
+        shutil.copy2(checkpoint_path, result)
         progress.finish_optics(result, check, issues)
         self._accept_ip_checkpoint(result, check['metrics'], correction)
         return True
@@ -552,7 +553,8 @@ class CommissioningWorkflow:
             recovery.error = repr(error)
             logger.exception('Coupling recovery failed, retaining the original machine.')
         if recovery.accepted:
-            for name in ('line', 'output', 'accepted_twiss', 'accepted_off', 'accepted_metrics', 'accepted_knob_values',
+            for name in ('line', 'output', 'accepted_twiss', 'accepted_off_momentum_twiss',
+                         'accepted_metrics', 'accepted_knob_values',
                          'ip_orbit_data', 'waist_correction', 'chromatic_dy_and_coupling_correction',
                          'chromatic_optics_correction', 'ip_report', 'chromatic_optics_report'):
                 setattr(self, name, getattr(trial, name))
@@ -567,12 +569,12 @@ class CommissioningWorkflow:
         progress = CorrectionProgress.retry(output)
         reference = self.ip_reference
         line = load_correction_line(waist, reference.reference_dir, start=reference.twiss.name[0])
-        _, candidate, row = self._fit_chromatic_dy_and_coupling(
-            line, output, progress.record_iteration, baseline=ip_twiss(line, reference))
-        progress.finish_retry(row, self.skew_settings, waist, candidate)
+        _, checkpoint_path, row = self._fit_chromatic_dy_and_coupling(
+            line, output, progress.record_iteration, incoming_twiss=ip_twiss(line, reference))
+        progress.finish_retry(row, self.skew_settings, waist, checkpoint_path)
         if reloaded_feedback_issues(row):
             raise ValueError('Recovery chromatic Dy and coupling failed orbit or tune validation after reload')
-        return candidate
+        return checkpoint_path
 
     @_timed
     def export_machine(self):

@@ -11,7 +11,7 @@ from commissioning_correction import CommissioningCorrection
 from corr_coupling import CouplingMeasurement
 from corr_optics import PhaseOpticsMeasurement
 from corr_tune import TuneMeasurement
-from measurement import Acquisition, DispersionMeasurement, IPOpticsMeasurement, MultiMomentumMeasurement
+from measurement import Acquisition, DispersionMeasurement, MultiMomentumMeasurement
 
 
 def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
@@ -24,7 +24,9 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
         return xt.Table(data, col_names=[key for key, value in data.items() if np.ndim(value)])
 
     tables = {0.: state(1.), .003: state(2.)}
-    optics = IPOpticsMeasurement(xt.Line(), tables[0.], observation_names=['a', 'b'])
+    reference = SimpleNamespace(twiss=tables[0.], bpm_indices=[0, 2], off_momentum_twiss={.003: tables[.003]})
+    measurement = MultiMomentumMeasurement(xt.Line(), reference, feedback=None, offsets=(.003,), knobs=[])
+    optics = measurement.optics_measurement
     calls = []
 
     def offset(data):
@@ -34,11 +36,9 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
         data['uncertainty']['dy'] = .001
 
     monkeypatch.setattr(optics.dispersion_measurement, '_apply_noise', offset)
-    measurement = object.__new__(MultiMomentumMeasurement)
-    measurement.optics = optics
     acquisition = Acquisition(tables[0.])
-    acquisition.offsets = {.003: Acquisition(tables[.003])}
-    coupling = optics.coupling_measurement.read(acquisition.offsets[.003])
+    acquisition.off_momentum_acquisitions = {.003: Acquisition(tables[.003])}
+    coupling = optics.coupling_measurement.read(acquisition.off_momentum_acquisitions[.003])
     assert calls == [2.]
     measured = measurement.read(acquisition)
     assert measured[.003]['dx', 'b'] == 2.05
@@ -49,11 +49,16 @@ def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):
     np.testing.assert_array_equal(measurement.read(acquisition)[0.].dy, .002)
     assert calls == [2., 1.]
     clean = Acquisition(tables[0.], ideal=True)
-    clean.offsets = {.003: Acquisition(tables[.003], ideal=True)}
+    clean.off_momentum_acquisitions = {.003: Acquisition(tables[.003], ideal=True)}
     ideal = measurement.read(clean)
     assert calls == [2., 1.]
     assert ideal[.003].uncertainty['dy'] == 0.
     np.testing.assert_array_equal(ideal[.003].dy, 0.)
+    saved = measurement.read_reference()
+    np.testing.assert_array_equal(saved[.003].dy, 0.)
+    assert calls == [2., 1.]
+    assert not hasattr(measurement, 'initial_reading')
+    assert not hasattr(measurement, 'reference_reading')
     np.testing.assert_array_equal(tables[.003].dx, 2.)
     tables[.003].dx[:] = 42.
     np.testing.assert_array_equal(measured[.003].dx, 2.05)

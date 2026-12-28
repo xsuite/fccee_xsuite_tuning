@@ -62,7 +62,7 @@ def problem(monkeypatch):
             if len(p.cleanups) > 1 and p.mode == 'orbit_failure':
                 line.values['orbit_x'] = 1000.
                 raise ValueError('Orbit bounds failed')
-            return SimpleNamespace(orbit=line.twiss4d(chrom=False),
+            return SimpleNamespace(orbit_reading=line.twiss4d(chrom=False),
                                    corrector_strength_weight=p.selected_weight, report={})
 
         def correct(**kwargs):

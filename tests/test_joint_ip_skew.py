@@ -13,7 +13,7 @@ def accepts_trial(previous, trial, old_violation, violation, cost, trial_cost):
     """Exercise the stage's decision with controlled measured failures and costs."""
     current = SimpleNamespace(issues=previous, violation=old_violation, cost=cost)
     candidate = SimpleNamespace(issues=trial, violation=violation, cost=trial_cost)
-    correction = SimpleNamespace(validate_measurement=lambda m: None,
+    correction = SimpleNamespace(validate_reading=lambda m: None,
                                  check_goals=lambda m, **kw: m.issues,
                                  violations=lambda m: [m.violation],
                                  objective=lambda m: m.cost)
@@ -60,14 +60,14 @@ def test_chromatic_vary_controls_probe_order_steps_and_restoration():
 
 
 def test_nonfinite_and_misassigned_modes_are_rejected():
-    ev = SimpleNamespace(momentum_offsets=(-.006,), reference_optics={-.006: dict(qx=170.1, qy=138.2)},
-                         measured={-.006: dict(qx=-44., qy=-.88)},
+    ev = SimpleNamespace(momentum_offsets=(-.006,), reference_reading={-.006: dict(qx=170.1, qy=138.2)},
+                         retained_reading={-.006: dict(qx=-44., qy=-.88)},
                          optimizer=SimpleNamespace(response_values=lambda m: [m[-.006]['qx']]))
     with pytest.raises(ValueError, match='modes'):
-        ChromaticDyAndCouplingCorrection.validate_measurement(ev)
-    ev.measured[-.006]['qx'] = np.nan
+        ChromaticDyAndCouplingCorrection.validate_reading(ev)
+    ev.retained_reading[-.006]['qx'] = np.nan
     with pytest.raises(ValueError, match='Nonfinite'):
-        ChromaticDyAndCouplingCorrection.validate_measurement(ev)
+        ChromaticDyAndCouplingCorrection.validate_reading(ev)
 
 
 def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
@@ -83,8 +83,8 @@ def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
                    max_ip_beta_relative_error=.002, off_momentum={'-0.0060': row})
     initial = dict(off_momentum={'-0.0060': dict(c_minus=.001, beta_error_rms=dict(betx=.1, bety=.1))})
     ev = SimpleNamespace(settings=ChromaticDyAndCouplingSettings(), preservation_limits=ip,
-                         initial=initial, metrics=lambda reading: initial if reading is initial else metrics,
-                         measured=None)
+                         initial_reading=initial, metrics=lambda reading: initial if reading is initial else metrics,
+                         retained_reading=None)
     def failures():
         return [(i['observable'], i['delta']) for i in ChromaticDyAndCouplingCorrection.check_goals(ev)]
 
@@ -122,7 +122,7 @@ def test_skew_repair_respects_momentum_and_ignores_diagnostic_text():
 def feedback_example(drift):
     fb = object.__new__(IPOrbitTuneFeedback)
     fb.settings = CHROMATIC_FEEDBACK
-    fb.base = SimpleNamespace(qx=170., qy=138.)
+    fb.incoming_twiss = SimpleNamespace(qx=170., qy=138.)
     fb.values = np.array([6e-6, 2e-5])
     fb.orbit_calls = 0
     fb.drift = 0.
@@ -141,7 +141,7 @@ def feedback_example(drift):
     fb.line = SimpleNamespace(get=lambda names: fb.values, set=adjust)
     fb.reference = SimpleNamespace(twiss_kwargs={}, twiss=SimpleNamespace(name=['bpm']))
     fb.line.twiss = lambda: SimpleNamespace(name=['bpm'],
-        qx=fb.base.qx + fb.values[0], qy=fb.base.qy + fb.values[1], drift=fb.drift)
+        qx=fb.incoming_twiss.qx + fb.values[0], qy=fb.incoming_twiss.qy + fb.values[1], drift=fb.drift)
     from correction import Correction
     from corr_tune import TuneMeasurement
     tunes = SimpleNamespace(
@@ -189,7 +189,7 @@ def test_nonfinite_feedback_fails_before_another_correction():
 def test_joint_trial_accepts_tune_limit_and_corrects_larger_errors(plane, sign, error, iterations):
     fb = feedback_example(0.)
     # Use zero as the baseline to test the exact floating-point boundary.
-    fb.base = SimpleNamespace(qx=0., qy=0.)
+    fb.incoming_twiss = SimpleNamespace(qx=0., qy=0.)
     fb.values[:] = [8e-7, -8e-7]
     fb.values[plane] = sign * error
     expected = fb.values.copy() if iterations == 0 else np.zeros(2)
@@ -220,9 +220,9 @@ def test_cminus_only_decides_final_verification_with_fixed_rdts():
     ev.preservation_limits = IPSettings(c_minus_tolerance=5e-4, momentum_offsets=(.003,))
     ev.settings = ChromaticDyAndCouplingSettings(bpm_rdt_limits=((0., .003, .003), (.003, .004, .004)))
     rdts = dict(f1001=.003, f1010=0.)
-    ev.initial = dict(off_momentum={'+0.0030': dict(c_minus=.0006, beta_error_rms=dict(betx=0., bety=0.))})
+    ev.initial_reading = dict(off_momentum={'+0.0030': dict(c_minus=.0006, beta_error_rms=dict(betx=0., bety=0.))})
     row = dict(c_minus=.0009, bpm_rdt_rms=rdts, beta_error_rms=dict(betx=0., bety=0.))
-    ev.metrics = lambda m: ev.initial if m is ev.initial else dict(c_minus=.0007, bpm_rdt_rms=rdts,
+    ev.metrics = lambda m: ev.initial_reading if m is ev.initial_reading else dict(c_minus=.0007, bpm_rdt_rms=rdts,
                              max_ip_alpha=0., max_ip_beta_relative_error=0.,
                              max_ip_f1001=0., max_ip_f1010=0., max_ip_dy_m=0., dy_rms_m=0.,
                              off_momentum={'+0.0030': row})

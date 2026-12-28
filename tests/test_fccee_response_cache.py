@@ -31,7 +31,7 @@ def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
     save_twiss(point/'optics.npz', reference, metadata=metadata)
     monkeypatch.setattr(line, 'twiss4d', lambda **kw: pytest.fail('Unexpected reference Twiss'))
     grid.load_references(lattice, 'start', scan, settings)
-    restored = grid.at(1.).reference
+    restored = grid.at(1.).reference_twiss
     assert restored is grid.references[1.]
     assert (restored.dqx, restored.dqy) == (reference.dqx, reference.dqy)
     np.testing.assert_array_equal(restored.f1001, reference.f1001)
@@ -78,7 +78,7 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     loaded, _, response, _ = load_chromatic_optics_references(tmp_path, normal, ip, clean)
     assert loaded is clean
     np.testing.assert_array_equal(response['matrix'], matrix)
-    clean.off_momentum.pop(.003)
+    clean.off_momentum_twiss.pop(.003)
     with pytest.raises(ValueError, match='grids differ'):
         load_chromatic_optics_references(tmp_path, normal, ip, clean)
     lattice.write_text('{"changed": true}')
@@ -174,10 +174,8 @@ def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
             (0, waist, 'build_waist_correction'),
             (0, waist, 'build_waist_targets'),
             (0, waist.WaistCorrection, 'measure_response'),
-            (1, skew, 'build_chromatic_dy_and_coupling_vary'),
-            (1, skew.ChromaticDyAndCouplingCorrection, '_targets_and_constraints_at_momentum'),
-            (2, optics.ChromaticOpticsCorrection, '_targets_and_constraints_at_momentum'),
-            (2, optics, 'build_chromatic_optics_vary'),
+            (1, skew.ChromaticDyAndCouplingCorrection, '__init__'),
+            (2, optics.ChromaticOpticsCorrection, '__init__'),
             (2, refs, '_optics_columns')]:
         with monkeypatch.context() as patch:
             patch.setattr(module, name, changed)

@@ -155,8 +155,8 @@ def prepare_radiating_line(path, *, start=COMMISSIONING_START):
     loaded = xt.load(path, with_progress=False)
     line = loaded if isinstance(loaded, xt.Line) else loaded.z_p
     configure_radiating_line(line, start=start)
-    tw = line.twiss(method='6d', radiation_method='full', chrom=False, steps_R_matrix=STEPS_R_MATRIX)
-    return line, tw
+    twiss = line.twiss(method='6d', radiation_method='full', chrom=False, steps_R_matrix=STEPS_R_MATRIX)
+    return line, twiss
 
 
 def configure_radiating_line(line, *, start):

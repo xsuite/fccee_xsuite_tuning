@@ -82,7 +82,7 @@ def track(settings, geometry):
     tracking = None
     try:
         print(f'Preparing {machine_label}: {machine}', flush=True)
-        line, sync = prepare_radiating_line(machine, start=settings.start)
+        line, synchronous_twiss = prepare_radiating_line(machine, start=settings.start)
         report['rf_voltage_MV'] = float(line['rf_v_600.p'])
         assert not any((isinstance(line[name], xf.BeamBeamBiGaussian3D) for name in line.element_names))
         line.discard_tracker()
@@ -92,32 +92,32 @@ def track(settings, geometry):
         line.tracker.track_flags.XS_FLAG_KILL_CAVITY_KICK = False
         line.configure_radiation(model='mean')
         print('Computing synchronous 6D equilibrium and off-energy launch optics.', flush=True)
-        sync = line.twiss(method='6d', radiation_method='full', radiation_analysis=True, chrom=False, co_guess=sync.particle_on_co, steps_R_matrix=STEPS_R_MATRIX)
-        nominal_line, nominal_sync = prepare_radiating_line(nominal_reference, start=settings.start)
-        nominal_sync = nominal_line.twiss(method='6d', radiation_method='full', radiation_analysis=True, chrom=False, co_guess=nominal_sync.particle_on_co, steps_R_matrix=STEPS_R_MATRIX)
+        synchronous_twiss = line.twiss(method='6d', radiation_method='full', radiation_analysis=True, chrom=False, co_guess=synchronous_twiss.particle_on_co, steps_R_matrix=STEPS_R_MATRIX)
+        nominal_line, nominal_twiss = prepare_radiating_line(nominal_reference, start=settings.start)
+        nominal_twiss = nominal_line.twiss(method='6d', radiation_method='full', radiation_analysis=True, chrom=False, co_guess=nominal_twiss.particle_on_co, steps_R_matrix=STEPS_R_MATRIX)
         np.testing.assert_allclose(float(nominal_line['theta_cross.p']), float(line['theta_cross.p']), atol=1e-15, rtol=0)
-        off, _ = injection_optics(line, sync, OFFSET)
-        equilibrium = sync.eq_beam_covariance_matrix
+        off_momentum_twiss, _ = injection_optics(line, synchronous_twiss, OFFSET)
+        equilibrium = synchronous_twiss.eq_beam_covariance_matrix
         stored_sigma = float(equilibrium.sigma_x[0])
         stored_sigma_sr = stored_sigma
-        sigma_beta = float(np.sqrt(sync.betx[0] * sync.eq_gemitt_x))
+        sigma_beta = float(np.sqrt(synchronous_twiss.betx[0] * synchronous_twiss.eq_gemitt_x))
         machine_sigma_beta = sigma_beta
-        stored_sigma = float(np.hypot(sigma_beta, float(sync.dx[0]) * parameters['sigma_delta']))
-        report.update(circulating_spread_model='sr-plus-bs', stored_sigma_x_sr_m=stored_sigma_sr, stored_dx_m=float(sync.dx[0]), circulating_sigma_delta_for_clearance=parameters['sigma_delta'], circulating_size_definition='sqrt(beta_x*epsilon_x,SR + Dx^2*sigma_delta,SR+BS^2); fixed transverse emittance')
+        stored_sigma = float(np.hypot(sigma_beta, float(synchronous_twiss.dx[0]) * parameters['sigma_delta']))
+        report.update(circulating_spread_model='sr-plus-bs', stored_sigma_x_sr_m=stored_sigma_sr, stored_dx_m=float(synchronous_twiss.dx[0]), circulating_sigma_delta_for_clearance=parameters['sigma_delta'], circulating_size_definition='sqrt(beta_x*epsilon_x,SR + Dx^2*sigma_delta,SR+BS^2); fixed transverse emittance')
         draws = np.random.default_rng(reference['bunch_seed']).standard_normal((6, N))
-        launch_map = gaussian_launch_map(nominal_line, nominal_sync, reference)
-        sigma_beta = float(np.sqrt(nominal_sync.betx[0] * nominal_sync.eq_gemitt_x))
-        off_map = gaussian_launch_map(line, off, reference)
-        ring_dispersion = off_map[:2, 5] / reference['sigma_delta'] if reference['sigma_delta'] else np.array([off.dx[0],off.dpx[0]])
+        launch_map = gaussian_launch_map(nominal_line, nominal_twiss, reference)
+        sigma_beta = float(np.sqrt(nominal_twiss.betx[0] * nominal_twiss.eq_gemitt_x))
+        off_map = gaussian_launch_map(line, off_momentum_twiss, reference)
+        ring_dispersion = off_map[:2, 5] / reference['sigma_delta'] if reference['sigma_delta'] else np.array([off_momentum_twiss.dx[0],off_momentum_twiss.dpx[0]])
         dispersion = np.zeros(2)
         launch_map = replace_horizontal_dispersion(launch_map, dispersion, reference['sigma_delta'])
         np.testing.assert_array_equal(launch_map[:2, 5], np.zeros(2))
         injected_sigma = float(np.linalg.norm(launch_map[0]))
-        synchronous = np.array([getattr(sync, key)[0] for key in coords])
-        orbit = np.array([getattr(off, key)[0] for key in coords])
+        synchronous = np.array([getattr(synchronous_twiss, key)[0] for key in coords])
+        orbit = np.array([getattr(off_momentum_twiss, key)[0] for key in coords])
         A = geometry['betatron_sigmas'] * sigma_beta
         separation = orbit[0] - synchronous[0] + A
-        P = -float(off.alfx[0] / off.betx[0]) * A
+        P = -float(off_momentum_twiss.alfx[0] / off_momentum_twiss.betx[0]) * A
         center = orbit.copy()
         center[0] += A
         center[1] += P
@@ -144,30 +144,30 @@ def track(settings, geometry):
         np.testing.assert_allclose(np.mean(initial['zeta']), synchronous[4], atol=1e-17)
         ips = [settings.monitor_ip] + [name for name in line.element_names if name in ['ipa', 'ipd', 'ipg', 'ipj'] and name != settings.monitor_ip]
         assert len(ips) == 4 and set(ips) == {'ipa', 'ipd', 'ipg', 'ipj'}, ips
-        ip_positions = {ip: float(sync.s[list(sync.name).index(ip)]) for ip in ips}
-        ip_distances = np.diff(np.r_[sorted(ip_positions.values()), min(ip_positions.values()) + sync.circumference])
+        ip_positions = {ip: float(synchronous_twiss.s[list(synchronous_twiss.name).index(ip)]) for ip in ips}
+        ip_distances = np.diff(np.r_[sorted(ip_positions.values()), min(ip_positions.values()) + synchronous_twiss.circumference])
         assert np.all(ip_distances > 1000.0), ('Coincident/near-coincident BB locations', ip_positions)
-        np.testing.assert_allclose(ip_distances, sync.circumference / 4, rtol=1e-05, atol=0.001)
+        np.testing.assert_allclose(ip_distances, synchronous_twiss.circumference / 4, rtol=1e-05, atol=0.001)
         print(f'Four distinct collision points: {ip_positions}; cyclic spacings {ip_distances} m', flush=True)
         phi = float(line['theta_cross.p']) / 2
         parameters.update(bb_layout_version=2, collision_positions_m=ip_positions, collision_spacings_m=ip_distances.tolist(), full_crossing_angle_rad=2 * phi, ips=ips, model='frozen weak-strong BeamBeamBiGaussian3D')
-        report.update(status='preparing_beambeam', strong_beam=parameters, stored_eq_gemitt_x=float(sync.eq_gemitt_x), stored_eq_gemitt_y=float(sync.eq_gemitt_y), stored_sigma_x_m=stored_sigma, stored_betatron_sigma_x_m=sigma_beta, machine_stored_betatron_sigma_x_m=machine_sigma_beta, betatron_sigma_reference='Nominal ideal lattice', injection_sigma_x_m=injected_sigma, betatron_amplitude_sigmas=A / sigma_beta, hybrid_betatron_sigmas=A / sigma_beta, betatron_dx_m=float(A), betatron_dpx=float(P), centroid_dx_m=float(separation), design_centroid=center.tolist(), synchronous_orbit=synchronous.tolist(), offenergy_orbit=orbit.tolist(), gaussian_launch_map=launch_map.tolist(), injected_horizontal_dispersion=dispersion.tolist(), injected_dispersion_mode='zero', ring_offenergy_horizontal_dispersion=ring_dispersion.tolist(), beta_x_septum=float(sync.betx[0]), tunes_without_bb=[float(sync.qx), float(sync.qy), float(sync.qs)], phase_taper_rad=float(line['rf600.p'].phase_taper))
+        report.update(status='preparing_beambeam', strong_beam=parameters, stored_eq_gemitt_x=float(synchronous_twiss.eq_gemitt_x), stored_eq_gemitt_y=float(synchronous_twiss.eq_gemitt_y), stored_sigma_x_m=stored_sigma, stored_betatron_sigma_x_m=sigma_beta, machine_stored_betatron_sigma_x_m=machine_sigma_beta, betatron_sigma_reference='Nominal ideal lattice', injection_sigma_x_m=injected_sigma, betatron_amplitude_sigmas=A / sigma_beta, hybrid_betatron_sigmas=A / sigma_beta, betatron_dx_m=float(A), betatron_dpx=float(P), centroid_dx_m=float(separation), design_centroid=center.tolist(), synchronous_orbit=synchronous.tolist(), offenergy_orbit=orbit.tolist(), gaussian_launch_map=launch_map.tolist(), injected_horizontal_dispersion=dispersion.tolist(), injected_dispersion_mode='zero', ring_offenergy_horizontal_dispersion=ring_dispersion.tolist(), beta_x_septum=float(synchronous_twiss.betx[0]), tunes_without_bb=[float(synchronous_twiss.qx), float(synchronous_twiss.qy), float(synchronous_twiss.qs)], phase_taper_rad=float(line['rf600.p'].phase_taper))
         report['finite_sample_centering'] = 'All six sample means set to the design centroid'
         ns, ni, gap = settings.clearance
         actual_gap = separation - ns * stored_sigma - ni * injected_sigma
         np.testing.assert_allclose(actual_gap, gap, atol=1e-08, rtol=0)
         report.update(clearance_convention=f'{ns:g} sigma circulating + {ni:g} sigma injected + {gap * 1000.0:g} mm gap; full projected RMS sizes', clearance_envelopes=dict(stored_sigmas=ns, injected_sigmas=ni, requested_gap_m=gap, verified_gap_m=actual_gap))
         save(OUT / 'summary.json', report)
-        np.savez_compressed(OUT / 'launch_optics.npz', W=off.W_matrix[0], orbit=orbit, synchronous_W=sync.W_matrix[0], synchronous_orbit=synchronous)
+        np.savez_compressed(OUT / 'launch_optics.npz', W=off_momentum_twiss.W_matrix[0], orbit=orbit, synchronous_W=synchronous_twiss.W_matrix[0], synchronous_orbit=synchronous)
         np.savez_compressed(OUT / 'initial.npz', **snapshot(particles(initial)))
-        print(f"LAUNCH: beta_x={sync.betx[0]:.6f} m, stored sigma={stored_sigma * 1000.0:.6f} mm, injected sigma={injected_sigma * 1000.0:.6f} mm; A={A / sigma_beta:.6f} sigma ({A * 1000.0:.6f} mm); clearance={report['clearance_convention']}.", flush=True)
-        reverse = nominal_sync.reverse()
-        covariance = reverse.get_beam_covariance(gemitt_x=parameters['gemitt_x'], gemitt_y=parameters['gemitt_y'])
+        print(f"LAUNCH: beta_x={synchronous_twiss.betx[0]:.6f} m, stored sigma={stored_sigma * 1000.0:.6f} mm, injected sigma={injected_sigma * 1000.0:.6f} mm; A={A / sigma_beta:.6f} sigma ({A * 1000.0:.6f} mm); clearance={report['clearance_convention']}.", flush=True)
+        reversed_twiss = nominal_twiss.reverse()
+        covariance = reversed_twiss.get_beam_covariance(gemitt_x=parameters['gemitt_x'], gemitt_y=parameters['gemitt_y'])
         ip_specs = {}
         for ip in ips:
-            index = list(sync.name).index(ip)
-            co = particles({key: [float(getattr(sync, key)[index])] for key in coords})
-            ip_specs[ip] = dict(index=index, co={key: float(getattr(co, key)[0]) for key in (*coords, 'pzeta')}, sigmas={f'Sigma_{a}{b}': float(covariance[f'Sigma{a}{b}', ip]) for a in range(1, 5) for b in range(a, 5)}, betx=float(sync.betx[index]), bety=float(sync.bety[index]), s_m=float(sync.s[index]))
+            index = list(synchronous_twiss.name).index(ip)
+            co = particles({key: [float(getattr(synchronous_twiss, key)[index])] for key in coords})
+            ip_specs[ip] = dict(index=index, co={key: float(getattr(co, key)[0]) for key in (*coords, 'pzeta')}, sigmas={f'Sigma_{a}{b}': float(covariance[f'Sigma{a}{b}', ip]) for a in range(1, 5) for b in range(a, 5)}, betx=float(synchronous_twiss.betx[index]), bety=float(synchronous_twiss.bety[index]), s_m=float(synchronous_twiss.s[index]))
             print(f'BB centre {ip}: x={co.x[0]:.9g}, y={co.y[0]:.9g}, zeta={co.zeta[0]:.9g}, delta={co.delta[0]:.9g}', flush=True)
 
         def make_bb(ip, n_slices):
@@ -308,12 +308,12 @@ def track(settings, geometry):
         save(OUT / 'beam_beam_parameters.json', dict(**parameters, ip_specs=ip_specs))
         index = ip_specs[ips[0]]['index']
         norm = dict(emittance_y_m=2e-12, definition='Fixed ideal-lattice betatron reference, no beam-beam; dispersion excluded')
-        ni = list(nominal_sync.name).index(ips[0])
-        norm.update(emittance_x_m=float(nominal_sync.eq_gemitt_x), betx_m=float(nominal_sync.betx[ni]), bety_m=float(nominal_sync.bety[ni]), sigma_x_m=float(np.sqrt(nominal_sync.betx[ni] * nominal_sync.eq_gemitt_x)), sigma_y_m=float(np.sqrt(nominal_sync.bety[ni] * 2e-12)), input_sha256=hashlib.sha256(nominal_reference.read_bytes()).hexdigest(), tracked_input_sha256=report['input_sha256'], description=f'εx = ideal SR equilibrium ({nominal_sync.eq_gemitt_x * 1000000000.0:.4f} nm), εy = 2 pm; ideal on-momentum β at {ips[0]}.')
+        ni = list(nominal_twiss.name).index(ips[0])
+        norm.update(emittance_x_m=float(nominal_twiss.eq_gemitt_x), betx_m=float(nominal_twiss.betx[ni]), bety_m=float(nominal_twiss.bety[ni]), sigma_x_m=float(np.sqrt(nominal_twiss.betx[ni] * nominal_twiss.eq_gemitt_x)), sigma_y_m=float(np.sqrt(nominal_twiss.bety[ni] * 2e-12)), input_sha256=hashlib.sha256(nominal_reference.read_bytes()).hexdigest(), tracked_input_sha256=report['input_sha256'], description=f'εx = ideal SR equilibrium ({nominal_twiss.eq_gemitt_x * 1000000000.0:.4f} nm), εy = 2 pm; ideal on-momentum β at {ips[0]}.')
         norm['collision_marker'] = ips[0]
         directory = OUT / 'bb_on'
         directory.mkdir()
-        tracking = dict(report, status='ready', beam_beam=True, history=[], machine_label=machine_label + ' · BB ON', ip_monitor=dict(element=ips[0], s_m=float(sync.s[index]), betx=float(sync.betx[index]), bety=float(sync.bety[index]), closed_orbit={key: float(getattr(sync, key)[index]) for key in coords}, measurement='Moments immediately before the first IP beam-beam lens'))
+        tracking = dict(report, status='ready', beam_beam=True, history=[], machine_label=machine_label + ' · BB ON', ip_monitor=dict(element=ips[0], s_m=float(synchronous_twiss.s[index]), betx=float(synchronous_twiss.betx[index]), bety=float(synchronous_twiss.bety[index]), closed_orbit={key: float(getattr(synchronous_twiss, key)[index]) for key in coords}, measurement='Moments immediately before the first IP beam-beam lens'))
         save(directory / 'summary.json', tracking)
         save(directory / 'ip_normalization.json', norm)
         part = particles(initial)

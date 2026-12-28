@@ -276,9 +276,9 @@ def test_phase_direction_reuses_svd_and_scales_whole_step(phase_problem, monkeyp
     measured.dx[:] += .01
     cached = optimizer.response.svd
     weights = np.array([target.weight for target in optimizer.targets])
-    residual = np.r_[measured.dmux-optimizer.reference_measurement.dmux,
-                     measured.dmuy-optimizer.reference_measurement.dmuy,
-                     measured.dx-optimizer.reference_measurement.dx, 0., 0.]
+    residual = np.r_[measured.dmux-optimizer.reference_reading.dmux,
+                     measured.dmuy-optimizer.reference_reading.dmuy,
+                     measured.dx-optimizer.reference_reading.dx, 0., 0.]
     raw = np.linalg.lstsq(weights[:, None]*optimizer.response.matrix,
                          -weights*residual, rcond=settings.rcond)[0]
     assert np.max(np.abs(raw)) > settings.max_trim_change

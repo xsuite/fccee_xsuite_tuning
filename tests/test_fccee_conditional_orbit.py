@@ -34,7 +34,7 @@ def test_conditional_cleanup(only_if_needed, case, skip, monkeypatch):
 
     def clean(**kwargs):
         calls.append(kwargs)
-        return SimpleNamespace(orbit=SimpleNamespace(particle_on_co=particle), report=dict(ready=True))
+        return SimpleNamespace(orbit_reading=SimpleNamespace(particle_on_co=particle), report=dict(ready=True))
 
     cleanup = SimpleNamespace(measurement=SimpleNamespace(read=lambda acquisition: orbit), correct=clean,
         optimizers=[SimpleNamespace(plane=p, monitor_indices=np.arange(10000), knob_names=['k'+p],
@@ -59,6 +59,6 @@ def test_conditional_cleanup(only_if_needed, case, skip, monkeypatch):
         assert report['stop_reason'] == 'already_at_orbit_target'
     else:
         assert result is corrected_measurement
-        assert len(calls) == 1 and calls[0]['orbit'] is orbit
+        assert len(calls) == 1 and calls[0]['orbit_reading'] is orbit
         assert calls[0]['corrector_strength_weight'] == 100. and calls[0]['require_ready']
         assert acquisitions == [particle]

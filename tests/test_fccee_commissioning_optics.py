@@ -38,12 +38,12 @@ def problem(monkeypatch, temp_context_default_func):
         p.direction_inputs.append(measured)
         return np.array([-2*measured.twiss.quad])
 
-    def clean(*, orbit, corrector_strength_weight, require_ready):
+    def clean(*, orbit_reading, corrector_strength_weight, require_ready):
         assert require_ready
         assert corrector_strength_weight == 100.
-        p.orbit_calls.append(orbit)
+        p.orbit_calls.append(orbit_reading)
         line['orbit'] = .1+.01*float(line['quad'])
-        return SimpleNamespace(orbit=snapshot().twiss, report=dict(ready=True))
+        return SimpleNamespace(orbit_reading=snapshot().twiss, report=dict(ready=True))
 
     def readout(tw):
         p.draws += 1
@@ -62,7 +62,7 @@ def problem(monkeypatch, temp_context_default_func):
     p.snapshot = snapshot
 
     def run(*, max_iterations=3, gains=(1., .5), orbit_tune_feedback=p.feedback, **kwargs):
-        return p.correction.correct(measured=snapshot(), max_iterations=max_iterations,
+        return p.correction.correct(reading=snapshot(), max_iterations=max_iterations,
             gains=gains, noise_margin_sigma=3., orbit_tune_feedback=orbit_tune_feedback, **kwargs)
 
     p.run = run
@@ -85,9 +85,9 @@ def test_margin_uses_final_state_and_rejection_restores_all_groups(problem, monk
     assert 'tunes' not in first
     assert p.orbit_calls[2].tx == 0. and p.orbit_calls[2].kick == pytest.approx(.11)
     assert len(p.direction_inputs) == 1 and p.direction_inputs[0].draw == 1
-    assert result.measurement.draw == p.draws == 5  # No baseline remeasurement or RNG rewind.
+    assert result.retained_reading.draw == p.draws == 5  # No baseline remeasurement or RNG rewind.
     assert len(readings) == 4  # Input, cleaned baseline, two trials.
-    assert readings[-1] is result.measurement
+    assert readings[-1] is result.retained_reading
     assert result.report['status'] == 'converged'
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [0., .1], atol=1e-15)
     assert p.correction.last_trial is p.correction.history[-1]['trials'][-1]
@@ -99,7 +99,7 @@ def test_margin_uses_final_state_and_rejection_restores_all_groups(problem, monk
 def test_acceptance_info_describes_the_candidate_before_and_after_a_guard_failure(problem):
     p = problem
     p.run(max_iterations=0)
-    start = p.correction.measured
+    start = p.correction.retained_reading
     p.line['quad'] = 0.
     candidate = p.snapshot()
     draws = p.draws
@@ -113,7 +113,7 @@ def test_acceptance_info_describes_the_candidate_before_and_after_a_guard_failur
     keep, rejected = p.correction.is_accepted(outside, start, return_info=True)
     assert not keep and 'outside the BPM bounds' in rejected['error']
     assert rejected['objective'] == rejected['metrics']['objective'] == info['objective']
-    assert p.correction.measured is start and p.draws == draws
+    assert p.correction.retained_reading is start and p.draws == draws
 
 
 def test_zero_noise_accepts_any_strict_improvement(problem):
@@ -151,12 +151,12 @@ def test_gain_scan_retries_from_retained_trims_after_failed_set(problem, monkeyp
 def test_direct_gain_scan_updates_retained_metrics_and_feedback_report(problem):
     p = problem
     result = p.run(max_iterations=0)
-    start = p.correction.measured
+    start = p.correction.retained_reading
     p.correction.retain(p.snapshot())
     assert p.correction.retained_metrics is None
     p.feedback.consecutive_orbit_failures = 2
     accepted, trials = p.correction.scan_gains(np.array([-1.]), gains=(1.,))
-    assert accepted and p.correction.measured.twiss.quad == 0.
+    assert accepted and p.correction.retained_reading.twiss.quad == 0.
     assert p.feedback.consecutive_orbit_failures == 0
     trial, = trials
     saved = result.report['trials'][-1]
@@ -177,7 +177,7 @@ def test_feedback_diagnostics_without_report_or_extra_readouts(problem):
         diagnostics=lambda trial, values, candidate: seen.append((trial['orbit'], candidate)))
     assert accepted and len(seen) == 1
     assert seen[0][0] is trials[0]['orbit']
-    assert seen[0][1] is p.correction.measured
+    assert seen[0][1] is p.correction.retained_reading
     assert trials[0]['metrics'] is p.correction.retained_metrics
     assert len(p.orbit_calls) == 2  # Baseline and one gain.
 
@@ -191,7 +191,7 @@ def test_gain_scan_enforces_orbit_limits_without_trial_report(problem, total, co
     p.run(max_iterations=0, max_orbit_failures=total, max_consecutive_orbit_failures=consecutive)
     correction = p.correction
     correction.report = None
-    start = correction.measured
+    start = correction.retained_reading
     def fail(**kwargs):
         raise ValueError('No trial orbit')
     p.cleanup.correct = fail
@@ -201,7 +201,7 @@ def test_gain_scan_enforces_orbit_limits_without_trial_report(problem, total, co
         assert not trial['accepted'] and trial['error'] == 'No trial orbit'
         assert trial['objective'] is trial['metrics'] is None
     assert correction.scan_stop_reason == reason
-    assert correction.measured is start
+    assert correction.retained_reading is start
     np.testing.assert_array_equal(p.line.get(correction.knob_names), correction.accepted_knob_values)
 
 
@@ -221,7 +221,7 @@ def test_shared_history_and_result_are_per_direction(problem):
     assert correction.result['initial_objective'] == result.report['baseline']['objective']
     assert correction.result['attempts'] == correction.result['accepted_steps'] == 1
     assert correction.result['stop_reason'] == 'targets_met'
-    assert correction.twiss is correction.measured.twiss
+    assert correction.twiss is correction.retained_reading.twiss
     previous = correction.history
     p.run()
     assert correction.history == [] and previous == [step]
@@ -264,7 +264,7 @@ def test_failure_restores_last_accepted_endpoint(problem, failure):
         result = p.run(gains=(.25,))
         assert result.report['status'] == ('interrupted' if failure is KeyboardInterrupt else 'stalled')
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [.5, .105], atol=1e-15)
-    assert p.correction.measured.twiss.quad == .5
+    assert p.correction.retained_reading.twiss.quad == .5
 
 
 def test_skip_goal_and_reset_for_repeated_call(problem):
@@ -292,7 +292,7 @@ def test_interruption_inside_measurement_restores_both_groups(problem):
     p.measurement.run = measured
     result = p.run(gains=(.25,))
     assert result.report['status'] == 'interrupted'
-    assert result.measurement.draw == 1  # Keep the orbit-cleaned baseline snapshot.
+    assert result.retained_reading.draw == 1  # Keep the orbit-cleaned baseline snapshot.
     np.testing.assert_allclose(p.line.get(p.correction.knob_names), [1., .11])
 
 
@@ -309,17 +309,17 @@ def test_optics_checks_orbit_after_baseline_cleanup(problem, monkeypatch, recove
         return twiss
 
     monkeypatch.setattr(p.line, 'twiss4d', readback)
-    result = p.correction.correct(measured=measured, max_iterations=1, gains=(1.,),
+    result = p.correction.correct(reading=measured, max_iterations=1, gains=(1.,),
                                   noise_margin_sigma=3., orbit_tune_feedback=p.feedback)
     assert len(p.orbit_calls) == 1 and not p.direction_inputs
     if recovered:
         assert result.report['status'] == 'converged'
-        assert result.measurement is not measured
+        assert result.retained_reading is not measured
         assert p.line['orbit'] == pytest.approx(.1)
     else:
         assert result.report['status'] == 'failed'
         assert 'outside the BPM bounds' in result.report['error']
-        assert result.measurement is measured
+        assert result.retained_reading is measured
         assert p.line['orbit'] == 0.
 
 
@@ -333,7 +333,7 @@ def test_failed_baseline_cleanup_restores_input(problem):
     assert result.report['status'] == 'failed' and result.report['iterations_attempted'] == 0
     assert p.correction.result['stop_reason'] == 'failed'
     assert p.correction.history == []
-    assert result.measurement is result.initial_measurement
+    assert result.retained_reading is result.initial_reading
     np.testing.assert_array_equal(p.line.get(p.correction.knob_names), [1., 0.])
 
 
@@ -352,7 +352,7 @@ def test_optics_without_orbit_alternation_leaves_tune_trims_unchanged(problem):
 def test_optics_can_run_without_orbit_or_tune_correction(problem):
     p = problem
     correction = Correction(line=p.line, measurement=p.measurement, optimizer=p.optics)
-    result = correction.correct(measured=p.snapshot(), max_iterations=3, gains=(.5,),
+    result = correction.correct(reading=p.snapshot(), max_iterations=3, gains=(.5,),
                                 noise_margin_sigma=3.)
     trial, = result.report['trials']
     assert result.report['status'] == 'converged' and trial['accepted']

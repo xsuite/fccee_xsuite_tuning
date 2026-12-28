@@ -171,10 +171,10 @@ class CorrectionProgress:
                            after=metrics, output=str(result), acceptance_failures=failures,
                            synchrobetatron_tune_residual=float(residual))
 
-    def finish_retry(self, result, skew_settings, source, candidate):
+    def finish_retry(self, result, skew_settings, source, checkpoint_path):
         result = _report_failures(result, _skew_message)
         save_json(self.path, report_json(dict(result, iterations=self.row['iterations'],
-            joint_fit=asdict(skew_settings), input=str(source), output=str(candidate))))
+            joint_fit=asdict(skew_settings), input=str(source), output=str(checkpoint_path))))
 
     def _publish_optics(self, status, message, **data):
         """Write the full chromatic optics report and emit the current update."""
@@ -196,12 +196,13 @@ class CorrectionProgress:
                      validation=check['validation'], ip_targets_met=check['ip_targets_met'])
         self.report['candidate_metrics'] = check['metrics']
 
-    def retain_input(self, candidate=None, failures=None):
-        if candidate is None:
+    def retain_input(self, checkpoint_path=None, failures=None):
+        if checkpoint_path is None:
             self._publish_optics('retained', 'Input retained — no admissible improvement', after=self.report['before'])
         else:
             self._publish_optics('retained', 'Input retained: final validation failed', stop_reason='validation_failed',
-                         candidate=str(candidate), acceptance_failures=[optics_failure_message(i) for i in failures],
+                         candidate=str(checkpoint_path),
+                         acceptance_failures=[optics_failure_message(i) for i in failures],
                          after=self.report['before'])
 
     def finish_optics(self, result, check, issues):

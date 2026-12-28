@@ -109,37 +109,50 @@ A finite machine can miss targets and still be available for tracking.
 `correction_quality.json`. See [correction_quality.py](correction_quality.py)
 for the limits and [commissioning_run.py](commissioning_run.py) for export status.
 
-For a completed IP stage, inspect its correction object directly.
+### Inspect a correction in IPython
+
+The names distinguish what the machine did from what the instruments reported.
+
+| Expression | What it holds |
+| --- | --- |
+| `c.measurement` | The configured instrument or group of instruments |
+| `c.retained_reading` | The observables the correction kept, including any readout errors |
+| `reading.acquisition` | The machine state shared by instruments, with cached samples |
+| `reading.twiss` | The raw Twiss table for that reading |
+| `c.twiss` | The synchronous Twiss table of the retained reading |
+
+For a completed IP stage, inspect its feedback and retained reading together.
 
 ```python
 c = chromatic_dy_and_coupling_correction
 # Also try waist_correction and chromatic_optics_correction.
-m = c.measured
+reading = c.retained_reading
 c.twiss, c.retained_knobs
 c.optimizer.targets, c.optimizer.vary, c.optimizer.constraints
 c.optimizer.response.matrix.shape
-c.objective(m)
+c.objective(reading)
 c.history                       # one row per completed direction
 c.result                        # fit summary before independent validation
-m.acquisition.iterations        # feedback history for this reading
-fb = c.orbit_tune_feedback
-fb.orbit_correction.optimizers  # horizontal and vertical fits
-fb.tune_correction.optimizer
+reading.acquisition.feedback_history
+c.feedback.incoming_twiss       # fixed orbit and tune targets at entry
+c.reference.twiss               # nominal machine
+c.feedback.orbit_correction.optimizers
+c.feedback.tune_correction.optimizer
 ```
 
-Each IP correction keeps its first reading in `c.initial` and its retained
-reading in `c.measured`. For the waist fit, inspect the physical optics,
-one block of the response and the weighted residuals from the same reading.
+Each IP correction keeps `c.initial_reading` fixed as the starting point.
+Accepting a gain updates `c.retained_reading`. For the waist fit, inspect the
+physical optics, response and weighted residuals from the same reading.
 
 ```python
 c = waist_correction
-m = c.measured
-m['alfx', 'ipa'], m['betx', 'ipa']
-m.dmux[c.reference.bpm_indices]           # Includes the last-to-first pair
-m.uncertainty['betx']                     # In physical beta units
+reading = c.retained_reading
+reading['alfx', 'ipa'], reading['betx', 'ipa']
+reading.dmux[c.reference.bpm_indices]     # Includes the last-to-first pair
+reading.uncertainty['betx']               # In physical beta units
 c.optimizer.response['bpm_dmux']          # One row per BPM
-cost, residual = c.objective(m, return_residual=True)
-status = c.optimizer.target_status(ret=True, expand=True, action_results=[m])
+cost, residual = c.objective(reading, return_residual=True)
+status = c.optimizer.target_status(ret=True, expand=True, action_results=[reading])
 ```
 
 For either chromatic fit, compare the same quantity
@@ -148,10 +161,12 @@ at the same momentum offset across the ideal, initial and retained optics.
 ```python
 c = chromatic_dy_and_coupling_correction
 d = .003
-c.reference_optics[d].dy, c.initial[d].dy, c.measured[d].dy
-c.measured[d].twiss                 # Twiss table from the retained scan
-c.measured.acquisition.iterations   # Orbit and tune feedback for this scan
-c.optimizer.response_values(c.measured)  # Physical readings in optimizer row order
+reading = c.retained_reading
+c.reference_reading[d].dy, c.initial_reading[d].dy, reading[d].dy
+reading[d].twiss.dy                      # Raw Dy before instrument errors
+reading[d].acquisition                   # Acquisition at this offset
+reading.acquisition.feedback_history     # Shared across the scan
+c.optimizer.response_values(reading)     # Physical readings in optimizer row order
 c.optimizer.response['bpm_dy']           # Synchronous Dy derivatives at the BPMs
 c.optimizer.constraints['bpm_dy'].limit  # RMS limit in metres
 c.bpm_coupling[d].tune_split             # Tune split frozen for the last skew direction
@@ -163,10 +178,11 @@ model. In `c.history`, the solver reports active nonlinear constraints by
 tag in `row['solver']['active_constraints']`. Each gain trial reports
 `predicted_c_minus` and `measured_c_minus` by momentum offset.
 
-The global corrections are accessible through `combined_correction`.
-For example, inspect `combined_correction.optics_correction` and
-`combined_correction.orbit_correction`. A correction retains its own
-stage reading. Later stages can change the shared line. Use `twiss` for the
+For global stages, `combined_correction.optics_correction.retained_reading`
+holds the phase, dispersion and tune readings. The orbit correction retains
+an `OrbitState` with the BPM table in `retained_reading.orbit_reading` and
+the corrector strengths in `retained_reading.strengths`. Later stages can change
+the shared line. Use `twiss` for the
 final optics and `report`, `ip_report` and `chromatic_optics_report` for the
 workflow decisions. A skipped stage can have no correction object.
 
@@ -259,14 +275,14 @@ dispersion limits.
 
 Both chromatic corrections expose the same three checks.
 
-- `is_accepted(candidate, measured)` decides whether to keep a gain trial.
-- `check_goals(measured)` returns one dictionary per unmet limit, with
+- `is_accepted(candidate_reading, reading)` decides whether to keep a gain trial.
+- `check_goals(reading)` returns one dictionary per unmet limit, with
   `observable`, `delta`, `value` and `limit`. An empty list means the reading
   passes. The skew fit uses BPM RDTs during gain trials and checks
   measured C⁻ after the fit. Chromatic optics rejects new or worsening
   violations of the incoming IP limits.
 - `validate_checkpoint(path)` calls `c.measurement.measure_checkpoint(path)`
-  to read the saved machine without feedback or noise, leaving `c.measured` unchanged.
+  to read the saved machine without feedback or noise, leaving `c.retained_reading` unchanged.
   The skew correction checks the absolute IP goals again, even if it
   allowed a larger incoming waist error during the fit. Chromatic optics
   also requires a lower objective and a valid scan over the wider momentum
@@ -326,7 +342,7 @@ logarithm.
 During calibration, `nominal=True` builds the correction for
 `correction.measure_response()`. On a seed, the builder checks and attaches
 the prepared response. `WaistMeasurement.measure()` resets and runs feedback
-for each probe and trial. Use `waist_correction.measured` to inspect the
+for each probe and trial. Use `waist_correction.retained_reading` to inspect the
 retained reading without changing the machine.
 
 Both chromatic corrections inherit directly from [Correction](correction.py).
@@ -340,8 +356,9 @@ which trials to keep.
 - **Installation.** [Machine preparation](machine_preparation.py) calls the
   five global `install_*_knobs` functions once per line. IP stages reuse
   installed trims.
-- **Construction.** Call `build_<stage>_correction(line, reference, ...)`
-  to get a configured correction. The correction holds its measurement
+- **Construction.** Global builders take a `reference_twiss` table. The IP
+  builders take a `reference` with nominal optics and the IP and BPM indices.
+  The correction holds its measurement
   and optimizer separately. The targets register the measurement as an
   Xdeps action, so the optimizer can use a reading supplied by the correction.
   [CommissioningCorrection](commissioning_correction.py) supplies shared
@@ -349,7 +366,9 @@ which trials to keep.
   clean reference, 100b uses the same builders without cached responses.
   The IP builders require the prepared response and its specification.
 - **Execution.** The workflow supplies stage-specific inputs and feedback.
-  Use `correction.correct(...)` to run the fit. Inspect `correction.measurement`
+  The global tune, coupling, phase and chromaticity corrections take
+  `correction.correct(reading=..., ...)` and return `result.initial_reading`
+  and `result.retained_reading` alongside the report. Inspect `correction.measurement`
   and `correction.optimizer` to follow the calculation. Orbit exposes
   `correction.optimizers` for the two planes. [OrbitCleanup](orbit_cleanup.py)
   takes that same correction and searches for the strength penalty.
@@ -368,9 +387,9 @@ scalars or metadata, list only row-dependent arrays in `col_names`, including
 
 The base class supplies zero uncertainties for columns other than `name`
 when the table omits `uncertainty`. Provide an explicit dictionary for scalar
-or inherited uncertainties. The optional hooks `_apply_systematics(measured, twiss)`
-and `_apply_noise(measured)` update the table in place. Ideal acquisitions
-skip both hooks. `_validate(measured)` runs in either case.
+or inherited uncertainties. The optional hooks `_apply_systematics(reading, twiss)`
+and `_apply_noise(reading)` update the table in place. Ideal acquisitions
+skip both hooks. `_validate(reading)` runs in either case.
 
 Use `measurement.read(acquisition)` to read an existing machine state.
 Repeated calls on the same measurement and acquisition share the sampled
@@ -378,10 +397,25 @@ arrays, so treat the returned tables as read-only. Each momentum offset
 has its own cache. For a single momentum, use `measurement.from_twiss(twiss)`
 for a fresh acquisition.
 
-For a chromatic fit, `c.measurement.measure()` runs orbit and tune feedback
+Constructing a `MultiMomentumMeasurement` only configures the instruments.
+Each chromatic correction acquires the incoming machine and reads the instruments
+before setting preservation limits. The skew stage starts with the Twiss table
+from the waist stage.
+
+```python
+acquisition = measurement.scan(feedback.incoming_twiss, ideal=nominal)
+self.retain_initial(measurement.read(acquisition))
+```
+
+Normal optics can pass `off_momentum_twiss` to `scan` to reuse the offset
+tables from the skew stage. During calibration this initial scan also
+supplies `c.reference_reading`. On a seed, `read_reference()` reads the
+saved nominal tables without running feedback or drawing noise.
+
+For a fresh scan, `c.measurement.measure()` runs orbit and tune feedback
 on momentum, then measures the off-momentum optics with those same trims.
 This can change the live line. To inspect the retained scan without running
-feedback again, use `c.measured` or `c.measurement.read(c.measured.acquisition)`.
+feedback again, use `c.retained_reading` or `c.measurement.read(c.retained_reading.acquisition)`.
 
 ## Follow one correction
 
@@ -394,7 +428,7 @@ For a global phase-optics step, start in [corr_optics.py](corr_optics.py).
    selects the quadrupole trims. If no saved response is supplied, the builder
    calls `normal_quadrupole_response` in the optimizer's target and vary order.
 3. [CorrectionOptimizer](correction_optimizer.py) proposes a physical knob
-   increment from the saved measurement and response. The unconstrained solve
+   increment from the saved reading and response. The unconstrained solve
    uses Xdeps `compute_lstsq_step`. The two chromatic fits use
    [constraints](constraints.py) and SciPy SLSQP for the predicted step.
 4. [Correction.scan_gains](correction.py) installs a trial, runs the configured
@@ -404,14 +438,14 @@ For a global phase-optics step, start in [corr_optics.py](corr_optics.py).
 5. The goal checks physical tolerances. A smaller fit cost alone does not
    establish that all goals are met.
 
-To inspect a prediction after a fit, use a retained measurement. This does
+To inspect a prediction after a fit, use a retained reading. This does
 not install the proposed step or take a new measurement.
 
 ```python
 c = combined_correction.optics_correction
-m = c.measured
-dk = c.correction_direction(m)
-c.objective(m), c.predicted_objective(m, dk)
+reading = c.retained_reading
+dk = c.correction_direction(reading)
+c.objective(reading), c.predicted_objective(reading, dk)
 ```
 
 `c.measure()` can run feedback, and `c.scan_gains(dk)` can
@@ -461,22 +495,20 @@ responses and check that a step from a saved reading follows the new fit.
   is illustrative. Rerun [100c](100c_prepare_ip_responses.py) after changing
   the fit or switching from the previous scalar waist layout. The source
   fingerprint selects a new cache directory.
-- **Chromatic probes** evaluate the targets on a dictionary of measured
-  tables keyed by momentum offset. Use `m[0.]` for the synchronous beam.
-  For example, a skew target reads the IP displacement at offset `d` as
-  `m[d].y[ip] - m[0.].y[ip]`. The optimizer puts objective rows first and
-  appends distinct constraint-only rows in first-use order.
-- **Skew quadrupoles** use `correct` and `is_accepted` at the top of
-  [corr_chromatic_dy_and_coupling.py](corr_chromatic_dy_and_coupling.py).
-  A gain that restores feasibility can increase the cost. In
-  `_targets_and_constraints_at_momentum`, the same four BPM RDT vectors
-  enter the objective, the two RMS limits and the C⁻ prediction. Rerun
+- **Chromatic corrections** declare `self.vary`, `self.targets` and
+  `self.constraints` in `__init__`. Both stages reuse the
+  [on-momentum targets and IP limits](chromatic_targets.py). In a loop over
+  momentum offsets, use `lambda reading, d=d: reading[d].y[ip] - reading[0.].y[ip]` to keep
+  each target tied to its own offset. The optimizer puts objective rows
+  first and appends distinct constraint-only rows in first-use order.
+- **Skew quadrupoles** in
+  [corr_chromatic_dy_and_coupling.py](corr_chromatic_dy_and_coupling.py)
+  use the same four BPM RDT vectors for the objective, the two RMS limits
+  and the C⁻ prediction. Rerun
   [100c](100c_prepare_ip_responses.py) after changing these declarations.
-- **Normal quadrupoles** use `ChromaticOpticsCorrection.correct` and
-  `is_accepted` at the top of [corr_chromatic_optics.py](corr_chromatic_optics.py).
-  Edit `_targets_and_constraints_at_momentum` to change the fit at each
-  offset. For example, to also minimize off-momentum Dy, change the local
-  `dy` target from `value=None` to `value=0.` and add `targets.append(dy)`.
+- **Normal quadrupoles** in [corr_chromatic_optics.py](corr_chromatic_optics.py)
+  limit off-momentum Dy. To minimize it as well, change the local `dy`
+  target from `value=None` to `value=0.` and add `self.targets.append(dy)`.
   Its RMS constraint will share the same response rows. Rerun
   [100d](100d_prepare_off_momentum_responses.py) after editing the fit.
 - **New observables** may need a [measurement](measurement.py) and
@@ -493,7 +525,7 @@ absolute RMS of that same reading. Both use the same target instance.
 ```python
 bpm = measurement.reference.bpm_indices
 norm = measurement.reference.bpm_norm  # square root of the number of BPMs
-dy = measurement.target(lambda m: m[0.].dy[bpm], 'preserve',
+dy = measurement.target(lambda reading: reading[0.].dy[bpm], 'preserve',
                         weight=1/(1e-4*norm), tag='bpm_dy')
 targets.append(dy)
 constraints.append(Constraint.rms(dy, limit=settings.dy_limit_m, tag='bpm_dy'))

@@ -33,12 +33,12 @@ def problem(monkeypatch, temp_context_default_func):
         p.directions.append(tw)
         return -errors(tw)
 
-    def clean(*, orbit, corrector_strength_weight, require_ready):
+    def clean(*, orbit_reading, corrector_strength_weight, require_ready):
         assert require_ready
         assert corrector_strength_weight == 100.
-        p.orbit_calls.append(orbit)
+        p.orbit_calls.append(orbit_reading)
         line['orbit'] = .1+.01*abs(line['tune_x'])
-        return SimpleNamespace(orbit=measure(), report=dict(ready=True))
+        return SimpleNamespace(orbit_reading=measure(), report=dict(ready=True))
 
     monkeypatch.setattr(line, 'twiss4d', measure)
     p.measurement = module.TuneMeasurement(line)
@@ -52,7 +52,7 @@ def problem(monkeypatch, temp_context_default_func):
     p.feedback = GlobalOrbitTuneFeedback(p.measurement, orbit_correction=p.cleanup,
                                          orbit_corrector_strength_weight=100.)
     p.measure = measure
-    p.run = lambda: p.correction.correct(measured=p.measurement.from_twiss(measure()),
+    p.run = lambda: p.correction.correct(reading=p.measurement.from_twiss(measure()),
         max_iterations=1, gains=(1., .5, .25), orbit_tune_feedback=p.feedback)
     return p
 
@@ -65,7 +65,7 @@ def test_tune_acceptance_is_after_orbit_cleanup(problem):
         result = original(**kwargs)
         if len(p.orbit_calls) == 2:
             p.line['orbit'] = 2.
-            result.orbit = p.measure()
+            result.orbit_reading = p.measure()
         return result
     p.cleanup.correct = clean
     result = p.run()
@@ -122,7 +122,7 @@ def test_tunes_skip_a_satisfied_goal(problem):
 def test_tune_correction_without_orbit(problem):
     p = problem
     correction = Correction(p.line, measurement=p.measurement, optimizer=p.optimizer)
-    result = correction.correct(measured=p.measurement.from_twiss(p.measure()), max_iterations=1, gains=(1.,))
+    result = correction.correct(reading=p.measurement.from_twiss(p.measure()), max_iterations=1, gains=(1.,))
     assert result.report['target_met'] and result.report['orbit_ready'] is None
     assert not p.orbit_calls
     np.testing.assert_allclose(p.line.get(['tune_x', 'tune_y', 'orbit']), [0., 0., 0.], atol=1e-15)

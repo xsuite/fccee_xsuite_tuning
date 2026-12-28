@@ -87,32 +87,34 @@ def regressions(incoming, trial):
         (i['observable'], i['delta']), 0.) * (1 + 1e-10)]
 
 
-def ip_metrics(tw, reference):
+def ip_metrics(reading_or_twiss, reference):
     """Common IP diagnostics of a Twiss table or a measured optics reading."""
     ip = reference.ip_indices
-    return dict(qx=float(tw.qx), qy=float(tw.qy), qs=float(tw.qs), c_minus=float(tw.c_minus),
-                max_ip_f1001=float(max(abs(tw.f1001[ip]))),
-                max_ip_f1010=float(max(abs(tw.f1010[ip]))),
-                max_ip_dy_m=float(max(abs(tw.dy[ip]))),
-                max_ip_alpha=float(max(max(abs(tw[k][ip])) for k in ('alfx', 'alfy'))),
+    return dict(qx=float(reading_or_twiss.qx), qy=float(reading_or_twiss.qy),
+                qs=float(reading_or_twiss.qs), c_minus=float(reading_or_twiss.c_minus),
+                max_ip_f1001=float(max(abs(reading_or_twiss.f1001[ip]))),
+                max_ip_f1010=float(max(abs(reading_or_twiss.f1010[ip]))),
+                max_ip_dy_m=float(max(abs(reading_or_twiss.dy[ip]))),
+                max_ip_alpha=float(max(max(abs(reading_or_twiss[k][ip])) for k in ('alfx', 'alfy'))),
                 max_ip_beta_relative_error=float(max(
-                    max(abs(tw[k][ip]/reference.twiss[k][ip]-1)) for k in ('betx', 'bety'))))
+                    max(abs(reading_or_twiss[k][ip]/reference.twiss[k][ip]-1)) for k in ('betx', 'bety'))))
 
 
-def chromatic_metrics(measured, reference, reference_optics):
+def chromatic_metrics(reading, reference, reference_reading):
     """Both fits check Dy, coupling and the off-momentum beta error against clean optics."""
-    metrics = ip_metrics(measured[0.], reference)
+    metrics = ip_metrics(reading[0.], reference)
     metrics['off_momentum'] = {}
     bpm = reference.bpm_indices
-    for d, tw in measured.items():
+    for d, offset_reading in reading.items():
         row = metrics
         if d:
-            ref = reference_optics[d]
+            reference_at_offset = reference_reading[d]
             row = metrics['off_momentum'][f'{d:+.4f}'] = dict(
-                c_minus=float(tw.c_minus),
-                beta_error_rms={k: rms(tw[k][bpm]/ref[k][bpm]-1) for k in ('betx', 'bety')})
-        row['dy_rms_m'] = rms(tw.dy[bpm])
-        row['bpm_rdt_rms'] = {k: rms(abs(tw[k][bpm])) for k in ('f1001', 'f1010')}
+                c_minus=float(offset_reading.c_minus),
+                beta_error_rms={k: rms(offset_reading[k][bpm]/reference_at_offset[k][bpm]-1)
+                                for k in ('betx', 'bety')})
+        row['dy_rms_m'] = rms(offset_reading.dy[bpm])
+        row['bpm_rdt_rms'] = {k: rms(abs(offset_reading[k][bpm])) for k in ('f1001', 'f1010')}
     return metrics
 
 

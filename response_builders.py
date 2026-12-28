@@ -8,13 +8,13 @@ Target/Vary. The approximations and signs match the original 001 script.
 import numpy as np
 
 
-def orbit_response(reference, monitors, correctors, plane):
+def orbit_response(reference_twiss, monitors, correctors, plane):
     """Closed-orbit displacement per positive physical kick, in the lab frame."""
-    monitors = reference.rows.indices[monitors]
-    correctors = reference.rows.indices[correctors]
-    beta = reference['bet' + plane]
-    mu = reference['mu' + plane]
-    q = reference['q' + plane]
+    monitors = reference_twiss.rows.indices[monitors]
+    correctors = reference_twiss.rows.indices[correctors]
+    beta = reference_twiss['bet' + plane]
+    mu = reference_twiss['mu' + plane]
+    q = reference_twiss['q' + plane]
     return (
         np.sqrt(beta[monitors, None] * beta[None, correctors])
         / (2 * np.sin(np.pi * q))
@@ -24,12 +24,12 @@ def orbit_response(reference, monitors, correctors, plane):
     )
 
 
-def trajectory_response(reference, monitors, correctors, plane, *, turns=None):
+def trajectory_response(reference_twiss, monitors, correctors, plane, *, turns=None):
     """Build the first- and second-turn response to physical corrector kicks.
 
     Parameters
     ----------
-    reference : xtrack.TwissTable
+    reference_twiss : xtrack.TwissTable
         Clean, uncoupled reference optics in tracking order, starting at the
         injection point. Phase advances ``mux`` and ``muy`` are in turns.
         Open-line or periodic optics can be used.
@@ -71,21 +71,21 @@ def trajectory_response(reference, monitors, correctors, plane, *, turns=None):
     turns = np.asarray(turns)
     if turns.shape != (len(monitors),) or not np.all(np.isin(turns, [0, 1])):
         raise ValueError('turns must contain one zero or one per monitor row')
-    monitors = reference.rows.indices[list(monitors)]
-    correctors = reference.rows.indices[list(correctors)]
-    beta = reference['bet' + plane]
-    mu = reference['mu' + plane]
+    monitors = reference_twiss.rows.indices[list(monitors)]
+    correctors = reference_twiss.rows.indices[list(correctors)]
+    beta = reference_twiss['bet' + plane]
+    mu = reference_twiss['mu' + plane]
     response = (
         np.sqrt(beta[monitors, None] * beta[None, correctors])
         * np.sin(2 * np.pi * (mu[monitors, None] - mu[None, correctors]))
     )
     response = np.where(monitors[:, None] > correctors[None, :], response, 0.)
     if np.any(turns == 1):
-        if not reference.periodic:
+        if not reference_twiss.periodic:
             raise ValueError('Second-turn response requires periodic reference optics')
         previous_pass = (
             np.sqrt(beta[monitors, None] * beta[None, correctors])
-            * np.sin(2 * np.pi * (mu[monitors, None] + reference['q' + plane]
+            * np.sin(2 * np.pi * (mu[monitors, None] + reference_twiss['q' + plane]
                                   - mu[None, correctors]))
         )
         response += (turns == 1)[:, None] * previous_pass
@@ -93,7 +93,7 @@ def trajectory_response(reference, monitors, correctors, plane, *, turns=None):
 
 
 def normal_quadrupole_response(
-    line, reference, quadrupoles, beta_at=(), alpha_at=(), dispersion_at=(), *,
+    line, reference_twiss, quadrupoles, beta_at=(), alpha_at=(), dispersion_at=(), *,
     phase_at=(), targets=None
 ):
     """Return beta/alpha/phase-advance/Dx/tune derivatives and knob scales.
@@ -119,14 +119,14 @@ def normal_quadrupole_response(
         # A selected phase row always ends at the next BPM in the measurement.
         if 'dmux' not in locations and 'dmuy' not in locations:
             phase_at = ()
-    quad_indices = reference.rows.indices[quadrupoles]
+    quad_indices = reference_twiss.rows.indices[quadrupoles]
     lengths = np.array([line[name].length for name in quadrupoles])
-    obs_indices = reference.rows.indices[list(beta_at)]
-    alpha_indices = reference.rows.indices[list(alpha_at)]
-    dispersion_indices = reference.rows.indices[list(dispersion_at)]
-    phase_indices = reference.rows.indices[list(phase_at)]
+    obs_indices = reference_twiss.rows.indices[list(beta_at)]
+    alpha_indices = reference_twiss.rows.indices[list(alpha_at)]
+    dispersion_indices = reference_twiss.rows.indices[list(dispersion_at)]
+    phase_indices = reference_twiss.rows.indices[list(phase_at)]
 
-    def quad_samples(tw, plane):
+    def quad_samples(twiss, plane):
         # A distributed dk1 acts all along the quadrupole. Its response is the
         # integral of thin-kick responses, whose beta, phase and dispersion vary
         # with the source position inside the magnet. We sample that integrand
@@ -155,7 +155,7 @@ def normal_quadrupole_response(
         weights = lengths[:, None] * weights[None, :] / 2
         sign = 1 if plane == 'x' else -1
         k1 = np.array([line[name].k1 for name in quadrupoles])
-        momentum = 1 + tw.delta[quad_indices]
+        momentum = 1 + twiss.delta[quad_indices]
         k = sign * k1 / momentum
         root = np.sqrt(np.abs(k))[:, None]
         phase = root * ell
@@ -163,31 +163,31 @@ def normal_quadrupole_response(
         safe = np.where(root > 0, root, 1)
         b = np.where(k[:, None] >= 0, np.sin(phase), np.sinh(phase)) / safe
         b = np.where(root > 0, b, ell) / momentum[:, None]
-        beta = tw['bet' + plane][quad_indices, None]
-        alpha = tw['alf' + plane][quad_indices, None]
+        beta = twiss['bet' + plane][quad_indices, None]
+        alpha = twiss['alf' + plane][quad_indices, None]
         gamma = (1 + alpha**2) / beta
         beta_at = a * a * beta - 2 * a * b * alpha + b * b * gamma
         dmu = np.arctan2(b, a * beta - b * alpha) / (2 * np.pi)
-        mu_at = tw['mu' + plane][quad_indices, None] + dmu
+        mu_at = twiss['mu' + plane][quad_indices, None] + dmu
         dispersion_at = (
-            a * tw['d' + plane][quad_indices, None]
-            + b * tw['dp' + plane][quad_indices, None]
+            a * twiss['d' + plane][quad_indices, None]
+            + b * twiss['dp' + plane][quad_indices, None]
         )
         return beta_at, mu_at, weights, dispersion_at
 
-    def beta_tune_response(tw):
+    def beta_tune_response(twiss):
         """Derivatives of beta_x, beta_y, Qx and Qy versus each dk1."""
         blocks = []
         tune_rows = []
         for plane, sign in [('x', 1), ('y', -1)]:
-            beta, mu, weights, _ = quad_samples(tw, plane)
-            tune = tw['q' + plane]
+            beta, mu, weights, _ = quad_samples(twiss, plane)
+            tune = twiss['q' + plane]
             response = np.zeros((len(obs_indices), len(quadrupoles)))
             for j in range(beta.shape[1]):
-                diff = np.abs(tw['mu' + plane][obs_indices, None] - mu[None, :, j])
+                diff = np.abs(twiss['mu' + plane][obs_indices, None] - mu[None, :, j])
                 response += (
                     -sign
-                    * tw['bet' + plane][obs_indices, None]
+                    * twiss['bet' + plane][obs_indices, None]
                     * beta[None, :, j]
                     * weights[None, :, j]
                     * np.cos(4 * np.pi * diff - 2 * np.pi * tune)
@@ -197,75 +197,75 @@ def normal_quadrupole_response(
             tune_rows.append(sign * np.sum(beta * weights, axis=1) / (4 * np.pi))
         return blocks, tune_rows
 
-    def alpha_response(tw):
+    def alpha_response(twiss):
         """Derivatives of alpha_x and alpha_y versus each dk1."""
         rows = []
         for plane, sign in [('x', 1), ('y', -1)]:
-            beta, mu, weights, _ = quad_samples(tw, plane)
+            beta, mu, weights, _ = quad_samples(twiss, plane)
             response = np.zeros((len(alpha_indices), len(quadrupoles)))
             for j in range(beta.shape[1]):
-                diff = tw['mu' + plane][alpha_indices, None] - mu[None, :, j]
-                phase = 4 * np.pi * np.abs(diff) - 2 * np.pi * tw['q' + plane]
+                diff = twiss['mu' + plane][alpha_indices, None] - mu[None, :, j]
+                phase = 4 * np.pi * np.abs(diff) - 2 * np.pi * twiss['q' + plane]
                 response += (
                     -sign
                     * beta[None, :, j]
                     * weights[None, :, j]
                     * (np.sin(phase) * np.sign(diff)
-                       + tw['alf' + plane][alpha_indices, None] * np.cos(phase))
-                    / (2 * np.sin(2 * np.pi * tw['q' + plane]))
+                       + twiss['alf' + plane][alpha_indices, None] * np.cos(phase))
+                    / (2 * np.sin(2 * np.pi * twiss['q' + plane]))
                 )
             rows.append(response)
         return rows
 
-    def phase_response(tw):
+    def phase_response(twiss):
         """Integrate the thin-lens phase-advance derivative through each quad."""
         if not len(phase_indices):
             return [np.empty((0, len(quadrupoles))) for _ in 'xy']
-        start_s = tw.s[phase_indices]
+        start_s = twiss.s[phase_indices]
         end_s = np.roll(start_s, -1).copy()
-        end_s[-1] += tw.line_length
+        end_s[-1] += twiss.line_length
         nodes, _ = np.polynomial.legendre.leggauss(4)
-        source_s = tw.s[quad_indices, None] + lengths[:, None] * (nodes + 1) / 2
+        source_s = twiss.s[quad_indices, None] + lengths[:, None] * (nodes + 1) / 2
         rows = []
         for plane, sign in [('x', 1), ('y', -1)]:
-            beta, mu, weights, _ = quad_samples(tw, plane)
-            tune = tw['q' + plane]
+            beta, mu, weights, _ = quad_samples(twiss, plane)
+            tune = twiss['q' + plane]
             response = np.zeros((len(phase_indices), len(quadrupoles)))
             for j in range(beta.shape[1]):
                 # Source-to-BPM phase, wrapped by one full tune across ring start.
-                advance = (tw['mu' + plane][phase_indices, None] - mu[None, :, j]
+                advance = (twiss['mu' + plane][phase_indices, None] - mu[None, :, j]
                            + (start_s[:, None] < source_s[None, :, j]) * tune)
                 sine = np.sin(4 * np.pi * advance - 2 * np.pi * tune)
-                between = ((source_s[None, :, j] - start_s[:, None]) % tw.line_length
+                between = ((source_s[None, :, j] - start_s[:, None]) % twiss.line_length
                            < (end_s - start_s)[:, None])
                 response += sign * beta[None, :, j] * weights[None, :, j] / (4 * np.pi) * (
                     between + (np.roll(sine, -1, axis=0) - sine) / (2 * np.sin(2 * np.pi * tune)))
             rows.append(response)
         return rows
 
-    def horizontal_dispersion_response(tw):
+    def horizontal_dispersion_response(twiss):
         """Integrate -Gx(s, source)*Dx(source) through each normal quadrupole.
 
         A normal trim gives delta(px) = -dk1*x*ds; differentiating with respect
         to delta gives the dispersion kick -dk1*Dx*ds on the clean orbit.
         Use the same Gauss nodes and exact quadrupole transport as beta/alpha.
         """
-        beta, mu, weights, dx = quad_samples(tw, 'x')
+        beta, mu, weights, dx = quad_samples(twiss, 'x')
         response = np.zeros((len(dispersion_indices), len(quadrupoles)))
         for j in range(beta.shape[1]):
-            diff = np.abs(tw.mux[dispersion_indices, None] - mu[None, :, j])
+            diff = np.abs(twiss.mux[dispersion_indices, None] - mu[None, :, j])
             green = (
-                np.sqrt(tw.betx[dispersion_indices, None] * beta[None, :, j])
-                * np.cos(2 * np.pi * diff - np.pi * tw.qx)
-                / (2 * np.sin(np.pi * tw.qx))
+                np.sqrt(twiss.betx[dispersion_indices, None] * beta[None, :, j])
+                * np.cos(2 * np.pi * diff - np.pi * twiss.qx)
+                / (2 * np.sin(np.pi * twiss.qx))
             )
             response -= green * dx[None, :, j] * weights[None, :, j]
         return response
 
-    beta, tunes = beta_tune_response(reference)
-    alpha = alpha_response(reference)
-    phase = phase_response(reference)
-    dx = horizontal_dispersion_response(reference)
+    beta, tunes = beta_tune_response(reference_twiss)
+    alpha = alpha_response(reference_twiss)
+    phase = phase_response(reference_twiss)
+    dx = horizontal_dispersion_response(reference_twiss)
     if targets is None:
         matrix = np.vstack([*beta, *alpha, *phase, dx, *tunes])
     else:
@@ -282,37 +282,37 @@ def normal_quadrupole_response(
             matrix = np.vstack([rows[t.tar] for t in targets])
         except KeyError as exc:
             raise ValueError(f'No analytical quadrupole response for {exc}') from exc
-    bx, _, weights, _ = quad_samples(reference, 'x')
-    by, _, _, _ = quad_samples(reference, 'y')
+    bx, _, weights, _ = quad_samples(reference_twiss, 'x')
+    by, _, _, _ = quad_samples(reference_twiss, 'y')
     scales = 1 / np.maximum(np.sum(bx * weights, axis=1), np.sum(by * weights, axis=1))
     return matrix, scales
 
 
-def skew_quadrupole_optics(line, reference, groups):
+def skew_quadrupole_optics(line, reference_twiss, groups):
     """Midpoint optics and trim scales for physical sextupoles, including split magnets."""
-    skew_indices = reference.rows.indices[[names[0] for names in groups]]
+    skew_indices = reference_twiss.rows.indices[[names[0] for names in groups]]
     ell = np.array([sum(line.get(n).length for n in names) for names in groups]) / 2
-    optics = dict(s=reference.s[skew_indices] + ell,
-                  dx=reference.dx[skew_indices] + ell * reference.dpx[skew_indices])
+    optics = dict(s=reference_twiss.s[skew_indices] + ell,
+                  dx=reference_twiss.dx[skew_indices] + ell * reference_twiss.dpx[skew_indices])
     for plane in 'xy':
-        beta = reference['bet' + plane][skew_indices]
-        alpha = reference['alf' + plane][skew_indices]
+        beta = reference_twiss['bet' + plane][skew_indices]
+        alpha = reference_twiss['alf' + plane][skew_indices]
         optics['bet' + plane] = beta - 2 * alpha * ell + (1 + alpha**2) / beta * ell**2
-        optics['mu' + plane] = reference['mu' + plane][skew_indices] + np.arctan2(
+        optics['mu' + plane] = reference_twiss['mu' + plane][skew_indices] + np.arctan2(
             ell, beta - alpha * ell
         ) / (2 * np.pi)
     optics['scale'] = 1 / np.sqrt(optics['betx'] * optics['bety'])
     return optics
 
 
-def skew_quadrupole_derivatives(reference, optics, observations):
+def skew_quadrupole_derivatives(reference_twiss, optics, observations):
     """Return each BPM observable's derivative per integrated skew strength [m^-1]."""
-    indices = reference.rows.indices[observations]
-    wrap = optics['s'][None, :] > reference.s[indices, None]
+    indices = reference_twiss.rows.indices[observations]
+    wrap = optics['s'][None, :] > reference_twiss.s[indices, None]
     dmu = {
-        plane: reference['mu' + plane][indices, None]
+        plane: reference_twiss['mu' + plane][indices, None]
         - optics['mu' + plane][None, :]
-        + wrap * reference['q' + plane]
+        + wrap * reference_twiss['q' + plane]
         for plane in 'xy'
     }
     derivatives = {}
@@ -320,7 +320,7 @@ def skew_quadrupole_derivatives(reference, optics, observations):
         response = (
             np.sqrt(optics['betx'] * optics['bety'])[None, :]
             * np.exp(2j * np.pi * (dmu['x'] + sign * dmu['y']))
-            / (4 * (1 - np.exp(2j * np.pi * (reference.qx + sign * reference.qy))))
+            / (4 * (1 - np.exp(2j * np.pi * (reference_twiss.qx + sign * reference_twiss.qy))))
         )
         derivatives[key + '.real'] = response.real
         derivatives[key + '.imag'] = response.imag
@@ -328,9 +328,9 @@ def skew_quadrupole_derivatives(reference, optics, observations):
     # with respect to delta gives a vertical kick Dx*delta(ksl[1]). In the
     # clean straight sextupole, propagate Dx to the same midpoint as beta/mu.
     derivatives['dy'] = (
-        np.sqrt(reference.bety[indices, None] * optics['bety'][None, :])
-        * np.cos(2 * np.pi * dmu['y'] - np.pi * reference.qy)
-        / (2 * np.sin(np.pi * reference.qy))
+        np.sqrt(reference_twiss.bety[indices, None] * optics['bety'][None, :])
+        * np.cos(2 * np.pi * dmu['y'] - np.pi * reference_twiss.qy)
+        / (2 * np.sin(np.pi * reference_twiss.qy))
         * optics['dx'][None, :]
     )
     return derivatives

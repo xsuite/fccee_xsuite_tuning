@@ -23,9 +23,9 @@ def save_responses(directory, correction):
     """Save the six prepared optimizers and their nominal reference at one point."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    reference = correction.reference_twiss
-    np.savez(directory / 'reference.npz', name=np.asarray(reference.name, dtype=str),
-        **{key: np.asarray(reference[key]) for key in (*REFERENCE_COLUMNS, 'qx', 'qy')})
+    reference_twiss = correction.reference_twiss
+    np.savez(directory / 'reference.npz', name=np.asarray(reference_twiss.name, dtype=str),
+        **{key: np.asarray(reference_twiss[key]) for key in (*REFERENCE_COLUMNS, 'qx', 'qy')})
     save_optimizer_responses(directory, correction.optimizers)
 
 
@@ -45,9 +45,9 @@ def save_optimizer_responses(directory, optimizers):
 class CachedResponses:
     """Responses at one optics point, checked against the caller's clean model."""
 
-    def __init__(self, directory, *, reference=None):
+    def __init__(self, directory, *, reference_twiss=None):
         self.directory = Path(directory)
-        self.reference = reference
+        self.reference_twiss = reference_twiss
         self.metadata = json.loads((self.directory / 'responses.json').read_text())
 
     def __getitem__(self, name):
@@ -58,11 +58,11 @@ class CachedResponses:
             data['svd'][key] = np.load(self.directory / f'{name}_{key}.npy', mmap_mode='r')
         return data
 
-    def check_reference(self, reference):
+    def check_reference(self, reference_twiss):
         with np.load(self.directory / 'reference.npz') as saved:
-            matches = np.array_equal(reference.name, saved['name'])
-            matches = matches and all(np.shape(reference[key]) == saved[key].shape
-                and np.allclose(reference[key], saved[key], rtol=1e-10, atol=1e-12)
+            matches = np.array_equal(reference_twiss.name, saved['name'])
+            matches = matches and all(np.shape(reference_twiss[key]) == saved[key].shape
+                and np.allclose(reference_twiss[key], saved[key], rtol=1e-10, atol=1e-12)
                 for key in (*REFERENCE_COLUMNS, 'qx', 'qy'))
         if not matches:
             raise CacheMismatchError(f'Nominal optics differ from {self.directory}; rerun 100b.')
@@ -96,9 +96,9 @@ class OpticsResponseCache:
             path = directory / 'optics.npz'
             if not path.is_file():
                 raise FileNotFoundError(f'Missing {path}. Run 100b_prepare_responses.py first.')
-            reference = load_twiss(path, metadata=metadata)
-            CachedResponses(directory).check_reference(reference)
-            references[beta] = reference
+            reference_twiss = load_twiss(path, metadata=metadata)
+            CachedResponses(directory).check_reference(reference_twiss)
+            references[beta] = reference_twiss
         self.references = references
 
     def at(self, beta_star_scale):
@@ -106,7 +106,7 @@ class OpticsResponseCache:
         for point in self.points:
             if beta_star_scale == point['beta_star_scale']:
                 return CachedResponses(self.directory / point['directory'],
-                                       reference=self.references[beta_star_scale])
+                                       reference_twiss=self.references[beta_star_scale])
         raise CacheMismatchError(f'No prepared responses at beta* scale {beta_star_scale:g}. Run 100b.')
 
 

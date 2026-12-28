@@ -64,11 +64,11 @@ def test_correction_acquires_current_orbit_with_callers_guess(cleanup_problem, m
         acquisitions.clear()
         if search_weights:
             result = cleanup.run(co_guess=co_guess)
-            assert result.initial_orbit is cleanup.initial_state.orbit is acquisitions[0][1]
+            assert result.initial_orbit_reading is cleanup.initial_state.orbit_reading is acquisitions[0][1]
         else:
             result = cleanup.correction.correct(
                 co_guess=co_guess, corrector_strength_weight=.001, max_iterations=0)
-            assert result.orbit is acquisitions[0][1]
+            assert result.orbit_reading is acquisitions[0][1]
             assert len(acquisitions) == 1
         assert acquisitions[0][0] is co_guess
 
@@ -84,10 +84,10 @@ def test_fixed_fit_replays_both_planes_from_orbit_readbacks(cleanup_problem, mon
     orbit = measurement.run()
     saved = np.array(line.get(cleanup.correction.knob_names))
     line.set(cleanup.correction.knob_names, -saved)
-    result = correction.correct(orbit=orbit, corrector_strength_weight=.25, max_iterations=0)
-    assert result.orbit is orbit
-    measured = correction.measured
-    assert measured is cleanup.current_state and measured.orbit is orbit
+    result = correction.correct(orbit_reading=orbit, corrector_strength_weight=.25, max_iterations=0)
+    assert result.orbit_reading is orbit
+    measured = correction.retained_reading
+    assert measured is cleanup.current_state and measured.orbit_reading is orbit
     np.testing.assert_array_equal(line.get(cleanup.correction.knob_names), saved)
     assert correction.knob_regularization_weight == .5
     assert correction.knob_regularization_target == 0.
@@ -123,16 +123,16 @@ def test_orbit_feedback_restores_weight_and_diagnostics(cleanup_problem):
     correction = cleanup.correction
     feedback = GlobalOrbitTuneFeedback(measurement, orbit_correction=correction,
                                        orbit_corrector_strength_weight=1.)
-    correction.correct(orbit=orbit, corrector_strength_weight=1., max_iterations=1)
-    first, report = correction.measured, correction.report
+    correction.correct(orbit_reading=orbit, corrector_strength_weight=1., max_iterations=1)
+    first, report = correction.retained_reading, correction.report
     history, result = correction.history, correction.result
-    assert correction.twiss is first.orbit.twiss
+    assert correction.twiss is first.orbit_reading.twiss
     assert result['stop_reason'] == report['stop_reason']
     assert result['objective'] == correction.objective(first) == history[-1]['objective']
     assert history[-1]['metrics'] is first.metrics
     state = feedback.snapshot()
-    correction.correct(orbit=orbit, corrector_strength_weight=10., max_iterations=0)
-    assert correction.measured is not first
+    correction.correct(orbit_reading=orbit, corrector_strength_weight=10., max_iterations=0)
+    assert correction.retained_reading is not first
     before = line.get(cleanup.correction.knob_names)
     feedback.restore(state)
     assert cleanup.current_state is first and correction.report is report
@@ -157,7 +157,7 @@ def test_spectral_solution_matches_augmented_system_across_weights(
         line['dx'] = 20e-6
         orbit = measurement.run()
     cleanup = build_cleanup(line, reference, measurement, settings)
-    initial = module.OrbitState(orbit=orbit, optimizers=cleanup.correction.optimizers,
+    initial = module.OrbitState(orbit_reading=orbit, optimizers=cleanup.correction.optimizers,
                                 settings=settings, source={})
     calls = []
     svd = np.linalg.svd
@@ -185,7 +185,7 @@ def test_spectral_solution_matches_augmented_system_across_weights(
         cleanup.best_state = initial
         measured_strengths.clear()
         cleanup.correction.correct(
-            orbit=initial.orbit, corrector_strength_weight=weight, stage_index=0, max_iterations=1, on_iteration=cleanup._consider)
+            orbit_reading=initial.orbit_reading, corrector_strength_weight=weight, stage_index=0, max_iterations=1, on_iteration=cleanup._consider)
         np.testing.assert_allclose(measured_strengths[0], expected, atol=1e-13)
     # A changed orbit can also trigger 6x6 closed-orbit solves. Only the two
     # BPM response decompositions must be shared across all six weights.
@@ -201,28 +201,28 @@ def test_cleanup_search_reuses_svd_and_removes_null_kicks(cleanup_problem, monke
         shapes.append(args[0].shape)
         return svd(*args, **kwargs)
     monkeypatch.setattr(np.linalg, 'svd', counted)
-    result = build_cleanup(line, reference, measurement).run(orbit=orbit)
+    result = build_cleanup(line, reference, measurement).run(orbit_reading=orbit)
     assert result.report['ready_for_optics'] and result.report['target_met']
     assert [s['corrector_strength_weight'] for s in result.report['history']] == [.001,.01,.1,1.,10.,100.]
     assert shapes.count((8,9)) == shapes.count((4,8)) == 1
     assert result.report['total_trim_squared'] < 1e-22
     assert line['on_errors'] == line['on_nonlinear'] == 1.
     np.testing.assert_allclose(line.get(['trim_h0','trim_h_duplicate']), 0., atol=1e-13)
-    assert result.orbit.particle_on_co is not None
+    assert result.orbit_reading.particle_on_co is not None
 
 
 def test_retained_cleanup_result_does_not_keep_response_models_alive(cleanup_problem):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = build_cleanup(line, reference, measurement, settings)
-    result = cleanup.run(orbit=orbit)
+    result = cleanup.run(orbit_reading=orbit)
     optimizer_refs = [weakref.ref(opt) for opt in cleanup.correction.optimizers]
     svd_refs = [weakref.ref(opt.response.svd) for opt in cleanup.correction.optimizers]
     del cleanup
     gc.collect()
     assert all(ref() is None for ref in optimizer_refs + svd_refs)
     assert result.report['ready_for_optics']
-    assert result.orbit.particle_on_co is not None
-    assert len(result.initial_orbit.bx) == len(result.orbit.bx)
+    assert result.orbit_reading.particle_on_co is not None
+    assert len(result.initial_orbit_reading.bx) == len(result.orbit_reading.bx)
 
 
 def test_recovery_uses_current_orbit_and_keeps_endpoint_below_target(cleanup_problem, monkeypatch):
@@ -253,14 +253,14 @@ def test_recovery_uses_current_orbit_and_keeps_endpoint_below_target(cleanup_pro
             augmented = np.vstack([a, np.sqrt(.001) * np.eye(a.shape[1])])
             rhs = np.r_[-residual, np.zeros(a.shape[1])]
             expected.extend(settings.kick_scale * np.linalg.lstsq(augmented, rhs, rcond=None)[0])
-        result = cleanup.correction.correct(orbit=current, corrector_strength_weight=.001, max_iterations=1)
+        result = cleanup.correction.correct(orbit_reading=current, corrector_strength_weight=.001, max_iterations=1)
         assert result.report['ready'] and result.report['trials'][0]['accepted']
         assert result.report['corrector_strength_weight'] == .001
         assert result.report['metrics']['x']['bpm_rms'] < offset
         assert np.linalg.norm(line.get(cleanup.correction.knob_names)) > 0.
         np.testing.assert_allclose(line.get(cleanup.correction.knob_names), expected, atol=1e-13)
         np.testing.assert_array_equal(
-            [result.orbit[k] for k in cleanup.correction.knob_names], line.get(cleanup.correction.knob_names))
+            [result.orbit_reading[k] for k in cleanup.correction.knob_names], line.get(cleanup.correction.knob_names))
     assert cleanup.best_state is best
     assert all(opt.response.svd is svd for opt, svd in zip(cleanup.correction.optimizers, cached))
     # The closed-orbit search may decompose its own 6x6 matrix.
@@ -287,13 +287,13 @@ def test_recovery_restores_last_endpoint_on_failure_or_interrupt(cleanup_problem
     monkeypatch.setattr(measurement, 'run', fail_after_first)
     if interrupt:
         with pytest.raises(KeyboardInterrupt):
-            cleanup.correction.correct(orbit=orbit, corrector_strength_weight=1.)
+            cleanup.correction.correct(orbit_reading=orbit, corrector_strength_weight=1.)
     else:
-        result = cleanup.correction.correct(orbit=orbit, corrector_strength_weight=1.)
+        result = cleanup.correction.correct(orbit_reading=orbit, corrector_strength_weight=1.)
         assert result.report['ready']
         assert result.report['stop_reason'] == 'no_acceptable_step'
         assert len(result.report['trials']) == 9
-        assert result.orbit is accepted[0]
+        assert result.orbit_reading is accepted[0]
     np.testing.assert_array_equal(line.get(cleanup.correction.knob_names),
                                   [accepted[0][k] for k in cleanup.correction.knob_names])
     assert cleanup.best_state is best
@@ -310,11 +310,11 @@ def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, mo
     monkeypatch.setattr(measurement, 'run', fail)
     if require_ready:
         with pytest.raises(ValueError, match='outside the BPM bounds'):
-            cleanup.correction.correct(orbit=current, corrector_strength_weight=100., require_ready=True)
+            cleanup.correction.correct(orbit_reading=current, corrector_strength_weight=100., require_ready=True)
     else:
-        result = cleanup.correction.correct(orbit=current, corrector_strength_weight=100.)
+        result = cleanup.correction.correct(orbit_reading=current, corrector_strength_weight=100.)
         assert not result.report['ready']
-        assert result.orbit is current
+        assert result.orbit_reading is current
     np.testing.assert_array_equal(line.get(cleanup.correction.knob_names),
                                   [current[k] for k in cleanup.correction.knob_names])
 
@@ -322,7 +322,7 @@ def test_failed_recovery_reports_not_ready_and_retains_input(cleanup_problem, mo
 def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     cleanup = build_cleanup(line, reference, measurement, settings)
-    baseline = module.OrbitState(orbit=orbit, optimizers=cleanup.correction.optimizers,
+    baseline = module.OrbitState(orbit_reading=orbit, optimizers=cleanup.correction.optimizers,
                                  settings=settings, source={})
     run = measurement.run
     calls = []
@@ -333,7 +333,7 @@ def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_prob
             raise ValueError('Closed orbit search failed')
         return run(**kwargs)
     monkeypatch.setattr(measurement, 'run', fail_first)
-    stage = cleanup.correction.correct(orbit=orbit, corrector_strength_weight=1., max_iterations=1).report
+    stage = cleanup.correction.correct(orbit_reading=orbit, corrector_strength_weight=1., max_iterations=1).report
     trials = stage['trials']
     candidate = cleanup.current_state
     assert candidate is not baseline and len(trials) == 2
@@ -345,15 +345,15 @@ def test_failed_search_backtracks_from_baseline_with_accepted_guess(cleanup_prob
 def test_exhausted_backtracking_restores_every_trim(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     cleanup = build_cleanup(line, reference, measurement, settings)
-    baseline = module.OrbitState(orbit=orbit, optimizers=cleanup.correction.optimizers,
+    baseline = module.OrbitState(orbit_reading=orbit, optimizers=cleanup.correction.optimizers,
                                  settings=settings, source={})
     def fail(**kwargs):
         raise ValueError('No closed orbit')
     monkeypatch.setattr(measurement, 'run', fail)
-    stage = cleanup.correction.correct(orbit=orbit, corrector_strength_weight=1., max_iterations=1).report
+    stage = cleanup.correction.correct(orbit_reading=orbit, corrector_strength_weight=1., max_iterations=1).report
     trials = stage['trials']
     candidate = cleanup.current_state
-    assert candidate.orbit is baseline.orbit and len(trials) == 8
+    assert candidate.orbit_reading is baseline.orbit_reading and len(trials) == 8
     assert [t['gain'] for t in trials] == [2.**-i for i in range(8)]
     np.testing.assert_array_equal(line.get(opts[0].knob_names), baseline.strengths_x)
     np.testing.assert_array_equal(line.get(opts[1].knob_names), baseline.strengths_y)
@@ -396,22 +396,22 @@ def test_peak_bound_uses_bpm_readings_and_is_independent_of_rms(cleanup_problem)
     orbit = xt.Table(dict(name=np.array([f'b{i}' for i in range(1000)]),
         bx=np.r_[2.1e-3,np.zeros(999)], by=np.zeros(1000), xtrim=0., ytrim=0., uncertainty=dict(bx=0., by=0.)),
         col_names=['name','bx','by'])
-    candidate = module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={})
+    candidate = module.OrbitState(orbit_reading=orbit, optimizers=opts, settings=settings, source={})
     assert candidate.metrics['x']['bpm_rms'] < settings.max_bpm_rms
     assert not candidate.ready
     orbit.bx[0] = 2e-3
-    assert module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={}).ready
+    assert module.OrbitState(orbit_reading=orbit, optimizers=opts, settings=settings, source={}).ready
     orbit.bx[:] = 100e-6
-    assert module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={}).ready
+    assert module.OrbitState(orbit_reading=orbit, optimizers=opts, settings=settings, source={}).ready
     orbit.bx[:] = 101e-6
-    assert not module.OrbitState(orbit=orbit, optimizers=opts, settings=settings, source={}).ready
+    assert not module.OrbitState(orbit_reading=orbit, optimizers=opts, settings=settings, source={}).ready
 
 
 def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, opts, settings = cleanup_problem
     orbit.bx[:], orbit.by[:] = 20e-6,20e-6
     cleanup = build_cleanup(line, reference, measurement, settings)
-    baseline = module.OrbitState(orbit=orbit, optimizers=cleanup.correction.optimizers,
+    baseline = module.OrbitState(orbit_reading=orbit, optimizers=cleanup.correction.optimizers,
                                  settings=settings, source={})
     run = measurement.run
     def trial(**kwargs):
@@ -419,7 +419,7 @@ def test_one_plane_may_worsen_when_objective_decreases(cleanup_problem, monkeypa
         candidate.bx[:], candidate.by[:] = 10e-6, 30e-6
         return candidate
     monkeypatch.setattr(measurement,'run',trial)
-    stage = cleanup.correction.correct(orbit=orbit, corrector_strength_weight=1., max_iterations=1).report
+    stage = cleanup.correction.correct(orbit_reading=orbit, corrector_strength_weight=1., max_iterations=1).report
     trials = stage['trials']
     candidate = cleanup.current_state
     assert candidate is not baseline and trials[-1]['accepted']
@@ -431,7 +431,7 @@ def test_weight_bracket_uses_stage_endpoints(cleanup_problem, monkeypatch):
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = build_cleanup(line, reference, measurement, settings)
     seen = []
-    def stage(orbit, corrector_strength_weight, **kwargs):
+    def stage(orbit_reading, corrector_strength_weight, **kwargs):
         seen.append(corrector_strength_weight)
         cleanup.correction.retain(copy(cleanup.best_state))
         cleanup.current_state.target_met = corrector_strength_weight <= .1
@@ -439,7 +439,7 @@ def test_weight_bracket_uses_stage_endpoints(cleanup_problem, monkeypatch):
             corrector_strength_weight=corrector_strength_weight, iterations_attempted=1,
             trials=[], endpoint_target_met=cleanup.current_state.target_met))
     monkeypatch.setattr(cleanup.correction, 'correct', stage)
-    result = cleanup.run(orbit=orbit)
+    result = cleanup.run(orbit_reading=orbit)
     np.testing.assert_allclose(seen, [.001,.01,.1,1.,10**-.5,10**-.75,10**-.875,10**-.9375])
     assert result.report['stop_reason'] == 'weight_bracket_converged'
     assert result.report['iterations_attempted'] == 8
@@ -450,13 +450,13 @@ def test_search_budgets(cleanup_problem,monkeypatch,budget,reason,count):
     module,line,reference,measurement,orbit,_,settings=cleanup_problem
     settings.max_weight_trials=budget
     cleanup = build_cleanup(line, reference, measurement, settings)
-    def stage(orbit, corrector_strength_weight, **kwargs):
+    def stage(orbit_reading, corrector_strength_weight, **kwargs):
         cleanup.correction.retain(copy(cleanup.best_state))
         cleanup.current_state.target_met = True
         return SimpleNamespace(report=dict(corrector_strength_weight=corrector_strength_weight,
                     iterations_attempted=kwargs['max_iterations'], trials=[]))
     monkeypatch.setattr(cleanup.correction, 'correct', stage)
-    result = cleanup.run(orbit=orbit)
+    result = cleanup.run(orbit_reading=orbit)
     assert len(result.report['history'])==count
     assert result.report['stop_reason']==reason
     assert result.report['iterations_attempted']==15*count
@@ -475,7 +475,7 @@ def test_best_intermediate_state_survives_interruption(cleanup_problem,monkeypat
         return run(**kwargs)
     monkeypatch.setattr(measurement, 'run', interrupt_second_measurement)
     with pytest.raises(KeyboardInterrupt):
-        cleanup.run(orbit=orbit)
+        cleanup.run(orbit_reading=orbit)
     assert cleanup.best_state is not cleanup.initial_state
     np.testing.assert_array_equal(line.get(cleanup.correction.knob_names), retained_strengths[0])
 
@@ -491,9 +491,9 @@ def test_no_usable_state_retains_input_and_reports_not_ready(cleanup_problem, mo
     before=line.get(measurement.knob_names)
     if require_ready:
         with pytest.raises(ValueError, match='did not reach the BPM bounds'):
-            cleanup.run(orbit=orbit, require_ready=True)
+            cleanup.run(orbit_reading=orbit, require_ready=True)
     else:
-        result = cleanup.run(orbit=orbit)
+        result = cleanup.run(orbit_reading=orbit)
         assert result.report['status'] == 'not_ready'
         assert not result.report['target_met']
         assert result.report['selected_state']['stage'] == 'input'
@@ -511,10 +511,10 @@ def test_require_ready_allows_missed_preferred_target(cleanup_problem, monkeypat
     monkeypatch.setattr(measurement, 'run', fail)
     before = line.get(cleanup.correction.knob_names)
     if search_weights:
-        result = cleanup.run(orbit=orbit, require_ready=True)
+        result = cleanup.run(orbit_reading=orbit, require_ready=True)
         assert result.ready and not result.report['target_met']
     else:
-        result = cleanup.correction.correct(orbit=orbit, corrector_strength_weight=100., require_ready=True)
+        result = cleanup.correction.correct(orbit_reading=orbit, corrector_strength_weight=100., require_ready=True)
         assert result.report['ready'] and not result.report['endpoint_target_met']
     np.testing.assert_array_equal(line.get(cleanup.correction.knob_names), before)
 
@@ -667,18 +667,18 @@ def test_relative_stop_preserves_bounds_and_rollback(cleanup_problem, monkeypatc
         candidate.by[:] = initial.by * factor
         return candidate
     monkeypatch.setattr(measurement, 'run', trial)
-    result = cleanup.correction.correct(orbit=initial,
+    result = cleanup.correction.correct(orbit_reading=initial,
         corrector_strength_weight=.001, max_iterations=1)
     assert result.report['stop_reason'] == expected_stop
     assert len(result.report['trials']) == trial_count
     if factor > 1.:
-        assert result.orbit is initial
+        assert result.orbit_reading is initial
         assert not any(t['accepted'] for t in result.report['trials'])
     else:
         assert result.report['trials'][0]['accepted']
-        assert result.orbit is not initial
+        assert result.orbit_reading is not initial
     np.testing.assert_array_equal(line.get(cleanup.correction.knob_names),
-                                  [result.orbit[k] for k in cleanup.correction.knob_names])
+                                  [result.orbit_reading[k] for k in cleanup.correction.knob_names])
 
 
 @pytest.mark.parametrize('bound', ['rms', 'peak'])
@@ -703,17 +703,17 @@ def test_cleanup_can_approach_bounds_over_multiple_iterations(cleanup_problem, m
     monkeypatch.setattr(measurement, 'run', trial)
     if iterations == 1:
         with pytest.raises(ValueError, match='outside the BPM bounds'):
-            cleanup.correction.correct(orbit=initial,
+            cleanup.correction.correct(orbit_reading=initial,
                 corrector_strength_weight=1e-12, max_iterations=iterations, require_ready=True)
         assert not cleanup.current_state.ready
-        np.testing.assert_allclose(cleanup.current_state.orbit.bx, 150e-6)
+        np.testing.assert_allclose(cleanup.current_state.orbit_reading.bx, 150e-6)
     else:
-        result = cleanup.correction.correct(orbit=initial,
+        result = cleanup.correction.correct(orbit_reading=initial,
             corrector_strength_weight=1e-12, max_iterations=iterations, require_ready=True)
         assert result.report['ready']
         assert [t['accepted'] for t in result.report['trials']] == [True, True]
         assert [t['within_bounds'] for t in result.report['trials']] == [False, True]
-        np.testing.assert_allclose(result.orbit.bx, 75e-6)
+        np.testing.assert_allclose(result.orbit_reading.bx, 75e-6)
 
 
 @pytest.mark.parametrize('initial_rms', [75e-6, 200e-6])
@@ -733,9 +733,9 @@ def test_objective_improvement_cannot_worsen_bound_violation(cleanup_problem, mo
         return measured
 
     monkeypatch.setattr(measurement, 'run', trial)
-    result = cleanup.correction.correct(orbit=initial,
+    result = cleanup.correction.correct(orbit_reading=initial,
         corrector_strength_weight=1e-12, max_iterations=1)
-    assert result.orbit is initial
+    assert result.orbit_reading is initial
     assert result.report['stop_reason'] == 'no_acceptable_step'
     assert all(t['objective_after'] < t['objective_before'] for t in result.report['trials'])
     assert not any(t['accepted'] for t in result.report['trials'])

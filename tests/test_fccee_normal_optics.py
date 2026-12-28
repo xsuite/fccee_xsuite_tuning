@@ -68,7 +68,7 @@ def test_validation_starts_from_nearest_fit_orbit_and_keeps_requested_offsets():
     tables = {d: twiss(d) for d in (0., *settings.momentum_offsets)}
     scan = Acquisition(tables[0.])
     scan.line = checkpoint
-    scan.offsets = {d: Acquisition(tables[d]) for d in settings.momentum_offsets}
+    scan.off_momentum_acquisitions = {d: Acquisition(tables[d]) for d in settings.momentum_offsets}
     measured = ChromaticOpticsReading(scan, SimpleNamespace(read=lambda state: state))
     measurement = object.__new__(normal.MultiMomentumMeasurement)
     measurement.off_momentum_twiss = off
@@ -103,17 +103,16 @@ def test_101_missing_normal_cache_stops_before_installing_errors(tmp_path,monkey
         workflow.run_commissioning(config)
 
 
-def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
-    line = xt.Line()
+def normal_machine(tmp_path, monkeypatch):
+    quad = 'qf1al.1.p'
+    line = xt.Line(elements={quad: xt.Quadrupole(length=.001)})
     line.set(['trim', 'feedback'], [0., 0.])
     line.metadata['commissioning'] = dict(fixed_taper_sha256='taper')
-    line.metadata['correction_knobs'] = dict(optics=dict(knobs=['trim'], quadrupoles=['q']))
+    line.metadata['correction_knobs'] = dict(optics=dict(knobs=['trim'], quadrupoles=[quad]))
     (tmp_path/'reference.json').write_text('{"reference_sha256": "ref"}')
-    monkeypatch.setattr(normal, 'build_chromatic_optics_vary',
-                        lambda *_: [xt.Vary('trim', step=.125, weight=1.)])
 
     def twiss(*, delta0=0., **kwargs):
-        names = np.array(['bpm1', 'ipa', 'ipd', 'ipg', 'ipj', 'bpm2'])
+        names = np.array(['bpm1', 'ipa', 'ipd', 'ipg', 'ipj', 'bpm2', quad])
         data = dict(name=names, delta=np.full(len(names), delta0), qx=2., qy=3., qs=.01, particle_on_co=None,
                     c_minus=0., c_minus_re_0=0., c_minus_im_0=0.)
         for key in ('x', 'y', 'alfx', 'alfy', 'dy', 'dpy', 'mux', 'muy'):
@@ -127,8 +126,54 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
 
     monkeypatch.setattr(line, 'twiss', twiss)
     reference = IPReference(twiss(), tmp_path, {.003: twiss(delta0=.003)})
-    feedback = SyntheticIPFeedback(names=['feedback'], base=twiss(), reset=lambda: None,
+    feedback = SyntheticIPFeedback(names=['feedback'], incoming_twiss=twiss(), reset=lambda: None,
                                correct=lambda: (twiss(), []))
+    return line, reference, feedback
+
+
+def test_normal_targets_and_constraints_read_their_own_offsets(tmp_path, monkeypatch):
+    line, reference, feedback = normal_machine(tmp_path, monkeypatch)
+    settings = normal.ChromaticOpticsSettings(momentum_offsets=(-.003, .003))
+    correction = normal.ChromaticOpticsCorrection(line, reference, feedback, settings, IPSettings(), nominal=True)
+    assert correction.reference_reading is correction.initial_reading
+    assert reference.off_momentum_twiss[.003] is correction.initial_reading[.003].twiss
+    line['trim'] = .25
+    reading = correction.measure()
+    for d in settings.momentum_offsets:
+        reading[d].dy[reference.bpm_indices] = d
+    targets = {t.tag: t for t in correction.optimizer.targets}
+    for d in settings.momentum_offsets:
+        prefix = f'off_{d:+.4f}_'
+        np.testing.assert_allclose(targets[prefix+'dx'].tar(reading), .25*d)
+        np.testing.assert_allclose(targets[prefix+'dy'].tar(reading), d)
+
+
+def test_normal_initial_scan_uses_incoming_beta_and_reuses_offsets(tmp_path, monkeypatch):
+    line, reference, feedback = normal_machine(tmp_path, monkeypatch)
+    settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
+    feedback.incoming_twiss.betx[reference.bpm_indices] = [1.2, 1.3]
+    off = {.003: line.twiss(delta0=.003)}
+    monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
+    monkeypatch.setattr(feedback, 'correct', lambda: pytest.fail('Unexpected feedback'))
+
+    correction = normal.ChromaticOpticsCorrection(line, reference, feedback, settings, IPSettings(), incoming_off_momentum_twiss=off)
+    assert correction.initial_reading is correction.retained_reading
+    assert correction.optimizer.reference_twiss is feedback.incoming_twiss
+    assert correction.initial_reading[0.].twiss is feedback.incoming_twiss
+    assert correction.initial_reading[0.] is not feedback.incoming_twiss
+    assert correction.initial_reading[.003].twiss is off[.003]
+    np.testing.assert_array_equal(correction.reference_reading[0.].betx[reference.bpm_indices], [1., 1.])
+    bound = correction.optimizer.constraints['bpm_log_betx']
+    np.testing.assert_allclose(bound.center, np.log([1.2, 1.3]))
+
+    reference.off_momentum_twiss = {-.003: off[.003]}
+    with pytest.raises(ValueError, match='Nominal off-momentum reference offsets'):
+        normal.ChromaticOpticsCorrection(line, reference, feedback, settings, IPSettings(), incoming_off_momentum_twiss=off)
+
+
+def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
+    line, reference, feedback = normal_machine(tmp_path, monkeypatch)
+    twiss = line.twiss
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
     off = {.003: twiss(delta0=.003)}
     from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
@@ -139,12 +184,12 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected initial Twiss'))
         with pytest.raises(ValueError, match='Incoming off-momentum offsets'):
-            normal.ChromaticOpticsCorrection(line, reference, feedback, settings, IPSettings(), initial_off={})
+            normal.ChromaticOpticsCorrection(line, reference, feedback, settings, IPSettings(), incoming_off_momentum_twiss={})
         correction = normal.ChromaticOpticsCorrection(
-            line, reference, feedback, settings, IPSettings(), initial_off=off)
-    assert correction.initial.twiss is feedback.base
-    assert correction.initial.acquisition.offsets[.003].twiss is off[.003]
-    np.testing.assert_array_equal(correction.initial.acquisition.knob_values, [0.])
+            line, reference, feedback, settings, IPSettings(), incoming_off_momentum_twiss=off)
+    assert correction.initial_reading.twiss is feedback.incoming_twiss
+    assert correction.initial_reading.acquisition.off_momentum_acquisitions[.003].twiss is off[.003]
+    np.testing.assert_array_equal(correction.initial_reading.acquisition.knob_values, [0.])
     measurement = correction.measurement
     calls = []
 
@@ -152,7 +197,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
         calls.append(True)
         data['dmux'] += len(calls)*1e-5 if len(calls) <= 2 else 1e-3
 
-    monkeypatch.setattr(measurement.optics.phase_measurement, '_apply_noise', shift)
+    monkeypatch.setattr(measurement.optics_measurement.phase_measurement, '_apply_noise', shift)
     resets = []
     monkeypatch.setattr(feedback, 'reset', lambda: resets.append(line['trim']))
     column = refs.measure_chromatic_columns(correction, slice(None))[:, 0]
@@ -161,12 +206,12 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     assert not calls
     correction = normal.build_chromatic_optics_correction(
         line, reference, feedback, settings, ip, response=dict(matrix=column[:, None]), spec=correction.spec,
-        waist=correction.metrics(correction.initial), skew_settings=fit, initial_off=off)
+        waist=correction.metrics(correction.initial_reading), skew_settings=fit, incoming_off_momentum_twiss=off)
     measurement, opt = correction.measurement, correction.optimizer
-    monkeypatch.setattr(measurement.optics.phase_measurement, '_apply_noise', shift)
+    monkeypatch.setattr(measurement.optics_measurement.phase_measurement, '_apply_noise', shift)
 
     # Same optics, different trims. Only the checkpoint's knob penalty changes.
-    initial = correction.initial
+    initial = correction.initial_reading
     checkpoint = xt.Line()
     checkpoint.set(['trim', 'feedback'], [.75, .01])
     with monkeypatch.context() as patch:
@@ -182,7 +227,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     np.testing.assert_array_equal(saved.acquisition.knob_values, [.75])
     np.testing.assert_array_equal(saved.acquisition.feedback_values, [.01])
     assert correction.objective(saved) - correction.objective(initial) == pytest.approx(.03**2 * .75**2)
-    assert correction.measured is correction.initial is initial
+    assert correction.retained_reading is correction.initial_reading is initial
     assert not calls
 
     # Binding keeps each physical limit intact, including vector bounds and norms.
@@ -221,8 +266,8 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
 
     line.set(['trim', 'feedback'], [2., 1.])
     correction.retain(correction.measure())
-    assert opt.compute_metrics(correction.measured) != metrics
-    assert not opt.goal(correction.measured)
+    assert opt.compute_metrics(correction.retained_reading) != metrics
+    assert not opt.goal(correction.retained_reading)
     monkeypatch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected Twiss'))
     monkeypatch.setattr(opt.vary[0], 'container', {})
     assert opt.compute_metrics(measured) is metrics
@@ -231,9 +276,9 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     r = np.concatenate([(np.asarray(t.tar(measured)) - t.value) * t.weight
                         for t in opt.targets[:len(correction.targets)]])
     weights = [v.weight for v in correction.vary]
-    total = (acquisition.knob_values - correction.initial.acquisition.knob_values) / weights
+    total = (acquisition.knob_values - correction.initial_reading.acquisition.knob_values) / weights
     assert correction.objective(measured) == pytest.approx(r @ r + .03**2 * (total @ total))
-    other = correction.measured
+    other = correction.retained_reading
     assert correction.is_accepted(measured, other) is True
     assert correction.is_accepted(measured, measured) is False
     with monkeypatch.context() as patch:
@@ -242,19 +287,19 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
         assert not keep and info['failures'][0]['observable'] == 'dx_change_rms_m'
         assert info['metrics'] is metrics
         assert info['objective'] == correction.objective(measured)
-    assert correction.measured is other
+    assert correction.retained_reading is other
     assert len(calls) == 4
-    retained = correction.measured
+    retained = correction.retained_reading
     correction.restore(acquisition)
     assert len(resets) == 3
-    assert correction.measured is retained
+    assert correction.retained_reading is retained
     correction.retain(measured)
-    assert correction.initial is initial
-    assert correction.initial[.003]['dx', 'bpm1'] == 0.
-    assert correction.reference_optics[.003] is not initial[.003]
-    assert correction.last_twiss is acquisition.twiss
-    assert correction.measured.off_momentum[.003] is acquisition.offsets[.003].twiss
-    assert correction.measured.acquisition.iterations is acquisition.iterations
+    assert correction.initial_reading is initial
+    assert correction.initial_reading[.003]['dx', 'bpm1'] == 0.
+    assert correction.reference_reading[.003] is not initial[.003]
+    assert correction.twiss is acquisition.twiss
+    assert correction.retained_reading.off_momentum_twiss[.003] is acquisition.off_momentum_acquisitions[.003].twiss
+    assert correction.retained_reading.acquisition.feedback_history is acquisition.feedback_history
     assert len(calls) == 4
     np.testing.assert_array_equal(line.get(['trim', 'feedback']), [.25, .02])
 
@@ -262,50 +307,59 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
 @pytest.fixture
 def normal_fit(tmp_path, monkeypatch):
     """A one-step normal fit with a linear measurement and an actual optimizer."""
-    line = xt.Line()
+    left_quad, right_quad = 'qf1al.1.p', 'qd2r.1.p'
+    line = xt.Line(elements={left_quad: SimpleNamespace(length=.001),
+                             right_quad: SimpleNamespace(length=.0005)})
     line.set(['left', 'right'], [0., 0.])
     line.metadata['commissioning'] = dict(fixed_taper_sha256='taper')
-    line.metadata['correction_knobs'] = dict(optics=dict(
-        knobs=['left', 'right'], quadrupoles=['q1', 'q2']))
+    line.metadata['correction_knobs'] = dict(optics=dict(knobs=['left'], quadrupoles=[left_quad]))
     (tmp_path/'reference.json').write_text('{"reference_sha256": "ref"}')
     probes = []
+    names = np.array(['bpm', 'ip', left_quad, right_quad])
 
     def twiss():
         left, right = line.get(['left', 'right'])
         probes.append((left, right))
-        return dict(error=left-2., guard=10.+2*left, extra=left+1.+right)
+        data = {k: np.zeros(len(names)) for k in ('dx', 'dy', 'mux', 'muy', 'dmux', 'dmuy')}
+        data.update(name=names, betx=np.ones(len(names)), bety=np.ones(len(names)))
+        return xt.Table(dict(data, qx=2., qy=3., c_minus=0.,
+                             error=left-2., guard=10.+2*left, extra=left+1.+right), col_names=list(data))
 
-    reference = SimpleNamespace(twiss=SimpleNamespace(name=np.array(['bpm'])), bpm_indices=[0],
+    reference = SimpleNamespace(twiss=twiss(), bpm_indices=[0], ip_indices=[1], bpm_norm=1.,
         reference_dir=tmp_path, twiss_kwargs=dict(radiation_method='kick_as_co', delta0=0.))
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,), max_iterations=1)
     ip = IPSettings()
     line['feedback'] = 0.
-    feedback = SyntheticIPFeedback(base=twiss(), names=['feedback'], reset=lambda: None,
+    feedback = SyntheticIPFeedback(incoming_twiss=twiss(), names=['feedback'], reset=lambda: None,
                                correct=lambda: (twiss(), []))
     monkeypatch.setattr('measurement.IPOpticsMeasurement', lambda *a, **kw: SimpleNamespace(
         reference_twiss=reference.twiss, read=lambda acq: acq.twiss, from_twiss=lambda tw, **kw: tw))
     monkeypatch.setattr(refs, 'nominal_ip_line', lambda *args: (line, reference))
     monkeypatch.setattr(refs, 'nominal_feedback', lambda *args: feedback)
-    monkeypatch.setattr(normal.MultiMomentumMeasurement, 'off_momentum_twiss', lambda *a, **kw: {.003: None})
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'metrics', lambda ev, measured=None: {})
+    monkeypatch.setattr(normal.MultiMomentumMeasurement, 'off_momentum_twiss', lambda self, sync, **kw: {.003: sync})
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'metrics', lambda ev, reading=None: {})
     monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'ip_issues', lambda ev, metrics: [])
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'check_goals', lambda ev, measured=None: [])
+    monkeypatch.setattr(normal.ChromaticOpticsCorrection, 'check_goals', lambda ev, reading=None: [])
 
     def measure(ev, *args, **kwargs):
         return refs.measure_chromatic_columns(ev, slice(None))
 
     monkeypatch.setattr(refs, '_prepare_optics_matrix', measure)
-    monkeypatch.setattr(normal, 'build_chromatic_optics_vary',
-                        lambda *_: [xt.Vary('left', step=.125, weight=1.)])
+    monkeypatch.setattr(refs, 'chromatic_optics_directory', lambda *a: (tmp_path, {}))
 
-    def error_only(correction, d):
-        target = correction.measurement.target
-        if not d:
-            return [], []
+    # Substitute the small linear problem at the point where 100d and 101 bind the rows.
+    def error_only(target):
         return [target(lambda t: t[0.]['error'], 0., tag='error')], []
 
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, '_targets_and_constraints_at_momentum', error_only)
-    monkeypatch.setattr(refs, 'chromatic_optics_directory', lambda *a: (tmp_path, {}))
+    problem = SimpleNamespace(declare=error_only, line=line, probes=probes, feedback=feedback, twiss=twiss)
+    init = normal.CorrectionOptimizer.__init__
+
+    def bind_rows(optimizer, *, targets, constraints, action_results, **kwargs):
+        measurement, = action_results
+        targets[:], constraints[:] = problem.declare(measurement.target)
+        init(optimizer, targets=targets, constraints=constraints, action_results=action_results, **kwargs)
+
+    monkeypatch.setattr(normal.CorrectionOptimizer, '__init__', bind_rows)
 
     def prepare():
         line.set(['left', 'right'], [0., 0.])
@@ -323,12 +377,12 @@ def normal_fit(tmp_path, monkeypatch):
         assert ev.history[-1]['objective'] == result['objective']
         assert result['attempts'] == ev.iterations_attempted == len(ev.history)
         assert result['accepted_steps'] == sum(row['accepted'] for row in ev.history)
-        assert result['objective'] == ev.objective(ev.measured)
+        assert result['objective'] == ev.objective(ev.retained_reading)
         np.testing.assert_array_equal(line.get(ev.knobs), ev.retained_knobs)
         return ev, result
 
-    return SimpleNamespace(prepare=prepare, correct=correct, line=line, probes=probes,
-                           feedback=feedback, twiss=twiss, error_only=error_only)
+    problem.prepare, problem.correct = prepare, correct
+    return problem
 
 
 def test_normal_failed_solve_restores_without_trials(normal_fit, monkeypatch):
@@ -354,13 +408,13 @@ def test_normal_direction_rejects_infeasible_and_nonfinite_steps(normal_fit, mon
     info = dict(success=False)
     monkeypatch.setattr(correction.optimizer, 'compute_constrained_lstsq_step',
                         lambda **kw: (np.array([np.nan]), info))
-    assert correction.correction_direction(correction.measured, return_info=True) == (None, info)
+    assert correction.correction_direction(correction.retained_reading, return_info=True) == (None, info)
     with pytest.raises(RuntimeError, match='No feasible'):
-        correction.correction_direction(correction.measured)
+        correction.correction_direction(correction.retained_reading)
     info['success'] = True
     for return_info in (False, True):
         with pytest.raises(ValueError, match='Non-finite correction direction'):
-            correction.correction_direction(correction.measured, return_info=return_info)
+            correction.correction_direction(correction.retained_reading, return_info=return_info)
 
 
 def test_normal_keeps_first_gain_passing_measured_checks(normal_fit, monkeypatch):
@@ -399,8 +453,8 @@ def test_normal_rejected_gains_restore_feedback_without_remeasurement(normal_fit
     assert rejected['accepted_steps'] == 0 and len(acquisitions) == 6
     assert [t['gain'] for t in ev.history[0]['trials']] == list(normal.IP_GAINS)
     assert ev.history[0]['acceptance_failures'] == []
-    assert line['feedback'] == 1 and ev.measured.acquisition.iterations == [1]
-    assert ev.measured[0.]['error'] == -2.
+    assert line['feedback'] == 1 and ev.retained_reading.acquisition.feedback_history == [1]
+    assert ev.retained_reading[0.]['error'] == -2.
 
 
 def test_chromatic_optics_declarations_drive_probes_and_correction(normal_fit, monkeypatch):
@@ -409,7 +463,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(normal_fit, m
     prepare, correct = normal_fit.prepare, normal_fit.correct
     line, probes = normal_fit.line, normal_fit.probes
     original, response = prepare()
-    assert probes[-2:] == [(.125, 0.), (-.125, 0.)]
+    assert probes[-2:] == [(.25, 0.), (-.25, 0.)]
     np.testing.assert_array_equal(response['matrix'], [[1.]])
     ev, first = correct(original, response)
     assert ev.retained_knobs[0] == pytest.approx(2./1.0009)
@@ -417,13 +471,14 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(normal_fit, m
     assert ev.history[0]['accepted_steps'] == 1
 
     # A constraint-only reading follows the objective in both the cache and optimizer.
-    def with_guard(correction, d):
-        if d:
-            return normal_fit.error_only(correction, d)
-        guard = correction.measurement.target(lambda t: t[0.]['guard'], None, tag='guard')
-        return [], [Constraint.norm(guard, center=10., limit=2., tag='guard')]
+    error_only = normal_fit.declare
 
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, '_targets_and_constraints_at_momentum', with_guard)
+    def with_guard(target):
+        targets, _ = error_only(target)
+        guard = target(lambda t: t[0.]['guard'], None, tag='guard')
+        return targets, [Constraint.norm(guard, center=10., limit=2., tag='guard')]
+
+    normal_fit.declare = with_guard
     with pytest.raises(ValueError, match='blocks'):
         correct(original, response)
     guarded, response = prepare()
@@ -431,18 +486,17 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(normal_fit, m
     ev, result = correct(guarded, response)
     assert list(ev.optimizer.response.rows) == ['error', 'guard']
     assert ev.optimizer.n_objectives == 1
-    np.testing.assert_array_equal(ev.optimizer.response_values(ev.initial), [-2., 10.])
+    np.testing.assert_array_equal(ev.optimizer.response_values(ev.initial_reading), [-2., 10.])
     assert result['initial_objective'] == first['initial_objective'] == 4.
     assert ev.retained_knobs[0] == pytest.approx(1.)
     assert result['objective'] == pytest.approx(1.0009)
 
-    def expanded_fit(correction, d):
-        targets, constraints = with_guard(correction, d)
-        if d:
-            targets.insert(0, correction.measurement.target(lambda t: t[0.]['extra'], 0., weight=2., tag='extra'))
+    def expanded_fit(target):
+        targets, constraints = with_guard(target)
+        targets.insert(0, target(lambda t: t[0.]['extra'], 0., weight=2., tag='extra'))
         return targets, constraints
 
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, '_targets_and_constraints_at_momentum', expanded_fit)
+    normal_fit.declare = expanded_fit
     expanded, response = prepare()
     np.testing.assert_array_equal(response['matrix'], [[1.], [1.], [2.]])
     ev, result = correct(expanded, response)
@@ -450,19 +504,17 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(normal_fit, m
     assert ev.retained_knobs[0] == pytest.approx(-2./5.0009)
 
     # Share an objective with its constraint and insert a second physical knob.
-    def shared_fit(correction, d):
-        target = correction.measurement.target
-        if d:
-            return [target(lambda t: t[0.]['extra'], 0., weight=2., tag='extra')], []
+    def shared_fit(target):
         guard = target(lambda t: t[0.]['guard'], 10., tag='guard')
-        return [guard], [Constraint.norm(guard, center=10., limit=2., tag='guard')]
+        extra = target(lambda t: t[0.]['extra'], 0., weight=2., tag='extra')
+        return [guard, extra], [Constraint.norm(guard, center=10., limit=2., tag='guard')]
 
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection, '_targets_and_constraints_at_momentum', shared_fit)
-    monkeypatch.setattr(normal, 'build_chromatic_optics_vary', lambda *_: [
-        xt.Vary('right', step=.25, weight=2.), xt.Vary('left', step=.125, weight=1.)])
+    normal_fit.declare = shared_fit
+    line.metadata['correction_knobs']['optics'] = dict(
+        knobs=['right', 'left'], quadrupoles=['qd2r.1.p', 'qf1al.1.p'])
     spec, response = prepare()
     assert spec['knobs'] == ['right', 'left']
-    assert spec['probe_steps'] == [.25, .125]
+    assert spec['probe_steps'] == [.5, .25]
     np.testing.assert_array_equal(response['matrix'], [[0., 2.], [1., 1.]])
     ev, _ = correct(spec, response)
     assert ev.optimizer.n_objectives == len(ev.optimizer.targets) == 2
