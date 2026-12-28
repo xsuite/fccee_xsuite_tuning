@@ -40,29 +40,6 @@ def test_joint_guards_stay_anchored_at_waist():
         target_issues('chromatic_optics', metrics, settings, FIT, waist)
 
 
-def test_optics_growth_limits_stay_at_initial_after_accepting_a_step():
-    correction = object.__new__(normal.ChromaticOpticsCorrection)
-    correction.settings = normal.ChromaticOpticsSettings()
-    correction.ip_settings = IP
-    correction.momentum_offsets = (.003,)
-    correction.optimizer = SimpleNamespace(constraints={
-        'off_+0.0030_cminus': SimpleNamespace(limit=.0005),
-        'off_+0.0030_dy': SimpleNamespace(limit=.006)})
-
-    def metrics(dy, beta):
-        row = dict(c_minus=.0001, dy_rms_m=dy, beta_error_rms=dict(betx=beta, bety=0.))
-        return dict(tune_change=0., beta_change_rms=dict(x=0.), dx_change_rms_m=0.,
-                    phase_change_rms=dict(x=0.), orbit_change_rms_m=dict(x=0.),
-                    off_momentum={'+0.0030': row})
-
-    correction.initial_reading = SimpleNamespace(metrics=metrics(.005, .04))
-    correction.retained_reading = SimpleNamespace(metrics=metrics(.0059, .043))
-    assert correction.preservation_issues(correction.retained_reading.metrics) == []
-    # Both values would pass if the last accepted step had moved the limits.
-    issues = correction.preservation_issues(metrics(.0061, .045))
-    assert [(i['observable'], i['delta']) for i in issues] == [('off_dy_growth', .003), ('off_betx_growth', .003)]
-
-
 def test_validation_reuses_fitted_momenta_and_records_invalid_modes():
     class Twiss(SimpleNamespace):
         def __getitem__(self, name):

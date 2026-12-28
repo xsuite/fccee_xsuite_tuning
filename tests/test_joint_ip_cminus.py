@@ -128,7 +128,9 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
     assert not calls
     assert nominal.retained_reading is nominal.initial_reading
     correction = build_chromatic_dy_and_coupling_correction(
-        line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
+        line, reference, feedback, settings, fit,
+        response=dict(matrix=matrix), response_spec=nominal.response_spec)
+    assert correction.response_spec == nominal.response_spec
     opt = correction.optimizer
     # The phase constraints use the BPM real and imaginary parts. C- itself
     # stays out of the response and of the regularized least-squares fit.
@@ -212,7 +214,8 @@ def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, m
     line.set('skew', 1e-4)
     feedback.incoming_twiss = line.twiss()
     correction = build_chromatic_dy_and_coupling_correction(
-        line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
+        line, reference, feedback, settings, fit,
+        response=dict(matrix=matrix), response_spec=nominal.response_spec)
     direction = correction.correction_direction
     proposals = []
 
@@ -251,7 +254,8 @@ def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypa
 
     def build(matrix):
         return skew.build_chromatic_dy_and_coupling_correction(
-            line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
+            line, reference, feedback, settings, fit,
+            response=dict(matrix=matrix), response_spec=nominal.response_spec)
 
     with pytest.raises(ValueError, match='Response shape'):
         build(matrix[:-1])
@@ -317,7 +321,8 @@ def skew_problem(machine, *, initial, **options):
     line.set('skew', initial)
     feedback.incoming_twiss = line.twiss()
     return build_chromatic_dy_and_coupling_correction(
-        line, reference, feedback, settings, fit, response=dict(matrix=matrix), spec=nominal.spec)
+        line, reference, feedback, settings, fit,
+        response=dict(matrix=matrix), response_spec=nominal.response_spec)
 
 
 def test_skew_continues_after_repair_then_checks_cminus(skew_machine, monkeypatch):
@@ -597,7 +602,7 @@ def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch
 
     patch_fit(monkeypatch, skew, with_extra_target)
     changed = skew_problem(skew_machine, initial=.0001)
-    assert changed.spec['projection_sha256'] != original.spec['projection_sha256']
+    assert changed.response_spec['projection_sha256'] != original.response_spec['projection_sha256']
     assert changed.optimizer.n_objectives == original.optimizer.n_objectives + 2
     np.testing.assert_array_equal(changed.optimizer.response.matrix[2:], original.optimizer.response.matrix)
     assert changed.objective(changed.retained_reading) == pytest.approx(original.objective(original.retained_reading) + .5)
@@ -611,7 +616,7 @@ def test_skew_predictions_follow_optimizer_row_order(skew_machine, monkeypatch):
     reordered = skew_problem(skew_machine, initial=.009)
 
     # Reorder whole blocks while keeping components within each block in physical order.
-    assert reordered.spec['projection_sha256'] != original.spec['projection_sha256']
+    assert reordered.response_spec['projection_sha256'] != original.response_spec['projection_sha256']
     first, second = original.optimizer, reordered.optimizer
     indices = {name: i for i, name in enumerate(first.response.rows)}
     order = [indices[name] for name in second.response.rows]

@@ -36,7 +36,7 @@ class ChromaticOpticsCorrection(Correction):
     error_format = staticmethod(repr)
     default_gains = IP_GAINS
 
-    def __init__(self, line, reference, feedback, settings, ip_settings, spec=None, *,
+    def __init__(self, line, reference, feedback, settings, ip_settings, response_spec=None, *,
                  incoming_off_momentum_twiss=None, nominal=False):
         from ip_references import chromatic_response_spec
 
@@ -230,7 +230,8 @@ class ChromaticOpticsCorrection(Correction):
             action_results={measurement: self.initial_reading},
             goal=lambda opt, reading: not self.check_goals(reading),
             compute_metrics=lambda opt, reading: self.metrics(reading))
-        self.spec = chromatic_response_spec(correction=self, stage='chromatic_optics', saved=spec)
+        self.response_spec = chromatic_response_spec(
+            correction=self, stage='chromatic_optics', saved=response_spec)
 
     def correct(self, *, report=None):
         """Repeat constrained steps until no gain gives an acceptable improvement."""
@@ -291,29 +292,21 @@ class ChromaticOpticsCorrection(Correction):
 
     # Checks on the measured machine
 
-    def check_goals(self, reading=None):
-        """Check changes from entry and reject new or worsening IP violations."""
+    def check_goals(self, reading=None, *, absolute_ip_only=False):
+        """List acceptance failures for the supplied scan or the retained scan.
+
+        Check optics preservation, new or worsening IP violations, orbit/tune
+        feedback and mode consistency. With absolute_ip_only=True, return only
+        the IP violations, including those already present at entry.
+        """
         reading = self.retained_reading if reading is None else reading
         metrics = self.metrics(reading)
-        issues = self.preservation_issues(metrics)
-        issues.extend(regressions(incoming=self.incoming_ip_issues, trial=self.ip_issues(metrics)))
+        ip_issues = target_issues(
+            stage='chromatic_optics', metrics=metrics, ip=self.ip_settings,
+            skew_settings=self.skew_settings, waist=self.waist)
+        if absolute_ip_only:
+            return ip_issues
 
-        # Check feedback independently of the on-momentum preservation limits.
-        feedback = self.feedback
-        if metrics['tune_change'] > feedback.settings.tune_tolerance:
-            issues.append(_issue('inner_tune_error', metrics['tune_change'], feedback.settings.tune_tolerance))
-        orbit = max(feedback.errors(reading[0.]).values())
-        if orbit > feedback.settings.orbit_tolerance_m:
-            issues.append(_issue('inner_orbit_rms_m', orbit, feedback.settings.orbit_tolerance_m))
-        for d in self.momentum_offsets:
-            reference_reading = self.reference_reading[d]
-            shifts = [abs(reading[d][k] - reference_reading[k]) for k in ('qx', 'qy')]
-            if not all(shift < .5 for shift in shifts):
-                issues.append(_issue('mode_tune_change', np.max(shifts), .5, d))
-        return issues
-
-    def preservation_issues(self, metrics):
-        """Compare each trial to the same incoming machine, including after an accepted gain."""
         settings = self.settings
         issues = []
 
@@ -321,7 +314,7 @@ class ChromaticOpticsCorrection(Correction):
             if value > limit:
                 issues.append(_issue(name, value, limit, delta))
 
-        # Preserve the on-momentum optics.
+        # Preserve the optics at entry, even after accepting a gain.
         check('tune_change', metrics['tune_change'], settings.on_tune_change)
         check('beta_change_rms', max(metrics['beta_change_rms'].values()), settings.on_beta_change_rms)
         check('dx_change_rms_m', metrics['dx_change_rms_m'], settings.on_dx_change_rms_m)
@@ -340,13 +333,22 @@ class ChromaticOpticsCorrection(Correction):
                 limit = max(settings.off_beta_error_floor,
                             settings.off_beta_error_growth * initial_row['beta_error_rms'][key])
                 check(f'off_{key}_growth', row['beta_error_rms'][key], limit, d)
-        return issues
 
-    def ip_issues(self, metrics):
-        """Absolute IP misses, including any already present at the start of this stage."""
-        return target_issues(
-            stage='chromatic_optics', metrics=metrics, ip=self.ip_settings,
-            skew_settings=self.skew_settings, waist=self.waist)
+        # An inherited IP violation may stay unchanged or improve.
+        issues.extend(regressions(incoming=self.incoming_ip_issues, trial=ip_issues))
+
+        # Check orbit/tune feedback independently of the preservation limits.
+        feedback = self.feedback
+        check('inner_tune_error', metrics['tune_change'], feedback.settings.tune_tolerance)
+        check('inner_orbit_rms_m', max(feedback.errors(reading[0.]).values()), feedback.settings.orbit_tolerance_m)
+
+        # A shift of half a tune unit or more indicates inconsistent modes.
+        for d in self.momentum_offsets:
+            reference_reading = self.reference_reading[d]
+            shifts = [abs(reading[d][k] - reference_reading[k]) for k in ('qx', 'qy')]
+            if not all(shift < .5 for shift in shifts):
+                issues.append(_issue('mode_tune_change', np.max(shifts), .5, d))
+        return issues
 
     def metrics(self, reading=None):
         reading = self.retained_reading if reading is None else reading
@@ -409,7 +411,8 @@ class ChromaticOpticsCorrection(Correction):
         grid = [dict(offset=float(key), status='failed' if 'error' in row else 'ok', **row)
                 for key, row in self.validation_grid(reloaded_reading).items()]
         failures.extend(_issue('invalid_optics', row['error'], None, row['offset']) for row in grid if 'error' in row)
-        return dict(validation=grid, ip_targets_met=stages, metrics=actual,
+        ip_issues = self.check_goals(reading=reloaded_reading, absolute_ip_only=True)
+        return dict(validation=grid, ip_targets_met=stages, ip_issues=ip_issues, metrics=actual,
                     objective=final, failures=failures)
 
     def validation_grid(self, reading=None):
@@ -443,15 +446,17 @@ class ChromaticOpticsCorrection(Correction):
 
 
 def build_chromatic_optics_correction(line, reference, feedback, settings, ip_settings, *,
-                                     response, spec, waist, skew_settings, incoming_off_momentum_twiss=None):
+                                     response, response_spec, waist, skew_settings,
+                                     incoming_off_momentum_twiss=None):
     """Bind the nominal response and the guards from the preceding IP stages."""
     correction = ChromaticOpticsCorrection(
         line=line, reference=reference, feedback=feedback,
-        settings=settings, ip_settings=ip_settings, spec=spec,
+        settings=settings, ip_settings=ip_settings, response_spec=response_spec,
         incoming_off_momentum_twiss=incoming_off_momentum_twiss)
     correction.waist = waist
     correction.skew_settings = skew_settings
-    correction.incoming_ip_issues = correction.ip_issues(correction.metrics())
+    correction.incoming_ip_issues = correction.check_goals(
+        reading=correction.initial_reading, absolute_ip_only=True)
 
     correction.optimizer.set_response(response['matrix'])
     return correction

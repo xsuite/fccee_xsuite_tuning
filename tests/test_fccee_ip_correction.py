@@ -79,12 +79,12 @@ def test_waist_builder_checks_cache_and_reports_physical_trims(monkeypatch):
     response = nominal.measure_response()
     readings.clear()
     reference, feedback = nominal.reference, nominal.feedback
-    spec = dict(steps=[v.step for v in nominal.optimizer.vary], taper='fixed', **reference.twiss_kwargs)
+    response_spec = dict(steps=[v.step for v in nominal.optimizer.vary], taper='fixed', **reference.twiss_kwargs)
 
     def build(**overrides):
         return corr_waist.build_waist_correction(
             nominal.line, reference, feedback, feedback.incoming_twiss, settings=nominal.optimizer.settings,
-            response=response, spec=dict(spec, **overrides))
+            response=response, response_spec=dict(response_spec, **overrides))
 
     with pytest.raises(ValueError, match='requires a prepared response'):
         corr_waist.build_waist_correction(nominal.line, reference, feedback, feedback.incoming_twiss,
@@ -94,6 +94,7 @@ def test_waist_builder_checks_cache_and_reports_physical_trims(monkeypatch):
         with pytest.raises(ValueError, match='waist probe settings'):
             build(**mismatch)
     correction = build()
+    assert correction.response_spec == response_spec
     assert not readings
     assert correction.correct()['target_met']
     report = correction.trim_report()
@@ -504,7 +505,7 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
     monkeypatch.setattr(ip_references, 'ip_directory',
                         lambda *_: (tmp_path, dict(reference_sha256='test')))
     nominal, _, scales, probes = waist_problem(monkeypatch)
-    response, spec = ip_references.prepare_waist_response(nominal)
+    response, response_spec = ip_references.prepare_waist_response(nominal)
     assert len(probes) == 4
     assert response['layout']['rows'][-1] == 'ip_px[ip]'
     np.testing.assert_allclose(response['matrix'][-1]*scales, [2., 0.])
@@ -512,8 +513,8 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
         ordinary.optimizer.set_response(response)
     correction, initial, _, readings = waist_problem(monkeypatch)
     opt = correction.optimizer
-    cached, loaded_spec = ip_references.prepare_waist_response(correction)
-    assert not readings and loaded_spec == spec
+    cached, loaded_response_spec = ip_references.prepare_waist_response(correction)
+    assert not readings and loaded_response_spec == response_spec
     np.testing.assert_array_equal(cached['matrix'], response['matrix'])
     correction.set(initial + scales * [.5, 0.])
     measured = correction.measurement.run()
@@ -573,9 +574,12 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
     jac=measure_chromatic_columns(ev, slice(None), report=lambda _:None)
     np.testing.assert_allclose(jac,a)
     np.testing.assert_array_equal(state,values)
-    path=tmp_path/'response.npz';spec=dict(reference='a',knobs=['a','b','c','d'])
-    cache.save_ip_response(path,spec,jac);response=cache.load_ip_response(path,spec)
-    with pytest.raises(ValueError,match='mismatch'):cache.load_ip_response(path,dict(spec,reference='b'))
+    path = tmp_path/'response.npz'
+    response_spec = dict(reference='a', knobs=['a', 'b', 'c', 'd'])
+    cache.save_ip_response(path, response_spec, jac)
+    response = cache.load_ip_response(path, response_spec)
+    with pytest.raises(ValueError, match='mismatch'):
+        cache.load_ip_response(path, dict(response_spec, reference='b'))
     np.testing.assert_array_equal(response['matrix'],jac)
     def fail(*, ideal):raise RuntimeError('Twiss failed')
     ev.measurement.measure = fail

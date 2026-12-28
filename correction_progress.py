@@ -205,7 +205,8 @@ class CorrectionProgress:
                          acceptance_failures=[optics_failure_message(i) for i in failures],
                          after=self.report['before'])
 
-    def finish_optics(self, result, check, issues):
+    def finish_optics(self, result, check):
+        issues = check['ip_issues']
         self._publish_optics('completed', 'Chromatic optics improvement accepted', output=str(result.resolve()),
                      retained_input=False, after=check['metrics'], objective=check['objective'],
                      acceptance_failures=[], issues=issues, warnings=warning_issues(issues), targets_met=not issues)

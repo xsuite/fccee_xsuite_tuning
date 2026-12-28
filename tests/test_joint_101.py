@@ -105,10 +105,10 @@ def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_pa
     monkeypatch.setattr(ip_references, 'build_waist_correction', lambda *a, **kw: object())
     monkeypatch.setattr(ip_references, 'prepare_waist_response', lambda *a, **kw: ({}, dict(stage='waist')))
     name = 'chromatic_dy_and_coupling'
-    spec = dict(stage=name)
+    response_spec = dict(stage=name)
     def evaluation(line, reference, feedback, ip_settings):
         reference.off_momentum_twiss = dict.fromkeys(ip_settings.momentum_offsets, ref)
-        return SimpleNamespace(spec=spec, knobs=['skew'])
+        return SimpleNamespace(response_spec=response_spec, knobs=['skew'])
     monkeypatch.setattr(ip_references, 'nominal_chromatic_evaluation', evaluation)
     saved = []
     monkeypatch.setattr(ip_references, 'save_twiss', lambda path, tw, **kw: saved.append(tw))
@@ -116,16 +116,16 @@ def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_pa
     path = tmp_path/f'{name}.npz'
     monkeypatch.setattr(ip_references, 'measure_chromatic_columns', lambda **kwargs: matrix)
     ip_references.prepare_ip_responses(tmp_path, settings=ip)
-    definitions = json.loads((tmp_path/'references.json').read_text())['definitions']
-    assert definitions == {'waist': dict(stage='waist'), name: spec}
+    response_specs = json.loads((tmp_path/'references.json').read_text())['definitions']
+    assert response_specs == {'waist': dict(stage='waist'), name: response_spec}
     assert saved == [ref] * (1 + len(ip.momentum_offsets))
     assert list(tmp_path.rglob('*.npz')) == [path]
-    np.testing.assert_array_equal(cache.load_ip_response(path, spec)['matrix'], matrix)
+    np.testing.assert_array_equal(cache.load_ip_response(path, response_spec)['matrix'], matrix)
 
     # Repeat preparation without remeasuring. Reject a stale matrix in place.
     monkeypatch.setattr(ip_references, 'measure_chromatic_columns', lambda **kwargs: pytest.fail('Unexpected probes'))
     ip_references.prepare_ip_responses(tmp_path, settings=ip)
-    spec['knobs'] = ['different_skew']
+    response_spec['knobs'] = ['different_skew']
     with pytest.raises(ValueError, match='metadata mismatch'):
         ip_references.prepare_ip_responses(tmp_path, settings=ip)
 
@@ -265,10 +265,10 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
             return dict(objective=.5, accepted_steps=int(case != 'retained'))
         correction = SimpleNamespace(line=line, correct=correct, trim_report=lambda: {},
                                retained_reading=SimpleNamespace(off_momentum_twiss={}),
-                               ip_issues=lambda actual: warnings if retry and (first or case=='rejected') else [],
                                initial_reading=object(), retain=lambda reading: None, restore=lambda: None,
                                validate_input=lambda report: report.update(before={}),
                                validate_checkpoint=lambda path: dict(
+                                   ip_issues=warnings if retry and (first or case=='rejected') else [],
                                    validation=[], ip_targets_met={}, metrics={}, objective=.5, failures=[]))
         return correction
 
@@ -397,9 +397,14 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     ev.measurement.read = lambda acquisition: SimpleNamespace(
         value=2. if case=='objective' else .1, acquisition=acquisition)
     checks=iter([[], [dict(observable='c_minus', delta=0.)] if case=='guard' else []])
-    ev.check_goals=lambda reading=None:next(checks)
+    def check_goals(reading, *, absolute_ip_only=False):
+        if absolute_ip_only:
+            assert reading.acquisition[0] == 'reloaded'
+            return [dict(observable='max_ip_alpha', delta=0., value=.04, limit=.03)]
+        return next(checks)
+
+    ev.check_goals = check_goals
     ev.incoming_ip_issues=[]
-    ev.ip_issues=lambda actual:[]
     run = ip_workflow(line, tmp_path, ip, fit)
     run.ip_orbit_data = {}
     run.accepted_twiss = incoming = object()
@@ -453,6 +458,7 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
     assert source.read_bytes()==b'accepted skew'
     assert report['retained_input']==(case!='pass')
     assert report['status']==('completed' if case=='pass' else 'retained')
+    assert [issue['observable'] for issue in report['issues']] == (['max_ip_alpha'] if case == 'pass' else [])
     assert (out/'corrected_machine.json.gz').exists()==(case=='pass')
     assert run.accepted_twiss is (ev.twiss if case == 'pass' else incoming)
     assert run.accepted_off_momentum_twiss == (ev.retained_reading.off_momentum_twiss if case == 'pass' else incoming_off)
@@ -636,27 +642,31 @@ def test_failure_removes_stale_final_and_keeps_checkpoint(tmp_path):
     assert runner.publish_failure(tmp_path,runner.SqueezeIncomplete('minimum step'))['status']=='squeeze_incomplete'
 
 
-def test_normal_guards_allow_inherited_excess_but_keep_other_guards(monkeypatch):
-    ip=commissioning_ip_settings()
-    fit=commissioning_skew_settings(make_commissioning_settings())
-    metrics=joint_metrics(ip)
-    metrics.update(max_ip_alpha=.045,tune_change=0.)
-    ev=object.__new__(normal.ChromaticOpticsCorrection)
-    ev.ip_settings,ev.skew_settings,ev.waist=ip,fit,joint_metrics(ip)
-    ev.metrics=lambda measured:metrics
-    ev.momentum_offsets,ev.retained_reading=(),{0.:None}
-    ev.orbit_tune_feedback=SimpleNamespace(settings=SimpleNamespace(tune_tolerance=1e-6,orbit_tolerance_m=1e-9),
-                                errors=lambda tw:dict(x=0.,y=0.))
-    ev.incoming_ip_issues=ev.ip_issues(metrics)
-    extra=[]
-    monkeypatch.setattr(normal.ChromaticOpticsCorrection,'preservation_issues',
-                        lambda self, metrics:list(extra))
-    assert ev.check_goals()==[]
-    metrics['max_ip_alpha']=.04
-    assert ev.check_goals()==[]
-    extra.append(dict(observable='dx_change_rms_m', delta=0.))
-    assert ev.check_goals()==extra
-    metrics['max_ip_alpha']=.05
+def test_normal_guards_allow_inherited_excess_but_keep_other_guards():
+    ip = commissioning_ip_settings()
+    fit = commissioning_skew_settings(make_commissioning_settings())
+    metrics = joint_metrics(ip)
+    metrics.update(max_ip_alpha=.045, tune_change=0., dx_change_rms_m=0.,
+                   beta_change_rms=dict(x=0.), phase_change_rms=dict(x=0.), orbit_change_rms_m=dict(x=0.))
+    ev = object.__new__(normal.ChromaticOpticsCorrection)
+    ev.ip_settings, ev.skew_settings, ev.waist = ip, fit, joint_metrics(ip)
+    ev.metrics = lambda reading: metrics
+    ev.momentum_offsets = ()
+    ev.initial_reading = ev.retained_reading = {0.: None}
+    ev.incoming_ip_issues = ev.check_goals(absolute_ip_only=True)
+    assert [i['observable'] for i in ev.incoming_ip_issues] == ['max_ip_alpha']
+
+    ev.settings = normal.ChromaticOpticsSettings()
+    ev.optimizer = SimpleNamespace(constraints={})
+    ev.orbit_tune_feedback = SimpleNamespace(settings=fit.feedback, errors=lambda tw: dict(x=0., y=0.))
+    assert ev.check_goals() == []
+    metrics['max_ip_alpha'] = .04
+    assert ev.check_goals() == []
+    metrics['dx_change_rms_m'] = .001
+    assert [i['observable'] for i in ev.check_goals()] == ['dx_change_rms_m']
+    absolute = ev.check_goals(absolute_ip_only=True)
+    assert [(i['observable'], i['value']) for i in absolute] == [('max_ip_alpha', .04)]
+    metrics['max_ip_alpha'] = .05
     assert [(i['observable'], i['delta']) for i in ev.check_goals()] == [
         ('dx_change_rms_m', 0.), ('max_ip_alpha', 0.)]
 

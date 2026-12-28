@@ -70,13 +70,15 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
     twiss = SimpleNamespace(name=np.array(['ipa', 'ipd', 'ipg', 'ipj', 'bpm']), delta=[.0017])
     clean = IPReference(twiss, tmp_path, dict.fromkeys(ip.momentum_offsets))
     index, inputs = chromatic_optics_directory(tmp_path, normal, ip)
-    spec = dict(inputs, knobs=['k'], delta0=.0017)
+    response_spec = dict(inputs, knobs=['k'], delta0=.0017)
     index.mkdir(parents=True)
-    (index/'references.json').write_text(json.dumps(dict(inputs=inputs, spec=spec)))
+    (index/'references.json').write_text(json.dumps(dict(inputs=inputs, spec=response_spec)))
     matrix = np.array([[1.], [2.]])
-    save_ip_response(tmp_path/'normal_off_momentum_responses'/fingerprint(spec)/'response.npz', spec, matrix)
-    loaded, _, response, _ = load_chromatic_optics_references(tmp_path, normal, ip, clean)
+    response_path = tmp_path/'normal_off_momentum_responses'/fingerprint(response_spec)/'response.npz'
+    save_ip_response(response_path, response_spec, matrix)
+    loaded, loaded_response_spec, response, _ = load_chromatic_optics_references(tmp_path, normal, ip, clean)
     assert loaded is clean
+    assert loaded_response_spec == response_spec
     np.testing.assert_array_equal(response['matrix'], matrix)
     clean.off_momentum_twiss.pop(.003)
     with pytest.raises(ValueError, match='grids differ'):

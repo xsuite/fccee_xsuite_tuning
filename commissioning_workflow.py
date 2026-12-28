@@ -391,7 +391,7 @@ class CommissioningWorkflow:
     def correct_waist(self):
         """Fit the waist and keep its finite checkpoint even when a target is missed."""
         settings = self.ip_settings
-        reference, responses, specs = self.ip_prepared
+        reference, responses, response_specs = self.ip_prepared
         incoming_twiss = ip_twiss(line=self.line, reference=reference)
         self.ip_report['before'] = ip_metrics(reading_or_twiss=incoming_twiss, reference=reference)
         started = perf_counter()
@@ -400,7 +400,7 @@ class CommissioningWorkflow:
             responses=self.ip_orbit_data, settings=settings.waist_feedback)
         correction = self.waist_correction = build_waist_correction(
             line=self.line, reference=reference, feedback=feedback, incoming_twiss=incoming_twiss,
-            settings=settings, response=responses['waist'], spec=specs['waist'])
+            settings=settings, response=responses['waist'], response_spec=response_specs['waist'])
         progress = CorrectionProgress(stage='waist', output=self.ip_dir, report=self.ip_report)
         outcome = correction.correct(report=progress.record_iteration)
         progress.record_result(outcome, elapsed_s=perf_counter()-started)
@@ -433,7 +433,7 @@ class CommissioningWorkflow:
     def _fit_chromatic_dy_and_coupling(self, line, output, report, *, incoming_twiss):
         """Use the same fit and checkpoint checks for commissioning and the recovery retry."""
         started = perf_counter()
-        reference, responses, specs = self.ip_prepared
+        reference, responses, response_specs = self.ip_prepared
         stage = 'chromatic_dy_and_coupling'
         feedback = IPOrbitTuneFeedback(
             line=line, reference=reference, incoming_twiss=incoming_twiss,
@@ -441,7 +441,7 @@ class CommissioningWorkflow:
         correction = build_chromatic_dy_and_coupling_correction(
             line=line, reference=reference, feedback=feedback,
             settings=self.skew_settings, ip_settings=self.ip_settings,
-            response=responses[stage], spec=specs[stage])
+            response=responses[stage], response_spec=response_specs[stage])
 
         before = correction.metrics()
         result = correction.correct(report=report).copy()
@@ -451,7 +451,7 @@ class CommissioningWorkflow:
         line.to_json(checkpoint_path)
         save_json(output/'joint_skew_trims.json', correction.trim_report())
         result.update(correction.validate_checkpoint(checkpoint_path))
-        result.update(before=before, response=fingerprint(specs[stage]), elapsed_s=perf_counter()-started)
+        result.update(before=before, response=fingerprint(response_specs[stage]), elapsed_s=perf_counter()-started)
         require_finite(result['metrics'], stage)
         require_finite(result['objective'], 'chromatic Dy and coupling objective')
         return correction, checkpoint_path, result
@@ -492,7 +492,7 @@ class CommissioningWorkflow:
 
     def _fit_chromatic_optics(self, waist, output, progress):
         """Fit the incoming IP optics and independently check the saved candidate."""
-        reference, spec, response, path = self.chromatic_optics_prepared
+        reference, response_spec, response, path = self.chromatic_optics_prepared
         progress.report['cache'] = str(path)
         feedback = IPOrbitTuneFeedback(
             line=self.line, reference=reference, incoming_twiss=self.accepted_twiss,
@@ -500,7 +500,7 @@ class CommissioningWorkflow:
         correction = self.chromatic_optics_correction = build_chromatic_optics_correction(
             line=self.line, reference=reference, feedback=feedback,
             settings=self.chromatic_optics_settings, ip_settings=self.ip_settings,
-            response=response, spec=spec, waist=waist, skew_settings=self.skew_settings,
+            response=response, response_spec=response_spec, waist=waist, skew_settings=self.skew_settings,
             incoming_off_momentum_twiss=self.accepted_off_momentum_twiss)
 
         # Validate the fallback before trying any changes.
@@ -526,9 +526,8 @@ class CommissioningWorkflow:
             return False
 
         result = output/'corrected_machine.json.gz'
-        issues = correction.ip_issues(check['metrics'])
         shutil.copy2(checkpoint_path, result)
-        progress.finish_optics(result=result, check=check, issues=issues)
+        progress.finish_optics(result=result, check=check)
         self._accept_ip_checkpoint(path=result, metrics=check['metrics'], correction=correction)
         return True
 

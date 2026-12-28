@@ -130,6 +130,7 @@ reading = c.retained_reading
 c.twiss, c.retained_knobs
 c.optimizer.targets, c.optimizer.vary, c.optimizer.constraints
 c.optimizer.response.matrix.shape
+c.response_spec                 # metadata for the prepared response matrix
 c.objective(reading)
 c.history                       # one row per completed direction
 c.result                        # fit summary before independent validation
@@ -296,6 +297,15 @@ c.check_goals()               # Preserve the incoming waist
 c.check_goals(absolute=True)  # Check the design tolerances
 ```
 
+For chromatic optics, a pre-existing IP violation can still appear in the
+final report even if the fit improves it enough to pass the acceptance checks.
+
+```python
+c = chromatic_optics_correction
+c.check_goals()                       # Check whether the scan passes the fit criteria
+c.check_goals(absolute_ip_only=True)  # List all IP violations, including inherited ones
+```
+
 The progress viewer receives text labels for failures. The correction keeps
 the underlying dictionaries in its trial history.
 
@@ -364,7 +374,10 @@ which trials to keep.
   [CommissioningCorrection](commissioning_correction.py) supplies shared
   instruments, random streams and cached responses. For a
   clean reference, 100b uses the same builders without cached responses.
-  The IP builders require the prepared response and its specification.
+  The live IP builders take the prepared response as `response` and its
+  metadata as `response_spec`. The waist specification comes from the saved
+  optimizer layout. Both chromatic stages compare the current row and knob
+  definitions with the saved specification before using the matrix.
 - **Execution.** The workflow supplies stage-specific inputs and feedback.
   The global tune, coupling, phase and chromaticity corrections take
   `correction.correct(reading=..., ...)` and return `result.initial_reading`

@@ -15,11 +15,11 @@ __all__ = ['build_waist_correction', 'WaistCorrection']
 
 
 def build_waist_correction(line, reference, feedback, incoming_twiss, *, settings,
-                           response=None, spec=None, nominal=False, columns=slice(None)):
+                           response=None, response_spec=None, nominal=False, columns=slice(None)):
     """Declare the same waist fit for nominal probes and live correction."""
-    if nominal and (response is not None or spec is not None):
+    if nominal and (response is not None or response_spec is not None):
         raise ValueError('Nominal waist probes cannot use a prepared response')
-    if not nominal and (response is None or spec is None):
+    if not nominal and (response is None or response_spec is None):
         raise ValueError('Live waist correction requires a prepared response and specification')
 
     # Vary final-focus quadrupoles, with probe steps scaled by length and beta.
@@ -49,17 +49,17 @@ def build_waist_correction(line, reference, feedback, incoming_twiss, *, setting
 
     # Nominal workers probe their assigned knobs. Live fits use the prepared response.
     if not nominal:
-        if ([v.step for v in optimizer.vary] != spec['steps']
-                or line.metadata['commissioning']['fixed_taper_sha256'] != spec['taper']
-                or reference.twiss_kwargs['delta0'] != spec['delta0']
-                or reference.twiss_kwargs['radiation_method'] != spec['radiation_method']):
+        if ([v.step for v in optimizer.vary] != response_spec['steps']
+                or line.metadata['commissioning']['fixed_taper_sha256'] != response_spec['taper']
+                or reference.twiss_kwargs['delta0'] != response_spec['delta0']
+                or reference.twiss_kwargs['radiation_method'] != response_spec['radiation_method']):
             raise ValueError('Actual waist probe settings differ from the cache')
         optimizer.set_response(response)
 
     correction = WaistCorrection(line=line, measurement=measurement, optimizer=optimizer)
     correction.orbit_tune_feedback = feedback
     correction.reference = reference
-    correction.spec = spec
+    correction.response_spec = response_spec
     correction.retain_initial(reading=initial_reading)
     return correction
 

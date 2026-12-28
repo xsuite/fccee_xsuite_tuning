@@ -29,14 +29,19 @@ __all__ = [
 
 
 class ChromaticDyAndCouplingCorrection(Correction):
-    """Use identical cached rows for the first IP fit and later refinement."""
+    """Correct vertical dispersion and coupling on and off momentum with skew quadrupoles.
+
+    The fit protects the incoming waist, orbit and tunes. For each trial,
+    set() resets orbit/tune feedback and installs the proposed skew trims.
+    measure() then runs feedback and reads all momenta with the same settings.
+    """
 
     knob_regularization_weight = IP_KNOB_REGULARIZATION_WEIGHT
     trial_errors = (ValueError, RuntimeError)
     retry_set_errors = False
     error_format = staticmethod(repr)
 
-    def __init__(self, line, reference, feedback, ip_settings, settings, *, nominal=False, spec=None):
+    def __init__(self, line, reference, feedback, ip_settings, settings, *, nominal=False, response_spec=None):
         self.default_gains = settings.gains
         self.preservation_limits = ip_settings if nominal else skew_preservation_settings(
             ip_settings=ip_settings,
@@ -241,10 +246,16 @@ class ChromaticDyAndCouplingCorrection(Correction):
         # Keep the optimizer's bound copies for predictions in response row order.
         bound = dict(zip(self.constraints, self.optimizer.constraints, strict=True))
         self.c_minus_constraints = {d: bound[c] for d, c in c_minus.items()}
-        self.spec = chromatic_response_spec(correction=self, stage='chromatic_dy_and_coupling', saved=spec)
+        self.response_spec = chromatic_response_spec(
+            correction=self, stage='chromatic_dy_and_coupling', saved=response_spec)
 
     def correct(self, *, report=None):
-        """Start from the waist checkpoint and run orbit/tune feedback for each trial."""
+        """Run the skew correction on the live line and return the fit results.
+
+        Each iteration keeps the first acceptable gain or restores the previous
+        settings. If supplied, report receives each iteration record. The result
+        includes the stop reason, final metrics and a separate measured C- check.
+        """
         started = perf_counter()
         self.validate_reading()
         self.fit_issues = self.check_goals(verify_c_minus=False)
@@ -295,7 +306,13 @@ class ChromaticDyAndCouplingCorrection(Correction):
 
     def is_accepted(self, candidate_reading, reading, *, current_cost=None, current_issues=None,
                     return_info=False):
-        """Prefer feasibility, then lower cost. Allow bounded progress during repair."""
+        """Decide whether a measured trial should replace the current reading.
+
+        Prefer a trial that brings all observables within the fit limits. If
+        both readings pass, require a lower objective. A partial repair must
+        reduce both cost and violation without introducing new waist or optics
+        failures. With return_info=True, also return the trial diagnostics.
+        """
         self.validate_reading(candidate_reading)
         if current_cost is None:
             current_cost = self.objective(reading)
@@ -328,7 +345,14 @@ class ChromaticDyAndCouplingCorrection(Correction):
         return bool(accepted)
 
     def correction_direction(self, reading, *, return_info=False):
-        """Freeze tune splits through both endpoint searches and all gain trials."""
+        """Compute proposed skew trim increments from a scan without applying them.
+
+        Use the cached response for a constrained least-squares step. Hold
+        each measured tune split fixed for C- predictions through the gain scan.
+
+        With return_info=True, return (step, solver_info) and use None for
+        the step if the search fails. Otherwise a failed search raises RuntimeError.
+        """
         for d, c_minus_from_bpm_rdts in self.bpm_coupling.items():
             c_minus_from_bpm_rdts.update_tunes(reading=reading[d])
         step, info = self._search_endpoints(reading=reading)
@@ -345,7 +369,12 @@ class ChromaticDyAndCouplingCorrection(Correction):
     # Measured limits and independent checkpoint validation
 
     def check_goals(self, reading=None, *, verify_c_minus=True, absolute=False):
-        """Return measured issues against the incoming waist or the absolute IP limits."""
+        """List the limits exceeded by the supplied scan or the retained scan.
+
+        The default waist limits account for the incoming error. Set absolute=True
+        to check the design tolerances. Gain trials use verify_c_minus=False
+        to defer the measured C- check while enforcing the BPM RDT limits.
+        """
         limits = self.ip_settings if absolute else self.preservation_limits
         return target_issues(
             stage='chromatic_dy_and_coupling', metrics=self.metrics(reading), ip=limits,
@@ -353,6 +382,11 @@ class ChromaticDyAndCouplingCorrection(Correction):
             verify_c_minus=verify_c_minus)
 
     def validate_reading(self, reading=None):
+        """Reject scans with nonfinite observables or inconsistent off-momentum tunes.
+
+        Raise ValueError if any response row is nonfinite or if an off-momentum
+        tune differs from its reference by half a tune unit or more.
+        """
         reading = self.retained_reading if reading is None else reading
         if not np.isfinite(self.optimizer.response_values(reading)).all():
             raise ValueError('Nonfinite optics or coupling')
@@ -364,7 +398,12 @@ class ChromaticDyAndCouplingCorrection(Correction):
                 raise ValueError(f'Inconsistent off-momentum modes at {d:+.4f}')
 
     def validate_checkpoint(self, checkpoint_path):
-        """Check the saved skew machine without disturbing the retained optimizer or line."""
+        """Reload the saved machine on a separate line and return its acceptance report.
+
+        Combine failures from the fit with the absolute IP checks and the
+        orbit and tune errors measured after reload. Leave the live line and
+        retained reading unchanged.
+        """
         reloaded_reading = self.measurement.measure_checkpoint(checkpoint_path=checkpoint_path)
         self.validate_reading(reloaded_reading)
         failures = self.result['failures'] + self.check_goals(reloaded_reading, absolute=True)
@@ -383,6 +422,11 @@ class ChromaticDyAndCouplingCorrection(Correction):
                     waist_preservation_limits=limits, **feedback)
 
     def metrics(self, reading=None):
+        """Return IP and BPM diagnostics for each momentum, cached on the reading.
+
+        Use the retained scan by default. Off-momentum beta errors use the
+        design optics, while beta changes use the scan at entry.
+        """
         reading = self.retained_reading if reading is None else reading
         if reading.metrics is not None:
             return reading.metrics
@@ -410,10 +454,11 @@ class ChromaticDyAndCouplingCorrection(Correction):
         self.line.set(self.knobs, values)
 
     def measure(self, *, ideal=False):
+        """Run orbit/tune feedback and return a fresh scan without retaining it."""
         return self.measurement.measure(ideal=ideal)
 
     def _scan_options(self, dk, current_cost):
-        """Compare the frozen model and measured coupling at each gain."""
+        """Return the gain scan's acceptance inputs and callback for logging cost and C-."""
         if current_cost is None:
             return {}
         reading = self.retained_reading
@@ -439,7 +484,11 @@ class ChromaticDyAndCouplingCorrection(Correction):
     # Constrained step and skew recovery
 
     def _search_endpoints(self, reading):
-        """Try a longer feasible step only if the standard bound blocks the solve."""
+        """Find a skew trim step within the configured limit and return solver details.
+
+        If the first solve fails, search up to twice the limit for a feasible
+        endpoint. Scale the step back to the original limit before testing gains.
+        """
         limit = self.settings.step_limit
         step, first = self._solve_endpoint(reading=reading, bound=limit)
         if step is not None:
@@ -456,7 +505,12 @@ class ChromaticDyAndCouplingCorrection(Correction):
         return fraction * endpoint, info
 
     def _solve_endpoint(self, reading, bound):
-        """Solve at one bound, checking feasibility before accepting a warning."""
+        """Solve for skew trim increments with a bound on each scaled knob change.
+
+        Return the step and solver diagnostics, or (None, diagnostics) on
+        rejection. After a solver warning, keep the step only if it passes
+        the feasibility checks and reduces the predicted objective.
+        """
         optimizer = self.optimizer
         dk, info = optimizer.compute_constrained_lstsq_step(
             action_results=[reading], max_scaled_step=bound, return_info=True,
@@ -479,7 +533,12 @@ class ChromaticDyAndCouplingCorrection(Correction):
         return None, info
 
     def repair_proposal(self, reading, failure):
-        """Temporarily relax only the predicted BPM RDT limits."""
+        """Retry a failed skew step search with relaxed BPM RDT limits.
+
+        Try the configured fractions of the current RDT norms in order.
+        Restore the original prediction limits after each attempt. Return
+        the first step and its diagnostics, or (None, failure) if all retries fail.
+        """
         values = self.optimizer.response_values(reading)
         distances = {c: np.linalg.norm(values[c.indices] - c.center)
                      for c in self.optimizer.constraints if c.tag.endswith(('bpm_f1001', 'bpm_f1010'))}
@@ -500,6 +559,11 @@ class ChromaticDyAndCouplingCorrection(Correction):
         return None, failure
 
     def violations(self, reading):
+        """Return a vector of fractional limit violations for the repair decision.
+
+        Each entry is zero within the measured limit. This check uses the
+        original limits before solver margins and excludes C- predictions.
+        """
         values = self.optimizer.response_values(reading)
         return np.array([max(0., _distance(values, g)/g['radius'] - 1.)
                          for g in self.constraint_groups])
@@ -515,11 +579,12 @@ def skew_preservation_settings(ip_settings, incoming):
         waist_beta_relative_tolerance=max(ip_settings.waist_beta_relative_tolerance, beta) + .0001)
 
 
-def build_chromatic_dy_and_coupling_correction(line, reference, feedback, ip_settings, settings, *, response, spec):
+def build_chromatic_dy_and_coupling_correction(line, reference, feedback, ip_settings, settings, *,
+                                              response, response_spec):
     """Preserve the incoming waist during the fit and report against absolute IP goals."""
     correction = ChromaticDyAndCouplingCorrection(
         line=line, reference=reference, feedback=feedback,
-        ip_settings=ip_settings, settings=settings, spec=spec)
+        ip_settings=ip_settings, settings=settings, response_spec=response_spec)
 
     correction.optimizer.set_response(response['matrix'])
 
