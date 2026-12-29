@@ -5,6 +5,7 @@ from first turn to a corrected machine at nominal β*. The script applies a
 seeded set of errors, squeezes β*, then corrects the IP waist, chromatic
 vertical dispersion and coupling, and chromatic optics.
 
+- [Set up a 50-seed study from scratch](docs/setup_study.md), including shared response generation and checks without the viewer.
 - [Install the package](#installation), [run a seed](#run-a-seed) or [follow it in the viewer](#live-progress-viewer).
 - [Inspect the result in IPython](#inspect-the-result-in-ipython).
 - [Find a module](#package-layout) or [follow one correction](#follow-one-correction).
