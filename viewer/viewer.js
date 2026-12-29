@@ -293,7 +293,7 @@ function renderIPTable(data){
 let ipDisplayedRun=null;
 function renderIP(data){
   const result=data.ip_result, optics=data.chromatic_optics;
-  $('ip-panel').hidden=$('correction-link').hidden=!data.ip_status&&!optics;
+  $('ip-panel').hidden=!data.ip_status&&!optics;
   if($('ip-panel').hidden)return;
   if(ipDisplayedRun!==data.run_id){
     for(const detail of $('ip-panel').querySelectorAll('details'))detail.open=false;

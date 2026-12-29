@@ -40,9 +40,8 @@ footer {font-size:12px;color:var(--muted)}.path {overflow-wrap:anywhere;font-fam
 .activity.finished {background:#e9eef2;border-color:#c9d6df}.activity.warning {background:#fff3df;border-color:#dfbe83}.activity.warning .eyebrow,.activity.warning p {color:#805d24}
 
 #ip-panel,#normal-panel,#ip-checks {scroll-margin-top:16px}
-#ip-jump,#correction-link {color:var(--green);font-weight:600;font-size:13px;text-decoration:none}
-#correction-link {display:block;margin-top:8px}
-#ip-jump:hover,#correction-link:hover {text-decoration:underline}
+#ip-jump {color:var(--green);font-weight:600;font-size:13px;text-decoration:none}
+#ip-jump:hover {text-decoration:underline}
 .ip-stages,.ip-convergence {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:12px;margin:12px 0 20px}
 .ip-stage {min-width:0;padding:14px 16px;background:#f8fafb;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 .ip-stage.working {border-color:#7daed9;background:#f4f9ff}
