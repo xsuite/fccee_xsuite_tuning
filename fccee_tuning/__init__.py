@@ -1,5 +1,7 @@
 """FCC-ee tuning and commissioning with Xsuite."""
 
+from ._version import __version__
+
 __all__ = ['CommissioningRunConfig', 'run_commissioning']
 
 

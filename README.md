@@ -5,20 +5,48 @@ from first turn to a corrected machine at nominal β*. The script applies a
 seeded set of errors, squeezes β*, then corrects the IP waist, chromatic
 vertical dispersion and coupling, and chromatic optics.
 
-- [Run a seed](#run-a-seed) or [follow it in the viewer](#live-progress-viewer).
+- [Install the package](#installation), [run a seed](#run-a-seed) or [follow it in the viewer](#live-progress-viewer).
 - [Inspect the result in IPython](#inspect-the-result-in-ipython).
 - [Find a module](#package-layout) or [follow one correction](#follow-one-correction).
 - [Define a measurement](#defining-a-measurement) or [change a fit](#change-a-fit).
 - [Run the alternative error ramp](#error-ramp) or [track hybrid injection](#transmission).
 
+## Installation
+
+Use Python 3.11–3.14. In a fresh environment, run this command from the
+checkout root for an editable installation.
+
+```sh
+python -m pip install -e .
+```
+
+Use `python -m pip install .` for a regular installation, or
+`python -m pip install -e '.[tests]'` to include the test dependencies.
+Both the editable and regular installations use Git to fetch the revisions of
+[Xdeps](https://github.com/xsuite/xdeps/tree/dev/vector-targets) and
+[Xtrack](https://github.com/xsuite/xtrack/tree/dev/vector-targets) pinned in
+[pyproject.toml](pyproject.toml) for vector targets. Building Xdeps requires
+a C compiler.
+
+If your environment already has the dependencies, including working
+`dev/vector-targets` checkouts of Xdeps and Xtrack, keep those installations
+with `python -m pip install --no-deps -e .`.
+
+Verify the import from any working directory.
+
+```sh
+python -c "import fccee_tuning as fct; print(fct.__version__, fct.run_commissioning)"
+```
+
+Campaign drivers can import `fccee_tuning` from outside the checkout.
+The numbered scripts, viewer and lattice files stay in the checkout.
+Pass the paths to the prepared reference and seed output directory to
+`CommissioningRunConfig`.
+
 ## Run a seed
 
-Run from this checkout in an environment with Xsuite, NumPy, SciPy and
-Matplotlib. Use editable installs of the `dev/vector-targets` branches of
-[Xdeps](https://github.com/xsuite/xdeps/tree/dev/vector-targets) and
-[Xtrack](https://github.com/xsuite/xtrack/tree/dev/vector-targets). All three
-IP fits use vector targets. Use IPython for interactive inspection and
-`pytest` with `pytest-mock` for tests.
+Run the numbered scripts from the repository root. Use IPython for interactive
+inspection.
 
 Keep the numerical libraries single-threaded when preparing responses in
 multiple worker processes.

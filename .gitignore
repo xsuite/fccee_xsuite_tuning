@@ -19,3 +19,6 @@ from_satya/
 .DS_Store
 .pytest_cache/
 *.pyc
+/*.egg-info/
+/build/
+/dist/
