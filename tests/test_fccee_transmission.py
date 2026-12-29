@@ -6,6 +6,18 @@ import pytest
 from fccee_tuning.transmission import transmission as module
 
 
+def test_ip_average_label():
+    from fccee_tuning.transmission.transmission_plots import _ip_average_label
+
+    values = np.arange(101, dtype=float)
+    counts = np.ones(101)
+    assert _ip_average_label(values, counts, 'mm') == 'Average over last 100 turns · 50.5 mm'
+    counts[-1] = 0
+    assert _ip_average_label(values, counts, 'mm') == 'Average over last 100 turns · 50 mm'
+    assert _ip_average_label(values[:50], counts[:50], 'mm') == 'Average over last 50 turns · 24.5 mm'
+    assert _ip_average_label(values, counts * 0, 'mm') == 'Average over last 100 turns · —'
+
+
 @pytest.mark.parametrize('dispersion',[-1.4,1.4])
 def test_hybrid_keeps_full_beam_clearance(monkeypatch,tmp_path,dispersion):
     class Table(SimpleNamespace):

@@ -10,6 +10,14 @@ from matplotlib.colors import LogNorm
 from matplotlib.ticker import MultipleLocator
 
 
+def _ip_average_label(values, counts, unit):
+    """Give each nonempty turn in the last 100 passes equal weight."""
+    window = values[-100:]
+    valid = (counts[-100:] > 0) & np.isfinite(window)
+    average = f'{window[valid].mean():.4g} {unit}' if valid.any() else '—'
+    return f'Average over last {len(window)} turns · {average}'
+
+
 def plot_ip_stats(out, *, pdf_pages=None, page_label=None, save_individual=True):
     out=Path(out)
     report=json.loads((out/'summary.json').read_text())
@@ -30,7 +38,7 @@ def plot_ip_stats(out, *, pdf_pages=None, page_label=None, save_individual=True)
             value*=scale
             ax=fig.add_subplot(grid[i+1,j]);ax.plot(turn,value,color='#008678',lw=.65)
             ylabel=f'Centroid {label} − {label}CO [{unit}]' if stat=='mean' else f'RMS {label} [{unit}]'
-            ax.set(ylabel=ylabel,title=f'Latest: {value[-1]:.4g} {unit}')
+            ax.set(ylabel=ylabel,title=_ip_average_label(value, counts, unit))
             if key=='y' and stat=='sigma':
                 ax.set_ylim(0,30)
                 ax.yaxis.set_major_locator(MultipleLocator(5))
@@ -92,7 +100,7 @@ def plot_profile(directory):
            f'{info["final_survivors"]}/{report["num_particles"]} final survivors')
     footer=(f'{len(counts)} recorded turns; {info["particle_passages"]} particle passages. Equal weight per nonempty turn; repeated samples of the same particles.\n'
             'Fixed closed-orbit reference includes centroid motion. Density normalized to surviving particles, not injected charge.\n'
-            'Nominal betatron scales: εx = ideal SR equilibrium, εy = 2 pm. Dashed curves: unit-RMS Gaussian reference.')
+            'Nominal betatron scales use the ideal SR equilibrium εx and εy = 2 pm.')
     with PdfPages(out/'final_transverse_profile.pdf') as pdf:
         fig,axes=plt.subplots(2,2,figsize=(12,8),layout='constrained')
         for col,key in enumerate(['x','y']):
@@ -106,7 +114,9 @@ def plot_profile(directory):
             g=np.linspace(*limits,1500)
             for row in range(2):
                 ax=axes[row,col];ax.stairs(density,bins,color='#008678',lw=1.5,label='500-turn average' if len(counts)==500 else 'Recorded-turn average')
-                ax.plot(g,np.exp(-g*g/2)/np.sqrt(2*np.pi),ls='--',color='#888',label='Nominal Gaussian')
+                if key == 'y':
+                    ax.plot(g, np.exp(-g*g/2)/np.sqrt(2*np.pi), color='#15212e',
+                            label='Gaussian εy = 2 pm')
                 ax.set(xlabel=f'({key} − {key}CO) / σ{key},β,nom',ylabel='Probability density',xlim=limits)
                 ax.grid(alpha=.2)
                 if row:
