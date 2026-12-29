@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import xtrack as xt
 
-from measurement import Acquisition, Measurement
+from fccee_tuning.corrections.measurement import Acquisition, Measurement
 
 
 def patch_fit(monkeypatch, module, edit):

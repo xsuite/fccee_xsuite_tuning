@@ -11,7 +11,7 @@ import xtrack as xt
 @pytest.fixture
 def threading(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    return importlib.import_module('corr_threading')
+    return importlib.import_module('fccee_tuning.corrections.corr_threading')
 
 
 def install_zero_bpm_alignment(line, names):

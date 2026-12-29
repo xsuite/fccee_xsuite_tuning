@@ -10,7 +10,7 @@ import xtrack as xt
 @pytest.fixture
 def optics_installer(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    return importlib.import_module('corr_optics').install_optics_knobs
+    return importlib.import_module('fccee_tuning.corrections.corr_optics').install_optics_knobs
 
 
 def test_install_optics_knobs_preserves_families_and_groups_repeated_elements(optics_installer):
@@ -77,7 +77,7 @@ def test_install_optics_knobs_rejects_existing_knob_before_changes(optics_instal
 @pytest.fixture
 def optics_problem(monkeypatch, temp_context_default_func):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('corr_optics')
+    module = importlib.import_module('fccee_tuning.corrections.corr_optics')
     env = xt.Environment(particle_ref=xt.Particles(p0c=10e9))
     env['family'] = 0.001
     env['trim'] = 0.0

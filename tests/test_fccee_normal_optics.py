@@ -4,12 +4,12 @@ import numpy as np
 import pytest
 from measurement_helpers import SyntheticIPFeedback
 import xtrack as xt
-import corr_chromatic_optics as normal
-import ip_references as refs
-from commissioning_settings import IPSettings
-from ip_references import IPReference
-from constraints import constrained_step
-from progress_log import report_json
+from fccee_tuning.corrections import corr_chromatic_optics as normal
+from fccee_tuning.responses import ip_references as refs
+from fccee_tuning.commissioning.commissioning_settings import IPSettings
+from fccee_tuning.responses.ip_references import IPReference
+from fccee_tuning.corrections.constraints import constrained_step
+from fccee_tuning.progress_log import report_json
 
 
 def test_masked_objective_still_enforces_excluded_guard_rows():
@@ -64,7 +64,7 @@ def test_validation_starts_from_nearest_fit_orbit_and_keeps_requested_offsets():
         return {d: twiss(d)}
 
     settings = normal.ChromaticOpticsSettings()
-    from measurement import Acquisition, ChromaticOpticsReading
+    from fccee_tuning.corrections.measurement import Acquisition, ChromaticOpticsReading
     checkpoint = object()
     tables = {d: twiss(d) for d in (0., *settings.momentum_offsets)}
     scan = Acquisition(tables[0.])
@@ -90,7 +90,7 @@ def test_nonfinite_diagnostic_is_saved_without_losing_failure_details():
 
 
 def test_101_missing_normal_cache_stops_before_installing_errors(tmp_path,monkeypatch):
-    import commissioning_run as workflow
+    from fccee_tuning.commissioning import commissioning_run as workflow
     def missing(*a,**kw):
         assert a[-1] == 'clean'
         raise FileNotFoundError('Run 100d_prepare_off_momentum_responses.py first')
@@ -193,7 +193,7 @@ def test_normal_initial_scan_uses_incoming_beta_and_reuses_offsets(tmp_path, mon
 
 
 def test_optics_growth_limits_stay_at_initial_after_accepting_a_step(tmp_path, monkeypatch):
-    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
 
     line, reference, feedback = normal_machine(tmp_path, monkeypatch)
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
@@ -234,7 +234,7 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     twiss = line.twiss
     settings = normal.ChromaticOpticsSettings(momentum_offsets=(.003,))
     off = {.003: twiss(delta0=.003)}
-    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
     fit = ChromaticDyAndCouplingSettings()
     feedback.settings = fit.feedback
     feedback.errors = lambda tw: dict(x=0., y=0.)
@@ -274,8 +274,9 @@ def test_chromatic_optics_replays_retained_readings(tmp_path, monkeypatch):
     checkpoint = xt.Line()
     checkpoint.set(['trim', 'feedback'], [.75, .01])
     with monkeypatch.context() as patch:
-        patch.setattr('machine_preparation.load_correction_line', lambda *a, **kw: checkpoint)
-        patch.setattr('measurement.ip_twiss', lambda line, reference: line.twiss())
+        patch.setattr('fccee_tuning.machine.machine_preparation.load_correction_line',
+                      lambda *a, **kw: checkpoint)
+        patch.setattr('fccee_tuning.corrections.measurement.ip_twiss', lambda line, reference: line.twiss())
         patch.setattr(checkpoint, 'twiss', twiss)
         patch.setattr(line, 'twiss', lambda **kw: pytest.fail('Unexpected live Twiss'))
         patch.setattr(feedback, 'correct', lambda: pytest.fail('Unexpected feedback'))
@@ -394,7 +395,7 @@ def normal_fit(tmp_path, monkeypatch):
     line['feedback'] = 0.
     feedback = SyntheticIPFeedback(incoming_twiss=twiss(), names=['feedback'], reset=lambda: None,
                                correct=lambda: (twiss(), []))
-    monkeypatch.setattr('measurement.IPOpticsMeasurement', lambda *a, **kw: SimpleNamespace(
+    monkeypatch.setattr('fccee_tuning.corrections.measurement.IPOpticsMeasurement', lambda *a, **kw: SimpleNamespace(
         reference_twiss=reference.twiss, read=lambda acquisition: acquisition.twiss,
         from_twiss=lambda twiss, **kw: twiss))
     monkeypatch.setattr(refs, 'nominal_ip_line', lambda **kwargs: (line, reference))
@@ -528,7 +529,7 @@ def test_normal_rejected_gains_restore_feedback_without_remeasurement(normal_fit
 
 
 def test_chromatic_optics_declarations_drive_probes_and_correction(normal_fit, monkeypatch):
-    from constraints import Constraint
+    from fccee_tuning.corrections.constraints import Constraint
 
     prepare, correct = normal_fit.prepare, normal_fit.correct
     line, probes = normal_fit.line, normal_fit.probes
@@ -606,7 +607,7 @@ def test_chromatic_optics_declarations_drive_probes_and_correction(normal_fit, m
 
 def test_optics_worker_keeps_reference_and_checkpoints_columns(tmp_path, monkeypatch):
     import json
-    from progress_log import save_json
+    from fccee_tuning.progress_log import save_json
 
     kwargs = dict(delta0=.0017, radiation_method='kick_as_co')
     save_json(tmp_path/'job.json', dict(reference_dir=str(tmp_path), twiss_kwargs=kwargs))

@@ -7,11 +7,12 @@ import weakref
 import numpy as np
 import xtrack as xt
 
-from commissioning_correction import CommissioningCorrection
-from corr_coupling import CouplingMeasurement
-from corr_optics import PhaseOpticsMeasurement
-from corr_tune import TuneMeasurement
-from measurement import Acquisition, DispersionMeasurement, MultiMomentumMeasurement
+from fccee_tuning.commissioning.commissioning_correction import CommissioningCorrection
+from fccee_tuning.corrections.corr_coupling import CouplingMeasurement
+from fccee_tuning.corrections.corr_optics import PhaseOpticsMeasurement
+from fccee_tuning.corrections.corr_tune import TuneMeasurement
+from fccee_tuning.corrections.measurement import (
+    Acquisition, DispersionMeasurement, MultiMomentumMeasurement)
 
 
 def test_multi_momentum_ip_readings_are_shared_per_offset(monkeypatch):

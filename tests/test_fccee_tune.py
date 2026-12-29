@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from correction import Correction
-from corr_tune import scan_tunes, find_stable_twiss
+from fccee_tuning.corrections.correction import Correction
+from fccee_tuning.corrections.corr_tune import scan_tunes, find_stable_twiss
 
 from measurement_helpers import patch_fit
 
@@ -17,7 +17,7 @@ from measurement_helpers import patch_fit
 @pytest.fixture
 def tune_module(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    return importlib.import_module('corr_tune')
+    return importlib.import_module('fccee_tuning.corrections.corr_tune')
 
 
 @pytest.mark.parametrize('family_expressions', [False, True])
@@ -121,7 +121,7 @@ def test_tune_builder_uses_installed_family_trims(tune_module, monkeypatch):
 
 
 def test_extra_tune_target_drives_probes_cache_step_and_scan(tune_module, monkeypatch, tmp_path):
-    from response_cache import CachedResponses, save_optimizer_responses
+    from fccee_tuning.responses.response_cache import CachedResponses, save_optimizer_responses
     line = xt.Line()
     line['kqf2'], line['kqd1'] = .5, -.4
     knobs = tune_module.install_tune_knobs(line)
@@ -266,7 +266,7 @@ def test_initial_twiss_scans_only_when_needed(tune_scan, monkeypatch, require_st
     retained = p.line.get(['tune_x', 'tune_y'])
     def unexpected(*args, **kwargs):
         pytest.fail('A stable machine must not be scanned')
-    monkeypatch.setattr('corr_tune.scan_tunes', unexpected)
+    monkeypatch.setattr('fccee_tuning.corrections.corr_tune.scan_tunes', unexpected)
     result = find_stable_twiss(p.correction, co_guess=p.guess, require_stable=require_stable)
     assert result.report['status'] == 'already_stable' and len(p.calls) == 11
     np.testing.assert_array_equal(p.line.get(['tune_x', 'tune_y']), retained)

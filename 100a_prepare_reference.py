@@ -1,6 +1,6 @@
 """Prepare the clean reference at the desired bare working point. Edit constants."""
 from pathlib import Path
-from optics import prepare_reference
+from fccee_tuning.machine.optics import prepare_reference
 
 HERE = Path(__file__).resolve().parent
 SOURCE_DIR = HERE / 'large_beta_optics' / 'optics'

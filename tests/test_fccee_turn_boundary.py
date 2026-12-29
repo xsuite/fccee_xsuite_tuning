@@ -11,7 +11,7 @@ import xtrack as xt
 @pytest.fixture
 def boundary_problem(monkeypatch, temp_context_default_func):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    threading = importlib.import_module('corr_threading')
+    threading = importlib.import_module('fccee_tuning.corrections.corr_threading')
     elements = {}
     for i in range(8):
         elements.update({
@@ -45,7 +45,7 @@ def boundary_problem(monkeypatch, temp_context_default_func):
 @pytest.mark.parametrize('plane', ['x', 'y'])
 def test_second_turn_response_matches_repeated_kicks(boundary_problem, plane):
     threading, line, reference, bpms = boundary_problem
-    builder = importlib.import_module('response_builders').trajectory_response
+    builder = importlib.import_module('fccee_tuning.responses.response_builders').trajectory_response
     measurement = threading.TrajectoryMeasurement(line, bpms, num_turns=2, end='h2')
     trajectory = measurement.run()
     prefix = 'h' if plane == 'x' else 'v'

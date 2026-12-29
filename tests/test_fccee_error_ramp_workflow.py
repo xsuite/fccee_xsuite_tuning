@@ -12,7 +12,7 @@ import pytest
 @pytest.fixture
 def problem(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('error_ramp_workflow')
+    module = importlib.import_module('fccee_tuning.commissioning.error_ramp_workflow')
     knobs = ['orbit_x', 'orbit_y', 'skew', 'quad', 'tune', 'chrom']
     p = SimpleNamespace(builds=[], calls=[], cleanups=[], mode='success', selected_weight=None,
                         polishing_status='converged', rng=np.random.default_rng(42))

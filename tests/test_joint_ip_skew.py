@@ -4,9 +4,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPOrbitTuneFeedback
-from corr_chromatic_dy_and_coupling import (ChromaticDyAndCouplingSettings,
-                                             ChromaticDyAndCouplingCorrection)
+from fccee_tuning.corrections.orbit_tune_feedback import CHROMATIC_FEEDBACK, IPOrbitTuneFeedback
+from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import (
+    ChromaticDyAndCouplingSettings, ChromaticDyAndCouplingCorrection)
 
 
 def accepts_trial(previous, trial, old_violation, violation, cost, trial_cost):
@@ -31,7 +31,7 @@ def test_feasibility_and_finite_objective():
 
 def test_chromatic_vary_controls_probe_order_steps_and_restoration():
     import xtrack as xt
-    from ip_references import measure_chromatic_columns
+    from fccee_tuning.responses.ip_references import measure_chromatic_columns
 
     line = xt.Line()
     line.set(['left', 'right'], [1., 2.])
@@ -71,7 +71,7 @@ def test_nonfinite_and_misassigned_modes_are_rejected():
 
 
 def test_clean_beta_guard_accepts_repair_and_rejects_deterioration():
-    from commissioning_settings import IPSettings
+    from fccee_tuning.commissioning.commissioning_settings import IPSettings
 
     ip = IPSettings(momentum_offsets=(-.006,))
     # The initial reading has 10% beta error. A change to 3% is welcome even
@@ -142,8 +142,8 @@ def feedback_example(drift):
     fb.reference = SimpleNamespace(twiss_kwargs={}, twiss=SimpleNamespace(name=['bpm']))
     fb.line.twiss = lambda: SimpleNamespace(name=['bpm'],
         qx=fb.incoming_twiss.qx + fb.values[0], qy=fb.incoming_twiss.qy + fb.values[1], drift=fb.drift)
-    from correction import Correction
-    from corr_tune import TuneMeasurement
+    from fccee_tuning.corrections.correction import Correction
+    from fccee_tuning.corrections.corr_tune import TuneMeasurement
     tunes = SimpleNamespace(
         vary=[SimpleNamespace(name=name) for name in ('x', 'y')],
         correction_direction=lambda tw, knob_values, **kw: -knob_values)
@@ -214,7 +214,7 @@ def test_joint_feedback_rejects_persistent_orbit_error():
 
 
 def test_cminus_only_decides_final_verification_with_fixed_rdts():
-    from commissioning_settings import IPSettings
+    from fccee_tuning.commissioning.commissioning_settings import IPSettings
 
     ev = object.__new__(ChromaticDyAndCouplingCorrection)
     ev.preservation_limits = IPSettings(c_minus_tolerance=5e-4, momentum_offsets=(.003,))

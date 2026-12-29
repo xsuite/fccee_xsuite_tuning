@@ -13,7 +13,7 @@ from measurement_helpers import patch_fit
 @pytest.fixture
 def orbit_problem(monkeypatch, temp_context_default_func):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('corr_orbit')
+    module = importlib.import_module('fccee_tuning.corrections.corr_orbit')
     elements = {}
     for i in range(8):
         elements[f'h{i}'] = xt.Multipole(knl=[0.])
@@ -48,8 +48,8 @@ def orbit_problem(monkeypatch, temp_context_default_func):
 
 
 def test_nominal_reference_includes_chromaticity_and_preserves_4d_optics(orbit_problem):
-    from machine_preparation import nominal_reference
-    from optics import TWISS_COLUMNS
+    from fccee_tuning.machine.machine_preparation import nominal_reference
+    from fccee_tuning.machine.optics import TWISS_COLUMNS
 
     _, line, on_momentum, _ = orbit_problem
     line.metadata['correction_knobs']['switches'] = dict(errors='on_errors', nonlinear='on_nonlinear')
@@ -94,7 +94,7 @@ def test_readout_is_shared_live_and_snapshot_based(orbit_problem, monkeypatch):
 
 
 def test_relative_orbit_and_absolute_readiness_use_the_same_reading(orbit_problem):
-    from corr_orbit import OrbitCorrection
+    from fccee_tuning.corrections.corr_orbit import OrbitCorrection
 
     module, line, reference, measurement = orbit_problem
     line.vars.update(dx=3e-4, dy=-2e-4, trim_v1=2e-6)
@@ -218,7 +218,7 @@ def test_invalid_readings_fail_before_changing_controls(orbit_problem):
 
 def test_orbit_noise_follows_alignment_and_is_cached(orbit_problem):
     from copy import deepcopy
-    from measurement import Acquisition
+    from fccee_tuning.corrections.measurement import Acquisition
     module, line, twiss, _ = orbit_problem
     line.vars.update(dict(dx=1e-4, dy=-2e-4, roll=.1))
     rng = np.random.default_rng(42)

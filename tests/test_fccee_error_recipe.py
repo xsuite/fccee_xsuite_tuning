@@ -11,7 +11,7 @@ import xtrack as xt
 @pytest.fixture
 def recipe(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    return importlib.import_module('error_recipe')
+    return importlib.import_module('fccee_tuning.machine.error_recipe')
 
 
 def split_sextupole():

@@ -11,8 +11,8 @@ import xtrack as xt
 @pytest.mark.parametrize('plane', ['x', 'y'])
 def test_trajectory_response_matches_tracking(plane, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    response_builder = importlib.import_module('response_builders').trajectory_response
-    measurement_class = importlib.import_module('corr_threading').TrajectoryMeasurement
+    response_builder = importlib.import_module('fccee_tuning.responses.response_builders').trajectory_response
+    measurement_class = importlib.import_module('fccee_tuning.corrections.corr_threading').TrajectoryMeasurement
     line = xt.Line(elements={
         'bpm0': xt.Marker(),
         'cor0': xt.Multipole(knl=[0.], ksl=[0.]),

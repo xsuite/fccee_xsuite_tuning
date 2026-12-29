@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from progress_log import ProgressLog, start_progress_log
+from fccee_tuning.progress_log import ProgressLog, start_progress_log
 from progress_viewer import RunFeed
 
 
@@ -116,7 +116,7 @@ def test_ip_plan_survives_progress_serialization(tmp_path, settings):
     path = tmp_path / 'progress.jsonl'
     with closing(ProgressLog(path, workflow='squeeze', settings=settings,
                              input_file='input.json')) as log:
-        from correction_progress import IP_STAGES
+        from fccee_tuning.commissioning.correction_progress import IP_STAGES
         emit(log, 'ip_planned', dict(stage_names=IP_STAGES))
         snapshot = RunFeed(path).snapshot()
         assert snapshot['ip_status'] == 'planned'

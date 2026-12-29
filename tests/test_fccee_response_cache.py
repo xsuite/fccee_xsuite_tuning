@@ -11,9 +11,9 @@ from test_fccee_orbit import orbit_problem
 
 def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
     import json
-    from commissioning_settings import make_commissioning_settings
-    from optics import global_metadata, save_twiss
-    from response_cache import OpticsResponseCache, lattice_digest, save_responses
+    from fccee_tuning.commissioning.commissioning_settings import make_commissioning_settings
+    from fccee_tuning.machine.optics import global_metadata, save_twiss
+    from fccee_tuning.responses.response_cache import OpticsResponseCache, lattice_digest, save_responses
 
     _, line, _, _, _, optimizers, _ = cleanup_problem
     lattice = tmp_path/'lattice.json'
@@ -46,11 +46,12 @@ def test_prepared_optics_reused_on_grid(cleanup_problem, tmp_path, monkeypatch):
 def test_ip_reference_selection_and_normal_grid(tmp_path):
     import json
     from dataclasses import replace
-    from commissioning_settings import commissioning_ip_settings
-    from corr_chromatic_optics import ChromaticOpticsSettings
-    from ip_references import (IPReference, ip_directory, load_ip_references, load_chromatic_optics_references,
-                               chromatic_optics_directory)
-    from response_cache import fingerprint, lattice_digest, save_ip_response
+    from fccee_tuning.commissioning.commissioning_settings import commissioning_ip_settings
+    from fccee_tuning.corrections.corr_chromatic_optics import ChromaticOpticsSettings
+    from fccee_tuning.responses.ip_references import (
+        IPReference, ip_directory, load_ip_references, load_chromatic_optics_references,
+        chromatic_optics_directory)
+    from fccee_tuning.responses.response_cache import fingerprint, lattice_digest, save_ip_response
 
     lattice = tmp_path/'optics/fccee_z_lcc_nominal.json'
     lattice.parent.mkdir()
@@ -89,7 +90,7 @@ def test_ip_reference_selection_and_normal_grid(tmp_path):
 
 
 def test_roundtrip_reuses_factors_and_preserves_weight_invalidation(cleanup_problem, tmp_path, monkeypatch):
-    from response_cache import CachedResponses, save_responses
+    from fccee_tuning.responses.response_cache import CachedResponses, save_responses
     module, line, reference, measurement, orbit, optimizers, settings = cleanup_problem
     optimizer = optimizers[0]
     rhs = np.arange(len(optimizer.targets), dtype=float)
@@ -115,7 +116,7 @@ def test_roundtrip_reuses_factors_and_preserves_weight_invalidation(cleanup_prob
 
 @pytest.mark.parametrize('change', ['weight', 'activation', 'order', 'reference'])
 def test_cache_mismatch_is_not_a_recoverable_correction_failure(cleanup_problem, tmp_path, change):
-    from response_cache import CachedResponses, CacheMismatchError, save_responses
+    from fccee_tuning.responses.response_cache import CachedResponses, CacheMismatchError, save_responses
     _, _, reference, _, _, optimizers, _ = cleanup_problem
     optimizer = optimizers[0]
     save_responses(tmp_path, SimpleNamespace(reference_twiss=reference, optimizers={'orbit_x': optimizer}))
@@ -137,18 +138,34 @@ def test_cache_mismatch_is_not_a_recoverable_correction_failure(cleanup_problem,
 @pytest.mark.parametrize('points', [[], [5., 2.], [1., 5.], [5., 5., 1.]])
 def test_invalid_cache_schedule_fails_before_correction(tmp_path, points):
     import json
-    from response_cache import OpticsResponseCache, CacheMismatchError
+    from fccee_tuning.responses.response_cache import OpticsResponseCache, CacheMismatchError
     (tmp_path / 'points.json').write_text(json.dumps([
         dict(beta_star_scale=beta, directory=str(i)) for i, beta in enumerate(points)]))
     with pytest.raises(CacheMismatchError, match='descend to nominal'):
         OpticsResponseCache(tmp_path)
 
 
+def test_probe_source_preserves_only_moved_imports():
+    import inspect
+    from fccee_tuning.responses.ip_references import _probe_source
+
+    def probe(value):
+        from fccee_tuning.corrections.corr_tune import TuneMeasurement
+        from fccee_tuning.responses.ip_references import chromatic_response_spec
+        from fccee_tuning.machine.optics import ip_twiss
+        return value * 2
+
+    original = inspect.getsource(probe)
+    expected = original.replace('fccee_tuning.corrections.corr_tune', 'corr_tune')
+    expected = expected.replace('fccee_tuning.responses.ip_references', 'ip_references')
+    assert _probe_source(probe) == expected
+
+
 def test_ip_fingerprints_only_follow_nominal_probes(monkeypatch):
-    import corr_waist as waist
-    import corr_chromatic_optics as optics
-    import corr_chromatic_dy_and_coupling as skew
-    import ip_references as refs
+    from fccee_tuning.corrections import corr_waist as waist
+    from fccee_tuning.corrections import corr_chromatic_optics as optics
+    from fccee_tuning.corrections import corr_chromatic_dy_and_coupling as skew
+    from fccee_tuning.responses import ip_references as refs
 
     def keys():
         return (refs.waist_implementation(), refs.skew_implementation(),
@@ -199,7 +216,7 @@ def _sample_columns(columns, matrix):
 
 def test_parallel_response_preserves_vary_order_and_thread_settings(monkeypatch):
     import os
-    from ip_references import parallel_response
+    from fccee_tuning.responses.ip_references import parallel_response
 
     monkeypatch.setenv('OMP_NUM_THREADS', '4')
     monkeypatch.delenv('VECLIB_MAXIMUM_THREADS', raising=False)
@@ -214,7 +231,7 @@ def test_parallel_response_preserves_vary_order_and_thread_settings(monkeypatch)
 
 
 def test_parallel_response_rejects_invalid_columns():
-    from ip_references import parallel_response
+    from fccee_tuning.responses.ip_references import parallel_response
 
     with pytest.raises(ValueError, match='Invalid nominal response columns'):
         parallel_response(_sample_columns, np.array([[np.nan]]), shape=(1, 1),

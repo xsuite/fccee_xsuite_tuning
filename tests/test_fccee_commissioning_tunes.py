@@ -8,15 +8,15 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from correction import Correction
+from fccee_tuning.corrections.correction import Correction
 from measurement_helpers import SyntheticMeasurement, SyntheticOrbitCorrection
-from orbit_tune_feedback import GlobalOrbitTuneFeedback
+from fccee_tuning.corrections.orbit_tune_feedback import GlobalOrbitTuneFeedback
 
 
 @pytest.fixture
 def problem(monkeypatch, temp_context_default_func):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('corr_tune')
+    module = importlib.import_module('fccee_tuning.corrections.corr_tune')
     line = xt.Line(elements=[xt.Drift(length=1.)])
     line.vars.update(tune_x=1., tune_y=.5, orbit=0., quad=7., skew=3.)
     p = SimpleNamespace(line=line, orbit_calls=[], directions=[], orbit_tune_shift=0.)

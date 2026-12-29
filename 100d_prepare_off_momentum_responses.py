@@ -6,9 +6,9 @@ No error seeds or beam-beam lenses are used to build these matrices.
 from pathlib import Path
 import logging
 from time import perf_counter
-from commissioning_settings import commissioning_ip_settings
-from corr_chromatic_optics import ChromaticOpticsSettings
-from ip_references import prepare_chromatic_optics_responses
+from fccee_tuning.commissioning.commissioning_settings import commissioning_ip_settings
+from fccee_tuning.corrections.corr_chromatic_optics import ChromaticOpticsSettings
+from fccee_tuning.responses.ip_references import prepare_chromatic_optics_responses
 
 REFERENCE_DIR = Path(__file__).resolve().parent/'experiments/minimal_reference'
 SETTINGS = ChromaticOpticsSettings(response_workers=3)

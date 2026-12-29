@@ -9,11 +9,12 @@ twiss describe the retained machine. global_twiss is the pre-IP result.
 import logging
 from pathlib import Path
 
-from commissioning_run import CommissioningRunConfig, run_commissioning
-from optics import COMMISSIONING_START
-from response_cache import GLOBAL_RESPONSES
-from commissioning_settings import make_commissioning_settings, commissioning_ip_settings
-from corr_chromatic_optics import ChromaticOpticsSettings
+from fccee_tuning import CommissioningRunConfig, run_commissioning
+from fccee_tuning.machine.optics import COMMISSIONING_START
+from fccee_tuning.responses.response_cache import GLOBAL_RESPONSES
+from fccee_tuning.commissioning.commissioning_settings import (
+    make_commissioning_settings, commissioning_ip_settings)
+from fccee_tuning.corrections.corr_chromatic_optics import ChromaticOpticsSettings
 
 
 HERE = Path(__file__).resolve().parent

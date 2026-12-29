@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 import numpy as np
 import pytest
-import transmission as module
+from fccee_tuning.transmission import transmission as module
 
 
 @pytest.mark.parametrize('dispersion',[-1.4,1.4])
@@ -54,7 +54,7 @@ def test_refuses_to_overwrite_output(tmp_path):
 
 
 def test_fresh_hybrid_run_passes_saved_launch_to_tracking(tmp_path, monkeypatch):
-    import transmission_tracking
+    from fccee_tuning.transmission import transmission_tracking
 
     path = tmp_path/'machine.json'
     path.write_text('{}')

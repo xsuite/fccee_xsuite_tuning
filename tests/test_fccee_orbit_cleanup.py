@@ -26,8 +26,8 @@ def cleanup_problem(orbit_problem):
 
 
 def build_cleanup(line, reference, measurement, settings=None):
-    from corr_orbit import build_orbit_correction
-    from orbit_cleanup import OrbitCleanup
+    from fccee_tuning.corrections.corr_orbit import build_orbit_correction
+    from fccee_tuning.corrections.orbit_cleanup import OrbitCleanup
     return OrbitCleanup(build_orbit_correction(line, reference, measurement=measurement, settings=settings))
 
 
@@ -74,7 +74,7 @@ def test_correction_acquires_current_orbit_with_callers_guess(cleanup_problem, m
 
 
 def test_fixed_fit_replays_both_planes_from_orbit_readbacks(cleanup_problem, monkeypatch):
-    from correction import Correction
+    from fccee_tuning.corrections.correction import Correction
 
     module, line, reference, measurement, _, _, settings = cleanup_problem
     cleanup = build_cleanup(line, reference, measurement, settings)
@@ -116,7 +116,7 @@ def test_fixed_fit_replays_both_planes_from_orbit_readbacks(cleanup_problem, mon
 
 
 def test_orbit_feedback_restores_weight_and_diagnostics(cleanup_problem):
-    from orbit_tune_feedback import GlobalOrbitTuneFeedback
+    from fccee_tuning.corrections.orbit_tune_feedback import GlobalOrbitTuneFeedback
 
     module, line, reference, measurement, orbit, _, settings = cleanup_problem
     cleanup = build_cleanup(line, reference, measurement, settings)
@@ -375,7 +375,7 @@ def test_small_orbit_change_stops_gain_scan_without_report(cleanup_problem, monk
 
 
 def test_global_readiness_includes_bpms_outside_a_plane_fit(cleanup_problem):
-    from orbit_tune_feedback import GlobalOrbitTuneFeedback
+    from fccee_tuning.corrections.orbit_tune_feedback import GlobalOrbitTuneFeedback
 
     module, line, _, measurement, orbit, opts, settings = cleanup_problem
     correction = module.OrbitCorrection(line, optimizers=opts, measurement=measurement, settings=settings)
@@ -569,10 +569,10 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         def run(self, **kwargs):
             calls.append(kwargs)
             return SimpleNamespace(twiss=None, beta_star_scale=1., report=dict(status='completed'))
-    monkeypatch.setattr(importlib.import_module('error_ramp_workflow'),
+    monkeypatch.setattr(importlib.import_module('fccee_tuning.commissioning.error_ramp_workflow'),
                         'ErrorRampWorkflow', Workflow)
 
-    monkeypatch.setattr(importlib.import_module('machine_preparation'),
+    monkeypatch.setattr(importlib.import_module('fccee_tuning.machine.machine_preparation'),
                         'prepare_machine', lambda input_file, **kwargs: xt.load(input_file))
     if squeeze:
         # Exercise real threading/closure and export. Stub only the fits missing
@@ -580,8 +580,8 @@ def test_script_handoff_to_commissioning_workflow(orbit_problem, monkeypatch, tm
         for name in ('coupling', 'optics', 'chromaticity'):
             line.metadata['correction_knobs'][name] = dict(knobs=[])
         line.to_json(prepared)
-        runner = importlib.import_module('commissioning_run')
-        from response_cache import OpticsResponseCache
+        runner = importlib.import_module('fccee_tuning.commissioning.commissioning_run')
+        from fccee_tuning.responses.response_cache import OpticsResponseCache
         def load_references(self, *args):
             self.lattice_digest = 'test'
             self.references = {5.: line.twiss4d(chrom=False)}

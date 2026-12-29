@@ -7,9 +7,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from correction import Correction
+from fccee_tuning.corrections.correction import Correction
 from measurement_helpers import SyntheticMeasurement
-from orbit_tune_feedback import FeedbackSettings, GlobalOrbitTuneFeedback
+from fccee_tuning.corrections.orbit_tune_feedback import FeedbackSettings, GlobalOrbitTuneFeedback
 
 from test_fccee_commissioning_optics import problem
 
@@ -17,7 +17,7 @@ from test_fccee_commissioning_optics import problem
 @pytest.fixture
 def inner(problem, monkeypatch):
     p = problem
-    tune_module = importlib.import_module('corr_tune')
+    tune_module = importlib.import_module('fccee_tuning.corrections.corr_tune')
     def errors(tw):
         return np.array([tw.qx-.31, tw.qy-.32])
     p.tunes = SimpleNamespace(vary=[SimpleNamespace(name=name) for name in ('tune_x', 'tune_y')],
@@ -276,7 +276,7 @@ def test_inner_tunes_can_run_without_orbit_alternation(inner):
 
 def test_coupling_can_use_the_same_inner_tune_correction(inner):
     p = inner
-    module = importlib.import_module('corr_coupling')
+    module = importlib.import_module('fccee_tuning.corrections.corr_coupling')
     measurement = SyntheticMeasurement(p.line, readout=lambda tw: dict(f1001=tw.quad+0j, f1010=0j))
     optimizer = SimpleNamespace(vary=p.optics.vary,
         reference_reading=measurement.from_twiss(p.snapshot().twiss, ideal=True),

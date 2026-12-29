@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from constraints import Constraint
-from correction_optimizer import CorrectionOptimizer
+from fccee_tuning.corrections.constraints import Constraint
+from fccee_tuning.corrections.correction_optimizer import CorrectionOptimizer
 
 
 def make_optimizer():

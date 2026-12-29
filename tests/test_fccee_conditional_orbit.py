@@ -19,7 +19,7 @@ import pytest
 ])
 def test_conditional_cleanup(only_if_needed, case, skip, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('orbit_tune_feedback')
+    module = importlib.import_module('fccee_tuning.corrections.orbit_tune_feedback')
     orbit = dict(bx=np.zeros(10000), by=np.zeros(10000), kx=1e-6, ky=2e-6)
     if case == 'at_target':
         orbit['bx'][:] = 50e-6

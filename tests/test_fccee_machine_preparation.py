@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-import corr_orbit
-import error_recipe
-import machine_preparation as preparation
+from fccee_tuning.corrections import corr_orbit
+from fccee_tuning.machine import error_recipe
+from fccee_tuning.machine import machine_preparation as preparation
 
 
 @pytest.fixture

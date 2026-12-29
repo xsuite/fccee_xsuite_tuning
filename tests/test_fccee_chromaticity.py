@@ -15,7 +15,7 @@ from measurement_helpers import patch_fit
 @pytest.fixture
 def chromaticity_module(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    return importlib.import_module('corr_chromaticity')
+    return importlib.import_module('fccee_tuning.corrections.corr_chromaticity')
 
 
 def sextupole_line():
@@ -35,8 +35,8 @@ def sextupole_line():
 
 
 def build_correction(line, reference, response=None):
-    from commissioning_settings import make_commissioning_settings
-    from corr_chromaticity import build_chromaticity_correction
+    from fccee_tuning.commissioning.commissioning_settings import make_commissioning_settings
+    from fccee_tuning.corrections.corr_chromaticity import build_chromaticity_correction
     line.metadata['correction_knobs']['switches'] = {'chromaticity': 'on_chromaticity_corr'}
     return build_chromaticity_correction(
         line, reference, settings=make_commissioning_settings().chromaticity, response=response)

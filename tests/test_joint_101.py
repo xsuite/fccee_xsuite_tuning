@@ -8,14 +8,15 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import commissioning_run as runner
-import commissioning_workflow as workflow
-from commissioning_settings import make_commissioning_settings
-from correction_quality import record_joint_quality
-from commissioning_settings import commissioning_ip_settings, commissioning_skew_settings
-from corr_chromatic_dy_and_coupling import skew_preservation_settings
-import corr_chromatic_optics as normal
-import response_cache as cache
+from fccee_tuning.commissioning import commissioning_run as runner
+from fccee_tuning.commissioning import commissioning_workflow as workflow
+from fccee_tuning.commissioning.commissioning_settings import make_commissioning_settings
+from fccee_tuning.commissioning.correction_quality import record_joint_quality
+from fccee_tuning.commissioning.commissioning_settings import (
+    commissioning_ip_settings, commissioning_skew_settings)
+from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import skew_preservation_settings
+from fccee_tuning.corrections import corr_chromatic_optics as normal
+from fccee_tuning.responses import response_cache as cache
 
 
 def ip_workflow(line, directory, ip, fit):
@@ -30,7 +31,7 @@ def ip_workflow(line, directory, ip, fit):
 
 
 def test_ip_progress_formats_trials_without_changing_history(tmp_path):
-    from correction_progress import CorrectionProgress
+    from fccee_tuning.commissioning.correction_progress import CorrectionProgress
 
     good = dict(gain=.5, accepted=True, objective=1., metrics={'x': 2.}, error=None)
     failed = dict(gain=1., accepted=False, objective=None, metrics=None, error='closed orbit')
@@ -51,7 +52,7 @@ def test_ip_progress_formats_trials_without_changing_history(tmp_path):
 
 
 def test_skew_progress_formats_structured_issues_only_on_output(tmp_path):
-    from correction_progress import CorrectionProgress
+    from fccee_tuning.commissioning.correction_progress import CorrectionProgress
     import json
 
     rdt = dict(observable='bpm_f1010_rms', delta=-.003, value=.006, limit=.004)
@@ -75,7 +76,7 @@ def test_skew_progress_formats_structured_issues_only_on_output(tmp_path):
 
 
 def test_chromatic_optics_progress_preserves_trial_and_checkpoint_labels(tmp_path):
-    from correction_progress import CorrectionProgress
+    from fccee_tuning.commissioning.correction_progress import CorrectionProgress
     import json
 
     progress = CorrectionProgress('chromatic_optics', tmp_path, dict(settings={}, iterations=[], before={}))
@@ -93,7 +94,7 @@ def test_chromatic_optics_progress_preserves_trial_and_checkpoint_labels(tmp_pat
 
 def test_ip_preparation_requires_only_waist_and_chromatic_dy_and_coupling(tmp_path, monkeypatch):
     import json
-    import ip_references
+    from fccee_tuning.responses import ip_references
     ref = object()
     reference = SimpleNamespace(twiss=ref, reference_dir=tmp_path)
     monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda **kwargs: (None, reference))
@@ -280,7 +281,7 @@ def test_101_entry_and_final_selection(monkeypatch, tmp_path, case, caplog):
     monkeypatch.setattr(cls, 'correct_chromatic_dy_and_coupling', correct_chromatic_dy_and_coupling)
     monkeypatch.setattr(workflow, 'IPOrbitTuneFeedback', lambda *a, **kw: None)
     monkeypatch.setattr(workflow, 'build_chromatic_optics_correction', build_optics)
-    entry = Path(runner.__file__).with_name('101_correct.py')
+    entry = Path(__file__).resolve().parents[1] / '101_correct.py'
     script = tmp_path/entry.name
     script.write_text(entry.read_text())
     if case == 'wrong_origin':
@@ -423,8 +424,8 @@ def test_joint_normal_only_exports_verified_improvement(tmp_path, monkeypatch, c
         assert reference_dir == tmp_path and start == 'septum.p'
         assert path.read_bytes() == b'trial'
         return line
-    monkeypatch.setattr('machine_preparation.load_correction_line', reload_candidate)
-    monkeypatch.setattr('measurement.ip_twiss', lambda line, reference: 'reloaded')
+    monkeypatch.setattr('fccee_tuning.machine.machine_preparation.load_correction_line', reload_candidate)
+    monkeypatch.setattr('fccee_tuning.corrections.measurement.ip_twiss', lambda line, reference: 'reloaded')
     def optimize(*, report):
         report(dict(iteration=0, accepted=case!='no_step', objective=.5,
                     trials=[dict(gain=1., predicted=np.array([.5, np.nan]))]))
@@ -584,7 +585,7 @@ def joint_metrics(ip):
 
 
 def test_inherited_misses_do_not_allow_other_or_larger_misses():
-    from correction_quality import target_issues, regressions
+    from fccee_tuning.commissioning.correction_quality import target_issues, regressions
     ip=commissioning_ip_settings()
     fit=commissioning_skew_settings(make_commissioning_settings())
     waist=joint_metrics(ip)
@@ -607,7 +608,8 @@ def test_inherited_misses_do_not_allow_other_or_larger_misses():
 
 
 def test_skew_recovery_requires_fewer_warnings_without_regression():
-    from correction_quality import needs_coupling_recovery, recovery_improves, warning_issues
+    from fccee_tuning.commissioning.correction_quality import (
+        needs_coupling_recovery, recovery_improves, warning_issues)
     warning = dict(observable='bpm_f1001_rms', delta=.003, value=.009, warning_limit=.008)
     beta = dict(warning, observable='max_ip_beta_relative_error', delta=0.)
     assert not needs_coupling_recovery(warning_issues([beta, dict(warning, value=.008)]))
@@ -691,7 +693,7 @@ def test_skew_preservation_is_independent_of_absolute_quality(alpha, beta, expec
     assert (guard.waist_alpha_tolerance, guard.waist_beta_relative_tolerance) == pytest.approx(expected)
     assert (ip.waist_alpha_tolerance, ip.waist_beta_relative_tolerance) == (.03, .005)
     trial = dict(joint_metrics(ip), max_ip_alpha=expected[0], max_ip_beta_relative_error=expected[1])
-    from correction_quality import target_issues
+    from fccee_tuning.commissioning.correction_quality import target_issues
     fit = commissioning_skew_settings(make_commissioning_settings())
     def missed(settings):
         return {i['observable'] for i in target_issues('chromatic_dy_and_coupling', trial, settings, fit, trial)}
@@ -705,7 +707,7 @@ def test_skew_preservation_is_independent_of_absolute_quality(alpha, beta, expec
 
 
 def test_rounded_limits_and_separate_warning_thresholds(tmp_path):
-    from correction_quality import target_issues, warning_issues
+    from fccee_tuning.commissioning.correction_quality import target_issues, warning_issues
     ip = commissioning_ip_settings()
     fit = commissioning_skew_settings(make_commissioning_settings())
     assert fit.bpm_rdt_limits == ((0., .003, .003), (.003, .004, .004), (.006, .008, .008))

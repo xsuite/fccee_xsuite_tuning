@@ -5,12 +5,13 @@ import pytest
 from measurement_helpers import SyntheticIPFeedback
 import xtrack as xt
 
-from orbit_tune_feedback import CHROMATIC_FEEDBACK, IPFeedbackSettings, IPOrbitTuneFeedback
-from commissioning_settings import IPSettings
-import corr_waist
-from correction_optimizer import CorrectionOptimizer
-import response_cache as cache
-from ip_references import measure_chromatic_columns
+from fccee_tuning.corrections.orbit_tune_feedback import (
+    CHROMATIC_FEEDBACK, IPFeedbackSettings, IPOrbitTuneFeedback)
+from fccee_tuning.commissioning.commissioning_settings import IPSettings
+from fccee_tuning.corrections import corr_waist
+from fccee_tuning.corrections.correction_optimizer import CorrectionOptimizer
+from fccee_tuning.responses import response_cache as cache
+from fccee_tuning.responses.ip_references import measure_chromatic_columns
 
 
 def waist_problem(monkeypatch, *, settings=None):
@@ -491,7 +492,7 @@ def test_waist_rejection_restores_knobs_and_keeps_the_accepted_reading(monkeypat
 
 
 def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tmp_path):
-    import ip_references
+    from fccee_tuning.responses import ip_references
     original = corr_waist.build_waist_targets
 
     def extra(measurement, reference, initial_reading):
@@ -526,7 +527,7 @@ def test_one_extra_waist_target_reaches_response_cache_and_solve(monkeypatch, tm
 
 
 def test_waist_workers_check_component_order_and_use_full_row_count(monkeypatch):
-    import ip_references as refs
+    from fccee_tuning.responses import ip_references as refs
 
     settings = IPSettings(response_workers=2)
     c, *_ = waist_problem(monkeypatch, settings=settings)
@@ -589,8 +590,8 @@ def test_cache_roundtrip_and_probe_restoration(tmp_path):
 
 
 def feedback_problem(monkeypatch, settings):
-    from corr_orbit import build_orbit_corr_optimizer
-    from corr_tune import TuneMeasurement, build_tune_corr_optimizer
+    from fccee_tuning.corrections.corr_orbit import build_orbit_corr_optimizer
+    from fccee_tuning.corrections.corr_tune import TuneMeasurement, build_tune_corr_optimizer
 
     line = xt.Line()
     line.set(dict(h=0., v=0., tx=0., ty=0., skew=0.))
@@ -623,8 +624,8 @@ def feedback_problem(monkeypatch, settings):
 
 @pytest.mark.parametrize('settings', [IPFeedbackSettings(), CHROMATIC_FEEDBACK])
 def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch, settings):
-    from corr_orbit import OrbitCorrection
-    from correction import Correction
+    from fccee_tuning.corrections.corr_orbit import OrbitCorrection
+    from fccee_tuning.corrections.correction import Correction
 
     line, feedback, calls = feedback_problem(monkeypatch, settings)
     baseline = feedback.incoming_twiss
@@ -654,8 +655,8 @@ def test_feedback_removes_orbit_feeddown_from_probe(monkeypatch, settings):
 
 
 def test_rejected_ip_step_restores_both_feedback_readings(monkeypatch):
-    from corr_waist import WaistCorrection
-    from measurement import Acquisition
+    from fccee_tuning.corrections.corr_waist import WaistCorrection
+    from fccee_tuning.corrections.measurement import Acquisition
 
     line, feedback, calls = feedback_problem(monkeypatch, CHROMATIC_FEEDBACK)
 
@@ -735,7 +736,7 @@ def test_waist_targets_require_both_alpha_and_beta():
 
 
 def test_joint_step_preserves_coupling_boundary_instead_of_rejecting_descent():
-    from constraints import constrained_step
+    from fccee_tuning.corrections.constraints import constrained_step
     # Unconstrained descent would increase the first coordinate above the
     # coupling bound. A useful improvement is still available in coordinate 2.
     matrix=np.eye(3)
@@ -750,7 +751,7 @@ def test_joint_step_preserves_coupling_boundary_instead_of_rejecting_descent():
 
 
 def test_joint_step_repairs_initial_violation_without_relaxing_limit():
-    from constraints import constrained_step
+    from fccee_tuning.corrections.constraints import constrained_step
     vector=np.array([1.5,0.,4.]);target=np.array([3.,0.,0.])
     groups=[dict(indices=np.array([0,1]),center=np.zeros(2),radius=1.,name='coupling')]
     step,result=constrained_step(np.eye(3),vector-target,np.zeros(3),vector,groups,
@@ -760,7 +761,7 @@ def test_joint_step_repairs_initial_violation_without_relaxing_limit():
 
 
 def test_joint_impossible_constraints_report_failure():
-    from constraints import constrained_step
+    from fccee_tuning.corrections.constraints import constrained_step
     groups=[dict(indices=np.array([0]),center=np.zeros(1),radius=1.,name='coupling')]
     _,result=constrained_step(np.zeros((1,2)),np.array([2.]),np.zeros(2),np.array([2.]),groups,
         ridge=.03, fit=None, bounds=[(-20.,20.)]*2, row_weights=np.ones(1), nonlinear={})
@@ -768,8 +769,8 @@ def test_joint_impossible_constraints_report_failure():
 
 
 def test_ip_reference_is_shared_by_independent_lines(tmp_path):
-    from optics import ip_twiss
-    from ip_references import IPReference
+    from fccee_tuning.machine.optics import ip_twiss
+    from fccee_tuning.responses.ip_references import IPReference
 
     names = np.array(['bpm1', 'ipj', 'ipd', 'ipa', 'bpm2', 'ipg'])
     reference = IPReference(SimpleNamespace(name=names, delta=[.0017]), tmp_path)
@@ -787,7 +788,7 @@ def test_ip_reference_is_shared_by_independent_lines(tmp_path):
 
 
 def test_off_momentum_offsets_follow_local_synchronous_momentum():
-    from measurement import MultiMomentumMeasurement
+    from fccee_tuning.corrections.measurement import MultiMomentumMeasurement
     calls=[]
     def twiss(**kwargs):
         calls.append(kwargs)
@@ -814,7 +815,7 @@ def test_ip_acceptance_does_not_relax_global_coupling():
 
 
 def test_missing_cache_does_not_build_during_correction(tmp_path, monkeypatch):
-    import ip_references
+    from fccee_tuning.responses import ip_references
     monkeypatch.setattr(ip_references, 'ip_directory', lambda *_: (tmp_path, {}))
     monkeypatch.setattr(ip_references, 'nominal_ip_line', lambda **kwargs: pytest.fail('Unexpected nominal machine'))
     with pytest.raises(FileNotFoundError, match='100c_prepare_ip_responses'):
@@ -822,6 +823,6 @@ def test_missing_cache_does_not_build_during_correction(tmp_path, monkeypatch):
 
 
 def test_ip_response_preparation_requires_off_momentum_rows(tmp_path):
-    from ip_references import prepare_ip_responses
+    from fccee_tuning.responses.ip_references import prepare_ip_responses
     with pytest.raises(ValueError, match='off-momentum'):
         prepare_ip_responses(tmp_path, settings=IPSettings(momentum_offsets=()))

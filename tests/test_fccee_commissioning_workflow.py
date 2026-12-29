@@ -8,23 +8,23 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from commissioning_run import CommissioningRunConfig
-from correction import Correction
-from machine_preparation import nominal_reference
-from response_cache import CacheMismatchError, OpticsResponseCache
+from fccee_tuning.commissioning.commissioning_run import CommissioningRunConfig
+from fccee_tuning.corrections.correction import Correction
+from fccee_tuning.machine.machine_preparation import nominal_reference
+from fccee_tuning.responses.response_cache import CacheMismatchError, OpticsResponseCache
 
 
 @pytest.fixture
 def problem(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    module = importlib.import_module('commissioning_workflow')
+    module = importlib.import_module('fccee_tuning.commissioning.commissioning_workflow')
     summary = {}
     for index, factor in enumerate((1., 2., 5.)):
         name = f'optics_{index:03d}.json'
         summary[name] = dict(beta_factor=factor)
         (tmp_path/name).write_text(json.dumps(dict(nominal=factor, betx=.09*factor)))
     (tmp_path/'scan_summary.json').write_text(json.dumps(summary))
-    scan = importlib.import_module('optics').OpticsScan(tmp_path)
+    scan = importlib.import_module('fccee_tuning.machine.optics').OpticsScan(tmp_path)
 
     class Line:
         def __init__(self):
@@ -306,7 +306,7 @@ def test_failed_nominal_reference_restores_switches(problem, monkeypatch):
 
 
 def test_missing_reference_chromaticities_fail_before_any_probes(problem):
-    from commissioning_correction import CommissioningCorrection
+    from fccee_tuning.commissioning.commissioning_correction import CommissioningCorrection
 
     reference = problem.line.twiss4d()
     del reference.dqy
@@ -332,9 +332,9 @@ def test_initial_correction_reuses_prepared_reference(problem, monkeypatch):
 
 @pytest.mark.parametrize('stage,family', [('tune', 'tunes'), ('chromaticity', 'chromaticity')])
 def test_family_builder_restores_failed_probe_and_never_switches_for_cache(problem, monkeypatch, stage, family):
-    from commissioning_settings import make_commissioning_settings
+    from fccee_tuning.commissioning.commissioning_settings import make_commissioning_settings
 
-    module = importlib.import_module('corr_' + stage)
+    module = importlib.import_module('fccee_tuning.corrections.corr_' + stage)
     build = getattr(module, 'build_' + stage + '_correction')
     settings = getattr(make_commissioning_settings(), family)
     line = problem.line
@@ -378,7 +378,7 @@ def test_family_builder_restores_failed_probe_and_never_switches_for_cache(probl
 
 @pytest.mark.parametrize('fail_svd', [False, True])
 def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, fail_svd):
-    module = importlib.import_module('commissioning_correction')
+    module = importlib.import_module('fccee_tuning.commissioning.commissioning_correction')
     line = problem.line
     circuits = line.metadata['correction_knobs']
     circuits['switches'] = dict(errors='on_errors', tunes='on_tunes', chromaticity='on_chromaticity', nonlinear='on_nonlinear')
@@ -456,7 +456,7 @@ def test_construction_prepares_svds_and_restores_machine(problem, monkeypatch, f
     monkeypatch.setattr(module.corr_optics, 'build_optics_correction', stage('quad'))
     monkeypatch.setattr(module.corr_tune, 'build_tune_corr_optimizer', tunes)
     monkeypatch.setattr(module.corr_chromaticity, 'CorrectionOptimizer', chromaticity)
-    from commissioning_settings import make_commissioning_settings
+    from fccee_tuning.commissioning.commissioning_settings import make_commissioning_settings
     settings = make_commissioning_settings()
     options = dict(settings=settings, measurement_rngs=problem.rng)
     if fail_svd:

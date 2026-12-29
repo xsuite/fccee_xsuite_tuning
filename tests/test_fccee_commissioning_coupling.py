@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from correction import Correction
-from corr_coupling import goal, prepare_fit, validate_reading
+from fccee_tuning.corrections.correction import Correction
+from fccee_tuning.corrections.corr_coupling import goal, prepare_fit, validate_reading
 from measurement_helpers import SyntheticMeasurement, SyntheticOrbitCorrection
-from orbit_tune_feedback import GlobalOrbitTuneFeedback
+from fccee_tuning.corrections.orbit_tune_feedback import GlobalOrbitTuneFeedback
 
 
 @pytest.fixture

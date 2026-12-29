@@ -12,7 +12,7 @@ import xtrack as xt
 @pytest.mark.parametrize('has_expression', [False, True])
 def test_family_knob_survives_optics_load_and_reload(monkeypatch, tmp_path, has_expression):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    install = importlib.import_module('correction_knobs').install_correction_knob
+    install = importlib.import_module('fccee_tuning.machine.correction_knobs').install_correction_knob
     env = xt.Environment()
     env['base'] = .5
     env['kq.p'] = env.ref['base'] if has_expression else .5
@@ -65,7 +65,7 @@ def test_family_knob_survives_optics_load_and_reload(monkeypatch, tmp_path, has_
     assert env['q_derived'].k1 == pytest.approx(1.52)
 @pytest.mark.parametrize('fraction', [0., .35, 1.])
 def test_nonlinear_switch_scales_main_fields_and_relative_errors_once(fraction):
-    from correction_knobs import install_nonlinear_switch
+    from fccee_tuning.machine.correction_knobs import install_nonlinear_switch
 
     line = xt.Line(elements=dict(
         q=xt.Quadrupole(length=.4, k1=.2, knl=[0., 0., .01], knl_rel=[0.]*4, ksl_rel=[0.]*4),

@@ -8,7 +8,7 @@ import xtrack as xt
 
 
 def test_correction_optimizer_tags_outcome_only_when_requested():
-    base = importlib.import_module('correction_optimizer').CorrectionOptimizer
+    base = importlib.import_module('fccee_tuning.corrections.correction_optimizer').CorrectionOptimizer
     line = xt.Line(elements=[xt.Drift(length=1.)])
     line['quad'] = 1.
     calls = []

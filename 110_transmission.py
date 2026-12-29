@@ -4,7 +4,7 @@ Set the betatron amplitude and solve the energy offset for the remaining
 clearance, including the local radiation sawtooth.
 """
 from pathlib import Path
-from transmission import TransmissionSettings, run_transmission
+from fccee_tuning.transmission.transmission import TransmissionSettings, run_transmission
 
 HERE = Path(__file__).resolve().parent
 MACHINE = HERE / 'experiments/commissioning_132504/final_machine.json.gz'

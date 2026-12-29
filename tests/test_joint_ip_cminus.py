@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 from measurement_helpers import SyntheticIPFeedback, patch_fit
 
-from corr_chromatic_dy_and_coupling import coupling_and_gradient
-from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
+from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import coupling_and_gradient
+from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingSettings
 
 
 LIMITS = ((0., .004, .004), (.003, .005, .005))
@@ -15,8 +15,8 @@ LIMITS = ((0., .004, .004), (.003, .005, .005))
 @pytest.fixture
 def skew_machine(tmp_path, monkeypatch):
     import xtrack as xt
-    from ip_references import IPReference
-    from commissioning_settings import IPSettings
+    from fccee_tuning.responses.ip_references import IPReference
+    from fccee_tuning.commissioning.commissioning_settings import IPSettings
 
     line = xt.Line()
     line.set(['skew', 'feedback'], [0., 0.])
@@ -49,7 +49,7 @@ def skew_machine(tmp_path, monkeypatch):
 
 def test_chromatic_measurement_uses_one_feedback_setting_for_both_offsets(skew_machine, monkeypatch):
     from dataclasses import replace
-    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
 
     line, reference, feedback, settings, _, history = skew_machine
     settings = replace(settings, momentum_offsets=(-.003, .003))
@@ -85,7 +85,7 @@ def test_chromatic_measurement_uses_one_feedback_setting_for_both_offsets(skew_m
 
 
 def test_skew_targets_keep_the_incoming_bpm_reading(skew_machine, monkeypatch):
-    from corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import ChromaticDyAndCouplingCorrection
 
     line, reference, feedback, ip, *_ = skew_machine
     bpm = reference.bpm_indices
@@ -94,7 +94,8 @@ def test_skew_targets_keep_the_incoming_bpm_reading(skew_machine, monkeypatch):
         reading.dy[bpm] += [1e-5, -2e-5]
 
     with monkeypatch.context() as patch:
-        patch.setattr('measurement.DispersionMeasurement._apply_noise', add_bpm_error)
+        patch.setattr('fccee_tuning.corrections.measurement.DispersionMeasurement._apply_noise',
+                      add_bpm_error)
         correction = ChromaticDyAndCouplingCorrection(
             line=line, reference=reference, feedback=feedback, ip_settings=ip,
             settings=ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS))
@@ -107,9 +108,9 @@ def test_skew_targets_keep_the_incoming_bpm_reading(skew_machine, monkeypatch):
 
 
 def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
-    from corr_chromatic_dy_and_coupling import (
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import (
         ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_correction)
-    from ip_references import measure_chromatic_columns
+    from fccee_tuning.responses.ip_references import measure_chromatic_columns
 
     line, reference, feedback, settings, machine, history = skew_machine
     fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
@@ -202,9 +203,9 @@ def test_skew_reading_replays_tunes_rdts_and_knobs(skew_machine, monkeypatch):
 
 
 def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, monkeypatch):
-    from corr_chromatic_dy_and_coupling import (
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import (
         ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_correction)
-    from ip_references import measure_chromatic_columns
+    from fccee_tuning.responses.ip_references import measure_chromatic_columns
 
     line, reference, feedback, settings, _, _ = skew_machine
     fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03,
@@ -244,7 +245,7 @@ def test_skew_fit_applies_physical_direction_to_accepted_reading(skew_machine, m
 
 
 def test_infeasible_skew_direction_stops_before_gain_scan(skew_machine, monkeypatch):
-    import corr_chromatic_dy_and_coupling as skew
+    from fccee_tuning.corrections import corr_chromatic_dy_and_coupling as skew
 
     line, reference, feedback, settings, _, _ = skew_machine
     fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, phase_margin=.03)
@@ -291,7 +292,7 @@ def test_phase_margin_requires_valid_bounds(margin, limits):
 
 
 def test_bpm_coupling_observable_gradient_and_tune_refresh():
-    from corr_chromatic_dy_and_coupling import BPMCoupling
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import BPMCoupling
 
     rng = np.random.default_rng(76)
     values = rng.normal(size=28)*.002
@@ -308,9 +309,9 @@ def test_bpm_coupling_observable_gradient_and_tune_refresh():
 
 
 def skew_problem(machine, *, initial, **options):
-    from corr_chromatic_dy_and_coupling import (
+    from fccee_tuning.corrections.corr_chromatic_dy_and_coupling import (
         ChromaticDyAndCouplingCorrection, build_chromatic_dy_and_coupling_correction)
-    from ip_references import measure_chromatic_columns
+    from fccee_tuning.responses.ip_references import measure_chromatic_columns
 
     line, reference, feedback, settings, _, _ = machine
     fit = ChromaticDyAndCouplingSettings(bpm_rdt_limits=LIMITS, **options)
@@ -434,7 +435,7 @@ def test_skew_reload_uses_absolute_waist_limits_without_changing_fit(skew_machin
 
     # The same waist passes the preservation bound but misses the absolute target.
     reloaded = SimpleNamespace(twiss=missed_waist, get=line.get)
-    monkeypatch.setattr('machine_preparation.load_correction_line', lambda *a, **kw: reloaded)
+    monkeypatch.setattr('fccee_tuning.machine.machine_preparation.load_correction_line', lambda *a, **kw: reloaded)
     check = correction.validate_checkpoint('candidate.json.gz')
     assert check['waist_preservation_limits']['max_ip_alpha'] == pytest.approx(incoming + .001)
     assert not check['target_met']
@@ -457,8 +458,8 @@ def test_skew_prediction_margins_leave_measured_limits_intact(skew_machine):
 
 
 def test_skew_separates_cminus_from_other_nonlinear_constraints(skew_machine, monkeypatch):
-    from constraints import Constraint
-    import corr_chromatic_dy_and_coupling as skew
+    from fccee_tuning.corrections.constraints import Constraint
+    from fccee_tuning.corrections import corr_chromatic_dy_and_coupling as skew
 
     line, reference, *_ = skew_machine
     twiss = line.twiss
@@ -561,7 +562,7 @@ def test_infeasible_phase_constraint_rejects_both_endpoints(skew_machine):
 
 @pytest.mark.parametrize('interrupted', [False, True])
 def test_repair_restores_bpm_limits_even_after_failed_solve(skew_machine, monkeypatch, interrupted):
-    import corr_chromatic_dy_and_coupling as skew
+    from fccee_tuning.corrections import corr_chromatic_dy_and_coupling as skew
 
     correction = skew_problem(skew_machine, initial=.009, bpm_repair_fractions=(.75,))
     optimizer = correction.optimizer
@@ -590,7 +591,7 @@ def test_repair_restores_bpm_limits_even_after_failed_solve(skew_machine, monkey
 
 
 def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch):
-    import corr_chromatic_dy_and_coupling as skew
+    from fccee_tuning.corrections import corr_chromatic_dy_and_coupling as skew
 
     original = skew_problem(skew_machine, initial=.0001)
 
@@ -609,7 +610,7 @@ def test_skew_declaration_changes_probes_and_objective(skew_machine, monkeypatch
 
 
 def test_skew_predictions_follow_optimizer_row_order(skew_machine, monkeypatch):
-    import corr_chromatic_dy_and_coupling as skew
+    from fccee_tuning.corrections import corr_chromatic_dy_and_coupling as skew
 
     original = skew_problem(skew_machine, initial=.009)
     patch_fit(monkeypatch, skew, lambda targets, vary: (targets[::-1], vary))

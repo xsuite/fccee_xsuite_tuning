@@ -107,7 +107,7 @@ def test_phase_response_is_analytic_and_matches_tracking(phase_problem, monkeypa
 
 
 def test_phase_fit_follows_targets_and_varies(phase_problem, monkeypatch, tmp_path):
-    from response_cache import CachedResponses, save_optimizer_responses
+    from fccee_tuning.responses.response_cache import CachedResponses, save_optimizer_responses
     module, _, reference, _, settings = phase_problem
     full = build(phase_problem).optimizer
     # Leave out both neighbors of the closing phase pair. Its end BPM must

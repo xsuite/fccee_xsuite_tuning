@@ -4,10 +4,11 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-from machine_preparation import (apply_fixed_taper, configure_radiating_line,
-                                 load_correction_line, nominal_reference, prepare_fixed_taper)
-from optics import correction_twiss
-from response_cache import GLOBAL_RESPONSES
+from fccee_tuning.machine.machine_preparation import (
+    apply_fixed_taper, configure_radiating_line, load_correction_line, nominal_reference,
+    prepare_fixed_taper)
+from fccee_tuning.machine.optics import correction_twiss
+from fccee_tuning.responses.response_cache import GLOBAL_RESPONSES
 
 
 def test_taper_transfers_by_name_and_survives_reload(tmp_path, monkeypatch):

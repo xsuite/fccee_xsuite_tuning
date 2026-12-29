@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import corr_coupling
-from commissioning_correction import CommissioningCorrection
+from fccee_tuning.corrections import corr_coupling
+from fccee_tuning.commissioning.commissioning_correction import CommissioningCorrection
 from measurement_helpers import SyntheticMeasurement
-from orbit_tune_feedback import FeedbackSettings
+from fccee_tuning.corrections.orbit_tune_feedback import FeedbackSettings
 
 
 class SyntheticCorrection(CommissioningCorrection):

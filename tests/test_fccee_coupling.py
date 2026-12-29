@@ -14,7 +14,7 @@ from measurement_helpers import patch_fit
 @pytest.fixture
 def coupling_problem(monkeypatch, temp_context_default_func):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    install = importlib.import_module('corr_coupling').install_coupling_knobs
+    install = importlib.import_module('fccee_tuning.corrections.corr_coupling').install_coupling_knobs
     line = xt.Line(elements={
         'sf.0': xt.Sextupole(length=1.),
         'sf.1': xt.Sextupole(length=3.),
@@ -85,10 +85,11 @@ def test_coupling_installer_rejects_existing_knobs(coupling_problem, tmp_path, r
 @pytest.fixture
 def coupling_response_problem(coupling_problem, monkeypatch):
     import xdeps as xd
-    from response_builders import skew_quadrupole_optics, skew_quadrupole_derivatives
+    from fccee_tuning.responses.response_builders import (
+        skew_quadrupole_optics, skew_quadrupole_derivatives)
 
     install, line = coupling_problem
-    module = importlib.import_module('corr_coupling')
+    module = importlib.import_module('fccee_tuning.corrections.corr_coupling')
     knobs = install(line)
     def optics():
         # The split and unsplit magnet midpoints give scales .5 and 2.
@@ -155,7 +156,7 @@ def test_coupling_targets_match_response_in_observation_order(coupling_response_
 
 def test_coupling_targets_and_varies_drive_response_cache_and_step(
         coupling_response_problem, monkeypatch, tmp_path):
-    from response_cache import CachedResponses, save_optimizer_responses
+    from fccee_tuning.responses.response_cache import CachedResponses, save_optimizer_responses
     module, line, _, blocks, reference, evaluate = coupling_response_problem
     selected = [('dy', 'sf.0'), ('f1001.imag', 'sd'), ('f1010.real', 'sd')]
 

@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 import xtrack as xt
 
-import transmission
-from transmission_tracking import snapshot
+from fccee_tuning.transmission import transmission
+from fccee_tuning.transmission.transmission_tracking import snapshot
 
 
 def test_nominal_gaussian_map_preserves_uncoupled_coordinates():
